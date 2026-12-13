@@ -6,3 +6,13 @@ scenes `desktop-views/tests/screens.rs` checks. To draw every screen in light an
 ```sh
 cargo run -p desktop-views --features test-support,hot-ui --example screens -- target/screens
 ```
+
+The `real-*.png` pictures are the app against the real core: `agent-sync core` with a
+temporary `AGENT_SYNC_HOME` and `HOME`, two recorded Claude Code sessions from testkit's hook
+samples, and the app's own link, model and wiring, drawn by `desktop/app/examples/real_core.rs`:
+
+```sh
+cargo build -p cli
+AGENT_SYNC_BIN=target/debug/agent-sync \
+  cargo run -p desktop --features test-support,hot-ui --example real_core -- docs/screens
+```

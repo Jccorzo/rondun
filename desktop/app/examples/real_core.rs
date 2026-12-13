@@ -340,11 +340,12 @@ fn main() {
     app.settle("now", |m| m.rows().len() >= 2);
     shoot(&mut cx, &app.model, &out, "real-now");
 
+    // The core gives sessions their own ids: the stopped one is the row that needs you.
     if let Some(row) = app
         .model
         .rows()
         .into_iter()
-        .find(|r| r.session.as_str() == b)
+        .find(|r| r.group == desktop_model::now::Group::NeedsYou)
     {
         app.send(Msg::OpenWork {
             session: row.session,
