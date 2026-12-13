@@ -123,6 +123,33 @@ pub fn start_needs_new_generation(latest: Option<SessionState>) -> bool {
     latest.is_some_and(|s| !s.is_open())
 }
 
+/// How many characters of the id a session's handle keeps.
+pub const HANDLE_CHARS: usize = 6;
+
+/// A session's short handle, which people and agents type (`s_f1319e`): `s_` and the first
+/// [`HANDLE_CHARS`] letters and digits of its id, lowercased. For a UUID that is its first six
+/// hex digits. Derived from the id wherever it is shown, never stored, so the store, the server
+/// and every screen show the same one.
+pub fn handle(id: &str) -> String {
+    let mut out = String::with_capacity(2 + HANDLE_CHARS);
+    out.push_str("s_");
+    out.extend(
+        id.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(HANDLE_CHARS)
+            .map(|c| c.to_ascii_lowercase()),
+    );
+    out
+}
+
+/// The reverse of [`handle`]: whether `text`, as typed, names the session `id`. A lookup by
+/// handle must find exactly one session among those it searches; two matches are ambiguous and
+/// are refused, with the full ids to choose from.
+pub fn is_handle_of(text: &str, id: &str) -> bool {
+    let text = text.trim();
+    text.len() == 2 + HANDLE_CHARS && text.to_ascii_lowercase() == handle(id)
+}
+
 /// What the old conversation hears after another session took its work over.
 pub const TAKEN_OVER_MESSAGE: &str = "Another session continues this work now. Stop: don't edit files, and don't start new work by yourself.";
 
@@ -220,6 +247,23 @@ pub fn session_word(session: SessionStatus, fresh: bool) -> SessionWord {
 /// Whether a session's last event is recent: within `lease` of `now`. Decided on read.
 pub fn is_fresh(last_event_at: Millis, lease: Millis, now: Millis) -> bool {
     (last_event_at + lease).is_after(now)
+}
+
+#[cfg(test)]
+mod handle_tests {
+    use super::*;
+
+    #[test]
+    fn a_handle_is_derived_from_the_id_the_same_everywhere() {
+        let id = "f1319e55-0b2c-4f2e-9b7a-1c2d3e4f5a60";
+        assert_eq!(handle(id), "s_f1319e");
+        assert_eq!(handle("F1-319E55"), "s_f1319e");
+        assert!(is_handle_of("s_f1319e", id));
+        assert!(is_handle_of(" S_F1319E ", id));
+        assert!(!is_handle_of("s_f131", id));
+        assert!(!is_handle_of("s_dad10d", id));
+        assert!(!is_handle_of(id, id));
+    }
 }
 
 #[cfg(test)]
