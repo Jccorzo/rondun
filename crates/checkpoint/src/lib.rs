@@ -22,3 +22,6 @@ mod tests {
         ));
     }
 }
+
+/// The newest bundle format.
+pub const BUNDLE_FORMAT: u32 = 1;
