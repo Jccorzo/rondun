@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "last_owner",
+    "message": "A team needs an owner. Make someone else owner first."
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "actions": [
+    {
+      "action": "revoke",
+      "allowed": true
+    }
+  ],
+  "agent": "claude-code",
+  "ended_at": null,
+  "handle": "s_7f3k",
+  "id": "5e55a1c0-0000-4000-8000-000000000001",
+  "item": "17e40000-0000-4000-8000-000000000042",
+  "last_event_at": 1797161340000,
+  "machine": {
+    "id": "3ac40000-0000-4000-8000-000000000001",
+    "name": "Ana's MacBook"
+  },
+  "person": {
+    "id": "a0a00000-0000-4000-8000-000000000001",
+    "name": "Ana"
+  },
+  "server_time": 1797163200000,
+  "share": "shared",
+  "word": "quiet"
+}

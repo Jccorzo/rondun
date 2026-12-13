@@ -1,0 +1,27 @@
+{
+  "actions": [
+    {
+      "action": "accept_note",
+      "allowed": false,
+      "reason": "It was decided already."
+    },
+    {
+      "action": "reject_note",
+      "allowed": false,
+      "reason": "It was decided already."
+    },
+    {
+      "action": "retire_note",
+      "allowed": false,
+      "reason": "Only an accepted note is retired."
+    }
+  ],
+  "body": "Run the checkout tests with --test-threads=1: they share a port.",
+  "id": "7e7e0000-0000-4000-8000-000000000001",
+  "path": "src/checkout/",
+  "review_after": 1799755200000,
+  "server_time": 1797163200000,
+  "suggested_by": "5e55a1c0-0000-4000-8000-000000000001",
+  "version": 1,
+  "word": "retired"
+}

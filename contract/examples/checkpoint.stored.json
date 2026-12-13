@@ -1,0 +1,18 @@
+{
+  "actions": [
+    {
+      "action": "delete_checkpoint",
+      "allowed": true
+    }
+  ],
+  "base_sha": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  "created_at": 1797162000000,
+  "delete_after": 1798372800000,
+  "item": "17e40000-0000-4000-8000-000000000042",
+  "mode": "code",
+  "seq": 7,
+  "server_time": 1797163200000,
+  "session": "5e55a1c0-0000-4000-8000-000000000001",
+  "state": "stored",
+  "stored_at": 1797162060000
+}

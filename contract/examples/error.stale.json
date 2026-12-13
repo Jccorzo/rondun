@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "stale",
+    "message": "This changed since you read it. Nothing was saved."
+  }
+}

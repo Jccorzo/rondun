@@ -1,0 +1,10 @@
+{
+  "server_time": 1797163200000,
+  "tools": [
+    {
+      "connection": "needs_approval",
+      "file": "~/.claude/settings.json",
+      "tool": "claude-code"
+    }
+  ]
+}

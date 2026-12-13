@@ -1,0 +1,46 @@
+{
+  "actions": [
+    {
+      "action": "claim",
+      "allowed": false,
+      "reason": "Its agent stopped. Take it over instead."
+    },
+    {
+      "action": "release",
+      "allowed": true
+    },
+    {
+      "action": "take_over",
+      "allowed": true
+    },
+    {
+      "action": "hold_back",
+      "allowed": true
+    },
+    {
+      "action": "close",
+      "allowed": false,
+      "reason": "A GitHub issue is closed on GitHub."
+    }
+  ],
+  "holder": {
+    "agent": "claude-code",
+    "claim": "paused",
+    "handle": "s_7f3k",
+    "lease_until": 1797163860000,
+    "person": {
+      "id": "a0a00000-0000-4000-8000-000000000001",
+      "name": "Ana"
+    },
+    "session": "5e55a1c0-0000-4000-8000-000000000001"
+  },
+  "id": "17e40000-0000-4000-8000-000000000042",
+  "number": 42,
+  "saved_work_at": null,
+  "server_time": 1797163200000,
+  "share": "shared",
+  "source": "github",
+  "status": "paused",
+  "title": "Checkout fails when the cart is empty",
+  "version": 3
+}

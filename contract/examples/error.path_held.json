@@ -1,0 +1,25 @@
+{
+  "current": {
+    "about": "claim",
+    "id": "c1a10000-0000-4000-8000-000000000001",
+    "item": "17e40000-0000-4000-8000-000000000042",
+    "lease_until": 1797163860000,
+    "paths": [
+      {
+        "mode": "exclusive",
+        "path": "src/checkout/"
+      },
+      {
+        "mode": "shared",
+        "path": "src/cart.rs"
+      }
+    ],
+    "paths_version": 2,
+    "session": "5e55a1c0-0000-4000-8000-000000000001",
+    "status": "live"
+  },
+  "error": {
+    "code": "path_held",
+    "message": "Another claim holds this path."
+  }
+}

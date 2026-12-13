@@ -1,0 +1,207 @@
+{
+  "as_of": null,
+  "counts": {
+    "in_progress": 1,
+    "needs_you": 2,
+    "open_questions": 1,
+    "ready": 1
+  },
+  "items": [
+    {
+      "actions": [
+        {
+          "action": "claim",
+          "allowed": false,
+          "reason": "Someone holds it."
+        },
+        {
+          "action": "release",
+          "allowed": true
+        },
+        {
+          "action": "take_over",
+          "allowed": true
+        },
+        {
+          "action": "hold_back",
+          "allowed": true
+        },
+        {
+          "action": "close",
+          "allowed": false,
+          "reason": "A GitHub issue is closed on GitHub."
+        }
+      ],
+      "holder": {
+        "agent": "claude-code",
+        "claim": "live",
+        "handle": "s_7f3k",
+        "lease_until": 1797163860000,
+        "person": {
+          "id": "a0a00000-0000-4000-8000-000000000001",
+          "name": "Ana"
+        },
+        "session": "5e55a1c0-0000-4000-8000-000000000001"
+      },
+      "id": "17e40000-0000-4000-8000-000000000042",
+      "number": 42,
+      "saved_work_at": null,
+      "share": "shared",
+      "source": "github",
+      "status": "in_progress",
+      "title": "Checkout fails when the cart is empty",
+      "version": 3
+    },
+    {
+      "actions": [
+        {
+          "action": "claim",
+          "allowed": true
+        },
+        {
+          "action": "release",
+          "allowed": false,
+          "reason": "Nobody holds it."
+        },
+        {
+          "action": "take_over",
+          "allowed": false,
+          "reason": "Nobody holds it: take it instead."
+        },
+        {
+          "action": "hold_back",
+          "allowed": true
+        },
+        {
+          "action": "close",
+          "allowed": false,
+          "reason": "A GitHub issue is closed on GitHub."
+        }
+      ],
+      "holder": null,
+      "id": "17e40000-0000-4000-8000-000000000042",
+      "number": 42,
+      "saved_work_at": 1797159720000,
+      "share": "shared",
+      "source": "github",
+      "status": "ready",
+      "title": "Checkout fails when the cart is empty",
+      "version": 3
+    }
+  ],
+  "notes": [
+    {
+      "actions": [
+        {
+          "action": "accept_note",
+          "allowed": false,
+          "reason": "A person does this in the browser."
+        },
+        {
+          "action": "reject_note",
+          "allowed": false,
+          "reason": "A person does this in the browser."
+        },
+        {
+          "action": "retire_note",
+          "allowed": false,
+          "reason": "Only an accepted note is retired."
+        }
+      ],
+      "body": "Run the checkout tests with --test-threads=1: they share a port.",
+      "id": "7e7e0000-0000-4000-8000-000000000001",
+      "path": "src/checkout/",
+      "review_after": 1799755200000,
+      "suggested_by": "5e55a1c0-0000-4000-8000-000000000001",
+      "version": 1,
+      "word": "suggested"
+    }
+  ],
+  "questions": [
+    {
+      "about_item": null,
+      "actions": [
+        {
+          "action": "answer",
+          "allowed": true
+        },
+        {
+          "action": "withdraw",
+          "allowed": true
+        }
+      ],
+      "answer": null,
+      "answered_at": null,
+      "body": "Are you changing the cart's total? I need it for #43.",
+      "created_at": 1797162600000,
+      "due_at": 1797165000000,
+      "from_person": {
+        "id": "b0b00000-0000-4000-8000-000000000002",
+        "name": "Bob"
+      },
+      "from_session": "5e55a1c0-0000-4000-8000-000000000002",
+      "id": "3e550000-0000-4000-8000-000000000001",
+      "kind": "question",
+      "to_item": "17e40000-0000-4000-8000-000000000042",
+      "to_session": null,
+      "word": "waiting"
+    }
+  ],
+  "repository": {
+    "home": "team",
+    "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+    "name": "shop"
+  },
+  "server_time": 1797163200000,
+  "sessions": [
+    {
+      "actions": [
+        {
+          "action": "revoke",
+          "allowed": true
+        }
+      ],
+      "agent": "claude-code",
+      "ended_at": null,
+      "handle": "s_7f3k",
+      "id": "5e55a1c0-0000-4000-8000-000000000001",
+      "item": "17e40000-0000-4000-8000-000000000042",
+      "last_event_at": 1797163080000,
+      "machine": {
+        "id": "3ac40000-0000-4000-8000-000000000001",
+        "name": "Ana's MacBook"
+      },
+      "person": {
+        "id": "a0a00000-0000-4000-8000-000000000001",
+        "name": "Ana"
+      },
+      "share": "shared",
+      "word": "working"
+    },
+    {
+      "actions": [
+        {
+          "action": "revoke",
+          "allowed": true
+        }
+      ],
+      "agent": "claude-code",
+      "ended_at": null,
+      "handle": "s_7f3k",
+      "id": "5e55a1c0-0000-4000-8000-000000000001",
+      "item": "17e40000-0000-4000-8000-000000000042",
+      "last_event_at": 1797163080000,
+      "machine": {
+        "id": "3ac40000-0000-4000-8000-000000000001",
+        "name": "Ana's MacBook"
+      },
+      "pause_reason": "rate_limit",
+      "person": {
+        "id": "a0a00000-0000-4000-8000-000000000001",
+        "name": "Ana"
+      },
+      "share": "shared",
+      "word": "stopped"
+    }
+  ]
+}

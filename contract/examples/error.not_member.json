@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "not_member",
+    "message": "You are not in this team any more."
+  }
+}

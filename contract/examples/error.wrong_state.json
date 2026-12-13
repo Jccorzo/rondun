@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "wrong_state",
+    "message": "This can't be done in its current state."
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "actions": [
+    {
+      "action": "claim",
+      "allowed": false,
+      "reason": "It is closed."
+    },
+    {
+      "action": "release",
+      "allowed": false,
+      "reason": "Nobody holds it."
+    },
+    {
+      "action": "take_over",
+      "allowed": false,
+      "reason": "Nobody holds it: take it instead."
+    },
+    {
+      "action": "hold_back",
+      "allowed": false,
+      "reason": "It is closed."
+    },
+    {
+      "action": "close",
+      "allowed": false,
+      "reason": "A GitHub issue is closed on GitHub."
+    }
+  ],
+  "holder": null,
+  "id": "17e40000-0000-4000-8000-000000000042",
+  "number": 42,
+  "saved_work_at": null,
+  "server_time": 1797163200000,
+  "share": "shared",
+  "source": "github",
+  "status": "done",
+  "title": "Checkout fails when the cart is empty",
+  "version": 3
+}

@@ -1,0 +1,5608 @@
+{
+  "contract": "agent-sync",
+  "definitions": {
+    "Action": {
+      "enum": [
+        "claim",
+        "release",
+        "take_over",
+        "hold_back",
+        "reopen",
+        "close",
+        "revoke",
+        "answer",
+        "withdraw",
+        "accept_note",
+        "reject_note",
+        "retire_note",
+        "delete_checkpoint"
+      ],
+      "type": "string",
+      "x-labels": {
+        "accept_note": "Accept",
+        "answer": "Answer",
+        "claim": "Take",
+        "close": "Close",
+        "delete_checkpoint": "Delete saved work",
+        "hold_back": "Hold back",
+        "reject_note": "Decline",
+        "release": "Let go",
+        "reopen": "Allow taking again",
+        "retire_note": "Retire",
+        "revoke": "Stop this session",
+        "take_over": "Take over",
+        "withdraw": "Withdraw"
+      }
+    },
+    "ActionOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Action"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ActionView": {
+      "description": "One action, and whether this reader may do it. A refused action says why.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ActionOrUnknown"
+        },
+        "allowed": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action",
+        "allowed"
+      ],
+      "type": "object"
+    },
+    "Agent": {
+      "enum": [
+        "claude-code",
+        "antigravity",
+        "cursor",
+        "codex"
+      ],
+      "type": "string",
+      "x-labels": {
+        "antigravity": "Antigravity",
+        "claude-code": "Claude Code",
+        "codex": "Codex",
+        "cursor": "Grok Build"
+      }
+    },
+    "AgentOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Agent"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "AnswerInput": {
+      "description": "`sync_answer`.",
+      "properties": {
+        "answer": {
+          "type": "string"
+        },
+        "message": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        }
+      },
+      "required": [
+        "session",
+        "message",
+        "answer"
+      ],
+      "type": "object"
+    },
+    "AnswerRequest": {
+      "description": "`POST /messages/{message}:answer`.",
+      "properties": {
+        "answer": {
+          "type": "string"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "answer"
+      ],
+      "type": "object"
+    },
+    "BatchAnswer": {
+      "description": "One answer per change, in the same order.",
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/ChangeResult"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "results"
+      ],
+      "type": "object"
+    },
+    "BatchRequest": {
+      "description": "`POST /batch`: up to 200 outbox changes, in order.",
+      "properties": {
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/Change"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineId"
+        }
+      },
+      "required": [
+        "machine",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "Board": {
+      "description": "`GET /board`: items, claims, questions, notes and the counts.",
+      "properties": {
+        "as_of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a team repository answered from the core's copy: when the copy was last updated.\n`None` when the answer is fresh from its home."
+        },
+        "counts": {
+          "$ref": "#/$defs/Counts"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ItemView"
+          },
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "$ref": "#/$defs/NoteView"
+          },
+          "type": "array"
+        },
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/MessageView"
+          },
+          "type": "array"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryRef"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "repository",
+        "items",
+        "sessions",
+        "questions",
+        "notes",
+        "counts"
+      ],
+      "type": "object"
+    },
+    "BoardInput": {
+      "description": "`sync_board`.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "Briefing": {
+      "description": "`GET /briefing?session=…`: what a session is told at its start.",
+      "properties": {
+        "handoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandoffView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/MessageView"
+          },
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "$ref": "#/$defs/NoteView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionView"
+        },
+        "takeover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TakeoverView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "description": "The text the hook gives the agent, newest first, marked where it comes from others.\nAt most [`BRIEFING_MAX_CHARS`] characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server_time",
+        "session",
+        "messages",
+        "notes",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Change": {
+      "description": "One outbox change: its id, the machine's number (newer events win), and what changed.",
+      "oneOf": [
+        {
+          "description": "A hook event of a session; a `start` creates the session.",
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/Agent"
+            },
+            "attended": {
+              "type": "boolean"
+            },
+            "event": {
+              "$ref": "#/$defs/HookEvent"
+            },
+            "external_id": {
+              "type": "string"
+            },
+            "generation": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "kind": {
+              "const": "session_event",
+              "type": "string"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PauseReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "kind",
+            "session",
+            "agent",
+            "external_id",
+            "generation",
+            "attended",
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Paths the session really edited (`touches`), never confused with what it claimed.",
+          "properties": {
+            "kind": {
+              "const": "touched",
+              "type": "string"
+            },
+            "paths": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "kind",
+            "session",
+            "paths"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Work started without a ticket.",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/ItemId"
+            },
+            "kind": {
+              "const": "item_created",
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "item",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A held claim's lease, renewed on a hook event.",
+          "properties": {
+            "claim": {
+              "$ref": "#/$defs/ClaimId"
+            },
+            "kind": {
+              "const": "claim_renewed",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "kind",
+            "claim",
+            "session"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/ChangeId"
+        },
+        "seq": {
+          "description": "The machine's number. The server applies a session event only when it is higher than\nthe last one it applied to that session.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "seq",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ChangeId": {
+      "description": "An outbox change's id (a UUID): a resend carries the same id and gets the same answer.",
+      "type": "string"
+    },
+    "ChangeResult": {
+      "description": "A change's answer: its HTTP-like status and, when refused, why. A refused row stays in the\noutbox as `refused` with this answer.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ChangeId"
+        },
+        "status": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "type": "object"
+    },
+    "CheckpointBegin": {
+      "description": "`PUT /sessions/{session}/checkpoints/{seq}`: begin. The same manifest gets the same answer.",
+      "properties": {
+        "base_sha": {
+          "type": "string"
+        },
+        "facts": {
+          "description": "At most 65,536 bytes as text."
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/CheckpointFile"
+          },
+          "type": "array"
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manifest_sha256": {
+          "description": "SHA-256 of the manifest, as 64 hexadecimal digits.",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/CheckpointMode"
+        }
+      },
+      "required": [
+        "manifest_sha256",
+        "mode",
+        "base_sha",
+        "facts",
+        "files"
+      ],
+      "type": "object"
+    },
+    "CheckpointBeginAnswer": {
+      "description": "Upload links and the data key, sealed for this machine.",
+      "properties": {
+        "checkpoint": {
+          "$ref": "#/$defs/CheckpointView"
+        },
+        "data_key": {
+          "description": "The data key, base64.",
+          "type": "string"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "uploads": {
+          "items": {
+            "$ref": "#/$defs/FileLink"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "checkpoint",
+        "uploads",
+        "data_key"
+      ],
+      "type": "object"
+    },
+    "CheckpointCommit": {
+      "description": "`POST /sessions/{session}/checkpoints/{seq}:commit`.",
+      "properties": {
+        "manifest_sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "manifest_sha256"
+      ],
+      "type": "object"
+    },
+    "CheckpointFile": {
+      "description": "One file of a checkpoint.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "size",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "CheckpointMode": {
+      "enum": [
+        "code",
+        "conversation"
+      ],
+      "type": "string",
+      "x-labels": {
+        "code": "Code",
+        "conversation": "Code and conversation"
+      }
+    },
+    "CheckpointModeOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CheckpointMode"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "CheckpointSetting": {
+      "enum": [
+        "off",
+        "code",
+        "conversation"
+      ],
+      "type": "string",
+      "x-labels": {
+        "code": "Code",
+        "conversation": "Code and conversation",
+        "off": "Off"
+      }
+    },
+    "CheckpointSettingOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CheckpointSetting"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "CheckpointState": {
+      "enum": [
+        "uploading",
+        "stored",
+        "abandoned",
+        "deleting",
+        "deleted"
+      ],
+      "type": "string",
+      "x-labels": {
+        "abandoned": "Abandoned",
+        "deleted": "Deleted",
+        "deleting": "Deleting",
+        "stored": "Saved",
+        "uploading": "Uploading"
+      }
+    },
+    "CheckpointStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CheckpointState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "CheckpointView": {
+      "description": "A checkpoint.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "base_sha": {
+          "type": "string"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "delete_after": {
+          "$ref": "#/$defs/Time",
+          "description": "Past this, every reader treats it as gone."
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/CheckpointModeOrUnknown"
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "state": {
+          "$ref": "#/$defs/CheckpointStateOrUnknown"
+        },
+        "stored_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "seq",
+        "state",
+        "mode",
+        "base_sha",
+        "created_at",
+        "delete_after",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "CheckpointViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "base_sha": {
+          "type": "string"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "delete_after": {
+          "$ref": "#/$defs/Time",
+          "description": "Past this, every reader treats it as gone."
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/CheckpointModeOrUnknown"
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "state": {
+          "$ref": "#/$defs/CheckpointStateOrUnknown"
+        },
+        "stored_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "server_time",
+        "session",
+        "seq",
+        "state",
+        "mode",
+        "base_sha",
+        "created_at",
+        "delete_after",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ClaimAnswer": {
+      "description": "The claim, created (201) or already yours (200).",
+      "properties": {
+        "claim": {
+          "$ref": "#/$defs/ClaimView"
+        },
+        "item": {
+          "$ref": "#/$defs/ItemView"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "claim",
+        "item"
+      ],
+      "type": "object"
+    },
+    "ClaimId": {
+      "description": "A claim's id (a UUID, made by the claiming machine).",
+      "type": "string"
+    },
+    "ClaimInput": {
+      "description": "`sync_claim`. `item` is an item id or an issue number such as `#42`.",
+      "properties": {
+        "item": {
+          "type": "string"
+        },
+        "paths": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PathRequest"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        }
+      },
+      "required": [
+        "session",
+        "item"
+      ],
+      "type": "object"
+    },
+    "ClaimRequest": {
+      "description": "`PUT /claims/{claim}`: take an item.",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "item",
+        "session"
+      ],
+      "type": "object"
+    },
+    "ClaimStatus": {
+      "enum": [
+        "live",
+        "paused",
+        "expired",
+        "released",
+        "taken_over"
+      ],
+      "type": "string",
+      "x-labels": {
+        "expired": "Expired",
+        "live": "Live",
+        "paused": "Paused",
+        "released": "Released",
+        "taken_over": "Taken over"
+      }
+    },
+    "ClaimStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClaimStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ClaimView": {
+      "description": "A claim.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ClaimId"
+        },
+        "item": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "lease_until": {
+          "$ref": "#/$defs/Time"
+        },
+        "paths": {
+          "items": {
+            "$ref": "#/$defs/PathView"
+          },
+          "type": "array"
+        },
+        "paths_version": {
+          "description": "The version of the path list, which `PUT …/paths` sends back.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "status": {
+          "$ref": "#/$defs/ClaimStatusOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "item",
+        "session",
+        "status",
+        "lease_until",
+        "paths",
+        "paths_version"
+      ],
+      "type": "object"
+    },
+    "ClaimViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ClaimId"
+        },
+        "item": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "lease_until": {
+          "$ref": "#/$defs/Time"
+        },
+        "paths": {
+          "items": {
+            "$ref": "#/$defs/PathView"
+          },
+          "type": "array"
+        },
+        "paths_version": {
+          "description": "The version of the path list, which `PUT …/paths` sends back.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "status": {
+          "$ref": "#/$defs/ClaimStatusOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "item",
+        "session",
+        "status",
+        "lease_until",
+        "paths",
+        "paths_version"
+      ],
+      "type": "object"
+    },
+    "ConfirmInput": {
+      "description": "`sync_confirm`.",
+      "properties": {
+        "done": {
+          "type": "string"
+        },
+        "failed": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        },
+        "test_result": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "goal",
+        "done",
+        "failed",
+        "next",
+        "test_result"
+      ],
+      "type": "object"
+    },
+    "ConnectionWord": {
+      "enum": [
+        "not_connected",
+        "waiting_first_event",
+        "connected",
+        "needs_approval",
+        "changed",
+        "switched_off"
+      ],
+      "type": "string",
+      "x-labels": {
+        "changed": "Our entry was edited",
+        "connected": "Connected",
+        "needs_approval": "Needs your approval in the tool",
+        "not_connected": "Not connected",
+        "switched_off": "Hooks are switched off in the tool",
+        "waiting_first_event": "Waiting for the first event"
+      }
+    },
+    "ConnectionWordOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConnectionWord"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "Counts": {
+      "description": "The counts a screen shows. Clients never count a list they have only part of (plan 02,\n2.2 rule 3).",
+      "properties": {
+        "in_progress": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needs_you": {
+          "description": "Things that wait for this person: stopped sessions, open questions to them, notes to\ndecide.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "open_questions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ready": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "needs_you",
+        "ready",
+        "in_progress",
+        "open_questions"
+      ],
+      "type": "object"
+    },
+    "Current": {
+      "description": "The current state of what the request was about; `about` names its kind.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ItemView",
+          "properties": {
+            "about": {
+              "const": "item",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ClaimView",
+          "properties": {
+            "about": {
+              "const": "claim",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SessionView",
+          "properties": {
+            "about": {
+              "const": "session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TakeoverView",
+          "properties": {
+            "about": {
+              "const": "takeover",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MessageView",
+          "description": "For `already_answered`: the question with its first answer.",
+          "properties": {
+            "about": {
+              "const": "message",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/NoteView",
+          "properties": {
+            "about": {
+              "const": "note",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SettingsView",
+          "properties": {
+            "about": {
+              "const": "settings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/VersionView",
+          "description": "For `update_required` (426): the version to install.",
+          "properties": {
+            "about": {
+              "const": "version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ErrorBody": {
+      "description": "`{\"error\": {\"code\": …, \"message\": …}, \"current\": {…}}`.",
+      "properties": {
+        "current": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Current"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorDetail"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "type": "object"
+    },
+    "ErrorDetail": {
+      "description": "The code and its sentence.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/RefusalCodeOrUnknown"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "FeedAnswer": {
+      "description": "`GET /feed?after=<n>`.",
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "#/$defs/FeedEvent"
+          },
+          "type": "array"
+        },
+        "last_seq": {
+          "description": "The newest number; ask again with `after` set to it.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "reset": {
+          "description": "`after` is older than what is kept: read everything again, then continue from\n`last_seq`.",
+          "type": "boolean"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "events",
+        "last_seq",
+        "reset"
+      ],
+      "type": "object"
+    },
+    "FeedEvent": {
+      "description": "One numbered change.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "entity": {
+          "description": "The id of the thing that changed.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/FeedKindOrUnknown"
+        },
+        "seq": {
+          "description": "Numbers grow by one per repository, with no gap: a reader at 8 never misses 7.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "kind",
+        "entity",
+        "at"
+      ],
+      "type": "object"
+    },
+    "FeedKind": {
+      "enum": [
+        "item",
+        "session",
+        "claim",
+        "checkpoint",
+        "takeover",
+        "message",
+        "note",
+        "handoff",
+        "settings",
+        "member"
+      ],
+      "type": "string",
+      "x-labels": {
+        "checkpoint": "Checkpoint",
+        "claim": "Claim",
+        "handoff": "Handoff",
+        "item": "Item",
+        "member": "Member",
+        "message": "Message",
+        "note": "Note",
+        "session": "Session",
+        "settings": "Settings",
+        "takeover": "Takeover"
+      }
+    },
+    "FeedKindOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FeedKind"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "FileLink": {
+      "description": "A link to upload or download one file.",
+      "properties": {
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "name": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "url",
+        "expires_at"
+      ],
+      "type": "object"
+    },
+    "HandoffId": {
+      "description": "A handoff's id (a UUID).",
+      "type": "string"
+    },
+    "HandoffInput": {
+      "description": "`sync_handoff`.",
+      "properties": {
+        "done": {
+          "type": "string"
+        },
+        "failed": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        }
+      },
+      "required": [
+        "session",
+        "goal",
+        "done",
+        "failed",
+        "next"
+      ],
+      "type": "object"
+    },
+    "HandoffPut": {
+      "description": "`PUT /handoffs/{handoff}`: written by the holder; supersedes the item's current one.",
+      "properties": {
+        "done": {
+          "type": "string"
+        },
+        "failed": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "item": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "next": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "item",
+        "session",
+        "goal",
+        "done",
+        "failed",
+        "next"
+      ],
+      "type": "object"
+    },
+    "HandoffState": {
+      "enum": [
+        "current",
+        "superseded"
+      ],
+      "type": "string",
+      "x-labels": {
+        "current": "Current",
+        "superseded": "Superseded"
+      }
+    },
+    "HandoffStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HandoffState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "HandoffView": {
+      "description": "A handoff.",
+      "properties": {
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "done": {
+          "type": "string"
+        },
+        "failed": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/HandoffId"
+        },
+        "item": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "next": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "state": {
+          "$ref": "#/$defs/HandoffStateOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "item",
+        "session",
+        "state",
+        "goal",
+        "done",
+        "failed",
+        "next",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "HandoffViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "done": {
+          "type": "string"
+        },
+        "failed": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/HandoffId"
+        },
+        "item": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "next": {
+          "type": "string"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "state": {
+          "$ref": "#/$defs/HandoffStateOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "item",
+        "session",
+        "state",
+        "goal",
+        "done",
+        "failed",
+        "next",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "Hello": {
+      "description": "The first line a client sends.",
+      "properties": {
+        "client": {
+          "description": "`app`, `ide` or `command`.",
+          "type": "string"
+        },
+        "client_version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "client_version",
+        "client"
+      ],
+      "type": "object"
+    },
+    "HelloAnswer": {
+      "description": "The core's answer to [`Hello`].",
+      "properties": {
+        "compatible": {
+          "description": "`false`: the client is too old for this core, and must update.",
+          "type": "boolean"
+        },
+        "core_version": {
+          "$ref": "#/$defs/Version"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "core_version",
+        "compatible",
+        "server_time"
+      ],
+      "type": "object"
+    },
+    "HolderView": {
+      "description": "Who holds an item now.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "claim": {
+          "$ref": "#/$defs/ClaimStatusOrUnknown"
+        },
+        "handle": {
+          "$ref": "#/$defs/SessionHandle"
+        },
+        "lease_until": {
+          "$ref": "#/$defs/Time"
+        },
+        "person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session",
+        "handle",
+        "agent",
+        "claim",
+        "lease_until"
+      ],
+      "type": "object"
+    },
+    "Home": {
+      "enum": [
+        "machine",
+        "joining",
+        "team",
+        "leaving"
+      ],
+      "type": "string",
+      "x-labels": {
+        "joining": "Joining a team",
+        "leaving": "Leaving the team",
+        "machine": "This machine",
+        "team": "Team"
+      }
+    },
+    "HomeOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Home"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "HookEvent": {
+      "enum": [
+        "start",
+        "prompt",
+        "before_edit",
+        "after_tools",
+        "turn_done",
+        "turn_failed",
+        "end"
+      ],
+      "type": "string",
+      "x-labels": {
+        "after_tools": "After tools",
+        "before_edit": "Before an edit",
+        "end": "Session end",
+        "prompt": "Prompt",
+        "start": "Session start",
+        "turn_done": "Turn done",
+        "turn_failed": "Turn failed"
+      }
+    },
+    "Intake": {
+      "enum": [
+        "open",
+        "held"
+      ],
+      "type": "string",
+      "x-labels": {
+        "held": "Held back",
+        "open": "Open"
+      }
+    },
+    "IntakeRequest": {
+      "description": "`POST /items/{item}:hold_back` and `:reopen`: a person, with the version they saw.",
+      "properties": {
+        "intake": {
+          "$ref": "#/$defs/Intake"
+        },
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intake",
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "InvitationAccept": {
+      "description": "`POST /v0/invitations/{invitation}:accept`, in the browser.",
+      "properties": {
+        "secret": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "secret"
+      ],
+      "type": "object"
+    },
+    "InvitationCreate": {
+      "description": "`POST /v0/teams/{team}/invitations`, in the browser.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/InvitationId"
+        },
+        "role": {
+          "$ref": "#/$defs/InvitedRole"
+        }
+      },
+      "required": [
+        "id",
+        "role"
+      ],
+      "type": "object"
+    },
+    "InvitationId": {
+      "description": "An invitation's id (a UUID).",
+      "type": "string"
+    },
+    "InvitationStatus": {
+      "enum": [
+        "open",
+        "expired",
+        "accepted",
+        "revoked"
+      ],
+      "type": "string",
+      "x-labels": {
+        "accepted": "Accepted",
+        "expired": "Expired",
+        "open": "Open",
+        "revoked": "Revoked"
+      }
+    },
+    "InvitationStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InvitationStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "InvitationView": {
+      "description": "An invitation. `secret` is sent once, in the answer that creates it.",
+      "properties": {
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/InvitationId"
+        },
+        "role": {
+          "$ref": "#/$defs/RoleOrUnknown"
+        },
+        "secret": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/InvitationStatusOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "status",
+        "expires_at"
+      ],
+      "type": "object"
+    },
+    "InvitationViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/InvitationId"
+        },
+        "role": {
+          "$ref": "#/$defs/RoleOrUnknown"
+        },
+        "secret": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "status": {
+          "$ref": "#/$defs/InvitationStatusOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "role",
+        "status",
+        "expires_at"
+      ],
+      "type": "object"
+    },
+    "InvitedRole": {
+      "enum": [
+        "admin",
+        "member"
+      ],
+      "type": "string",
+      "x-labels": {
+        "admin": "Admin",
+        "member": "Member"
+      }
+    },
+    "ItemCheckpointAnswer": {
+      "description": "`GET /items/{item}/checkpoint`: the newest readable checkpoint, with download links.\nEvery read is audited.",
+      "properties": {
+        "checkpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "downloads": {
+          "items": {
+            "$ref": "#/$defs/FileLink"
+          },
+          "type": "array"
+        },
+        "facts": true,
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "downloads"
+      ],
+      "type": "object"
+    },
+    "ItemId": {
+      "description": "A work item's id (a UUID).",
+      "type": "string"
+    },
+    "ItemSource": {
+      "enum": [
+        "github",
+        "local"
+      ],
+      "type": "string",
+      "x-labels": {
+        "github": "GitHub issue",
+        "local": "Started here"
+      }
+    },
+    "ItemSourceOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ItemSource"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ItemStatus": {
+      "enum": [
+        "ready",
+        "in_progress",
+        "paused",
+        "in_review",
+        "done",
+        "held"
+      ],
+      "type": "string",
+      "x-labels": {
+        "done": "Done",
+        "held": "Held back",
+        "in_progress": "In progress",
+        "in_review": "In review",
+        "paused": "Paused",
+        "ready": "Ready"
+      }
+    },
+    "ItemStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ItemStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ItemView": {
+      "description": "A work item.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HolderView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "number": {
+          "description": "The issue number, for GitHub items.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "saved_work_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the newest readable checkpoint was saved: \"Ready, with saved work from 14:02\"."
+        },
+        "share": {
+          "$ref": "#/$defs/ShareStatusOrUnknown"
+        },
+        "source": {
+          "$ref": "#/$defs/ItemSourceOrUnknown"
+        },
+        "status": {
+          "$ref": "#/$defs/ItemStatusOrUnknown"
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "description": "For writes that send what the person saw (`hold_back`, `reopen`).",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "title",
+        "status",
+        "version",
+        "share",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ItemViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HolderView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "number": {
+          "description": "The issue number, for GitHub items.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "saved_work_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the newest readable checkpoint was saved: \"Ready, with saved work from 14:02\"."
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "share": {
+          "$ref": "#/$defs/ShareStatusOrUnknown"
+        },
+        "source": {
+          "$ref": "#/$defs/ItemSourceOrUnknown"
+        },
+        "status": {
+          "$ref": "#/$defs/ItemStatusOrUnknown"
+        },
+        "title": {
+          "type": "string"
+        },
+        "version": {
+          "description": "For writes that send what the person saw (`hold_back`, `reopen`).",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "source",
+        "title",
+        "status",
+        "version",
+        "share",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "JoinAnswer": {
+      "description": "The shared ids. A repeated upload gets the same answer.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/JoinMapping"
+          },
+          "type": "array"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "repository",
+        "items"
+      ],
+      "type": "object"
+    },
+    "JoinItem": {
+      "description": "One item the person ticked.",
+      "properties": {
+        "local_id": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "number": {
+          "description": "An issue matches by its number. Work without a ticket is never matched by guessing.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "local_id",
+        "title"
+      ],
+      "type": "object"
+    },
+    "JoinMapping": {
+      "description": "A local id and the shared id it maps to.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "local_id": {
+          "$ref": "#/$defs/ItemId"
+        }
+      },
+      "required": [
+        "local_id",
+        "id"
+      ],
+      "type": "object"
+    },
+    "JoinRequest": {
+      "description": "`POST /join`: the records the person chose, each with the id the machine made.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/JoinItem"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "root_key": {
+          "description": "`github:<number>` or the cleaned remote address.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "machine",
+        "repository",
+        "root_key",
+        "name",
+        "items"
+      ],
+      "type": "object"
+    },
+    "LookupAnswer": {
+      "description": "What `sync_lookup` found.",
+      "properties": {
+        "matches": {
+          "items": {
+            "$ref": "#/$defs/LookupMatch"
+          },
+          "type": "array"
+        },
+        "more": {
+          "description": "More matches than were sent.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "matches",
+        "more"
+      ],
+      "type": "object"
+    },
+    "LookupInput": {
+      "description": "`sync_lookup`.",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        }
+      },
+      "required": [
+        "session",
+        "query"
+      ],
+      "type": "object"
+    },
+    "LookupMatch": {
+      "description": "One match in the checkpoint.",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "description": "`code` or `conversation`.",
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "text"
+      ],
+      "type": "object"
+    },
+    "MachineId": {
+      "description": "A machine's id (a UUID, made by the machine itself).",
+      "type": "string"
+    },
+    "MachineRef": {
+      "description": "A machine, as answers name it.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "MachineState": {
+      "enum": [
+        "active",
+        "removed"
+      ],
+      "type": "string",
+      "x-labels": {
+        "active": "Active",
+        "removed": "Removed"
+      }
+    },
+    "MachineStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MachineState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "MachineToken": {
+      "description": "The machine token. Only the core keeps it, in the system's secret store.",
+      "properties": {
+        "person": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "token": {
+          "type": "string"
+        },
+        "token_until": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "token",
+        "token_until",
+        "person"
+      ],
+      "type": "object"
+    },
+    "MachineView": {
+      "description": "A machine of a person.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "person": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "state": {
+          "$ref": "#/$defs/MachineStateOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "person",
+        "state"
+      ],
+      "type": "object"
+    },
+    "MachineViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "person": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/MachineStateOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "name",
+        "person",
+        "state"
+      ],
+      "type": "object"
+    },
+    "MemberChange": {
+      "description": "`PUT /v0/teams/{team}/members/{user}`: change a role.",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/Role"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
+    "MemberView": {
+      "description": "A team member.",
+      "properties": {
+        "person": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "role": {
+          "$ref": "#/$defs/RoleOrUnknown"
+        }
+      },
+      "required": [
+        "person",
+        "role"
+      ],
+      "type": "object"
+    },
+    "MemberViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "person": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "role": {
+          "$ref": "#/$defs/RoleOrUnknown"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "person",
+        "role"
+      ],
+      "type": "object"
+    },
+    "MembersAnswer": {
+      "description": "`GET /v0/teams/{team}/members`.",
+      "properties": {
+        "invitations": {
+          "items": {
+            "$ref": "#/$defs/InvitationView"
+          },
+          "type": "array"
+        },
+        "machines": {
+          "items": {
+            "$ref": "#/$defs/MachineView"
+          },
+          "type": "array"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/MemberView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "members",
+        "machines",
+        "invitations"
+      ],
+      "type": "object"
+    },
+    "MessageId": {
+      "description": "A message's id (a UUID).",
+      "type": "string"
+    },
+    "MessageInput": {
+      "description": "`sync_message`. At most one of `to_item` and `to_session`.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "due_in_minutes": {
+          "description": "For a question: how long the answer may take.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/MessageKind"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        },
+        "to_item": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionHandle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    "MessageKind": {
+      "enum": [
+        "notice",
+        "question"
+      ],
+      "type": "string",
+      "x-labels": {
+        "notice": "Notice",
+        "question": "Question"
+      }
+    },
+    "MessageKindOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MessageKind"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "MessagePut": {
+      "description": "`PUT /messages/{message}`: a notice or a question. At most one of `to_item` and\n`to_session`; neither means everyone in the repository.",
+      "properties": {
+        "about_item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "type": "string"
+        },
+        "due_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Required for a question, absent for a notice."
+        },
+        "from_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/MessageKind"
+        },
+        "to_item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "body"
+      ],
+      "type": "object"
+    },
+    "MessageView": {
+      "description": "A notice or a question.",
+      "properties": {
+        "about_item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answered_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "description": "Text from others: screens and briefings mark it as such.",
+          "type": "string"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "due_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from_person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "kind": {
+          "$ref": "#/$defs/MessageKindOrUnknown"
+        },
+        "to_item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "word": {
+          "$ref": "#/$defs/MessageWordOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "word",
+        "body",
+        "created_at",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "MessageViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "about_item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answered_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "body": {
+          "description": "Text from others: screens and briefings mark it as such.",
+          "type": "string"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "due_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from_person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "kind": {
+          "$ref": "#/$defs/MessageKindOrUnknown"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "to_item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "word": {
+          "$ref": "#/$defs/MessageWordOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "kind",
+        "word",
+        "body",
+        "created_at",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "MessageWord": {
+      "enum": [
+        "sent",
+        "waiting",
+        "overdue",
+        "answered",
+        "undeliverable",
+        "withdrawn"
+      ],
+      "type": "string",
+      "x-labels": {
+        "answered": "Answered",
+        "overdue": "Overdue",
+        "sent": "Sent",
+        "undeliverable": "Undeliverable",
+        "waiting": "Waiting for an answer",
+        "withdrawn": "Withdrawn"
+      }
+    },
+    "MessageWordOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MessageWord"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "Method": {
+      "description": "An HTTP method.",
+      "enum": [
+        "GET",
+        "PUT",
+        "POST"
+      ],
+      "type": "string"
+    },
+    "NoteDecision": {
+      "description": "`POST /notes/{note}:accept` and `:reject`, in the browser, with the version seen.",
+      "properties": {
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "NoteId": {
+      "description": "A note's id (a UUID).",
+      "type": "string"
+    },
+    "NotePut": {
+      "description": "`PUT /notes/{note}`: a session suggests a note.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session",
+        "body"
+      ],
+      "type": "object"
+    },
+    "NoteView": {
+      "description": "A note.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "body": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/NoteId"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "review_after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "suggested_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "word": {
+          "$ref": "#/$defs/NoteWordOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "body",
+        "word",
+        "version",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "NoteViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "body": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/NoteId"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "review_after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "suggested_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "word": {
+          "$ref": "#/$defs/NoteWordOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "body",
+        "word",
+        "version",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "NoteWord": {
+      "enum": [
+        "suggested",
+        "accepted",
+        "may_be_old",
+        "rejected",
+        "retired"
+      ],
+      "type": "string",
+      "x-labels": {
+        "accepted": "Accepted",
+        "may_be_old": "Accepted, may be old",
+        "rejected": "Declined",
+        "retired": "Retired",
+        "suggested": "Suggested"
+      }
+    },
+    "NoteWordOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NoteWord"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "Overlap": {
+      "enum": [
+        "warn",
+        "block"
+      ],
+      "type": "string",
+      "x-labels": {
+        "block": "Block",
+        "warn": "Warn"
+      }
+    },
+    "OverlapOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Overlap"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "PathMode": {
+      "enum": [
+        "shared",
+        "exclusive"
+      ],
+      "type": "string",
+      "x-labels": {
+        "exclusive": "Exclusive",
+        "shared": "Shared"
+      }
+    },
+    "PathModeOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PathMode"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "PathRequest": {
+      "description": "One path to declare.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/PathMode"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "PathView": {
+      "description": "One claimed path.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/PathModeOrUnknown"
+        },
+        "path": {
+          "description": "A repository path with `/`; one that ends in `/` is a folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "PathsRequest": {
+      "description": "`PUT /claims/{claim}/paths`: the whole list, and the version it saw.",
+      "properties": {
+        "paths": {
+          "items": {
+            "$ref": "#/$defs/PathRequest"
+          },
+          "type": "array"
+        },
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session",
+        "paths",
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "PauseReason": {
+      "enum": [
+        "rate_limit",
+        "billing",
+        "error"
+      ],
+      "type": "string",
+      "x-labels": {
+        "billing": "billing",
+        "error": "error",
+        "rate_limit": "usage limit"
+      }
+    },
+    "PauseReasonOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PauseReason"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "PersonRef": {
+      "description": "A person, as answers name them.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/UserId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "RefusalCode": {
+      "enum": [
+        "item_taken",
+        "item_closed",
+        "session_over",
+        "session_busy",
+        "path_held",
+        "takeover_gone",
+        "takeover_open",
+        "stale",
+        "id_reused",
+        "already_answered",
+        "wrong_state",
+        "expired",
+        "last_owner",
+        "not_allowed",
+        "not_member",
+        "signed_out",
+        "not_found",
+        "bad_input",
+        "update_required"
+      ],
+      "type": "string",
+      "x-labels": {
+        "already_answered": "This question was already answered.",
+        "bad_input": "This request isn't valid.",
+        "expired": "This ran out.",
+        "id_reused": "This id was used before with other content.",
+        "item_closed": "This item is closed.",
+        "item_taken": "Someone else holds this item.",
+        "last_owner": "A team needs an owner. Make someone else owner first.",
+        "not_allowed": "You can't do this.",
+        "not_found": "Not found.",
+        "not_member": "You are not in this team any more.",
+        "path_held": "Another claim holds this path.",
+        "session_busy": "This session already holds another item. Release it first.",
+        "session_over": "This session is over. Stop writing; don't start a new session by itself.",
+        "signed_out": "Sign in again.",
+        "stale": "This changed since you read it. Nothing was saved.",
+        "takeover_gone": "This takeover was accepted by another session, cancelled or is too old.",
+        "takeover_open": "A takeover of this item is already offered.",
+        "update_required": "update agent-sync",
+        "wrong_state": "This can't be done in its current state."
+      }
+    },
+    "RefusalCodeOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RefusalCode"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ReleaseInput": {
+      "description": "`sync_release`.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "ReleaseRequest": {
+      "description": "`POST /claims/{claim}:release`.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "RepositoryId": {
+      "description": "A repository's id (a UUID, made by the machine).",
+      "type": "string"
+    },
+    "RepositoryRef": {
+      "description": "A repository, as answers name it.",
+      "properties": {
+        "home": {
+          "$ref": "#/$defs/HomeOrUnknown"
+        },
+        "id": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "home"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "enum": [
+        "owner",
+        "admin",
+        "member"
+      ],
+      "type": "string",
+      "x-labels": {
+        "admin": "Admin",
+        "member": "Member",
+        "owner": "Owner"
+      }
+    },
+    "RoleOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Role"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "SessionHandle": {
+      "description": "A session's short handle, such as `s_7f3k`, that the briefing gives an agent for MCP\ntools. Not a secret.",
+      "type": "string"
+    },
+    "SessionId": {
+      "description": "A session's id (a UUID, made by the machine).",
+      "type": "string"
+    },
+    "SessionView": {
+      "description": "An agent session.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "handle": {
+          "$ref": "#/$defs/SessionHandle"
+        },
+        "id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The item it holds, if any."
+        },
+        "last_event_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "pause_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PauseReasonOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the word is `stopped`."
+        },
+        "person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None` for an unattended session (release 3)."
+        },
+        "share": {
+          "$ref": "#/$defs/ShareStatusOrUnknown"
+        },
+        "word": {
+          "$ref": "#/$defs/SessionWordOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "handle",
+        "agent",
+        "machine",
+        "word",
+        "last_event_at",
+        "share",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "SessionViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "handle": {
+          "$ref": "#/$defs/SessionHandle"
+        },
+        "id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The item it holds, if any."
+        },
+        "last_event_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "pause_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PauseReasonOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the word is `stopped`."
+        },
+        "person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None` for an unattended session (release 3)."
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "share": {
+          "$ref": "#/$defs/ShareStatusOrUnknown"
+        },
+        "word": {
+          "$ref": "#/$defs/SessionWordOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "handle",
+        "agent",
+        "machine",
+        "word",
+        "last_event_at",
+        "share",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "SessionWord": {
+      "enum": [
+        "working",
+        "waiting",
+        "stopped",
+        "quiet",
+        "taken_over",
+        "ended"
+      ],
+      "type": "string",
+      "x-labels": {
+        "ended": "Ended",
+        "quiet": "No news",
+        "stopped": "Stopped",
+        "taken_over": "Continued elsewhere",
+        "waiting": "Waiting for you",
+        "working": "Working"
+      }
+    },
+    "SessionWordOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionWord"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "SettingsSave": {
+      "description": "`PUT /settings`: an admin in the browser, with the version seen.",
+      "properties": {
+        "checkpoints": {
+          "$ref": "#/$defs/CheckpointSetting"
+        },
+        "idle_lease_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "lease_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "overlap": {
+          "$ref": "#/$defs/Overlap"
+        },
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "overlap",
+        "checkpoints",
+        "lease_ms",
+        "idle_lease_ms",
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "SettingsView": {
+      "description": "A repository's settings.",
+      "properties": {
+        "checkpoints": {
+          "$ref": "#/$defs/CheckpointSettingOrUnknown"
+        },
+        "idle_lease_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "lease_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "overlap": {
+          "$ref": "#/$defs/OverlapOrUnknown"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryRef"
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "repository",
+        "overlap",
+        "checkpoints",
+        "lease_ms",
+        "idle_lease_ms",
+        "version"
+      ],
+      "type": "object"
+    },
+    "SettingsViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "checkpoints": {
+          "$ref": "#/$defs/CheckpointSettingOrUnknown"
+        },
+        "idle_lease_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "lease_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "overlap": {
+          "$ref": "#/$defs/OverlapOrUnknown"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryRef"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "server_time",
+        "repository",
+        "overlap",
+        "checkpoints",
+        "lease_ms",
+        "idle_lease_ms",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ShareStatus": {
+      "enum": [
+        "only_here",
+        "waiting",
+        "shared",
+        "refused"
+      ],
+      "type": "string",
+      "x-labels": {
+        "only_here": "Only on this machine",
+        "refused": "Not shared: the team refused it",
+        "shared": "Shared",
+        "waiting": "Waiting to share"
+      }
+    },
+    "ShareStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ShareStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "SignInAnswer": {
+      "description": "The code to show, and where the person approves it.",
+      "properties": {
+        "approve_url": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "code",
+        "approve_url",
+        "expires_at"
+      ],
+      "type": "object"
+    },
+    "SignInStart": {
+      "description": "`POST /v0/sign-ins`: a machine asks to be connected and shows the code.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "machine_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "machine",
+        "machine_name"
+      ],
+      "type": "object"
+    },
+    "SignInStatus": {
+      "enum": [
+        "waiting",
+        "approved",
+        "refused",
+        "used",
+        "expired"
+      ],
+      "type": "string",
+      "x-labels": {
+        "approved": "Approved",
+        "expired": "Expired",
+        "refused": "Refused",
+        "used": "Used",
+        "waiting": "Waiting for approval"
+      }
+    },
+    "SignInStatusAnswer": {
+      "description": "`GET /v0/sign-ins/{code}`: the waiting machine asks how it stands.",
+      "properties": {
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "status": {
+          "$ref": "#/$defs/SignInStatusOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "status"
+      ],
+      "type": "object"
+    },
+    "SignInStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignInStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "SignInUse": {
+      "description": "`POST /v0/sign-ins/{code}:use`: the machine takes its token, once.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineId"
+        }
+      },
+      "required": [
+        "machine"
+      ],
+      "type": "object"
+    },
+    "SocketAnswer": {
+      "description": "The answer to one request: its HTTP status and the same JSON the server would send.",
+      "properties": {
+        "body": true,
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "body"
+      ],
+      "type": "object"
+    },
+    "SocketEvent": {
+      "description": "A live feed event of one repository.",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/FeedEvent"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        }
+      },
+      "required": [
+        "repository",
+        "event"
+      ],
+      "type": "object"
+    },
+    "SocketMessage": {
+      "description": "What the core sends: an answer to a request, or a live feed event.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SocketAnswer",
+          "properties": {
+            "type": {
+              "const": "answer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SocketEvent",
+          "properties": {
+            "type": {
+              "const": "event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SocketRequest": {
+      "description": "A request over the socket: a path of [`crate::routes::ROUTES`] and its JSON body.",
+      "properties": {
+        "body": true,
+        "id": {
+          "description": "Grows with each request of this connection.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "method": {
+          "$ref": "#/$defs/Method"
+        },
+        "path": {
+          "description": "The filled path, with its query string, such as `/v0/teams/local/repositories/r1/board`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "path"
+      ],
+      "type": "object"
+    },
+    "SuggestNoteInput": {
+      "description": "`sync_suggest_note`.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        }
+      },
+      "required": [
+        "session",
+        "body"
+      ],
+      "type": "object"
+    },
+    "TakeoverAccept": {
+      "description": "`POST /takeovers/{takeover}:accept`: the new session.",
+      "properties": {
+        "claim": {
+          "$ref": "#/$defs/ClaimId",
+          "description": "The new claim's id, made by the accepting machine."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "session",
+        "claim"
+      ],
+      "type": "object"
+    },
+    "TakeoverAcceptAnswer": {
+      "description": "The accepted takeover, the new claim and the checkpoint to continue from.",
+      "properties": {
+        "checkpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "claim": {
+          "$ref": "#/$defs/ClaimView"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "takeover": {
+          "$ref": "#/$defs/TakeoverView"
+        }
+      },
+      "required": [
+        "server_time",
+        "takeover",
+        "claim"
+      ],
+      "type": "object"
+    },
+    "TakeoverConfirm": {
+      "description": "`POST /takeovers/{takeover}:confirm`: what the new agent restates.",
+      "properties": {
+        "done": {
+          "type": "string"
+        },
+        "failed": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "test_result": {
+          "description": "The result of running the tests now, compared with the checkpoint's.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "goal",
+        "done",
+        "failed",
+        "next",
+        "test_result"
+      ],
+      "type": "object"
+    },
+    "TakeoverId": {
+      "description": "A takeover's id (a UUID).",
+      "type": "string"
+    },
+    "TakeoverOffer": {
+      "description": "`PUT /takeovers/{takeover}`: offer.",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "reason": {
+          "$ref": "#/$defs/TakeoverReason"
+        }
+      },
+      "required": [
+        "item",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "TakeoverReason": {
+      "enum": [
+        "person",
+        "limit",
+        "expired"
+      ],
+      "type": "string",
+      "x-labels": {
+        "expired": "The lease ran out",
+        "limit": "The agent hit a limit",
+        "person": "Asked by a person"
+      }
+    },
+    "TakeoverReasonOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TakeoverReason"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "TakeoverState": {
+      "enum": [
+        "offered",
+        "accepted",
+        "confirmed",
+        "cancelled"
+      ],
+      "type": "string",
+      "x-labels": {
+        "accepted": "Accepted",
+        "cancelled": "Cancelled",
+        "confirmed": "Confirmed",
+        "offered": "Offered"
+      }
+    },
+    "TakeoverStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TakeoverState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "TakeoverView": {
+      "description": "A takeover.",
+      "properties": {
+        "from_seq": {
+          "description": "The checkpoint it continues from, fixed when accepted.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "from_session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "id": {
+          "$ref": "#/$defs/TakeoverId"
+        },
+        "item": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "offered_until": {
+          "$ref": "#/$defs/Time"
+        },
+        "reason": {
+          "$ref": "#/$defs/TakeoverReasonOrUnknown"
+        },
+        "state": {
+          "$ref": "#/$defs/TakeoverStateOrUnknown"
+        },
+        "to_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "item",
+        "from_session",
+        "reason",
+        "state",
+        "offered_until"
+      ],
+      "type": "object"
+    },
+    "TakeoverViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "from_seq": {
+          "description": "The checkpoint it continues from, fixed when accepted.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "from_session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "id": {
+          "$ref": "#/$defs/TakeoverId"
+        },
+        "item": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "offered_until": {
+          "$ref": "#/$defs/Time"
+        },
+        "reason": {
+          "$ref": "#/$defs/TakeoverReasonOrUnknown"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/TakeoverStateOrUnknown"
+        },
+        "to_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "item",
+        "from_session",
+        "reason",
+        "state",
+        "offered_until"
+      ],
+      "type": "object"
+    },
+    "Time": {
+      "description": "A moment, as whole milliseconds since 1970-01-01T00:00:00Z, from the answering side's one\nclock. Countdowns use the answer's `server_time`, never the reader's clock.",
+      "format": "int64",
+      "type": "integer"
+    },
+    "ToolView": {
+      "description": "A coding tool on this machine and whether it is connected (local core only).",
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/ConnectionWordOrUnknown"
+        },
+        "file": {
+          "description": "The settings file our entry goes in.",
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        }
+      },
+      "required": [
+        "tool",
+        "connection",
+        "file"
+      ],
+      "type": "object"
+    },
+    "ToolsAnswer": {
+      "description": "`GET /v0/local/tools` (local core only): every tool on this machine and its connection.",
+      "properties": {
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/ToolView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "tools"
+      ],
+      "type": "object"
+    },
+    "UserId": {
+      "description": "A person's id (a UUID).",
+      "type": "string"
+    },
+    "Version": {
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+",
+      "type": "string"
+    },
+    "VersionView": {
+      "description": "The server's version and the oldest client it accepts.",
+      "properties": {
+        "minimum_client_version": {
+          "$ref": "#/$defs/Version"
+        },
+        "server_version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "server_version",
+        "minimum_client_version"
+      ],
+      "type": "object"
+    }
+  },
+  "lists": [
+    {
+      "list": "role",
+      "type": "Role",
+      "words": [
+        {
+          "label": "Owner",
+          "word": "owner"
+        },
+        {
+          "label": "Admin",
+          "word": "admin"
+        },
+        {
+          "label": "Member",
+          "word": "member"
+        }
+      ]
+    },
+    {
+      "list": "invited_role",
+      "type": "InvitedRole",
+      "words": [
+        {
+          "label": "Admin",
+          "word": "admin"
+        },
+        {
+          "label": "Member",
+          "word": "member"
+        }
+      ]
+    },
+    {
+      "list": "invitation_state",
+      "type": "InvitationState",
+      "words": [
+        {
+          "label": "Open",
+          "word": "open"
+        },
+        {
+          "label": "Accepted",
+          "word": "accepted"
+        },
+        {
+          "label": "Revoked",
+          "word": "revoked"
+        }
+      ]
+    },
+    {
+      "list": "invitation_status",
+      "type": "InvitationStatus",
+      "words": [
+        {
+          "label": "Open",
+          "word": "open"
+        },
+        {
+          "label": "Expired",
+          "word": "expired"
+        },
+        {
+          "label": "Accepted",
+          "word": "accepted"
+        },
+        {
+          "label": "Revoked",
+          "word": "revoked"
+        }
+      ]
+    },
+    {
+      "list": "sign_in_state",
+      "type": "SignInState",
+      "words": [
+        {
+          "label": "Waiting",
+          "word": "waiting"
+        },
+        {
+          "label": "Approved",
+          "word": "approved"
+        },
+        {
+          "label": "Refused",
+          "word": "refused"
+        },
+        {
+          "label": "Used",
+          "word": "used"
+        }
+      ]
+    },
+    {
+      "list": "sign_in_status",
+      "type": "SignInStatus",
+      "words": [
+        {
+          "label": "Waiting for approval",
+          "word": "waiting"
+        },
+        {
+          "label": "Approved",
+          "word": "approved"
+        },
+        {
+          "label": "Refused",
+          "word": "refused"
+        },
+        {
+          "label": "Used",
+          "word": "used"
+        },
+        {
+          "label": "Expired",
+          "word": "expired"
+        }
+      ]
+    },
+    {
+      "list": "machine_state",
+      "type": "MachineState",
+      "words": [
+        {
+          "label": "Active",
+          "word": "active"
+        },
+        {
+          "label": "Removed",
+          "word": "removed"
+        }
+      ]
+    },
+    {
+      "list": "home",
+      "type": "Home",
+      "words": [
+        {
+          "label": "This machine",
+          "word": "machine"
+        },
+        {
+          "label": "Joining a team",
+          "word": "joining"
+        },
+        {
+          "label": "Team",
+          "word": "team"
+        },
+        {
+          "label": "Leaving the team",
+          "word": "leaving"
+        }
+      ]
+    },
+    {
+      "list": "watching",
+      "type": "Watching",
+      "words": [
+        {
+          "label": "On",
+          "word": "on"
+        },
+        {
+          "label": "Off",
+          "word": "off"
+        }
+      ]
+    },
+    {
+      "list": "overlap",
+      "type": "Overlap",
+      "words": [
+        {
+          "label": "Warn",
+          "word": "warn"
+        },
+        {
+          "label": "Block",
+          "word": "block"
+        }
+      ]
+    },
+    {
+      "list": "checkpoint_setting",
+      "type": "CheckpointSetting",
+      "words": [
+        {
+          "label": "Off",
+          "word": "off"
+        },
+        {
+          "label": "Code",
+          "word": "code"
+        },
+        {
+          "label": "Code and conversation",
+          "word": "conversation"
+        }
+      ]
+    },
+    {
+      "list": "upload_state",
+      "type": "UploadState",
+      "words": [
+        {
+          "label": "Waiting to send",
+          "word": "pending"
+        },
+        {
+          "label": "Accepted",
+          "word": "accepted"
+        },
+        {
+          "label": "Refused",
+          "word": "refused"
+        }
+      ]
+    },
+    {
+      "list": "share_status",
+      "type": "ShareStatus",
+      "words": [
+        {
+          "label": "Only on this machine",
+          "word": "only_here"
+        },
+        {
+          "label": "Waiting to share",
+          "word": "waiting"
+        },
+        {
+          "label": "Shared",
+          "word": "shared"
+        },
+        {
+          "label": "Not shared: the team refused it",
+          "word": "refused"
+        }
+      ]
+    },
+    {
+      "list": "setup_state",
+      "type": "SetupState",
+      "words": [
+        {
+          "label": "Planned",
+          "word": "planned"
+        },
+        {
+          "label": "Applied",
+          "word": "applied"
+        },
+        {
+          "label": "Undone",
+          "word": "undone"
+        },
+        {
+          "label": "Dropped",
+          "word": "dropped"
+        }
+      ]
+    },
+    {
+      "list": "connection_word",
+      "type": "ConnectionWord",
+      "words": [
+        {
+          "label": "Not connected",
+          "word": "not_connected"
+        },
+        {
+          "label": "Waiting for the first event",
+          "word": "waiting_first_event"
+        },
+        {
+          "label": "Connected",
+          "word": "connected"
+        },
+        {
+          "label": "Needs your approval in the tool",
+          "word": "needs_approval"
+        },
+        {
+          "label": "Our entry was edited",
+          "word": "changed"
+        },
+        {
+          "label": "Hooks are switched off in the tool",
+          "word": "switched_off"
+        }
+      ]
+    },
+    {
+      "list": "agent",
+      "type": "Agent",
+      "words": [
+        {
+          "label": "Claude Code",
+          "word": "claude-code"
+        },
+        {
+          "label": "Antigravity",
+          "word": "antigravity"
+        },
+        {
+          "label": "Grok Build",
+          "word": "cursor"
+        },
+        {
+          "label": "Codex",
+          "word": "codex"
+        }
+      ]
+    },
+    {
+      "list": "hook_event",
+      "type": "HookEvent",
+      "words": [
+        {
+          "label": "Session start",
+          "word": "start"
+        },
+        {
+          "label": "Prompt",
+          "word": "prompt"
+        },
+        {
+          "label": "Before an edit",
+          "word": "before_edit"
+        },
+        {
+          "label": "After tools",
+          "word": "after_tools"
+        },
+        {
+          "label": "Turn done",
+          "word": "turn_done"
+        },
+        {
+          "label": "Turn failed",
+          "word": "turn_failed"
+        },
+        {
+          "label": "Session end",
+          "word": "end"
+        }
+      ]
+    },
+    {
+      "list": "session_state",
+      "type": "SessionState",
+      "words": [
+        {
+          "label": "Working",
+          "word": "working"
+        },
+        {
+          "label": "Idle",
+          "word": "idle"
+        },
+        {
+          "label": "Paused",
+          "word": "paused"
+        },
+        {
+          "label": "Ended",
+          "word": "ended"
+        },
+        {
+          "label": "Taken over",
+          "word": "taken_over"
+        },
+        {
+          "label": "Revoked",
+          "word": "revoked"
+        }
+      ]
+    },
+    {
+      "list": "pause_reason",
+      "type": "PauseReason",
+      "words": [
+        {
+          "label": "usage limit",
+          "word": "rate_limit"
+        },
+        {
+          "label": "billing",
+          "word": "billing"
+        },
+        {
+          "label": "error",
+          "word": "error"
+        }
+      ]
+    },
+    {
+      "list": "session_status",
+      "type": "SessionStatus",
+      "words": [
+        {
+          "label": "Working",
+          "word": "working"
+        },
+        {
+          "label": "Idle",
+          "word": "idle"
+        },
+        {
+          "label": "Paused",
+          "word": "paused"
+        },
+        {
+          "label": "Ended",
+          "word": "ended"
+        },
+        {
+          "label": "Taken over",
+          "word": "taken_over"
+        },
+        {
+          "label": "Revoked",
+          "word": "revoked"
+        },
+        {
+          "label": "Lapsed",
+          "word": "lapsed"
+        }
+      ]
+    },
+    {
+      "list": "session_word",
+      "type": "SessionWord",
+      "words": [
+        {
+          "label": "Working",
+          "word": "working"
+        },
+        {
+          "label": "Waiting for you",
+          "word": "waiting"
+        },
+        {
+          "label": "Stopped",
+          "word": "stopped"
+        },
+        {
+          "label": "No news",
+          "word": "quiet"
+        },
+        {
+          "label": "Continued elsewhere",
+          "word": "taken_over"
+        },
+        {
+          "label": "Ended",
+          "word": "ended"
+        }
+      ]
+    },
+    {
+      "list": "item_source",
+      "type": "ItemSource",
+      "words": [
+        {
+          "label": "GitHub issue",
+          "word": "github"
+        },
+        {
+          "label": "Started here",
+          "word": "local"
+        }
+      ]
+    },
+    {
+      "list": "tracker_state",
+      "type": "TrackerState",
+      "words": [
+        {
+          "label": "Open",
+          "word": "open"
+        },
+        {
+          "label": "Closed",
+          "word": "closed"
+        },
+        {
+          "label": "Gone",
+          "word": "gone"
+        }
+      ]
+    },
+    {
+      "list": "intake",
+      "type": "Intake",
+      "words": [
+        {
+          "label": "Open",
+          "word": "open"
+        },
+        {
+          "label": "Held back",
+          "word": "held"
+        }
+      ]
+    },
+    {
+      "list": "pull_request_state",
+      "type": "PullRequestState",
+      "words": [
+        {
+          "label": "Draft",
+          "word": "draft"
+        },
+        {
+          "label": "Open",
+          "word": "open"
+        },
+        {
+          "label": "Merged",
+          "word": "merged"
+        },
+        {
+          "label": "Closed",
+          "word": "closed"
+        }
+      ]
+    },
+    {
+      "list": "item_status",
+      "type": "ItemStatus",
+      "words": [
+        {
+          "label": "Ready",
+          "word": "ready"
+        },
+        {
+          "label": "In progress",
+          "word": "in_progress"
+        },
+        {
+          "label": "Paused",
+          "word": "paused"
+        },
+        {
+          "label": "In review",
+          "word": "in_review"
+        },
+        {
+          "label": "Done",
+          "word": "done"
+        },
+        {
+          "label": "Held back",
+          "word": "held"
+        }
+      ]
+    },
+    {
+      "list": "claim_state",
+      "type": "ClaimState",
+      "words": [
+        {
+          "label": "Held",
+          "word": "held"
+        },
+        {
+          "label": "Released",
+          "word": "released"
+        },
+        {
+          "label": "Expired",
+          "word": "expired"
+        },
+        {
+          "label": "Taken over",
+          "word": "taken_over"
+        }
+      ]
+    },
+    {
+      "list": "claim_status",
+      "type": "ClaimStatus",
+      "words": [
+        {
+          "label": "Live",
+          "word": "live"
+        },
+        {
+          "label": "Paused",
+          "word": "paused"
+        },
+        {
+          "label": "Expired",
+          "word": "expired"
+        },
+        {
+          "label": "Released",
+          "word": "released"
+        },
+        {
+          "label": "Taken over",
+          "word": "taken_over"
+        }
+      ]
+    },
+    {
+      "list": "path_mode",
+      "type": "PathMode",
+      "words": [
+        {
+          "label": "Shared",
+          "word": "shared"
+        },
+        {
+          "label": "Exclusive",
+          "word": "exclusive"
+        }
+      ]
+    },
+    {
+      "list": "edit_verdict",
+      "type": "EditVerdict",
+      "words": [
+        {
+          "label": "Allowed",
+          "word": "allow"
+        },
+        {
+          "label": "Allowed, with a warning",
+          "word": "warn"
+        },
+        {
+          "label": "Refused",
+          "word": "refuse"
+        }
+      ]
+    },
+    {
+      "list": "checkpoint_state",
+      "type": "CheckpointState",
+      "words": [
+        {
+          "label": "Uploading",
+          "word": "uploading"
+        },
+        {
+          "label": "Saved",
+          "word": "stored"
+        },
+        {
+          "label": "Abandoned",
+          "word": "abandoned"
+        },
+        {
+          "label": "Deleting",
+          "word": "deleting"
+        },
+        {
+          "label": "Deleted",
+          "word": "deleted"
+        }
+      ]
+    },
+    {
+      "list": "checkpoint_mode",
+      "type": "CheckpointMode",
+      "words": [
+        {
+          "label": "Code",
+          "word": "code"
+        },
+        {
+          "label": "Code and conversation",
+          "word": "conversation"
+        }
+      ]
+    },
+    {
+      "list": "takeover_state",
+      "type": "TakeoverState",
+      "words": [
+        {
+          "label": "Offered",
+          "word": "offered"
+        },
+        {
+          "label": "Accepted",
+          "word": "accepted"
+        },
+        {
+          "label": "Confirmed",
+          "word": "confirmed"
+        },
+        {
+          "label": "Cancelled",
+          "word": "cancelled"
+        }
+      ]
+    },
+    {
+      "list": "takeover_reason",
+      "type": "TakeoverReason",
+      "words": [
+        {
+          "label": "Asked by a person",
+          "word": "person"
+        },
+        {
+          "label": "The agent hit a limit",
+          "word": "limit"
+        },
+        {
+          "label": "The lease ran out",
+          "word": "expired"
+        }
+      ]
+    },
+    {
+      "list": "message_kind",
+      "type": "MessageKind",
+      "words": [
+        {
+          "label": "Notice",
+          "word": "notice"
+        },
+        {
+          "label": "Question",
+          "word": "question"
+        }
+      ]
+    },
+    {
+      "list": "message_state",
+      "type": "MessageState",
+      "words": [
+        {
+          "label": "Sent",
+          "word": "sent"
+        },
+        {
+          "label": "Open",
+          "word": "open"
+        },
+        {
+          "label": "Answered",
+          "word": "answered"
+        },
+        {
+          "label": "Withdrawn",
+          "word": "withdrawn"
+        }
+      ]
+    },
+    {
+      "list": "message_word",
+      "type": "MessageWord",
+      "words": [
+        {
+          "label": "Sent",
+          "word": "sent"
+        },
+        {
+          "label": "Waiting for an answer",
+          "word": "waiting"
+        },
+        {
+          "label": "Overdue",
+          "word": "overdue"
+        },
+        {
+          "label": "Answered",
+          "word": "answered"
+        },
+        {
+          "label": "Undeliverable",
+          "word": "undeliverable"
+        },
+        {
+          "label": "Withdrawn",
+          "word": "withdrawn"
+        }
+      ]
+    },
+    {
+      "list": "note_state",
+      "type": "NoteState",
+      "words": [
+        {
+          "label": "Suggested",
+          "word": "suggested"
+        },
+        {
+          "label": "Accepted",
+          "word": "accepted"
+        },
+        {
+          "label": "Declined",
+          "word": "rejected"
+        },
+        {
+          "label": "Retired",
+          "word": "retired"
+        }
+      ]
+    },
+    {
+      "list": "note_word",
+      "type": "NoteWord",
+      "words": [
+        {
+          "label": "Suggested",
+          "word": "suggested"
+        },
+        {
+          "label": "Accepted",
+          "word": "accepted"
+        },
+        {
+          "label": "Accepted, may be old",
+          "word": "may_be_old"
+        },
+        {
+          "label": "Declined",
+          "word": "rejected"
+        },
+        {
+          "label": "Retired",
+          "word": "retired"
+        }
+      ]
+    },
+    {
+      "list": "handoff_state",
+      "type": "HandoffState",
+      "words": [
+        {
+          "label": "Current",
+          "word": "current"
+        },
+        {
+          "label": "Superseded",
+          "word": "superseded"
+        }
+      ]
+    },
+    {
+      "list": "job_state",
+      "type": "JobState",
+      "words": [
+        {
+          "label": "Queued",
+          "word": "queued"
+        },
+        {
+          "label": "Starting",
+          "word": "starting"
+        },
+        {
+          "label": "Running",
+          "word": "running"
+        },
+        {
+          "label": "Finished",
+          "word": "finished"
+        },
+        {
+          "label": "Failed",
+          "word": "failed"
+        },
+        {
+          "label": "Cancelled",
+          "word": "cancelled"
+        }
+      ]
+    },
+    {
+      "list": "action",
+      "type": "Action",
+      "words": [
+        {
+          "label": "Take",
+          "word": "claim"
+        },
+        {
+          "label": "Let go",
+          "word": "release"
+        },
+        {
+          "label": "Take over",
+          "word": "take_over"
+        },
+        {
+          "label": "Hold back",
+          "word": "hold_back"
+        },
+        {
+          "label": "Allow taking again",
+          "word": "reopen"
+        },
+        {
+          "label": "Close",
+          "word": "close"
+        },
+        {
+          "label": "Stop this session",
+          "word": "revoke"
+        },
+        {
+          "label": "Answer",
+          "word": "answer"
+        },
+        {
+          "label": "Withdraw",
+          "word": "withdraw"
+        },
+        {
+          "label": "Accept",
+          "word": "accept_note"
+        },
+        {
+          "label": "Decline",
+          "word": "reject_note"
+        },
+        {
+          "label": "Retire",
+          "word": "retire_note"
+        },
+        {
+          "label": "Delete saved work",
+          "word": "delete_checkpoint"
+        }
+      ]
+    },
+    {
+      "list": "surface",
+      "type": "Surface",
+      "words": [
+        {
+          "label": "Browser",
+          "word": "browser"
+        },
+        {
+          "label": "Desktop app",
+          "word": "app"
+        },
+        {
+          "label": "Command",
+          "word": "command"
+        },
+        {
+          "label": "Agent",
+          "word": "agent"
+        }
+      ]
+    },
+    {
+      "list": "refusal_code",
+      "type": "RefusalCode",
+      "words": [
+        {
+          "label": "Someone else holds this item.",
+          "word": "item_taken"
+        },
+        {
+          "label": "This item is closed.",
+          "word": "item_closed"
+        },
+        {
+          "label": "This session is over. Stop writing; don't start a new session by itself.",
+          "word": "session_over"
+        },
+        {
+          "label": "This session already holds another item. Release it first.",
+          "word": "session_busy"
+        },
+        {
+          "label": "Another claim holds this path.",
+          "word": "path_held"
+        },
+        {
+          "label": "This takeover was accepted by another session, cancelled or is too old.",
+          "word": "takeover_gone"
+        },
+        {
+          "label": "A takeover of this item is already offered.",
+          "word": "takeover_open"
+        },
+        {
+          "label": "This changed since you read it. Nothing was saved.",
+          "word": "stale"
+        },
+        {
+          "label": "This id was used before with other content.",
+          "word": "id_reused"
+        },
+        {
+          "label": "This question was already answered.",
+          "word": "already_answered"
+        },
+        {
+          "label": "This can't be done in its current state.",
+          "word": "wrong_state"
+        },
+        {
+          "label": "This ran out.",
+          "word": "expired"
+        },
+        {
+          "label": "A team needs an owner. Make someone else owner first.",
+          "word": "last_owner"
+        },
+        {
+          "label": "You can't do this.",
+          "word": "not_allowed"
+        },
+        {
+          "label": "You are not in this team any more.",
+          "word": "not_member"
+        },
+        {
+          "label": "Sign in again.",
+          "word": "signed_out"
+        },
+        {
+          "label": "Not found.",
+          "word": "not_found"
+        },
+        {
+          "label": "This request isn't valid.",
+          "word": "bad_input"
+        },
+        {
+          "label": "update agent-sync",
+          "word": "update_required"
+        }
+      ]
+    },
+    {
+      "list": "feed_kind",
+      "type": "FeedKind",
+      "words": [
+        {
+          "label": "Item",
+          "word": "item"
+        },
+        {
+          "label": "Session",
+          "word": "session"
+        },
+        {
+          "label": "Claim",
+          "word": "claim"
+        },
+        {
+          "label": "Checkpoint",
+          "word": "checkpoint"
+        },
+        {
+          "label": "Takeover",
+          "word": "takeover"
+        },
+        {
+          "label": "Message",
+          "word": "message"
+        },
+        {
+          "label": "Note",
+          "word": "note"
+        },
+        {
+          "label": "Handoff",
+          "word": "handoff"
+        },
+        {
+          "label": "Settings",
+          "word": "settings"
+        },
+        {
+          "label": "Member",
+          "word": "member"
+        }
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "answer": "VersionView",
+      "caller": "both",
+      "method": "GET",
+      "name": "version",
+      "path": "/v0/version",
+      "request": null
+    },
+    {
+      "answer": "JoinAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "join",
+      "path": "/v0/teams/{team}/repositories/{repository}/join",
+      "request": "JoinRequest"
+    },
+    {
+      "answer": "BatchAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "batch",
+      "path": "/v0/teams/{team}/repositories/{repository}/batch",
+      "request": "BatchRequest"
+    },
+    {
+      "answer": "SessionViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "session_revoke",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}:revoke",
+      "request": null
+    },
+    {
+      "answer": "Board",
+      "caller": "both",
+      "method": "GET",
+      "name": "board",
+      "path": "/v0/teams/{team}/repositories/{repository}/board",
+      "request": null
+    },
+    {
+      "answer": "Briefing",
+      "caller": "machine",
+      "method": "GET",
+      "name": "briefing",
+      "path": "/v0/teams/{team}/repositories/{repository}/briefing",
+      "request": null
+    },
+    {
+      "answer": "ClaimAnswer",
+      "caller": "machine",
+      "method": "PUT",
+      "name": "claim",
+      "path": "/v0/teams/{team}/repositories/{repository}/claims/{claim}",
+      "request": "ClaimRequest"
+    },
+    {
+      "answer": "ClaimViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "claim_release",
+      "path": "/v0/teams/{team}/repositories/{repository}/claims/{claim}:release",
+      "request": "ReleaseRequest"
+    },
+    {
+      "answer": "ClaimViewAnswer",
+      "caller": "machine",
+      "method": "PUT",
+      "name": "claim_paths",
+      "path": "/v0/teams/{team}/repositories/{repository}/claims/{claim}/paths",
+      "request": "PathsRequest"
+    },
+    {
+      "answer": "ItemViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "item_intake",
+      "path": "/v0/teams/{team}/repositories/{repository}/items/{item}:intake",
+      "request": "IntakeRequest"
+    },
+    {
+      "answer": "ItemViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "item_close",
+      "path": "/v0/teams/{team}/repositories/{repository}/items/{item}:close",
+      "request": null
+    },
+    {
+      "answer": "CheckpointBeginAnswer",
+      "caller": "machine",
+      "method": "PUT",
+      "name": "checkpoint_begin",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}",
+      "request": "CheckpointBegin"
+    },
+    {
+      "answer": "CheckpointViewAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "checkpoint_commit",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}:commit",
+      "request": "CheckpointCommit"
+    },
+    {
+      "answer": "CheckpointViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "checkpoint_delete",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}:delete",
+      "request": null
+    },
+    {
+      "answer": "ItemCheckpointAnswer",
+      "caller": "machine",
+      "method": "GET",
+      "name": "item_checkpoint",
+      "path": "/v0/teams/{team}/repositories/{repository}/items/{item}/checkpoint",
+      "request": null
+    },
+    {
+      "answer": "TakeoverViewAnswer",
+      "caller": "both",
+      "method": "PUT",
+      "name": "takeover_offer",
+      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}",
+      "request": "TakeoverOffer"
+    },
+    {
+      "answer": "TakeoverAcceptAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "takeover_accept",
+      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}:accept",
+      "request": "TakeoverAccept"
+    },
+    {
+      "answer": "TakeoverViewAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "takeover_confirm",
+      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}:confirm",
+      "request": "TakeoverConfirm"
+    },
+    {
+      "answer": "TakeoverViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "takeover_cancel",
+      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}:cancel",
+      "request": null
+    },
+    {
+      "answer": "MessageViewAnswer",
+      "caller": "both",
+      "method": "PUT",
+      "name": "message",
+      "path": "/v0/teams/{team}/repositories/{repository}/messages/{message}",
+      "request": "MessagePut"
+    },
+    {
+      "answer": "MessageViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "message_answer",
+      "path": "/v0/teams/{team}/repositories/{repository}/messages/{message}:answer",
+      "request": "AnswerRequest"
+    },
+    {
+      "answer": "MessageViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "message_withdraw",
+      "path": "/v0/teams/{team}/repositories/{repository}/messages/{message}:withdraw",
+      "request": null
+    },
+    {
+      "answer": "NoteViewAnswer",
+      "caller": "machine",
+      "method": "PUT",
+      "name": "note",
+      "path": "/v0/teams/{team}/repositories/{repository}/notes/{note}",
+      "request": "NotePut"
+    },
+    {
+      "answer": "NoteViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "note_accept",
+      "path": "/v0/teams/{team}/repositories/{repository}/notes/{note}:accept",
+      "request": "NoteDecision"
+    },
+    {
+      "answer": "NoteViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "note_reject",
+      "path": "/v0/teams/{team}/repositories/{repository}/notes/{note}:reject",
+      "request": "NoteDecision"
+    },
+    {
+      "answer": "NoteViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "note_retire",
+      "path": "/v0/teams/{team}/repositories/{repository}/notes/{note}:retire",
+      "request": null
+    },
+    {
+      "answer": "HandoffViewAnswer",
+      "caller": "machine",
+      "method": "PUT",
+      "name": "handoff",
+      "path": "/v0/teams/{team}/repositories/{repository}/handoffs/{handoff}",
+      "request": "HandoffPut"
+    },
+    {
+      "answer": "FeedAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "feed",
+      "path": "/v0/teams/{team}/repositories/{repository}/feed",
+      "request": null
+    },
+    {
+      "answer": "SettingsViewAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "settings",
+      "path": "/v0/teams/{team}/repositories/{repository}/settings",
+      "request": null
+    },
+    {
+      "answer": "SettingsViewAnswer",
+      "caller": "browser",
+      "method": "PUT",
+      "name": "settings_save",
+      "path": "/v0/teams/{team}/repositories/{repository}/settings",
+      "request": "SettingsSave"
+    },
+    {
+      "answer": "SignInAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "sign_in_start",
+      "path": "/v0/sign-ins",
+      "request": "SignInStart"
+    },
+    {
+      "answer": "SignInStatusAnswer",
+      "caller": "machine",
+      "method": "GET",
+      "name": "sign_in_status",
+      "path": "/v0/sign-ins/{code}",
+      "request": null
+    },
+    {
+      "answer": "MachineToken",
+      "caller": "machine",
+      "method": "POST",
+      "name": "sign_in_use",
+      "path": "/v0/sign-ins/{code}:use",
+      "request": "SignInUse"
+    },
+    {
+      "answer": "MembersAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "members",
+      "path": "/v0/teams/{team}/members",
+      "request": null
+    },
+    {
+      "answer": "MemberViewAnswer",
+      "caller": "browser",
+      "method": "PUT",
+      "name": "member_change",
+      "path": "/v0/teams/{team}/members/{user}",
+      "request": "MemberChange"
+    },
+    {
+      "answer": "MemberViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "member_remove",
+      "path": "/v0/teams/{team}/members/{user}:remove",
+      "request": null
+    },
+    {
+      "answer": "MachineViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "machine_remove",
+      "path": "/v0/teams/{team}/machines/{machine}:remove",
+      "request": null
+    },
+    {
+      "answer": "InvitationViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "invitation_create",
+      "path": "/v0/teams/{team}/invitations",
+      "request": "InvitationCreate"
+    },
+    {
+      "answer": "MemberViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "invitation_accept",
+      "path": "/v0/invitations/{invitation}:accept",
+      "request": "InvitationAccept"
+    },
+    {
+      "answer": "InvitationViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "invitation_revoke",
+      "path": "/v0/invitations/{invitation}:revoke",
+      "request": null
+    },
+    {
+      "answer": "ToolsAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_tools",
+      "path": "/v0/local/tools",
+      "request": null
+    }
+  ],
+  "screen_lists": [
+    "session_word",
+    "item_status",
+    "claim_status",
+    "share_status",
+    "message_word",
+    "note_word",
+    "connection_word"
+  ],
+  "tools": [
+    {
+      "answer": "Board",
+      "description": "Ready items, live claims and your open questions.",
+      "input": "BoardInput",
+      "name": "sync_board"
+    },
+    {
+      "answer": "ClaimAnswer",
+      "description": "Take an item, with the paths you will change.",
+      "input": "ClaimInput",
+      "name": "sync_claim"
+    },
+    {
+      "answer": "ClaimViewAnswer",
+      "description": "Let go of the item you hold.",
+      "input": "ReleaseInput",
+      "name": "sync_release"
+    },
+    {
+      "answer": "MessageViewAnswer",
+      "description": "Tell or ask whoever holds an item, one session, or everyone.",
+      "input": "MessageInput",
+      "name": "sync_message"
+    },
+    {
+      "answer": "MessageViewAnswer",
+      "description": "Answer a question sent to you.",
+      "input": "AnswerInput",
+      "name": "sync_answer"
+    },
+    {
+      "answer": "LookupAnswer",
+      "description": "Search the checkpoint you are continuing.",
+      "input": "LookupInput",
+      "name": "sync_lookup"
+    },
+    {
+      "answer": "TakeoverViewAnswer",
+      "description": "After a takeover: the goal, what is done, what failed, what is next, and the test result.",
+      "input": "ConfirmInput",
+      "name": "sync_confirm"
+    },
+    {
+      "answer": "HandoffViewAnswer",
+      "description": "Write what the next session needs to know.",
+      "input": "HandoffInput",
+      "name": "sync_handoff"
+    },
+    {
+      "answer": "NoteViewAnswer",
+      "description": "Suggest a note for the repository; a person accepts or declines it.",
+      "input": "SuggestNoteInput",
+      "name": "sync_suggest_note"
+    }
+  ],
+  "version": "0.1.0"
+}

@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "session_busy",
+    "message": "This session already holds another item. Release it first."
+  }
+}

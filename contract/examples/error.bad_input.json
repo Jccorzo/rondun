@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "bad_input",
+    "message": "This request isn't valid."
+  }
+}

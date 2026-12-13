@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "id_reused",
+    "message": "This id was used before with other content."
+  }
+}

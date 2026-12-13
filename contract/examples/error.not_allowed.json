@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "not_allowed",
+    "message": "You can't do this."
+  }
+}
