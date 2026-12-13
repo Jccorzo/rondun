@@ -430,6 +430,11 @@ fn crate_dir(file: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Folders outside a crate that code may include, because every scope holding a crate that
+/// includes them lists them in its `extra` (the desktop's font files: `desktop-ui` and
+/// `desktop-app`).
+const SHARED_INCLUDES: &[&str] = &["brand/fonts"];
+
 fn scan_sources(root: &Path, problems: &mut Vec<String>) {
     // Built from pieces, so this file doesn't match itself.
     let os_cfgs = [
@@ -473,7 +478,10 @@ fn scan_sources(root: &Path, problems: &mut Vec<String>) {
                     krate.clone()
                 };
                 let normal = normalize(&target);
-                if !normal.starts_with(normalize(&limit)) {
+                let shared = SHARED_INCLUDES
+                    .iter()
+                    .any(|dir| normal.starts_with(normalize(&root.join(dir))));
+                if !normal.starts_with(normalize(&limit)) && !shared {
                     problems.push(format!(
                         "{shown}: {needle}\"{literal}\") reads outside {}: a dependent's scope would miss it",
                         rel(root, &limit)
