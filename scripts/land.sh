@@ -67,7 +67,7 @@ have_lock=1
 echo $$ > "$lock/pid"
 echo "$branch" > "$lock/branch"
 
-trailer=$(git -C "$branch_dir" log -1 --format='%(trailers:key=Claude-Session,valueonly)' "$branch" | head -1)
+trailer=$(git -C "$branch_dir" log -1 --format='%(trailers:key=Claude-Session,valueonly)' "$branch" -- | head -1)
 
 for attempt in 1 2 3; do
   # 2. Merge main into the branch.
