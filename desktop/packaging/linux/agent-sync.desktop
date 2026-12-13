@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=agent-sync
+Comment=See what your coding agents are doing, and continue a stopped one in another tool
+Exec=agent-sync-desktop
+Icon=agent-sync
+Terminal=false
+Categories=Development;
+StartupWMClass=agent-sync

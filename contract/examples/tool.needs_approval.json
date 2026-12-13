@@ -4,6 +4,7 @@
     {
       "connection": "needs_approval",
       "file": "~/.claude/settings.json",
+      "found": true,
       "tool": "claude-code"
     }
   ]

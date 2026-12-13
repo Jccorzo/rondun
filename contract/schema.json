@@ -1375,8 +1375,62 @@
             "about"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SetupPreviewView",
+          "description": "For a settings change refused as `stale`: the new preview.",
+          "properties": {
+            "about": {
+              "const": "preview",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "DiffLine": {
+      "description": "One line of the file as it would be.",
+      "properties": {
+        "side": {
+          "$ref": "#/$defs/DiffSideOrUnknown"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "side",
+        "text"
+      ],
+      "type": "object"
+    },
+    "DiffSide": {
+      "enum": [
+        "same",
+        "added",
+        "removed"
+      ],
+      "type": "string",
+      "x-labels": {
+        "added": "Added",
+        "removed": "Removed",
+        "same": "Unchanged"
+      }
+    },
+    "DiffSideOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DiffSide"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "ErrorBody": {
       "description": "`{\"error\": {\"code\": …, \"message\": …}, \"current\": {…}}`.",
@@ -2335,6 +2389,23 @@
         "root_key",
         "name",
         "items"
+      ],
+      "type": "object"
+    },
+    "LocalRepository": {
+      "description": "A repository this machine watches, with its folder.",
+      "properties": {
+        "folder": {
+          "description": "The folder of its main checkout, as the system writes it.",
+          "type": "string"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryRef"
+        }
+      },
+      "required": [
+        "repository",
+        "folder"
       ],
       "type": "object"
     },
@@ -3596,6 +3667,25 @@
       ],
       "type": "object"
     },
+    "RepositoriesAnswer": {
+      "description": "`GET /v0/local/repositories`.",
+      "properties": {
+        "repositories": {
+          "items": {
+            "$ref": "#/$defs/LocalRepository"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "repositories"
+      ],
+      "type": "object"
+    },
     "RepositoryId": {
       "description": "A repository's id (a UUID, made by the machine).",
       "type": "string"
@@ -4032,6 +4122,174 @@
         "version",
         "admins",
         "actions"
+      ],
+      "type": "object"
+    },
+    "SetupApply": {
+      "description": "`POST /v0/local/tools/{tool}/apply`: write the change the person saw.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/SetupChange"
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seen_sha256": {
+          "description": "The preview's `file_sha256`, as the person saw it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "change"
+      ],
+      "type": "object"
+    },
+    "SetupChange": {
+      "enum": [
+        "connect",
+        "disconnect"
+      ],
+      "type": "string",
+      "x-labels": {
+        "connect": "Connect",
+        "disconnect": "Disconnect"
+      }
+    },
+    "SetupChangeOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SetupChange"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "SetupPreviewRequest": {
+      "description": "`POST /v0/local/tools/{tool}/preview`: what connecting or disconnecting would write.\nNothing is written.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/SetupChange"
+        },
+        "folder": {
+          "description": "`None`: the tool's file in the home folder, for every folder. Otherwise the project\nfile of this one folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "change"
+      ],
+      "type": "object"
+    },
+    "SetupPreviewView": {
+      "description": "The preview of a settings change.",
+      "properties": {
+        "backup": {
+          "description": "Where the copy of the file goes before it is changed; `None` when it is created.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "change": {
+          "$ref": "#/$defs/SetupChangeOrUnknown"
+        },
+        "file": {
+          "description": "The settings file.",
+          "type": "string"
+        },
+        "file_sha256": {
+          "description": "SHA-256 of the file as read for this preview, 64 hexadecimal digits; `None` when the\nfile doesn't exist yet and applying creates it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lines": {
+          "description": "The whole file as it would be, line by line.",
+          "items": {
+            "$ref": "#/$defs/DiffLine"
+          },
+          "type": "array"
+        },
+        "tool": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        }
+      },
+      "required": [
+        "tool",
+        "change",
+        "file",
+        "lines"
+      ],
+      "type": "object"
+    },
+    "SetupPreviewViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "backup": {
+          "description": "Where the copy of the file goes before it is changed; `None` when it is created.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "change": {
+          "$ref": "#/$defs/SetupChangeOrUnknown"
+        },
+        "file": {
+          "description": "The settings file.",
+          "type": "string"
+        },
+        "file_sha256": {
+          "description": "SHA-256 of the file as read for this preview, 64 hexadecimal digits; `None` when the\nfile doesn't exist yet and applying creates it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lines": {
+          "description": "The whole file as it would be, line by line.",
+          "items": {
+            "$ref": "#/$defs/DiffLine"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "tool": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "tool",
+        "change",
+        "file",
+        "lines"
       ],
       "type": "object"
     },
@@ -4617,6 +4875,10 @@
           "description": "The settings file our entry goes in.",
           "type": "string"
         },
+        "found": {
+          "description": "Whether the tool's program was found on this machine.",
+          "type": "boolean"
+        },
         "tool": {
           "$ref": "#/$defs/AgentOrUnknown"
         }
@@ -4624,6 +4886,37 @@
       "required": [
         "tool",
         "connection",
+        "found",
+        "file"
+      ],
+      "type": "object"
+    },
+    "ToolViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/ConnectionWordOrUnknown"
+        },
+        "file": {
+          "description": "The settings file our entry goes in.",
+          "type": "string"
+        },
+        "found": {
+          "description": "Whether the tool's program was found on this machine.",
+          "type": "boolean"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "tool": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "tool",
+        "connection",
+        "found",
         "file"
       ],
       "type": "object"
@@ -5000,6 +5293,38 @@
         {
           "label": "Hooks are switched off in the tool",
           "word": "switched_off"
+        }
+      ]
+    },
+    {
+      "list": "setup_change",
+      "type": "SetupChange",
+      "words": [
+        {
+          "label": "Connect",
+          "word": "connect"
+        },
+        {
+          "label": "Disconnect",
+          "word": "disconnect"
+        }
+      ]
+    },
+    {
+      "list": "diff_side",
+      "type": "DiffSide",
+      "words": [
+        {
+          "label": "Unchanged",
+          "word": "same"
+        },
+        {
+          "label": "Added",
+          "word": "added"
+        },
+        {
+          "label": "Removed",
+          "word": "removed"
         }
       ]
     },
@@ -5972,6 +6297,14 @@
     {
       "answer": "TakeoverViewAnswer",
       "caller": "both",
+      "method": "GET",
+      "name": "takeover_read",
+      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}",
+      "request": null
+    },
+    {
+      "answer": "TakeoverViewAnswer",
+      "caller": "both",
       "method": "POST",
       "name": "takeover_cancel",
       "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/cancel",
@@ -6200,6 +6533,30 @@
       "name": "local_tools",
       "path": "/v0/local/tools",
       "request": null
+    },
+    {
+      "answer": "RepositoriesAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_repositories",
+      "path": "/v0/local/repositories",
+      "request": null
+    },
+    {
+      "answer": "SetupPreviewViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_tool_preview",
+      "path": "/v0/local/tools/{tool}/preview",
+      "request": "SetupPreviewRequest"
+    },
+    {
+      "answer": "ToolViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_tool_apply",
+      "path": "/v0/local/tools/{tool}/apply",
+      "request": "SetupApply"
     }
   ],
   "screen_lists": [

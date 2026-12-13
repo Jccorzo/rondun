@@ -221,6 +221,50 @@ C10. **Redaction.** Our own token shape `as[a-z]_…` is a placeholder until ser
     it. The encryption nonce is derived from the file's content, so the same file encrypts the
     same way (a retried upload is the same bytes).
 
+## Desktop app
+
+D1. **Local routes the app reads.** The contract got `GET /v0/local/repositories`,
+    `POST /v0/local/tools/{tool}/preview` and `/apply` (`api::local`), `takeover_read`, the
+    `setup_change` and `diff_side` lists, and `ToolView.found`. A stale apply answers 409 with
+    the new preview as `current`; a read-only file 403 `not_allowed`; a file that isn't JSON 400
+    `bad_input`. The local-core owner implements them; until then testkit's `FakeCore` does.
+D2. **The core's socket.** The app connects to `~/.agent-sync/run/core.sock`, or to
+    `AGENT_SYNC_CORE_SOCKET` when set (tests and the demo core use it). When `platform` offers
+    the path, the app takes it from there.
+D3. **Windows named pipe.** `desktop-link` has the `NamedPipe` connector but it answers
+    "unsupported": a pipe that reads and writes from two threads needs overlapped I/O, which
+    should come from `platform` with the core's side. Until then the Windows app shows
+    "Reaching agent-sync…".
+D4. **Overlap.** The brand's "overlapping" state has no field in the board yet, so the app
+    doesn't draw it. It needs the core to report two live claims on one file.
+D5. **Words the brand and the model disagreed on.** No news is drawn grey (the brand's
+    "expired"), not amber; amber is kept for overlaps. Ended and continued work is ink. Waiting
+    is two upright bars. Ended is a short dash, not a check: the check needs an SVG path and the
+    views draw marks from boxes; revisit with the icon set.
+D6. **Windows and Linux not compiled here.** `desktop-native`'s Windows and Linux modules are
+    written against the `windows` 0.62 and `ksni` 0.3.9 sources, but this machine's pinned
+    toolchain (1.100.0) has no Windows or Linux standard library, so they were not compiled.
+    CI's `desktop-app-windows` and `desktop-app-linux` are their first build.
+D7. **Start at login on macOS** needs `SMAppService` from the signed bundle; it stays off (and
+    says so) until the bundle exists. Windows uses the `Run` key, Linux an XDG autostart file.
+D8. **The updater.** The model has its states (only a checked signature reaches "verified"),
+    but the download and the ed25519 check are not built: they need the product's domain and a
+    signature crate. docs/owner-steps.md lists the key steps.
+D9. **Local time.** The app reads its UTC offset once at start with `date +%z` (Unix); on
+    Windows it shows UTC until `platform` offers the offset. A change of time zone while the app
+    runs shows after a restart.
+D10. **Linux reduced motion** is not read yet (GNOME's `enable-animations` through the
+    settings portal); motion stays on, the default in desktop/experience.md, 6.1.
+D11. **gpui-kit 0.13 already turns on Wayland** for `gpui_platform`; the plan's note to add it
+    is not needed.
+D12. **The status item's look.** macOS shows a text mark (`◧`) and the count, so it follows the
+    menu bar's light and dark without an icon file; a template image from the logo can replace
+    it. The Windows tray shows the system's application icon until the installer's resources
+    carry ours.
+D13. **Screens tests need a GPU.** `desktop-views/tests/screens.rs` renders with GPUI's real
+    renderer (Metal here). On Linux CI it needs the system packages and a software Vulkan or
+    GL driver; if the runner has none, that check will fail there and needs a decision.
+
 ## The settings writer (settings-writer)
 
 Numbered S1, S2, … so they don't collide with the lists above.

@@ -1,18 +1,29 @@
 //! One plain struct per desktop screen, with pure update functions: data in, follow-up requests
 //! out (desktop/experience.md, section 12.1). No I/O and no GPUI, so its tests run on any system.
+//!
+//! - [`load`]: the one request state every screen uses (`idle`, `waiting` with its generation,
+//!   `shown`, `failed`); an answer from an older request is dropped there and nowhere else.
+//! - [`style`]: `state_style`, the mark, word and tone of each session word, for the chip, the
+//!   lane, the menu and the notification.
+//! - [`app`]: the whole app's state and its one `update`, which returns what to do next.
+//! - [`props`]: what each view is given, built from the state.
 
-// Dependency edges of the crate map, used by the code to come.
-use api as _;
+pub mod app;
+pub mod clock;
+pub mod connection;
+pub mod load;
+pub mod menu;
+pub mod now;
+pub mod props;
+pub mod review;
+pub mod style;
+pub mod tray;
+pub mod updater;
+pub mod work;
 
+pub use app::{AppModel, Msg, Out, Section, Target};
 pub use rules::words::SessionWord;
+pub use tray::Tray;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn screens_read_the_rules_words() {
-        assert_eq!(
-            rules::ClosedList::as_str(super::SessionWord::Waiting),
-            "waiting"
-        );
-    }
-}
+/// The product's name, in one place until it has its final one.
+pub const PRODUCT: &str = "agent-sync";

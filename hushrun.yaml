@@ -154,6 +154,7 @@ scopes:
   desktop-scan:
     include:
       - "desktop/model/**"
+      - "crates/testkit/**"
       - "crates/api/Cargo.toml"
       - "crates/api/src/**"
       - "crates/rules/Cargo.toml"

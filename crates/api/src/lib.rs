@@ -11,6 +11,7 @@ pub mod common;
 pub mod error;
 pub mod examples;
 pub mod feed;
+pub mod local;
 pub mod mcp;
 pub mod requests;
 pub mod routes;

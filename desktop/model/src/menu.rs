@@ -1,0 +1,187 @@
+//! The menu of the menu bar item or tray icon, built from the same rows as Now
+//! (desktop/experience.md, sections 6 and 10, "Menu bar menu"). `desktop-native` draws these rows
+//! as they are and decides nothing.
+
+use hot_ui::HotValue;
+use rules::Millis;
+
+use crate::clock::{Offset, day};
+use crate::now::{Group, Row};
+use crate::style::Tone;
+
+/// At most this many working rows; the rest are one "N more working…" line.
+pub const MAX_WORKING: usize = 3;
+
+/// What a menu row does when chosen.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub enum MenuAction {
+    /// Opens the window on this piece of work (a session id).
+    OpenWork(String),
+    OpenNow,
+    OpenHistory,
+    OpenTools,
+    Quit,
+    /// A line that only informs.
+    None,
+}
+
+/// One row of the menu.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct MenuRow {
+    /// One line: "state · title" (Windows and dbusmenu rows have one line).
+    pub text: String,
+    /// A second line where the system shows one (macOS): tool and project.
+    pub detail: String,
+    /// The mark's tone, for systems that draw a coloured dot.
+    pub tone: Option<Tone>,
+    pub action: MenuAction,
+    /// A separator goes above this row.
+    pub separated: bool,
+}
+
+/// The whole menu: its rows and the number beside the icon.
+#[derive(Clone, Debug, PartialEq, Eq, Default, HotValue)]
+pub struct Menu {
+    pub rows: Vec<MenuRow>,
+    /// What needs the person, from the core's counts; 0 shows no number.
+    pub badge: u32,
+}
+
+fn work_row(r: &Row) -> MenuRow {
+    MenuRow {
+        text: format!("{} · {}", r.style.word, r.title),
+        detail: format!("{} · {}", r.tool, r.project),
+        tone: Some(r.style.tone),
+        action: MenuAction::OpenWork(r.session.0.clone()),
+        separated: false,
+    }
+}
+
+fn line(text: String, action: MenuAction, separated: bool) -> MenuRow {
+    MenuRow {
+        text,
+        detail: String::new(),
+        tone: None,
+        action,
+        separated,
+    }
+}
+
+/// The busy-day rule: everything that needs you; at most three that work, then "N more
+/// working…"; one line for those that wait for the next message; "N ended today"; History.
+/// `rows` are every row (Now and History); `badge` is the core's count.
+pub fn menu(rows: &[Row], badge: u32, now: Millis, offset: Offset) -> Menu {
+    let mut out = Vec::new();
+    let mut by_time: Vec<&Row> = rows.iter().collect();
+    by_time.sort_by_key(|r| std::cmp::Reverse(r.last_event_at));
+    for r in by_time
+        .iter()
+        .filter(|r| r.group == Group::NeedsYou || r.group == Group::Other)
+    {
+        out.push(work_row(r));
+    }
+    let working: Vec<&&Row> = by_time
+        .iter()
+        .filter(|r| r.group == Group::Working)
+        .collect();
+    for r in working.iter().take(MAX_WORKING) {
+        out.push(work_row(r));
+    }
+    if working.len() > MAX_WORKING {
+        out.push(line(
+            format!("{} more working…", working.len() - MAX_WORKING),
+            MenuAction::OpenNow,
+            false,
+        ));
+    }
+    let waiting = by_time
+        .iter()
+        .filter(|r| r.group == Group::YourTurn)
+        .count();
+    if waiting > 0 {
+        let text = if waiting == 1 {
+            "1 waits for your next message".to_owned()
+        } else {
+            format!("{waiting} wait for your next message")
+        };
+        out.push(line(text, MenuAction::OpenNow, false));
+    }
+    if out.is_empty() {
+        out.push(line("No agent is working".into(), MenuAction::None, false));
+    }
+    let today = day(now, offset);
+    let ended = rows
+        .iter()
+        .filter(|r| r.group == Group::Ended)
+        .filter(|r| day(r.ended_at.unwrap_or(r.last_event_at), offset) == today)
+        .count();
+    if ended > 0 {
+        out.push(line(
+            format!("{ended} ended today"),
+            MenuAction::OpenHistory,
+            true,
+        ));
+    }
+    out.push(line("History".into(), MenuAction::OpenHistory, ended == 0));
+    out.push(line("Open agent-sync".into(), MenuAction::OpenNow, true));
+    out.push(line("Tools".into(), MenuAction::OpenTools, false));
+    out.push(line("Quit agent-sync".into(), MenuAction::Quit, true));
+    Menu { rows: out, badge }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::now::rows;
+    use api::requests::Board;
+    use api::views::SessionView;
+
+    fn session(word: &str, id: &str, at: i64) -> SessionView {
+        let mut v = testkit::example(&format!("session.{word}"));
+        v.as_object_mut().unwrap().remove("server_time");
+        let mut s: SessionView = serde_json::from_value(v).unwrap();
+        s.id = api::SessionId::new(id);
+        s.last_event_at = api::Time(at);
+        if let Some(e) = s.ended_at.as_mut() {
+            *e = api::Time(at);
+        }
+        s
+    }
+
+    #[test]
+    fn a_busy_day_menu_keeps_what_needs_you_and_folds_the_rest() {
+        let now = 1_797_163_200_000;
+        let mut b: Board = serde_json::from_value(testkit::example("board")).unwrap();
+        b.sessions = vec![
+            session("stopped", "s1", now - 1),
+            session("quiet", "s2", now - 2),
+            session("working", "w1", now - 3),
+            session("working", "w2", now - 4),
+            session("working", "w3", now - 5),
+            session("working", "w4", now - 6),
+            session("working", "w5", now - 7),
+            session("waiting", "y1", now - 8),
+            session("waiting", "y2", now - 9),
+            session("ended", "e1", now - 10),
+        ];
+        let all = rows([&b], Offset(0));
+        let m = menu(&all, 2, Millis(now), Offset(0));
+        let texts: Vec<_> = m.rows.iter().map(|r| r.text.as_str()).collect();
+        assert!(texts[0].starts_with("Stopped"));
+        assert!(texts[1].starts_with("No news since"));
+        assert!(texts[2].starts_with("Working"));
+        assert_eq!(texts[5], "2 more working…");
+        assert_eq!(texts[6], "2 wait for your next message");
+        assert_eq!(texts[7], "1 ended today");
+        assert_eq!(texts[8], "History");
+        assert_eq!(m.badge, 2);
+        assert_eq!(m.rows[0].action, MenuAction::OpenWork("s1".into()));
+    }
+
+    #[test]
+    fn an_empty_day_says_so() {
+        let m = menu(&[], 0, Millis(0), Offset(0));
+        assert_eq!(m.rows[0].text, "No agent is working");
+        assert_eq!(m.badge, 0);
+    }
+}

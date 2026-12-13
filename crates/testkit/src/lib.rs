@@ -4,6 +4,7 @@
 //! Only a dev-dependency. Files tests read at run time (saved hook samples) live under this
 //! crate, which every scope that uses it includes whole.
 
+pub mod core;
 pub mod fake_agent;
 pub mod hooks;
 pub mod server;

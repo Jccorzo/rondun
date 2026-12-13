@@ -96,6 +96,25 @@ closed_list! {
     }
 }
 
+closed_list! {
+    /// Which way a reviewed settings change goes.
+    pub enum SetupChange("setup_change") {
+        /// Add our piece: "Connect".
+        Connect = "connect", "Connect",
+        /// Remove exactly our piece: "Disconnect".
+        Disconnect = "disconnect", "Disconnect",
+    }
+}
+
+closed_list! {
+    /// One line of a settings change's preview: kept, added or removed.
+    pub enum DiffSide("diff_side") {
+        Same = "same", "Unchanged",
+        Added = "added", "Added",
+        Removed = "removed", "Removed",
+    }
+}
+
 /// What the settings file says about our piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PieceInFile {
