@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
 
-/// The marker's file name. `rules::project_file::check_path` refuses it as a file's last part.
-pub const MARKER: &str = ".agent-sync-project";
+/// The marker's file name: `rules`' word. `check_path` refuses it as a file's last part.
+pub use rules::project_file::MARKER;
 
 /// What the marker says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
