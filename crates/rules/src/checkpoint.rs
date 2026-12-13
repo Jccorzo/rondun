@@ -141,6 +141,101 @@ pub fn newest_readable(checkpoints: &[(i64, CheckpointState, Millis)], now: Mill
         .max()
 }
 
+/// How long the team server keeps a checkpoint, counted from its begin. Past it, every reader
+/// treats it as gone. The server's retention and the client's uploads both read this.
+pub const SERVER_KEEP: Millis = Millis::days(30);
+/// The team server keeps the newest this many stored checkpoints of each session; older ones are
+/// deleted by its sweep. The client never sends one older than the newest it sent.
+pub const SERVER_KEEP_PER_SESSION: usize = 3;
+
+closed_list! {
+    /// Whether a checkpoint saved on a machine has reached the team server (plan 01, 6: the core
+    /// uploads what the hooks save). Kept beside the checkpoint on the machine; only the core's
+    /// upload pass moves it, with [`checkpoint_upload_step`].
+    pub enum CheckpointUpload("checkpoint_upload") {
+        Waiting = "waiting", "Waiting to send",
+        Sent = "sent", "On the team server",
+        Refused = "refused", "Refused by the team server",
+        Skipped = "skipped", "Not sent",
+    }
+}
+
+closed_list! {
+    /// Why a waiting checkpoint was not sent.
+    pub enum UploadSkip("upload_skip") {
+        /// A newer checkpoint of the same session was sent: the server keeps the newest ones.
+        Superseded = "superseded", "A newer checkpoint was sent",
+        /// The repository's setting is `off`: the team stores no checkpoint.
+        Off = "off", "This repository stores no checkpoints",
+    }
+}
+
+/// A move of a checkpoint's upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadMove {
+    /// The server committed it: `stored`.
+    Stored,
+    /// The server refused it with a 4xx (`session_over`, `id_reused`, `not_allowed`).
+    Refused,
+    /// Not sent, for this reason.
+    Skip(UploadSkip),
+}
+
+/// The one function that moves a checkpoint's upload: `waiting → sent | refused | skipped`.
+/// Repeating the move that settled it changes nothing, so a pass that crashed after the server
+/// answered converges.
+pub fn checkpoint_upload_step(
+    from: CheckpointUpload,
+    mv: UploadMove,
+) -> Result<CheckpointUpload, Refusal> {
+    use CheckpointUpload as U;
+    match (from, mv) {
+        (U::Waiting, UploadMove::Stored) | (U::Sent, UploadMove::Stored) => Ok(U::Sent),
+        (U::Waiting, UploadMove::Refused) | (U::Refused, UploadMove::Refused) => Ok(U::Refused),
+        (U::Waiting | U::Skipped, UploadMove::Skip(_)) => Ok(U::Skipped),
+        _ => refuse(Code::WrongState),
+    }
+}
+
+/// What the upload pass does with one session's readable checkpoints on a machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UploadPlan {
+    /// The checkpoint to send now.
+    pub send: Option<i64>,
+    /// Waiting checkpoints that will never be sent: a newer one is sent or to be sent.
+    pub superseded: Vec<i64>,
+}
+
+/// Per session: the newest checkpoint is the only one sent. Every older one still waiting is
+/// skipped, and so is everything older than the newest one already sent, refused or skipped.
+/// So the server gets the session's checkpoints in order, never an older one after a newer
+/// one, and what it keeps ([`SERVER_KEEP_PER_SESSION`]) is the newest the machine saved.
+/// Each entry is `(seq, upload)`.
+pub fn upload_plan(list: &[(i64, CheckpointUpload)]) -> UploadPlan {
+    let Some(&(newest, newest_upload)) = list.iter().max_by_key(|(seq, _)| *seq) else {
+        return UploadPlan::default();
+    };
+    let mut superseded: Vec<i64> = list
+        .iter()
+        .filter(|(seq, u)| *seq < newest && *u == CheckpointUpload::Waiting)
+        .map(|(seq, _)| *seq)
+        .collect();
+    superseded.sort_unstable();
+    UploadPlan {
+        send: (newest_upload == CheckpointUpload::Waiting).then_some(newest),
+        superseded,
+    }
+}
+
+/// Whether a refusal of an upload settles it as `refused`. Not a member, signed out and update
+/// required don't: the sending loop handles them, and the upload is tried again afterwards.
+pub fn upload_refusal_settles(code: Code) -> bool {
+    !matches!(
+        code,
+        Code::NotMember | Code::SignedOut | Code::UpdateRequired
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +324,69 @@ mod tests {
         ];
         assert_eq!(newest_readable(&list, now), Some(2));
         assert_eq!(newest_readable(&[], now), None);
+    }
+
+    #[test]
+    fn an_upload_settles_once_and_repeats_converge() {
+        use CheckpointUpload as U;
+        assert_eq!(
+            checkpoint_upload_step(U::Waiting, UploadMove::Stored),
+            Ok(U::Sent)
+        );
+        assert_eq!(
+            checkpoint_upload_step(U::Sent, UploadMove::Stored),
+            Ok(U::Sent)
+        );
+        assert_eq!(
+            checkpoint_upload_step(U::Waiting, UploadMove::Refused),
+            Ok(U::Refused)
+        );
+        let skip = UploadMove::Skip(UploadSkip::Superseded);
+        assert_eq!(checkpoint_upload_step(U::Waiting, skip), Ok(U::Skipped));
+        assert_eq!(checkpoint_upload_step(U::Skipped, skip), Ok(U::Skipped));
+        for (from, mv) in [
+            (U::Sent, UploadMove::Refused),
+            (U::Sent, skip),
+            (U::Refused, UploadMove::Stored),
+            (U::Skipped, UploadMove::Stored),
+            (U::Refused, skip),
+        ] {
+            assert!(checkpoint_upload_step(from, mv).is_err(), "{from:?} {mv:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_newest_checkpoint_of_a_session_is_sent() {
+        use CheckpointUpload as U;
+        assert_eq!(upload_plan(&[]), UploadPlan::default());
+        let plan = upload_plan(&[
+            (1, U::Sent),
+            (2, U::Waiting),
+            (4, U::Waiting),
+            (3, U::Waiting),
+        ]);
+        assert_eq!(plan.send, Some(4));
+        assert_eq!(plan.superseded, vec![2, 3]);
+        // The newest is already settled: the older waiting ones are never sent after it.
+        let plan = upload_plan(&[(1, U::Waiting), (2, U::Sent)]);
+        assert_eq!(plan.send, None);
+        assert_eq!(plan.superseded, vec![1]);
+        let plan = upload_plan(&[(5, U::Refused), (4, U::Waiting)]);
+        assert_eq!(
+            plan,
+            UploadPlan {
+                send: None,
+                superseded: vec![4]
+            }
+        );
+    }
+
+    #[test]
+    fn refusals_that_the_sending_loop_handles_leave_an_upload_waiting() {
+        assert!(upload_refusal_settles(Code::SessionOver));
+        assert!(upload_refusal_settles(Code::IdReused));
+        assert!(!upload_refusal_settles(Code::NotMember));
+        assert!(!upload_refusal_settles(Code::SignedOut));
+        assert!(!upload_refusal_settles(Code::UpdateRequired));
     }
 }

@@ -222,6 +222,23 @@ pub fn is_fresh(last_event_at: Millis, lease: Millis, now: Millis) -> bool {
     (last_event_at + lease).is_after(now)
 }
 
+/// The move a team repository's session makes on this machine when the team server's board
+/// shows it closed. The server is the truth for a team's sessions: a session taken over on
+/// another machine, ended or revoked there is closed here too, so its next event and edit are
+/// refused. `None`: nothing to do (still open there, or already closed here).
+pub fn move_from_server(here: SessionState, on_server: SessionWord) -> Option<SessionMove> {
+    if !here.is_open() {
+        return None;
+    }
+    match on_server {
+        SessionWord::TakenOver => Some(SessionMove::TakenOver),
+        SessionWord::Ended => Some(SessionMove::End),
+        SessionWord::Working | SessionWord::Waiting | SessionWord::Stopped | SessionWord::Quiet => {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,5 +384,26 @@ mod tests {
         let now = Millis(10 * 60_000);
         assert!(is_fresh(Millis(0), Millis::minutes(15), now));
         assert!(!is_fresh(Millis(0), Millis::minutes(10), now));
+    }
+
+    #[test]
+    fn a_session_the_server_closed_closes_here() {
+        for here in SessionState::ALL.iter().copied() {
+            for word in SessionWord::ALL.iter().copied() {
+                let mv = move_from_server(here, word);
+                if !here.is_open() {
+                    assert_eq!(mv, None);
+                    continue;
+                }
+                match word {
+                    SessionWord::TakenOver => assert_eq!(mv, Some(SessionMove::TakenOver)),
+                    SessionWord::Ended => assert_eq!(mv, Some(SessionMove::End)),
+                    _ => assert_eq!(mv, None),
+                }
+                if let Some(mv) = mv {
+                    assert!(!session_step(Some(here), mv).unwrap().is_open());
+                }
+            }
+        }
     }
 }
