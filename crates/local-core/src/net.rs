@@ -212,6 +212,36 @@ impl Server {
         self.send(method, &url, body).await
     }
 
+    /// Sends a file's bytes to an upload link. Links carry their own permission, so no token
+    /// is sent.
+    pub async fn put_bytes(&self, url: &str, bytes: Vec<u8>) -> Result<(), String> {
+        let resp = self
+            .http
+            .put(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| describe(&e))?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!("the upload was answered {}", resp.status()))
+        }
+    }
+
+    /// Reads a file from a download link.
+    pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        let resp = self.http.get(url).send().await.map_err(|e| describe(&e))?;
+        if !resp.status().is_success() {
+            return Err(format!("the download was answered {}", resp.status()));
+        }
+        resp.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| describe(&e))
+    }
+
     async fn send<B: Serialize, T: DeserializeOwned>(
         &self,
         method: Method,

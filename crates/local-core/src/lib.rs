@@ -10,6 +10,7 @@
 //! - [`socket`]: the private socket's protocol, on any byte stream;
 //! - [`mcp`]: the MCP server's protocol and tools;
 //! - [`signin`]: connecting this machine with a code approved in the browser;
+//! - [`upload`]: sending a checkpoint encrypted, and opening a teammate's;
 //! - [`memory`]: an in-memory store for tests, until `store` implements [`local::Local`].
 
 pub mod backoff;
@@ -20,9 +21,9 @@ pub mod net;
 pub mod signin;
 pub mod socket;
 pub mod sync;
+pub mod upload;
 
 // Dependency edges of the crate map, used by the code to come.
-use checkpoint as _;
 use platform as _;
 use store as _;
 use tokio as _;
