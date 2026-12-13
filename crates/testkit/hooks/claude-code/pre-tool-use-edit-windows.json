@@ -1,0 +1,42 @@
+{
+  "source": "derived",
+  "note": "The recorded Edit event with Windows paths, as Claude Code's docs describe them; not recorded on Windows",
+  "agent_flag": "claude-code",
+  "event_arg": "PreToolUse",
+  "env": {
+    "CLAUDE_PROJECT_DIR": "C:\\Users\\someone\\work\\shop"
+  },
+  "input": {
+    "session_id": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "transcript_path": "C:\\Users\\someone\\.claude\\projects\\C--Users-someone-work-shop\\eb96eaea-0bd7-4c74-8ff1-a848839b515d.jsonl",
+    "cwd": "C:\\Users\\someone\\work\\shop",
+    "prompt_id": "fc5b1a78-7f64-4439-9f70-3185782ccbcf",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "C:\\Users\\someone\\work\\shop\\src\\Notes.txt",
+      "old_string": "one\n",
+      "new_string": "two\n",
+      "replace_all": false
+    },
+    "tool_use_id": "toolu_011HGwMerXSoAbrT2WbKkDbv"
+  },
+  "expect": {
+    "agent": "claude-code",
+    "session": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "root": "C:\\Users\\someone\\work\\shop",
+    "event": "before_edit",
+    "paths": [
+      "src/Notes.txt"
+    ],
+    "tool_call": "toolu_011HGwMerXSoAbrT2WbKkDbv"
+  }
+}

@@ -1,0 +1,474 @@
+//! Recording an event in the local store, and what the store has to say back.
+//!
+//! One event is one short write in the store (`store::spool::record`). When the store's lock
+//! isn't free in 500 ms, the event goes to `spool/` as a whole file and the tool goes on; the
+//! next hook, or the core, reads it back.
+//!
+//! Around the store's write, the hook also:
+//!
+//! - at a start with `AGENT_SYNC_TAKEOVER` set, accepts the takeover it names;
+//! - refuses an edit while its session's accepted takeover isn't confirmed
+//!   (`rules::takeover::edits_wait_for_confirm`), with `checkpoint::handover::confirm_hint()`;
+//! - after answering, saves a checkpoint at a turn's end, and after tools when one is due
+//!   (`checkpoint::due`), in a detached `agent-sync checkpoint save`, so a large repository never
+//!   holds the tool up.
+//!
+//! The store doesn't keep takeovers yet: until it does, accepting does nothing and no session
+//! waits for a confirm.
+
+use super::repo::Repo;
+use adapters::{Event, Reply};
+use api::Word;
+use platform::Folders;
+use rules::claim::EditVerdict;
+use rules::session::{Agent, HookEvent};
+use rules::{ClosedList, Millis};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// What the hook does with one event: the answer now, and a checkpoint to start after it.
+#[derive(Debug, Default)]
+pub struct Recorded {
+    pub reply: Reply,
+    pub then: Option<SaveCheckpoint>,
+}
+
+/// Records `ev` for `repo`, with its files as repository paths. `carries`: text given at this
+/// event reaches the agent. `None`: nothing to say, nothing to do (no store folder, a broken
+/// store).
+pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Option<Recorded> {
+    let folders = Folders::from_env().ok()?;
+    let (now, seq) = clock();
+    if ev.event == HookEvent::Start
+        && let Some(id) = std::env::var(checkpoint::handover::TAKEOVER_VAR)
+            .ok()
+            .filter(|v| !v.is_empty())
+    {
+        takeover::accept(&folders, ev, &id, now);
+    }
+    if ev.event == HookEvent::BeforeEdit
+        && let Some(reason) = takeover::refuse_edit(&folders, ev, repo, paths, now)
+    {
+        return Some(Recorded {
+            reply: Reply {
+                verdict: EditVerdict::Refuse,
+                reason: Some(reason),
+                context: None,
+            },
+            then: None,
+        });
+    }
+    let event = store_event(ev, repo, paths, carries, now, seq);
+    let answer = match store::spool::record(folders.data(), &event, now).ok()? {
+        store::spool::Recorded::Applied(answer) => answer,
+        // Busy: the event waits in the spool; nothing to say this time.
+        store::spool::Recorded::Spooled(_) => return Some(Recorded::default()),
+    };
+    let reply = reply_of(ev.event, answer.verdict, answer.context.clone());
+    let then = answer.session.as_ref().and_then(|s| {
+        checkpoints::due_at(&folders, ev.event, &s.id, now).then(|| SaveCheckpoint {
+            session: s.id.clone(),
+            agent: ev.agent,
+            item: answer.item.clone(),
+            transcript: ev.transcript.as_ref().map(|t| t.text.clone()),
+            folder: repo.root.clone(),
+        })
+    });
+    Some(Recorded { reply, then })
+}
+
+/// The time by the machine's clock, and the event's number: nanoseconds, so it grows with time
+/// and two events of one session never share one.
+fn clock() -> (Millis, i64) {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let millis = i64::try_from(since.as_millis()).unwrap_or(i64::MAX);
+    let nanos = i64::try_from(since.as_nanos()).unwrap_or(i64::MAX);
+    (Millis(millis), nanos)
+}
+
+/// The store's event for a common event.
+pub fn store_event(
+    ev: &Event,
+    repo: &Repo,
+    paths: &[String],
+    carries: bool,
+    now: Millis,
+    seq: i64,
+) -> store::Event {
+    store::Event {
+        root_key: repo.root_key.clone(),
+        repository_name: repo.name.clone(),
+        agent: Word(ev.agent),
+        external_id: ev.session.clone(),
+        parent_id: ev.parent.clone(),
+        event: Word(ev.event),
+        reason: ev.pause.map(Word),
+        attended: ev.attended,
+        at: now.0,
+        seq,
+        paths: paths.to_vec(),
+        title: ev.title.clone(),
+        repeat_key: ev.repeat_key(),
+        ran_shell: ev.ran_shell,
+        carries_context: carries,
+        transcript_path: ev.transcript.as_ref().map(|t| t.text.clone()),
+        prompt: ev.prompt.clone(),
+    }
+}
+
+/// The tool's answer from the store's: before an edit, the verdict with its reason; at any other
+/// event, the text that waited for one that carries it.
+fn reply_of(event: HookEvent, verdict: Option<EditVerdict>, context: Option<String>) -> Reply {
+    match (event, verdict) {
+        (HookEvent::BeforeEdit, Some(v @ (EditVerdict::Warn | EditVerdict::Refuse))) => Reply {
+            verdict: v,
+            reason: context,
+            context: None,
+        },
+        _ => Reply {
+            verdict: EditVerdict::Allow,
+            reason: None,
+            context,
+        },
+    }
+}
+
+/// A checkpoint to save once the tool has its answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveCheckpoint {
+    /// The store's session id.
+    pub session: String,
+    pub agent: Agent,
+    pub item: Option<String>,
+    /// The tool's transcript, when this event names it.
+    pub transcript: Option<String>,
+    /// The repository's top folder.
+    pub folder: PathBuf,
+}
+
+impl SaveCheckpoint {
+    /// `agent-sync checkpoint save …`'s arguments. The command reads the session's prompts from
+    /// the store, so no prompt goes on a command line other processes can see.
+    pub fn args(&self) -> Vec<String> {
+        let mut a = vec![
+            "checkpoint".to_string(),
+            "save".into(),
+            "--session".into(),
+            self.session.clone(),
+            "--agent".into(),
+            self.agent.as_str().to_string(),
+        ];
+        if let Some(item) = &self.item {
+            a.extend(["--item".into(), item.clone()]);
+        }
+        if let Some(t) = &self.transcript {
+            a.extend(["--transcript".into(), t.clone()]);
+        }
+        a
+    }
+
+    /// Starts the save in a process of its own, which outlives the hook. Errors are dropped: a
+    /// missed checkpoint is taken at the next turn's end.
+    pub fn start(&self) {
+        let Ok(me) = std::env::current_exe() else {
+            return;
+        };
+        let mut cmd = std::process::Command::new(me);
+        cmd.args(self.args()).current_dir(&self.folder);
+        let _ = platform::spawn_detached(&mut cmd);
+    }
+}
+
+/// Checkpoints at the hook (plan 01, section 6).
+mod checkpoints {
+    use super::*;
+
+    /// Whether `event` saves a checkpoint of `session`: always at a turn's end, and after tools
+    /// when the newest one is older than `checkpoint::EVERY`.
+    pub fn due_at(folders: &Folders, event: HookEvent, session: &str, now: Millis) -> bool {
+        match event {
+            HookEvent::TurnDone | HookEvent::TurnFailed => true,
+            HookEvent::AfterTools => {
+                let shelf = checkpoint::Shelf::new(folders.checkpoints());
+                let last = shelf
+                    .newest(session, now)
+                    .map(|s| Millis::from(s.facts.saved_at));
+                checkpoint::due(last, now)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Takeovers at the hook (plan 01, 3.7).
+mod takeover {
+    use super::*;
+    use rules::takeover::TakeoverState;
+
+    /// At a start with `AGENT_SYNC_TAKEOVER=<id>`: this session accepts that takeover. Waits for
+    /// the store's accept.
+    pub fn accept(_folders: &Folders, _ev: &Event, _takeover: &str, _now: Millis) {}
+
+    /// The takeover this session accepted, if any. Waits for the store's read.
+    fn mine(_folders: &Folders, _ev: &Event, _now: Millis) -> Option<TakeoverState> {
+        None
+    }
+
+    /// Confirms this session's takeover once the agent has restated the work. Waits for the
+    /// store's confirm.
+    fn confirm(_folders: &Folders, _ev: &Event, _now: Millis) {}
+
+    /// Before an edit, while the takeover waits for a confirm: the refusal's reason, or `None`
+    /// to let the edit go on.
+    pub fn refuse_edit(
+        folders: &Folders,
+        ev: &Event,
+        repo: &Repo,
+        paths: &[String],
+        now: Millis,
+    ) -> Option<String> {
+        if !rules::takeover::edits_wait_for_confirm(mine(folders, ev, now)) {
+            return None;
+        }
+        gate(paths, &repo.root, || confirm(folders, ev, now))
+    }
+
+    /// The gate on its own. The agent may write its restatement; once the restatement reads,
+    /// the takeover is confirmed and edits go on; else the hint says what to do.
+    pub(super) fn gate(paths: &[String], top: &Path, confirm: impl FnOnce()) -> Option<String> {
+        if !paths.is_empty()
+            && paths
+                .iter()
+                .all(|p| checkpoint::handover::is_restatement(p))
+        {
+            return None;
+        }
+        if checkpoint::handover::read_restated(top).is_ok() {
+            confirm();
+            return None;
+        }
+        Some(checkpoint::handover::confirm_hint())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warnings_and_refusals_answer_the_edit_and_other_text_goes_to_context() {
+        let r = reply_of(
+            HookEvent::BeforeEdit,
+            Some(EditVerdict::Warn),
+            Some("w".into()),
+        );
+        assert_eq!(
+            (r.verdict, r.reason.as_deref(), r.context),
+            (EditVerdict::Warn, Some("w"), None)
+        );
+        let r = reply_of(HookEvent::BeforeEdit, Some(EditVerdict::Allow), None);
+        assert_eq!(r.verdict, EditVerdict::Allow);
+        let r = reply_of(HookEvent::Prompt, None, Some("held".into()));
+        assert_eq!(
+            (r.verdict, r.context.as_deref()),
+            (EditVerdict::Allow, Some("held"))
+        );
+    }
+
+    #[test]
+    fn the_takeover_gate_lets_the_restatement_through_and_refuses_the_rest() {
+        let top = std::env::temp_dir().join(format!("as-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(&top).unwrap();
+        let restated = format!(
+            "{}/{}",
+            checkpoint::handover::DIR,
+            checkpoint::handover::RESTATED
+        );
+        let mut confirmed = false;
+        assert_eq!(gate_of(&[restated], &top, &mut confirmed), None);
+        assert!(!confirmed);
+        assert_eq!(
+            gate_of(&["src/a.rs".into()], &top, &mut confirmed),
+            Some(checkpoint::handover::confirm_hint())
+        );
+        assert!(!confirmed);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    fn gate_of(paths: &[String], top: &Path, confirmed: &mut bool) -> Option<String> {
+        takeover::gate(paths, top, || *confirmed = true)
+    }
+
+    #[test]
+    fn a_checkpoint_save_names_the_session_and_never_a_prompt() {
+        let s = SaveCheckpoint {
+            session: "s1".into(),
+            agent: Agent::ClaudeCode,
+            item: Some("i1".into()),
+            transcript: Some("/t.jsonl".into()),
+            folder: PathBuf::from("/r"),
+        };
+        assert_eq!(
+            s.args().join(" "),
+            "checkpoint save --session s1 --agent claude-code --item i1 --transcript /t.jsonl"
+        );
+    }
+
+    /// The samples' repository.
+    fn shop() -> Repo {
+        Repo {
+            root: PathBuf::from("/Users/someone/work/shop"),
+            root_key: "github.com/someone/shop".into(),
+            name: "shop".into(),
+        }
+    }
+
+    /// One saved sample, with its session renamed, through the adapter and into `store`.
+    fn apply(
+        store: &mut store::Store,
+        name: &str,
+        session: Option<&str>,
+        seq: &mut i64,
+    ) -> store::EventAnswer {
+        let s = testkit::hooks::sample(name);
+        let mut input = String::from_utf8(s.input.clone()).unwrap();
+        let mut env = s.env.clone();
+        if let (Some(new), Some(old)) = (session, s.expect["session"].as_str()) {
+            input = input.replace(old, new);
+            for (_, v) in env.iter_mut() {
+                *v = v.replace(old, new);
+            }
+        }
+        let flag = Agent::parse(&s.agent_flag).unwrap();
+        let adapters::Parsed::Event(ev) =
+            adapters::parse(flag, &s.event_arg, input.as_bytes(), adapters::Env(&env))
+        else {
+            panic!("{name} is ignored");
+        };
+        let repo = shop();
+        let paths = ev.repo_paths(&adapters::ToolPath::new(&repo.root.to_string_lossy()));
+        let carries = adapters::carries_context(ev.agent, ev.dialect, &ev.tool_event);
+        *seq += 1_000_000;
+        let now = Millis(*seq / 1_000_000);
+        store
+            .apply_event(&store_event(&ev, &repo, &paths, carries, now, *seq), now)
+            .unwrap()
+    }
+
+    const T0: i64 = 1_800_000_000_000 * 1_000_000;
+
+    #[test]
+    fn the_second_session_hears_about_the_first_before_it_edits_the_same_file() {
+        let mut store = store::Store::open_in_memory().unwrap();
+        let mut seq = T0;
+        for (name, session) in [
+            ("claude-code/session-start", "one"),
+            ("claude-code/user-prompt-submit", "one"),
+            ("claude-code/pre-tool-use-edit", "one"),
+            ("claude-code/post-tool-use-edit", "one"),
+            ("claude-code/session-start", "two"),
+        ] {
+            let a = apply(&mut store, name, Some(session), &mut seq);
+            assert_eq!(a.outcome, store::EventOutcome::Applied, "{name} {session}");
+            assert_ne!(a.verdict, Some(EditVerdict::Warn), "{name} {session}");
+        }
+        let a = apply(
+            &mut store,
+            "claude-code/pre-tool-use-edit",
+            Some("two"),
+            &mut seq,
+        );
+        assert_eq!(a.verdict, Some(EditVerdict::Warn));
+        let reply = reply_of(HookEvent::BeforeEdit, a.verdict, a.context);
+        assert!(reply.reason.is_some_and(|r| !r.is_empty()));
+    }
+
+    /// Grok's terminal runs one edit's hook from its own file, `.claude/settings.json` and
+    /// `.cursor/hooks.json`: the store counts it once.
+    #[test]
+    fn an_event_delivered_three_times_counts_once() {
+        let mut store = store::Store::open_in_memory().unwrap();
+        let mut seq = T0;
+        apply(&mut store, "grok/session-start", None, &mut seq);
+        let outcomes: Vec<_> = [
+            "grok/pre-tool-use-search-replace",
+            "grok/pre-tool-use-via-claude-settings",
+            "grok/pre-tool-use-via-cursor-hooks",
+        ]
+        .iter()
+        .map(|n| apply(&mut store, n, None, &mut seq).outcome)
+        .collect();
+        assert_eq!(
+            outcomes,
+            [
+                store::EventOutcome::Applied,
+                store::EventOutcome::Repeated,
+                store::EventOutcome::Repeated
+            ]
+        );
+    }
+
+    /// Every tool's saved events, in the order a session sends them, make one session each.
+    #[test]
+    fn each_tool_makes_one_session_from_its_events() {
+        for (tool, names) in [
+            (
+                "claude-code",
+                &[
+                    "session-start",
+                    "user-prompt-submit",
+                    "pre-tool-use-edit",
+                    "post-tool-batch-write",
+                    "stop",
+                    "session-end",
+                ][..],
+            ),
+            (
+                "antigravity",
+                &[
+                    "session-start",
+                    "pre-invocation-first",
+                    "pre-tool-use-write-file",
+                    "post-tool-use-write-file",
+                    "stop",
+                ][..],
+            ),
+            (
+                "codex",
+                &[
+                    "session-start",
+                    "user-prompt-submit",
+                    "pre-tool-use-apply-patch",
+                    "post-tool-use-apply-patch",
+                    "stop",
+                    "session-end",
+                ][..],
+            ),
+            (
+                "cursor",
+                &[
+                    "session-start",
+                    "before-submit-prompt",
+                    "pre-tool-use-write",
+                    "post-tool-use-write",
+                    "stop-completed",
+                    "session-end",
+                ][..],
+            ),
+        ] {
+            let mut store = store::Store::open_in_memory().unwrap();
+            let mut seq = T0;
+            let mut sessions = std::collections::BTreeSet::new();
+            for n in names {
+                // The saved events come from more than one run: give them one session.
+                let a = apply(&mut store, &format!("{tool}/{n}"), Some("one"), &mut seq);
+                assert_eq!(a.outcome, store::EventOutcome::Applied, "{tool}/{n}");
+                sessions.extend(a.session.map(|s| s.id));
+            }
+            assert_eq!(sessions.len(), 1, "{tool}: {sessions:?}");
+        }
+    }
+}

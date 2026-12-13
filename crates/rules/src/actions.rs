@@ -8,7 +8,9 @@ use crate::closed_list;
 use crate::item::{Intake, ItemStatus, Source};
 use crate::message::{MessageKind, MessageState};
 use crate::note::NoteState;
-use crate::people::{InvitationStatus, MachineState, MembershipFacts, MembershipMove, Role};
+use crate::people::{
+    CloudKeyStatus, InvitationStatus, MachineState, MembershipFacts, MembershipMove, Role,
+};
 use crate::session::SessionStatus;
 
 closed_list! {
@@ -54,6 +56,7 @@ closed_list! {
         RemoveMember = "remove_member", "Remove from the team",
         RemoveMachine = "remove_machine", "Remove this machine",
         RevokeInvitation = "revoke_invitation", "Revoke",
+        RevokeCloudKey = "revoke_cloud_key", "Revoke this key",
     }
 }
 
@@ -414,6 +417,25 @@ pub fn invitation_actions(status: InvitationStatus, actor: &Actor) -> Vec<Allowe
         actor,
         "Only an admin revokes invitations.",
     )]
+}
+
+/// The actions on a cloud key, for this actor: its maker or an admin revokes it, in the browser.
+pub fn cloud_key_actions(status: CloudKeyStatus, is_maker: bool, actor: &Actor) -> Vec<Allowed> {
+    let verdict = if actor.role.is_none() {
+        no(Action::RevokeCloudKey, NOT_MEMBER)
+    } else if status == CloudKeyStatus::Revoked {
+        no(Action::RevokeCloudKey, "It is revoked already.")
+    } else if actor.surface != Surface::Browser {
+        no(Action::RevokeCloudKey, IN_BROWSER)
+    } else if is_maker || actor.role.is_some_and(Role::is_admin) {
+        yes(Action::RevokeCloudKey)
+    } else {
+        no(
+            Action::RevokeCloudKey,
+            "Only its maker or an admin revokes it.",
+        )
+    };
+    vec![verdict]
 }
 
 #[cfg(test)]

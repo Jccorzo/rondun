@@ -1,20 +1,125 @@
 //! Each coding tool's hook JSON to one common event, and the answer back into the tool's format
-//! (plan 01, section 5). Plain functions: no rules, no I/O.
+//! (plan 01, section 5). Plain functions: no rules, no I/O. The hook command (`agent-sync hook`)
+//! reads stdin and the environment, calls [`parse`], records the event, and prints [`answer`].
 //!
 //! Paths in a tool's event are text with a declared style (`posix` or `windows`), never
-//! `std::path::Path`; they become repository paths with `/` before claims and the overlap check.
+//! `std::path::Path`; they become repository paths with `/` before claims and the overlap check
+//! ([`ToolPath::in_repo`]).
+//!
+//! The prompt a person typed goes to the local store as it is, because a handover carries every
+//! message word for word; screens show only its title ([`redact::title`]), with secrets hidden.
+//! Neither is logged or printed.
 
+mod answer;
+mod detect;
+mod parse;
+pub mod path;
+pub mod redact;
+
+pub use answer::{Output, Reply, answer, carries_context, quiet};
+pub use detect::{Dialect, real_agent};
+pub use parse::{Parsed, parse};
+pub use path::{PathStyle, ToolPath};
 pub use rules::session::Agent;
 
-#[cfg(test)]
-mod tests {
-    use rules::ClosedList;
+use rules::ClosedList;
+use rules::session::{HookEvent, PauseReason};
 
-    #[test]
-    fn claude_code_is_a_known_agent() {
-        assert_eq!(
-            super::Agent::parse("claude-code"),
-            Some(super::Agent::ClaudeCode)
-        );
+/// The variables the hook runs with, as `(name, value)`. Only some are read: the ones that say
+/// which tool runs the hook, and the values of secret variables, to hide them in titles.
+#[derive(Clone, Copy, Debug)]
+pub struct Env<'a>(pub &'a [(String, String)]);
+
+impl<'a> Env<'a> {
+    /// A variable's value, when it is set and not empty.
+    pub fn get(&self, name: &str) -> Option<&'a str> {
+        self.0
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.trim().is_empty())
+    }
+
+    fn pairs(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.0.iter().map(|(n, v)| (n.as_str(), v.as_str()))
     }
 }
+
+/// One hook event in the common form (plan 01, section 5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    /// The tool that really runs the hook. Grok Build's terminal runs the hooks of Claude Code's
+    /// and Cursor's files too; their events are its own.
+    pub agent: Agent,
+    /// The shape of the input, and so of the answer.
+    pub dialect: Dialect,
+    pub event: HookEvent,
+    /// The tool's own name for the event, such as `PreToolUse`.
+    pub tool_event: String,
+    /// The tool's id of the conversation (`external_id`).
+    pub session: String,
+    /// Antigravity's `rootConversationId`, when it differs: the conversation a subagent belongs
+    /// to.
+    pub parent: Option<String>,
+    /// The folder the tool works in: its workspace root, else its `cwd`.
+    pub workspace: Option<ToolPath>,
+    /// The folder relative paths are read from.
+    pub cwd: Option<ToolPath>,
+    /// The files an edit names (before an edit) or named (after tools), as the tool wrote them.
+    pub paths: Vec<ToolPath>,
+    /// The tool call's id, the first of a batch.
+    pub tool_call: Option<String>,
+    /// The turn's id, when the tool gives one.
+    pub turn: Option<String>,
+    /// For a prompt: the title made from its first line, secrets hidden.
+    pub title: Option<String>,
+    /// For a prompt: the text as the person typed it, for the handover. Never logged or printed.
+    pub prompt: Option<String>,
+    /// For a failed turn: why, as far as the tool says. Unknown reasons are `error`.
+    pub pause: Option<PauseReason>,
+    /// A shell command ran: files may have changed without an edit event.
+    pub ran_shell: bool,
+    /// Whether a person is there to answer. `None` when the tool doesn't say.
+    pub attended: Option<bool>,
+    /// The start's source, such as `startup` or `resume`.
+    pub source: Option<String>,
+    /// The tool's conversation file, as the tool names it.
+    pub transcript: Option<ToolPath>,
+}
+
+impl Event {
+    /// The files as repository paths with `/`, for the repository whose top folder is `root`.
+    /// Files outside it are left out.
+    pub fn repo_paths(&self, root: &ToolPath) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for p in &self.paths {
+            let full = match &self.cwd {
+                Some(cwd) => cwd.join(p),
+                None => p.clone(),
+            };
+            if let Some(r) = full.in_repo(root)
+                && !out.contains(&r)
+            {
+                out.push(r);
+            }
+        }
+        out
+    }
+
+    /// What makes two deliveries of one event the same: Grok Build's terminal may run our hook
+    /// from two files for one event. `None` when the event has no id to tell repeats by; those
+    /// events are safe to apply twice (a start returns the same session, an end ends it once).
+    pub fn repeat_key(&self) -> Option<String> {
+        let id = self.tool_call.as_deref().or(self.turn.as_deref())?;
+        Some(format!(
+            "{}:{}:{}:{}",
+            self.agent.as_str(),
+            self.session,
+            self.event.as_str(),
+            id
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests;

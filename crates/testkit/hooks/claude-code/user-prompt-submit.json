@@ -1,0 +1,28 @@
+{
+  "source": "recorded",
+  "note": "Claude Code 2.1.346 on macOS, recorded 2026-12-13 with `claude -p` and project hooks in a throwaway repository",
+  "agent_flag": "claude-code",
+  "event_arg": "UserPromptSubmit",
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "CLAUDECODE": "1",
+    "CLAUDE_CODE_SESSION_ATTENDED": "0"
+  },
+  "input": {
+    "session_id": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "transcript_path": "/Users/someone/.claude/projects/-Users-someone-work-shop/eb96eaea-0bd7-4c74-8ff1-a848839b515d.jsonl",
+    "cwd": "/Users/someone/work/shop",
+    "prompt_id": "fc5b1a78-7f64-4439-9f70-3185782ccbcf",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "Create a file notes.txt containing the line 'one'. Then edit notes.txt so the line says 'two'. Then run the shell command: echo done. Reply with just OK."
+  },
+  "expect": {
+    "agent": "claude-code",
+    "session": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "root": "/Users/someone/work/shop",
+    "event": "prompt",
+    "title": "Create a file notes.txt containing the line 'one'. Then edit notes.txt so the…",
+    "turn": "fc5b1a78-7f64-4439-9f70-3185782ccbcf"
+  }
+}
