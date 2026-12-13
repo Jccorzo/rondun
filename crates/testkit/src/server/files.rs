@@ -1,0 +1,1055 @@
+//! Projects and project files in the test server (plan 07, 3.3 and 3.5, routes of 4.3): enough
+//! for the core's pass to be tested against a server: projects, a repository's project, the
+//! changes after a cursor, contents, versions, writes with their conflict copies, and deletes.
+//! Every decision is `rules`': `set_repository_project`, `project_file::write`, `file_step`.
+//! Shortcuts, restore, resolve and share aren't answered here.
+
+use super::{Answer, Caller, World, json, new_id, refusal, refusal_with};
+use api::project::*;
+use api::requests::One;
+use api::views::RepositoryRef;
+use api::*;
+use base64::Engine as _;
+use rules::actions::{Actor, Surface};
+use rules::project::ProjectState;
+use rules::project_file::{
+    self as pf, FileState, FileStatus, VersionKind, VersionStatus, Visibility, WriteFacts,
+    WriteOutcome,
+};
+use rules::repository::Home;
+use rules::{Code, Millis, Refusal};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+
+/// A project in the test server.
+pub(super) struct Project {
+    pub team: TeamId,
+    pub name: String,
+    pub state: ProjectState,
+    pub last_seq: i64,
+    pub created_at: Millis,
+}
+
+/// One version of a file.
+#[derive(Clone)]
+pub(super) struct Version {
+    pub write: FileWriteId,
+    pub version: i64,
+    pub kind: VersionKind,
+    pub base: i64,
+    pub sha256: Option<String>,
+    pub content: Option<Vec<u8>>,
+    pub executable: bool,
+    pub at: Millis,
+    pub user: UserId,
+    pub machine: Option<MachineId>,
+}
+
+/// A file in the test server.
+pub(super) struct File {
+    pub project: ProjectId,
+    pub owner: Option<UserId>,
+    pub path: String,
+    pub state: FileState,
+    pub seq: i64,
+    pub conflict_of: Option<(ProjectFileId, i64)>,
+    pub versions: Vec<Version>,
+    pub deleted_at: Option<Millis>,
+}
+
+impl File {
+    fn head(&self) -> &Version {
+        self.versions.last().expect("a file has a version")
+    }
+
+    fn status(&self, now: Millis) -> FileStatus {
+        pf::file_status(self.state, pf::delete_left(self.deleted_at, now), true)
+    }
+}
+
+/// The projects and files of the test server.
+#[derive(Default)]
+pub(super) struct Files {
+    pub projects: BTreeMap<ProjectId, Project>,
+    /// A repository's project: one row per repository.
+    pub repository_project: HashMap<RepositoryId, ProjectId>,
+    pub files: BTreeMap<ProjectFileId, File>,
+    /// The answer to a write that made a conflict copy, by its write id: (original, copy).
+    pub copies: HashMap<FileWriteId, (ProjectFileId, ProjectFileId)>,
+}
+
+fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn one<T: serde::Serialize>(status: u16, view: T, now: Millis) -> Answer {
+    (
+        status,
+        json(&One {
+            server_time: now.into(),
+            view,
+        }),
+    )
+}
+
+fn bad(message: impl Into<String>) -> Answer {
+    refusal(Refusal::with_message(Code::BadInput, message))
+}
+
+/// The surface of the request being answered, from its header.
+fn surface_of(w: &World) -> Surface {
+    api::surface_from_header(w.surfaces.last().and_then(|(_, s)| s.as_deref()))
+}
+
+impl World {
+    fn project_view(&self, id: &ProjectId) -> ProjectView {
+        let p = &self.files.projects[id];
+        let live: Vec<&File> = self
+            .files
+            .files
+            .values()
+            .filter(|f| &f.project == id && f.state == FileState::Live)
+            .collect();
+        ProjectView {
+            id: id.clone(),
+            team: p.team.clone(),
+            name: p.name.clone(),
+            state: p.state.into(),
+            repositories: self
+                .files
+                .repository_project
+                .iter()
+                .filter(|(_, pid)| *pid == id)
+                .map(|(r, _)| RepositoryRef {
+                    id: r.clone(),
+                    name: self
+                        .repositories
+                        .get(r)
+                        .map(|r| r.name.clone())
+                        .unwrap_or_default(),
+                    home: Home::Team.into(),
+                })
+                .collect(),
+            seq: p.last_seq,
+            live_files: live.len() as i64,
+            stored_bytes: self.stored_bytes(id),
+            max_files: pf::MAX_FILES as i64,
+            max_bytes: pf::MAX_PROJECT_BYTES,
+            open_conflicts: live.iter().filter(|f| f.conflict_of.is_some()).count() as i64,
+            created_at: p.created_at.into(),
+            actions: Vec::new(),
+        }
+    }
+
+    fn stored_bytes(&self, project: &ProjectId) -> i64 {
+        self.files
+            .files
+            .values()
+            .filter(|f| &f.project == project)
+            .flat_map(|f| &f.versions)
+            .filter_map(|v| v.content.as_ref().map(|c| c.len() as i64))
+            .sum()
+    }
+
+    fn team_bytes(&self, team: &TeamId) -> i64 {
+        let ids: Vec<ProjectId> = self
+            .files
+            .projects
+            .iter()
+            .filter(|(_, p)| &p.team == team)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.iter().map(|id| self.stored_bytes(id)).sum()
+    }
+
+    fn author(&self, v: &Version) -> FileAuthor {
+        FileAuthor {
+            user: Some(self.person(&v.user)),
+            machine: v
+                .machine
+                .as_ref()
+                .and_then(|m| self.machines.get(m))
+                .map(|m| m.name.clone()),
+            cloud: false,
+            surface: Surface::Command.into(),
+            session: None,
+        }
+    }
+
+    fn file_view(&self, id: &ProjectFileId, now: Millis) -> ProjectFileView {
+        let f = &self.files.files[id];
+        let head = f.head();
+        let status = f.status(now);
+        ProjectFileView {
+            id: id.clone(),
+            project: f.project.clone(),
+            path: f.path.clone(),
+            visibility: pf::visibility(&f.path).into(),
+            status: status.into(),
+            version: head.version,
+            kind: head.kind.into(),
+            seq: f.seq,
+            size: head.content.as_ref().map(|c| c.len() as i64).or_else(|| {
+                // A purged content keeps its size in the server; the fake keeps none.
+                head.sha256.as_ref().map(|_| 0)
+            }),
+            sha256: head.sha256.clone(),
+            executable: head.executable,
+            changed_at: head.at.into(),
+            changed_by: self.author(head),
+            conflict_of: f.conflict_of.as_ref().map(|(of, base)| ConflictOf {
+                file: of.clone(),
+                path: self
+                    .files
+                    .files
+                    .get(of)
+                    .map(|o| o.path.clone())
+                    .unwrap_or_default(),
+                base_version: *base,
+            }),
+            open_conflicts: self
+                .files
+                .files
+                .values()
+                .filter(|c| {
+                    c.state == FileState::Live && c.conflict_of.as_ref().is_some_and(|o| &o.0 == id)
+                })
+                .count() as i64,
+            restorable_until: match status {
+                FileStatus::Deleted => f.deleted_at.map(|d| pf::restorable_until(d).into()),
+                _ => None,
+            },
+            actions: Vec::new(),
+        }
+    }
+
+    fn version_view(&self, v: &Version) -> ProjectFileVersionView {
+        ProjectFileVersionView {
+            write: v.write.clone(),
+            version: v.version,
+            kind: v.kind.into(),
+            status: VersionStatus::Stored.into(),
+            base_version: v.base,
+            size: v.content.as_ref().map(|c| c.len() as i64),
+            sha256: v.sha256.clone(),
+            executable: v.executable,
+            at: v.at.into(),
+            by: self.author(v),
+            actions: Vec::new(),
+        }
+    }
+
+    /// Whether the caller may see the file: a team file, or its own personal one.
+    fn sees(&self, user: &UserId, f: &File) -> bool {
+        f.owner.as_ref().is_none_or(|o| o == user)
+    }
+
+    /// The live file of a project at a path, for an audience.
+    fn live_at(
+        &self,
+        project: &ProjectId,
+        owner: Option<&UserId>,
+        path: &str,
+    ) -> Option<ProjectFileId> {
+        let key = pf::path_key(path);
+        self.files
+            .files
+            .iter()
+            .find(|(_, f)| {
+                &f.project == project
+                    && f.state == FileState::Live
+                    && f.owner.as_ref() == owner
+                    && pf::path_key(&f.path) == key
+            })
+            .map(|(id, _)| id.clone())
+    }
+
+    fn next_seq(&mut self, project: &ProjectId) -> i64 {
+        let p = self.files.projects.get_mut(project).expect("project");
+        p.last_seq += 1;
+        p.last_seq
+    }
+
+    /// Makes a project, or finds the one with this id. `name_taken` when another active project
+    /// of the team has the name.
+    fn put_project(
+        &mut self,
+        team: &TeamId,
+        id: &ProjectId,
+        name: &str,
+        now: Millis,
+    ) -> Result<bool, Answer> {
+        rules::project::check_name(name).map_err(refusal)?;
+        if let Some(p) = self.files.projects.get(id) {
+            if &p.team != team {
+                return Err(refusal(Refusal::new(Code::NotFound)));
+            }
+            if p.name != name {
+                return Err(refusal_with(
+                    Refusal::new(Code::IdReused),
+                    Current::Project(self.project_view(id)),
+                ));
+            }
+            return Ok(false);
+        }
+        if let Some((other, _)) = self
+            .files
+            .projects
+            .iter()
+            .find(|(_, p)| &p.team == team && p.name == name && p.state == ProjectState::Active)
+        {
+            let other = other.clone();
+            return Err(refusal_with(
+                Refusal::new(Code::NameTaken),
+                Current::Project(self.project_view(&other)),
+            ));
+        }
+        self.files.projects.insert(
+            id.clone(),
+            Project {
+                team: team.clone(),
+                name: name.to_owned(),
+                state: ProjectState::Active,
+                last_seq: 0,
+                created_at: now,
+            },
+        );
+        Ok(true)
+    }
+
+    fn free_name(&self, team: &TeamId, name: &str) -> String {
+        let taken = |n: &str| {
+            self.files
+                .projects
+                .values()
+                .any(|p| &p.team == team && p.name == n && p.state == ProjectState::Active)
+        };
+        if !taken(name) {
+            return name.to_owned();
+        }
+        (2..)
+            .map(|n| rules::project::next_name(name, n))
+            .find(|n| !taken(n))
+            .expect("a free name")
+    }
+
+    /// The one write (3.5), as the server decides it. `None` for the machine: a test's own write.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn write_file(
+        &mut self,
+        user: &UserId,
+        machine: Option<&MachineId>,
+        project: &ProjectId,
+        file: ProjectFileId,
+        write: FileWriteId,
+        req: &ProjectFileWrite,
+        bytes: Vec<u8>,
+        now: Millis,
+    ) -> Answer {
+        if let Err(r) = pf::check_path(&req.path) {
+            return refusal(r);
+        }
+        let team = self.files.projects[project].team.clone();
+        let owner = (pf::visibility(&req.path) == Visibility::Personal).then(|| user.clone());
+        let sha = sha_hex(&bytes);
+        // The same write again.
+        if let Some((fid, v)) = self.files.files.iter().find_map(|(id, f)| {
+            f.versions
+                .iter()
+                .find(|v| v.write == write)
+                .map(|v| (id.clone(), v.clone()))
+        }) {
+            let facts = WriteFacts {
+                repeated: Some(pf::Repeated {
+                    same_content: v.sha256.as_deref() == Some(sha.as_str()),
+                    was_conflict_copy: false,
+                }),
+                file: None,
+                path_taken_by: None,
+                same_as_head: false,
+                base_version: req.base_version,
+                size: bytes.len(),
+                live_files: 0,
+                stored_bytes: 0,
+                team_bytes: 0,
+            };
+            return match pf::write(&facts) {
+                Err(r) => refusal(r),
+                Ok(_) => match self.files.copies.get(&write).cloned() {
+                    Some((original, copy)) => self.stale_with_copy(&original, &copy, now),
+                    None => one(
+                        200,
+                        ProjectFileWritten {
+                            file: self.file_view(&fid, now),
+                            created: v.version == 1,
+                            restored: v.kind == VersionKind::Restore,
+                            unchanged: false,
+                        },
+                        now,
+                    ),
+                },
+            };
+        }
+        let existing = match self.files.files.get(&file) {
+            Some(f) if &f.project != project || !self.sees(user, f) => {
+                return refusal(Refusal::new(Code::NotFound));
+            }
+            Some(f) => Some((f.status(now), f.head().version)),
+            None => None,
+        };
+        let taken = match existing {
+            Some(_) => None,
+            None => self.live_at(project, owner.as_ref(), &req.path),
+        };
+        let compared = if existing.is_some() {
+            Some(file.clone())
+        } else {
+            taken.clone()
+        };
+        let same_as_head = compared.as_ref().is_some_and(|id| {
+            let h = self.files.files[id].head();
+            h.sha256.as_deref() == Some(sha.as_str()) && h.executable == req.executable
+        });
+        let live_files = self
+            .files
+            .files
+            .values()
+            .filter(|f| &f.project == project && f.state == FileState::Live)
+            .count();
+        let facts = WriteFacts {
+            repeated: None,
+            file: existing,
+            path_taken_by: taken.as_ref().map(|id| self.files.files[id].head().version),
+            same_as_head,
+            base_version: req.base_version,
+            size: bytes.len(),
+            live_files,
+            stored_bytes: self.stored_bytes(project),
+            team_bytes: self.team_bytes(&team),
+        };
+        let outcome = match pf::write(&facts) {
+            Ok(o) => o,
+            Err(r) => return refusal(r),
+        };
+        let version = |n: i64, kind: VersionKind| Version {
+            write: write.clone(),
+            version: n,
+            kind,
+            base: req.base_version,
+            sha256: Some(sha.clone()),
+            content: Some(bytes.clone()),
+            executable: req.executable,
+            at: now,
+            user: user.clone(),
+            machine: machine.cloned(),
+        };
+        match outcome {
+            WriteOutcome::Same => unreachable!("handled above"),
+            WriteOutcome::Unchanged => {
+                let id = compared.expect("unchanged names a file");
+                one(
+                    200,
+                    ProjectFileWritten {
+                        file: self.file_view(&id, now),
+                        created: false,
+                        restored: false,
+                        unchanged: true,
+                    },
+                    now,
+                )
+            }
+            WriteOutcome::Created => {
+                let seq = self.next_seq(project);
+                self.files.files.insert(
+                    file.clone(),
+                    File {
+                        project: project.clone(),
+                        owner,
+                        path: req.path.clone(),
+                        state: FileState::Live,
+                        seq,
+                        conflict_of: None,
+                        versions: vec![version(1, VersionKind::Write)],
+                        deleted_at: None,
+                    },
+                );
+                one(
+                    200,
+                    ProjectFileWritten {
+                        file: self.file_view(&file, now),
+                        created: true,
+                        restored: false,
+                        unchanged: false,
+                    },
+                    now,
+                )
+            }
+            WriteOutcome::NewVersion | WriteOutcome::Restored => {
+                let seq = self.next_seq(project);
+                let restored = outcome == WriteOutcome::Restored;
+                let f = self.files.files.get_mut(&file).expect("file");
+                let n = f.head().version + 1;
+                f.versions.push(version(
+                    n,
+                    if restored {
+                        VersionKind::Restore
+                    } else {
+                        VersionKind::Write
+                    },
+                ));
+                f.state = FileState::Live;
+                f.deleted_at = None;
+                f.seq = seq;
+                one(
+                    200,
+                    ProjectFileWritten {
+                        file: self.file_view(&file, now),
+                        created: false,
+                        restored,
+                        unchanged: false,
+                    },
+                    now,
+                )
+            }
+            WriteOutcome::ConflictCopy => {
+                let original = compared.expect("a conflict copy names a file");
+                let who = machine
+                    .and_then(|m| self.machines.get(m))
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| "cloud".to_owned());
+                let copy_path = pf::conflict_path(&req.path, &who, now, |p| {
+                    self.live_at(project, owner.as_ref(), p).is_some()
+                });
+                let seq = self.next_seq(project);
+                let copy = ProjectFileId::new(new_id());
+                self.files.files.insert(
+                    copy.clone(),
+                    File {
+                        project: project.clone(),
+                        owner,
+                        path: copy_path,
+                        state: FileState::Live,
+                        seq,
+                        conflict_of: Some((original.clone(), req.base_version)),
+                        versions: vec![version(1, VersionKind::Write)],
+                        deleted_at: None,
+                    },
+                );
+                self.files
+                    .copies
+                    .insert(write, (original.clone(), copy.clone()));
+                self.stale_with_copy(&original, &copy, now)
+            }
+        }
+    }
+
+    fn stale_with_copy(
+        &self,
+        original: &ProjectFileId,
+        copy: &ProjectFileId,
+        now: Millis,
+    ) -> Answer {
+        let copy_view = self.file_view(copy, now);
+        refusal_with(
+            Refusal::with_message(Code::Stale, pf::stale_message(&copy_view.path)),
+            Current::ProjectFile(Box::new(ProjectFileNow {
+                file: self.file_view(original, now),
+                conflict_copy: Some(copy_view),
+            })),
+        )
+    }
+
+    pub(super) fn delete_file(
+        &mut self,
+        user: &UserId,
+        machine: Option<&MachineId>,
+        file: &ProjectFileId,
+        req: &ProjectFileDelete,
+        surface: Surface,
+        now: Millis,
+    ) -> Answer {
+        let Some(f) = self.files.files.get(file).filter(|f| self.sees(user, f)) else {
+            return refusal(Refusal::new(Code::NotFound));
+        };
+        if let Some(v) = f.versions.iter().find(|v| v.write == req.write) {
+            return if v.kind == VersionKind::Delete {
+                one(200, self.file_view(file, now), now)
+            } else {
+                refusal(Refusal::new(Code::IdReused))
+            };
+        }
+        if !surface.is_person() {
+            return refusal(Refusal::with_message(
+                Code::NotAllowed,
+                "Only a person deletes a project file.",
+            ));
+        }
+        let head = f.head().version;
+        if let Err(r) = pf::file_step(
+            f.state,
+            f.status(now),
+            pf::FileMove::Delete {
+                seen: req.seen_version,
+                head,
+            },
+        ) {
+            return match r.code {
+                Code::Stale => refusal_with(
+                    r,
+                    Current::ProjectFile(Box::new(ProjectFileNow {
+                        file: self.file_view(file, now),
+                        conflict_copy: None,
+                    })),
+                ),
+                _ => refusal(r),
+            };
+        }
+        let project = f.project.clone();
+        let seq = self.next_seq(&project);
+        let f = self.files.files.get_mut(file).expect("file");
+        f.versions.push(Version {
+            write: req.write.clone(),
+            version: head + 1,
+            kind: VersionKind::Delete,
+            base: req.seen_version,
+            sha256: None,
+            content: None,
+            executable: false,
+            at: now,
+            user: user.clone(),
+            machine: machine.cloned(),
+        });
+        f.state = FileState::Deleted;
+        f.deleted_at = Some(now);
+        f.seq = seq;
+        one(200, self.file_view(file, now), now)
+    }
+}
+
+/// The answer to a project route, or `None` for any other route. The caller is a member of
+/// `team` (checked before).
+pub(super) fn route(
+    w: &mut World,
+    caller: &Caller,
+    team: &TeamId,
+    m: &api::routes::Matched<'_>,
+    body: &[u8],
+    now: Millis,
+) -> Option<Answer> {
+    let name = m.route.name;
+    if !api::routes::PROJECT_ROUTES.contains(&name) {
+        return None;
+    }
+    macro_rules! parse {
+        () => {
+            match super::parse(body) {
+                Ok(v) => v,
+                Err(a) => return Some(a),
+            }
+        };
+    }
+    let p = |n: &str| m.param(n).unwrap_or("").to_owned();
+    // Routes of a repository.
+    if name == "repository_project" || name == "repository_project_set" {
+        let repo = RepositoryId::new(p("repository"));
+        if !w.repositories.get(&repo).is_some_and(|r| &r.team == team) {
+            return Some(refusal(Refusal::new(Code::NotFound)));
+        }
+        if name == "repository_project" {
+            return Some(match w.files.repository_project.get(&repo).cloned() {
+                Some(id) => one(
+                    200,
+                    RepositoryProject {
+                        project: w.project_view(&id),
+                        shortcuts: Vec::new(),
+                        attached_now: false,
+                    },
+                    now,
+                ),
+                None => refusal(Refusal::new(Code::NotFound)),
+            });
+        }
+        let req: RepositoryProjectSet = parse!();
+        let actor = Actor {
+            surface: surface_of(w),
+            role: w.role(team, &caller.user),
+            is_holders_person: false,
+            is_sender: false,
+        };
+        let wanted = w.files.projects.get(&req.project);
+        let facts = rules::project::RepositoryProjectFacts {
+            actor,
+            current: w
+                .files
+                .repository_project
+                .get(&repo)
+                .map(|p| p.as_str().to_owned()),
+            wanted_exists: wanted.is_some_and(|p| p.state == ProjectState::Active),
+            wanted_same_team: wanted.is_some_and(|p| &p.team == team),
+            seen: req.seen.as_ref().map(|s| s.as_str().to_owned()),
+        };
+        return Some(
+            match rules::project::set_repository_project(&facts, req.project.as_str()) {
+                Err(r) if r.code == Code::Stale => {
+                    let current = w.files.repository_project[&repo].clone();
+                    refusal_with(r, Current::Project(w.project_view(&current)))
+                }
+                Err(r) => refusal(r),
+                Ok(rules::project::SetOutcome::Same) => {
+                    let current = w.files.repository_project[&repo].clone();
+                    one(
+                        200,
+                        RepositoryProject {
+                            project: w.project_view(&current),
+                            shortcuts: Vec::new(),
+                            attached_now: false,
+                        },
+                        now,
+                    )
+                }
+                Ok(outcome) => {
+                    if !w.files.projects.contains_key(&req.project) {
+                        let wanted = req.name.clone().unwrap_or_else(|| {
+                            rules::project::name_from(&w.repositories[&repo].name)
+                        });
+                        let name = w.free_name(team, &wanted);
+                        if let Err(a) = w.put_project(team, &req.project, &name, now) {
+                            return Some(a);
+                        }
+                    }
+                    w.files
+                        .repository_project
+                        .insert(repo.clone(), req.project.clone());
+                    one(
+                        200,
+                        RepositoryProject {
+                            project: w.project_view(&req.project),
+                            shortcuts: Vec::new(),
+                            attached_now: outcome == rules::project::SetOutcome::Attached,
+                        },
+                        now,
+                    )
+                }
+            },
+        );
+    }
+    if name == "projects" {
+        let ids: Vec<ProjectId> = w
+            .files
+            .projects
+            .iter()
+            .filter(|(_, p)| &p.team == team && p.state == ProjectState::Active)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let projects = ids.iter().map(|id| w.project_view(id)).collect();
+        return Some(one(200, Projects { projects }, now));
+    }
+    let project = ProjectId::new(p("project"));
+    if name == "project" {
+        let req: ProjectPut = parse!();
+        return Some(match w.put_project(team, &project, &req.name, now) {
+            Ok(_) => one(200, w.project_view(&project), now),
+            Err(a) => a,
+        });
+    }
+    if !w
+        .files
+        .projects
+        .get(&project)
+        .is_some_and(|p| &p.team == team && p.state == ProjectState::Active)
+    {
+        return Some(refusal(Refusal::new(Code::NotFound)));
+    }
+    let file = ProjectFileId::new(p("file"));
+    let visible = |w: &World, id: &ProjectFileId| {
+        w.files
+            .files
+            .get(id)
+            .is_some_and(|f| f.project == project && w.sees(&caller.user, f))
+    };
+    Some(match name {
+        "project_changes" => {
+            let last = w.files.projects[&project].last_seq;
+            let after: i64 = m
+                .query_value("after")
+                .and_then(|a| a.parse().ok())
+                .unwrap_or(0);
+            let limit: usize = m
+                .query_value("limit")
+                .and_then(|a| a.parse().ok())
+                .unwrap_or(pf::LIST_LIMIT)
+                .min(pf::LIST_LIMIT);
+            let reset = after > last;
+            let after = if reset { 0 } else { after };
+            let mut changed: Vec<(i64, ProjectFileId)> = w
+                .files
+                .files
+                .iter()
+                .filter(|(_, f)| f.project == project && f.seq > after)
+                .filter(|(_, f)| w.sees(&caller.user, f))
+                .map(|(id, f)| (f.seq, id.clone()))
+                .collect();
+            changed.sort();
+            let more = changed.len() > limit;
+            changed.truncate(limit);
+            let next_after = if more {
+                changed.last().map_or(after, |(s, _)| *s)
+            } else {
+                last
+            };
+            let files = changed.iter().map(|(_, id)| w.file_view(id, now)).collect();
+            one(
+                200,
+                ProjectChanges {
+                    project: ProjectRef {
+                        id: project.clone(),
+                        name: w.files.projects[&project].name.clone(),
+                    },
+                    files,
+                    next_after,
+                    more,
+                    reset,
+                },
+                now,
+            )
+        }
+        "project_files" => {
+            let prefix = m.query_value("prefix").unwrap_or("").to_owned();
+            let ids: Vec<ProjectFileId> = w
+                .files
+                .files
+                .iter()
+                .filter(|(_, f)| {
+                    f.project == project
+                        && f.state == FileState::Live
+                        && f.path.starts_with(&prefix)
+                        && w.sees(&caller.user, f)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            let files = ids.iter().map(|id| w.file_view(id, now)).collect();
+            one(
+                200,
+                ProjectFiles {
+                    project: w.project_view(&project),
+                    files,
+                    more: false,
+                },
+                now,
+            )
+        }
+        "project_file" => {
+            if !visible(w, &file) {
+                return Some(refusal(Refusal::new(Code::NotFound)));
+            }
+            let f = &w.files.files[&file];
+            let wanted: Option<i64> = m.query_value("version").and_then(|v| v.parse().ok());
+            let v = match wanted {
+                Some(n) => f.versions.iter().find(|v| v.version == n),
+                None => Some(f.head()),
+            };
+            match v.and_then(|v| v.content.as_ref().map(|c| (v, c))) {
+                Some((v, content)) => one(
+                    200,
+                    ProjectFileContent {
+                        file: w.file_view(&file, now),
+                        version: w.version_view(v),
+                        content: b64(content),
+                    },
+                    now,
+                ),
+                None => refusal(Refusal::new(Code::NotFound)),
+            }
+        }
+        "project_file_versions" => {
+            if !visible(w, &file) {
+                return Some(refusal(Refusal::new(Code::NotFound)));
+            }
+            let versions = w.files.files[&file]
+                .versions
+                .iter()
+                .rev()
+                .map(|v| w.version_view(v))
+                .collect();
+            one(
+                200,
+                ProjectFileVersions {
+                    file: w.file_view(&file, now),
+                    versions,
+                },
+                now,
+            )
+        }
+        "project_file_write" => {
+            let req: ProjectFileWrite = parse!();
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&req.content) else {
+                return Some(bad("The content isn't base64."));
+            };
+            if sha_hex(&bytes) != req.sha256 {
+                return Some(bad("The content doesn't match its SHA-256."));
+            }
+            let write = FileWriteId::new(p("write"));
+            w.write_file(
+                &caller.user,
+                Some(&caller.machine),
+                &project,
+                file,
+                write,
+                &req,
+                bytes,
+                now,
+            )
+        }
+        "project_file_delete" => {
+            let req: ProjectFileDelete = parse!();
+            let surface = surface_of(w);
+            w.delete_file(
+                &caller.user,
+                Some(&caller.machine),
+                &file,
+                &req,
+                surface,
+                now,
+            )
+        }
+        _ => refusal(Refusal::with_message(
+            Code::NotFound,
+            format!("The test server doesn't answer {name}."),
+        )),
+    })
+}
+
+/// A file as a test reads it from the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerFile {
+    pub id: ProjectFileId,
+    pub path: String,
+    pub state: FileState,
+    pub version: i64,
+    /// The newest content; `None` after a delete.
+    pub content: Option<Vec<u8>>,
+    pub executable: bool,
+    /// For a conflict copy: the file it was meant for.
+    pub conflict_of: Option<ProjectFileId>,
+}
+
+impl super::FakeServer {
+    /// Makes a project of a team, as a member would. Returns its id.
+    pub fn add_project(&self, team: &TeamId, name: &str) -> ProjectId {
+        let now = self.clock.now();
+        let id = ProjectId::new(new_id());
+        self.with(|w| w.put_project(team, &id, name, now).map(|_| ()))
+            .unwrap_or_else(|a| panic!("project {name}: {a:?}"));
+        id
+    }
+
+    /// The project of a repository, if it has one.
+    pub fn project_of(&self, repository: &RepositoryId) -> Option<ProjectId> {
+        self.with(|w| w.files.repository_project.get(repository).cloned())
+    }
+
+    /// Every file of a project, personal ones too, by path.
+    pub fn project_files(&self, project: &ProjectId) -> Vec<ServerFile> {
+        self.with(|w| {
+            let mut out: Vec<ServerFile> = w
+                .files
+                .files
+                .iter()
+                .filter(|(_, f)| &f.project == project)
+                .map(|(id, f)| ServerFile {
+                    id: id.clone(),
+                    path: f.path.clone(),
+                    state: f.state,
+                    version: f.head().version,
+                    content: f.head().content.clone(),
+                    executable: f.head().executable,
+                    conflict_of: f.conflict_of.as_ref().map(|c| c.0.clone()),
+                })
+                .collect();
+            out.sort_by(|a, b| a.path.cmp(&b.path));
+            out
+        })
+    }
+
+    /// A teammate's save, as the server takes it: `base` is the version they saw (0: new).
+    /// Returns the status and the answer.
+    pub fn save_project_file(
+        &self,
+        person: &super::TestPerson,
+        project: &ProjectId,
+        path: &str,
+        bytes: &[u8],
+        base: i64,
+    ) -> (u16, serde_json::Value) {
+        let now = self.clock.now();
+        self.with(|w| {
+            let owner = (pf::visibility(path) == Visibility::Personal).then(|| person.id.clone());
+            let file = w
+                .live_at(project, owner.as_ref(), path)
+                .or_else(|| {
+                    w.files
+                        .files
+                        .iter()
+                        .find(|(_, f)| &f.project == project && f.path == path)
+                        .map(|(id, _)| id.clone())
+                })
+                .unwrap_or_else(|| ProjectFileId::new(new_id()));
+            let req = ProjectFileWrite {
+                path: path.to_owned(),
+                base_version: base,
+                content: b64(bytes),
+                sha256: sha_hex(bytes),
+                executable: false,
+                session: None,
+            };
+            w.write_file(
+                &person.id,
+                None,
+                project,
+                file,
+                FileWriteId::new(new_id()),
+                &req,
+                bytes.to_vec(),
+                now,
+            )
+        })
+    }
+
+    /// A teammate deletes a file, having seen its newest version.
+    pub fn delete_project_file(
+        &self,
+        person: &super::TestPerson,
+        file: &ProjectFileId,
+    ) -> (u16, serde_json::Value) {
+        let now = self.clock.now();
+        self.with(|w| {
+            let Some(head) = w.files.files.get(file).map(|f| f.head().version) else {
+                return refusal(Refusal::new(Code::NotFound));
+            };
+            let req = ProjectFileDelete {
+                write: FileWriteId::new(new_id()),
+                seen_version: head,
+            };
+            w.delete_file(&person.id, None, file, &req, Surface::Browser, now)
+        })
+    }
+
+    /// Whether any request body so far held `needle` (a file's content goes as base64, so it is
+    /// looked for both as it is and encoded).
+    pub fn any_body_holds(&self, needle: &[u8]) -> bool {
+        let encoded = b64(needle);
+        self.with(|w| {
+            w.bodies.iter().any(|b| {
+                let has = |n: &[u8]| !n.is_empty() && b.windows(n.len()).any(|x| x == n);
+                has(needle) || has(encoded.trim_end_matches('=').as_bytes())
+            })
+        })
+    }
+}

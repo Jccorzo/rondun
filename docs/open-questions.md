@@ -632,3 +632,13 @@ PF1. **Where the landed contract differs from plan 07, section 4.** The code is 
       inputs and the wire types between client and server are as they were.
       `LocalProjectView.share_to: Option<TeamRef>` and `LocalFileView.secret` (the kind of
       secret, as a phrase) answer the desktop's PF5, items 1 and 3; both default to none.
+
+PF21. **A read-only project in a sandbox needs one more word and one more move (for P1's second
+    contract commit).** In a cloud sandbox the source project of a shortcut is pulled read-only
+    (`PassOptions.read_only`): nothing is sent, and a file the agent changed anyway is kept in
+    the blob folder and replaced by the team's version. Asked of P1: `HeldBack::ReadOnly`
+    (`read_only`, "From another project: read only") and `file_sync_step(HeldBack, Pulled) ->
+    Synced`, so the scan holds such an edit back and the next fetch puts the team's file in its
+    place, each by `rules`.
+    **Settled** by P1 in 765a271: `HeldBack::ReadOnly` and `(held_back, Pulled) -> synced` are in
+    the contract; files-core holds such an edit back as `read_only` and the fetch replaces it.
