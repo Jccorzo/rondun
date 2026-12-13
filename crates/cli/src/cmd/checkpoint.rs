@@ -299,6 +299,7 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
         transcript_path: transcript.as_deref(),
         hook_prompts: prompts,
         redactor: &redactor,
+        plan: None,
     });
     match saved {
         Ok(s) => {
@@ -461,6 +462,7 @@ fn continue_work(
             conversation,
             drift,
             folder: &folder,
+            plan: saved.plan().as_deref(),
         },
         &redactor_for(&folder),
     );
@@ -605,6 +607,9 @@ fn continue_from_team(
     std::fs::create_dir_all(&dir).map_err(unexpected)?;
     let bundle_path = dir.join(checkpoint::capture::BUNDLE_FILE);
     platform::replace_file(&bundle_path, &bundle.bytes).map_err(unexpected)?;
+    // The plan travels in every sharing mode.
+    let plan =
+        file(checkpoint::shelf::PLAN_FILE).map(|f| String::from_utf8_lossy(&f.bytes).into_owned());
     let conversation = match file(checkpoint::shelf::CONVERSATION_FILE) {
         Some(f) => transcript::from_team(&f.bytes),
         None => Err(facts
@@ -663,6 +668,7 @@ fn continue_from_team(
             // Restored just now: in this folder it is as it was at the checkpoint.
             drift: launch.here.then(Vec::new),
             folder: &folder,
+            plan: plan.as_deref(),
         },
         &redactor_for(&folder),
     );
@@ -788,7 +794,7 @@ fn confirm() -> Done {
                 failed: restated.failed,
                 next: restated.next,
                 test_result: restated.test_result,
-                plan: None,
+                plan: restated.plan,
             },
             now(),
         )

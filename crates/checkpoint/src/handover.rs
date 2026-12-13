@@ -9,11 +9,15 @@
 //!   from the person, word for word**, the agent's last message and its last action, and the
 //!   commands allowed;
 //! - `commands.md`: every command with its result;
-//! - `conversation.md`: the whole conversation, filtered and redacted.
+//! - `conversation.md`: the whole conversation, filtered and redacted;
+//! - `plan.md`, when the stopped session had a plan (`crate::session_plan`): its first part is
+//!   also in `summary.md`, right after the task, because in "code only" mode the person's
+//!   messages aren't there and the plan is the first thing the new agent reads about the task.
 //!
 //! Everything is redacted first, even on one machine: another tool may belong to another company.
 //! The prompt asks the new agent to restate the goal, what is done, what failed and what is next,
-//! and to run the tests, in `restated.md`, before it edits anything else.
+//! and to run the tests, in `restated.md`, before it edits anything else. When there is a plan, it
+//! restates which steps of it are left too ([`parse_restated`]).
 
 use crate::capture::Changed;
 use crate::facts::Facts;
@@ -38,6 +42,8 @@ pub struct Handover {
     pub summary: String,
     pub commands: String,
     pub conversation: String,
+    /// The stopped session's `plan.md`, redacted.
+    pub plan: Option<String>,
     /// What to tell the new agent first.
     pub prompt: String,
 }
@@ -52,6 +58,38 @@ pub struct Context<'a> {
     pub drift: Option<Vec<Changed>>,
     /// Where the new agent works.
     pub folder: &'a Path,
+    /// The checkpoint's `plan.md`, if it has one.
+    pub plan: Option<&'a str>,
+}
+
+/// The handover's copy of the stopped session's plan.
+pub const PLAN_FILE: &str = crate::shelf::PLAN_FILE;
+/// How much of the plan the summary shows: lines, and bytes.
+pub const PLAN_SUMMARY_LINES: usize = 150;
+pub const PLAN_SUMMARY_BYTES: usize = 12 * 1024;
+
+/// The plan's first [`PLAN_SUMMARY_LINES`] lines or [`PLAN_SUMMARY_BYTES`], whichever is less,
+/// without its own `# Plan` title; and whether it was cut.
+fn plan_summary(plan: &str) -> (String, bool) {
+    let body = plan
+        .strip_prefix("# Plan\n")
+        .unwrap_or(plan)
+        .trim_start_matches('\n');
+    let mut out = String::new();
+    let mut cut = false;
+    for (i, line) in body.lines().enumerate() {
+        if i == PLAN_SUMMARY_LINES || out.len() + line.len() + 1 > PLAN_SUMMARY_BYTES {
+            cut = true;
+            break;
+        }
+        // Its headings sit one level under the summary's own.
+        if line.starts_with('#') {
+            out.push('#');
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    (out, cut)
 }
 
 fn agent_label(word: &str) -> &'static str {
@@ -85,6 +123,15 @@ pub fn build(cx: &Context<'_>, redactor: &Redactor) -> Handover {
     }
     if let Some(first) = f.user_messages.first() {
         let _ = writeln!(s, "**Task, as the person first asked:** {first}\n");
+    }
+    if let Some(plan) = cx.plan.filter(|p| !p.trim().is_empty()) {
+        let (part, cut) = plan_summary(plan);
+        s.push_str("## Plan of the stopped agent\n\n");
+        s.push_str(part.trim_end());
+        s.push_str("\n\n");
+        if cut {
+            let _ = writeln!(s, "The rest is in {PLAN_FILE}, beside this file.\n");
+        }
     }
     let _ = writeln!(
         s,
@@ -274,11 +321,16 @@ pub fn build(cx: &Context<'_>, redactor: &Redactor) -> Handover {
 
     let (summary, _) = redactor.redact(&s);
     let (commands, _) = redactor.redact(&commands);
+    let plan = cx
+        .plan
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| redactor.redact(p).0);
     Handover {
         prompt: prompt(tool, cx.drift.is_none()),
         summary,
         commands,
         conversation,
+        plan,
     }
 }
 
@@ -290,10 +342,10 @@ pub fn prompt(old_tool: &str, new_worktree: bool) -> String {
         "Its uncommitted changes are in the working tree."
     };
     format!(
-        "Another coding agent ({old_tool}) started this work in this directory and was stopped before it finished. You are continuing it. {place} What it left for you is in `{DIR}/`: read every file there first (summary.md, then commands.md and conversation.md).
+        "Another coding agent ({old_tool}) started this work in this directory and was stopped before it finished. You are continuing it. {place} What it left for you is in `{DIR}/`: read every file there first (summary.md, then commands.md and conversation.md). Read {PLAN_FILE} before anything else, if it is there.
 
 Before you change any file:
-1. Write `{DIR}/{RESTATED}` with these headings: `## Goal`, `## Done`, `## Failed`, `## Next`, `## Tests`. Under them put the goal, what is done, what failed, and what is next, with every requirement you know of, including each one from the person's messages.
+1. Write `{DIR}/{RESTATED}` with these headings: `## Goal`, `## Plan`, `## Done`, `## Failed`, `## Next`, `## Tests`. Under them put the goal, which steps of the plan are left, in your words, and what you would change (only when {PLAN_FILE} is there), what is done, what failed, and what is next, with every requirement you know of, including each one from the person's messages.
 2. Run the tests, and under `## Tests` write the result as their output shows it (not the exit code).
 Edits to other files are refused until that file is complete.
 
@@ -304,7 +356,7 @@ Then finish the work. Don't commit and don't push unless the person's messages s
 /// What the edit hook says while the new session hasn't restated the work.
 pub fn confirm_hint() -> String {
     format!(
-        "You are continuing another agent's work. Before editing, read `{DIR}/summary.md`, run the tests, and write `{DIR}/{RESTATED}` with the headings `## Goal`, `## Done`, `## Failed`, `## Next` and `## Tests`. Then try the edit again."
+        "You are continuing another agent's work. Before editing, read `{DIR}/summary.md`, run the tests, and write `{DIR}/{RESTATED}` with the headings `## Goal`, `## Done`, `## Failed`, `## Next` and `## Tests`, and `## Plan` when `{DIR}/{PLAN_FILE}` is there. Then try the edit again."
     )
 }
 
@@ -322,19 +374,32 @@ pub struct Restated {
     pub failed: String,
     pub next: String,
     pub test_result: String,
+    /// Which steps of the stopped agent's plan are left. `None`: no Plan part.
+    pub plan: Option<String>,
+}
+
+/// The sentence a restatement without its Plan part gets, when the handover had a plan.
+pub const PLAN_MISSING: &str = "Restate the plan too: which steps are left.";
+
+/// Whether the handover in `folder` has the stopped agent's plan, so its restatement needs a
+/// Plan part.
+pub fn has_plan(folder: &Path) -> bool {
+    folder.join(DIR).join(PLAN_FILE).is_file()
 }
 
 /// Reads `restated.md`. Goal, done, next and tests must each say something; failed may say
-/// "nothing". The error names what is missing.
+/// "nothing"; plan must say something when the handover has a `plan.md`. The error names what
+/// is missing.
 pub fn read_restated(folder: &Path) -> Result<Restated, String> {
     let path = folder.join(DIR).join(RESTATED);
     let text = std::fs::read_to_string(&path)
         .map_err(|_| format!("`{DIR}/{RESTATED}` is not there yet"))?;
-    parse_restated(&text)
+    parse_restated(&text, has_plan(folder))
 }
 
-/// Parses the restatement's headings.
-pub fn parse_restated(text: &str) -> Result<Restated, String> {
+/// Parses the restatement's headings. `plan_expected`: the handover had a plan, so an empty or
+/// missing Plan part is refused.
+pub fn parse_restated(text: &str, plan_expected: bool) -> Result<Restated, String> {
     let mut parts: Vec<(String, String)> = Vec::new();
     for line in text.lines() {
         if let Some(h) = line.trim_start().strip_prefix('#') {
@@ -359,6 +424,7 @@ pub fn parse_restated(text: &str) -> Result<Restated, String> {
         failed: get(&["failed", "what failed"]),
         next: get(&["next", "what is next"]),
         test_result: get(&["tests", "test"]),
+        plan: Some(get(&["plan"])).filter(|p| !p.is_empty()),
     };
     let missing: Vec<&str> = [
         ("Goal", &r.goal),
@@ -370,7 +436,9 @@ pub fn parse_restated(text: &str) -> Result<Restated, String> {
     .filter(|(_, v)| v.is_empty())
     .map(|(n, _)| *n)
     .collect();
-    if missing.is_empty() {
+    if missing.is_empty() && plan_expected && r.plan.is_none() {
+        Err(PLAN_MISSING.to_owned())
+    } else if missing.is_empty() {
         Ok(r)
     } else {
         Err(format!(
@@ -398,6 +466,9 @@ pub fn write(top: &Path, h: &Handover) -> std::io::Result<PathBuf> {
         ("prompt.txt", &h.prompt),
     ] {
         std::fs::write(tmp.join(name), text)?;
+    }
+    if let Some(plan) = &h.plan {
+        std::fs::write(tmp.join(PLAN_FILE), plan)?;
     }
     let old = parent.join(format!("handoff.old-{}", std::process::id()));
     if dir.exists() {
@@ -582,6 +653,7 @@ mod tests {
                     path: "src/cmd/stats.rs".into(),
                 }]),
                 folder: Path::new("/w"),
+                plan: None,
             },
             &Redactor::new(),
         );
@@ -623,6 +695,7 @@ mod tests {
                 conversation: Ok(t),
                 drift: None,
                 folder: Path::new("/w"),
+                plan: None,
             },
             &Redactor::new(),
         );
@@ -640,13 +713,125 @@ mod tests {
     #[test]
     fn the_restatement_needs_goal_done_next_and_tests() {
         let ok = "## Goal\nStats.\n## Done\nCounting.\n## Failed\nnothing\n## Next\nIndent.\n## Tests\n3 failed: a, b, c\n";
-        let r = parse_restated(ok).unwrap();
+        let r = parse_restated(ok, false).unwrap();
         assert_eq!(r.next, "Indent.");
         assert_eq!(r.test_result, "3 failed: a, b, c");
-        let err = parse_restated("## Goal\nStats.\n## Next\n\n").unwrap_err();
+        let err = parse_restated("## Goal\nStats.\n## Next\n\n", false).unwrap_err();
         assert!(err.contains("Done, Next, Tests"), "{err}");
         assert!(is_restatement(".agent-sync/handoff/restated.md"));
         assert!(!is_restatement("src/restated.md"));
+    }
+
+    #[test]
+    fn the_handover_shows_the_plan_before_the_stopped_agent() {
+        let t = crate::testutil::TempDir::new("handover-plan");
+        let work = crate::testutil::clone_with_work(t.path());
+        let plan = "# Plan\n\nSession s1, Claude Code. Saved 2026-12-13 15:02 UTC.\n\n## Plan (approved by the person)\n\nWrite the CSV writer.\n\n## Steps\n\n- [x] Read the exporter\n- [ ] Add tests\n";
+        let mut f = facts();
+        let build_with = |f: &Facts, plan: Option<&str>| {
+            build(
+                &Context {
+                    facts: f,
+                    conversation: Err("not read".into()),
+                    drift: Some(Vec::new()),
+                    folder: &work,
+                    plan,
+                },
+                &Redactor::new(),
+            )
+        };
+        let h = build_with(&f, Some(plan));
+        let at = |needle: &str| {
+            h.summary
+                .find(needle)
+                .unwrap_or_else(|| panic!("{needle} not in the summary"))
+        };
+        assert!(at("**Task, as the person first asked:**") < at("## Plan of the stopped agent"));
+        assert!(at("## Plan of the stopped agent") < at("**Stopped agent:**"));
+        assert!(
+            h.summary
+                .contains("### Plan (approved by the person)\n\nWrite the CSV writer.")
+        );
+        assert!(h.summary.contains("- [ ] Add tests"));
+        assert!(!h.summary.contains("The rest is in plan.md"));
+        assert!(
+            h.prompt
+                .contains("Read plan.md before anything else, if it is there.")
+        );
+        assert!(h.prompt.contains("## Plan"));
+        let dir = write(&work, &h).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(PLAN_FILE)).unwrap(), plan);
+        assert!(has_plan(&work));
+
+        // In "code only" mode the person's messages aren't there: the plan comes first.
+        f.user_messages.clear();
+        let h = build_with(&f, Some(plan));
+        assert!(
+            h.summary.find("## Plan of the stopped agent") < h.summary.find("**Stopped agent:**")
+        );
+
+        // A long plan: its first 150 lines, and where the rest is.
+        let long: String = (0..400).map(|i| format!("- [ ] step {i}\n")).collect();
+        let h = build_with(&f, Some(&long));
+        assert!(h.summary.contains("- [ ] step 149\n"));
+        assert!(!h.summary.contains("- [ ] step 150\n"));
+        assert!(
+            h.summary
+                .contains("The rest is in plan.md, beside this file.")
+        );
+        assert_eq!(h.plan.as_deref(), Some(long.as_str()));
+
+        // No plan: no part, no file.
+        let h = build_with(&f, None);
+        assert!(!h.summary.contains("Plan of the stopped agent"));
+        assert_eq!(h.plan, None);
+        write(&work, &h).unwrap();
+        assert!(!has_plan(&work));
+    }
+
+    #[test]
+    fn a_restatement_without_a_plan_part_is_refused_when_the_handover_had_a_plan() {
+        let t = crate::testutil::TempDir::new("restate-plan");
+        let work = crate::testutil::clone_with_work(t.path());
+        let h = Handover {
+            summary: "s".into(),
+            commands: "c".into(),
+            conversation: "v".into(),
+            plan: Some("# Plan\n\n- [ ] Add tests\n".into()),
+            prompt: "p".into(),
+        };
+        let dir = write(&work, &h).unwrap();
+        let without = "## Goal\nStats.\n## Done\nCounting.\n## Failed\nnothing\n## Next\nIndent.\n## Tests\n3 failed\n";
+        std::fs::write(dir.join(RESTATED), without).unwrap();
+        assert_eq!(read_restated(&work).unwrap_err(), PLAN_MISSING);
+        let empty = format!("{without}## Plan\n\n");
+        std::fs::write(dir.join(RESTATED), &empty).unwrap();
+        assert_eq!(read_restated(&work).unwrap_err(), PLAN_MISSING);
+        let with = "## Goal\nStats.\n## Plan\nAdd tests is left.\n## Done\nCounting.\n## Failed\nnothing\n## Next\nIndent.\n## Tests\n3 failed\n";
+        std::fs::write(dir.join(RESTATED), with).unwrap();
+        let r = read_restated(&work).unwrap();
+        assert_eq!(r.plan.as_deref(), Some("Add tests is left."));
+        assert_eq!(r.goal, "Stats.");
+    }
+
+    #[test]
+    fn a_restatement_without_a_plan_part_is_accepted_when_it_had_none() {
+        let t = crate::testutil::TempDir::new("restate-noplan");
+        let work = crate::testutil::clone_with_work(t.path());
+        let h = Handover {
+            summary: "s".into(),
+            commands: "c".into(),
+            conversation: "v".into(),
+            plan: None,
+            prompt: "p".into(),
+        };
+        let dir = write(&work, &h).unwrap();
+        let without = "## Goal\nStats.\n## Done\nCounting.\n## Failed\nnothing\n## Next\nIndent.\n## Tests\n3 failed\n";
+        std::fs::write(dir.join(RESTATED), without).unwrap();
+        assert_eq!(read_restated(&work).unwrap().plan, None);
+        // Given anyway, it is kept.
+        let r = parse_restated(&format!("{without}## Plan\nNothing left.\n"), false).unwrap();
+        assert_eq!(r.plan.as_deref(), Some("Nothing left."));
     }
 
     #[test]
@@ -658,6 +843,7 @@ mod tests {
             summary: "s".into(),
             commands: "c".into(),
             conversation: "v".into(),
+            plan: None,
             prompt: "p".into(),
         };
         let dir = write(&work, &h).unwrap();
