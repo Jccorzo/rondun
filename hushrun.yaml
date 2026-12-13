@@ -188,6 +188,8 @@ scopes:
       - "crates/platform/src/**"
       - "crates/rules/Cargo.toml"
       - "crates/rules/src/**"
+      - "crates/update/Cargo.toml"
+      - "crates/update/src/**"
       - "desktop/packaging/**"
       - "brand/fonts/**"
       - "Cargo.toml"

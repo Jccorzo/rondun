@@ -19,7 +19,6 @@ pub mod props;
 pub mod review;
 pub mod style;
 pub mod tray;
-pub mod updater;
 pub mod work;
 
 pub use app::{AppModel, Msg, Out, Section, Target};

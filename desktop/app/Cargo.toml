@@ -24,10 +24,7 @@ platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-reqwest.workspace = true
-rustls.workspace = true
-sha2.workspace = true
-ring.workspace = true
+update.workspace = true
 
 [dev-dependencies]
 testkit.workspace = true
