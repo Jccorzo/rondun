@@ -1,0 +1,181 @@
+name: CI
+
+# The client's checks, on every push to main and every pull request (06, section 5.1).
+#
+# Each check runs through `hushrun run --scope SCOPE NAME -- COMMAND`, which skips a check this
+# exact code already passed. `hushrun ready` reads these lines to know the checks; agents run what
+# it prints before they push. The commands here are the one definition: each group always builds
+# with the same `-p` list, because Cargo unifies features over the packages of one build.
+# `cargo xtask scopes --check` compares the `-p` lists with hushrun.yaml's scopes.
+#
+# One job per system and no matrices: a job with several variants never skips (C-14), and each
+# system's job is the only place for its checks. Pull requests use `pull_request`, never
+# `pull_request_target`: a fork's code gets a read-only token and no secret.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  # Every check that counts from any system runs here, the cheapest runner. A pass from a Mac
+  # agent skips most of them once the repository shares results (`hushrun init`, the owner's).
+  linux:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-nextest
+      # GPUI's system packages, for desktop-ui-test and the Linux app (desktop/experience.md,
+      # 6.1). The desktop agent confirms the list when GPUI is added.
+      - name: Install GPUI's system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev
+      - uses: hushrun/hushrun/action/setup@0d6c719855fbae11fbf7495fa2d16b29ab0d8e31 # v0.9.0
+      - run: hushrun run --scope rust-fmt fmt -- cargo fmt --all --check
+      - run: hushrun run --scope scopes scopes-check -- cargo xtask scopes --check
+      - run: hushrun run --scope gen gen-check -- cargo xtask gen --check
+      - run: hushrun run --scope contract contract-test -- cargo nextest run -p rules -p api --locked -E 'not binary(pg_*)'
+      - run: hushrun run --scope contract contract-clippy -- cargo clippy -p rules -p api --all-targets --locked -- -D warnings
+      - run: hushrun run --scope adapters adapters-test -- cargo nextest run -p adapters --locked
+      - run: hushrun run --scope adapters adapters-clippy -- cargo clippy -p adapters --all-targets --locked -- -D warnings
+      - run: hushrun run --scope settings-writer settings-writer-test -- cargo nextest run -p settings-writer --locked
+      - run: hushrun run --scope settings-writer settings-writer-clippy -- cargo clippy -p settings-writer --all-targets --locked -- -D warnings
+      - run: hushrun run --scope checkpoint checkpoint-test -- cargo nextest run -p checkpoint --locked
+      - run: hushrun run --scope checkpoint checkpoint-clippy -- cargo clippy -p checkpoint --all-targets --locked -- -D warnings
+      - run: hushrun run --scope platform platform-test -- cargo nextest run -p platform --locked
+      - run: hushrun run --scope platform platform-clippy -- cargo clippy -p platform --all-targets --locked -- -D warnings
+      - run: hushrun run --scope local local-test -- cargo nextest run -p store -p local-core -p cli --locked
+      - run: hushrun run --scope local local-clippy -- cargo clippy -p store -p local-core -p cli --all-targets --locked -- -D warnings
+      - run: hushrun run --scope desktop-logic desktop-logic-test -- cargo nextest run -p desktop-model -p desktop-link --locked -E 'not binary(scan)'
+      - run: hushrun run --scope desktop-scan desktop-scan -- cargo test -p desktop-model --test scan --locked
+      - run: hushrun run --scope desktop-ui desktop-ui-test -- cargo nextest run -p desktop-views --features test-support,hot-ui --locked
+      # The package build (tarball and .deb) follows this command when the app exists.
+      - run: hushrun run --scope desktop-app desktop-app-linux -- cargo nextest run -p desktop-native -p desktop --locked
+      - run: hushrun run --scope desktop-app desktop-clippy-linux -- cargo clippy -p desktop-model -p desktop-link -p desktop-views -p desktop-native -p desktop --all-targets --locked -- -D warnings
+
+  # The rule test on Postgres, of the major version in crates/rules/postgres-version. No secret
+  # is needed, so forks run it too.
+  postgres:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AGENT_SYNC_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-nextest
+      - name: Install psql
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - uses: hushrun/hushrun/action/setup@0d6c719855fbae11fbf7495fa2d16b29ab0d8e31 # v0.9.0
+      - run: hushrun run --scope contract rules-pg -- cargo nextest run -p rules --test 'pg_*' --locked
+
+  # Keychain, login item, the AppKit menu, GPUI on Metal, the bundle.
+  macos:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-nextest
+      - uses: hushrun/hushrun/action/setup@0d6c719855fbae11fbf7495fa2d16b29ab0d8e31 # v0.9.0
+      - run: hushrun run --scope platform platform-test-macos -- cargo nextest run -p platform --locked
+      - run: hushrun run --scope platform platform-clippy-macos -- cargo clippy -p platform --all-targets --locked -- -D warnings
+      # The bundle build follows this command when the app exists.
+      - run: hushrun run --scope desktop-app desktop-app-macos -- cargo nextest run -p desktop-native -p desktop --locked
+      - run: hushrun run --scope desktop-app desktop-clippy-macos -- cargo clippy -p desktop-model -p desktop-link -p desktop-views -p desktop-native -p desktop --all-targets --locked -- -D warnings
+
+  # Named pipes, Credential Manager, file locks and renames, Git for Windows, CRLF, the tray and
+  # the MSI. hushrun skips checks here but keeps no compiled crates on Windows (06, 4.4), so a
+  # plain Cargo cache is allowed in this job only.
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-nextest
+      - uses: hushrun/hushrun/action/setup@0d6c719855fbae11fbf7495fa2d16b29ab0d8e31 # v0.9.0
+      - run: hushrun run --scope platform platform-test-windows -- cargo nextest run -p platform --locked
+      - run: hushrun run --scope platform platform-clippy-windows -- cargo clippy -p platform --all-targets --locked -- -D warnings
+      - run: hushrun run --scope local local-test-windows -- cargo nextest run -p store -p local-core -p cli --locked
+      - run: hushrun run --scope checkpoint checkpoint-test-windows -- cargo nextest run -p checkpoint --locked
+      - run: hushrun run --scope settings-writer settings-writer-test-windows -- cargo nextest run -p settings-writer --locked
+      # The MSI build follows this command when the app exists.
+      - run: hushrun run --scope desktop-app desktop-app-windows -- cargo nextest run -p desktop-native -p desktop --locked
+      - run: hushrun run --scope desktop-app desktop-clippy-windows -- cargo clippy -p desktop-model -p desktop-link -p desktop-views -p desktop-native -p desktop --all-targets --locked -- -D warnings
+
+  # Not through hushrun: their result changes while the code doesn't (advisories, scanner rules).
+  outside:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-deny
+      - run: cargo deny check advisories licenses
+      - name: Secret scan
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.28.0 detect --source /repo --redact
+      # Every commit of a pull request carries `Signed-off-by:` (the DCO, CONTRIBUTING.md).
+      - name: DCO
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          missing=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if ! git log -1 --format=%B "$c" | grep -q '^Signed-off-by: '; then
+              echo "commit $c has no Signed-off-by line"; missing=1
+            fi
+          done
+          exit $missing

@@ -1,0 +1,89 @@
+name: Release
+
+# Builds the `agent-sync` command for every system and publishes it (06, section 5.4).
+#
+# Only a `v*` tag pushed to this repository starts it: never a pull request, never a fork. The
+# publish job runs in the `release` environment, which needs the owner's approval and alone holds
+# the signing keys. Builds don't go through hushrun: their result is a file people trust, not a
+# check. The desktop app's packages are added by the desktop work (desktop/experience.md, 6).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  DIST_VERSION: "0.32.0"
+
+jobs:
+  build:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15 }
+          - { target: aarch64-unknown-linux-musl, runner: ubuntu-latest }
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
+          - { target: aarch64-pc-windows-msvc, runner: windows-2022 }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dist
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            powershell -c "irm https://github.com/axodotdev/cargo-dist/releases/download/v${DIST_VERSION}/cargo-dist-installer.ps1 | iex"
+          else
+            curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/axodotdev/cargo-dist/releases/download/v${DIST_VERSION}/cargo-dist-installer.sh" | sh
+          fi
+      - name: Build
+        shell: bash
+        run: dist build --tag="$GITHUB_REF_NAME" --target="${{ matrix.target }}" --artifacts=local --output-format=json > dist-manifest.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.target }}
+          path: target/distrib/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8 # pin to a commit SHA before the first release
+        with:
+          pattern: build-*
+          path: target/distrib/
+          merge-multiple: true
+      # Signing and notarizing the Mac files and signing the Windows .exe come here, with keys
+      # from this environment only (open question 14 of the plan; docs/open-questions.md).
+      - name: Checksums
+        working-directory: target/distrib
+        run: sha256sum ./*.tar.* ./*.zip > SHA256SUMS
+      # The upload to the product's domain (https://<domain>/download/<version>/) comes here once
+      # there is a domain, through workload identity for this environment on a `v*` tag. Until
+      # then GitHub Releases is the only source.
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
+            target/distrib/*.tar.* target/distrib/*.zip target/distrib/SHA256SUMS

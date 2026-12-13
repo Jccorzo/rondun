@@ -1,0 +1,39 @@
+# Release configuration for `dist` (cargo-dist). Copied from hushrun's dist-workspace.toml at
+# commit 827d2ba0897d02274ecc5004fbd7d00774c2e1d8 (MIT, see THIRD-PARTY-NOTICES.md), changed: the
+# release workflow is written by hand (it runs only on a `v*` tag, in the `release` environment),
+# and the archives hold this repository's files.
+#
+# Only `crates/cli` is distributed (`[package.metadata.dist] dist = true`); the desktop app is
+# packaged by its own steps (desktop/experience.md, section 6).
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.32.0"
+ci = "github"
+# release.yml is ours, not dist's.
+allow-dirty = ["ci"]
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "aarch64-unknown-linux-musl",
+  "x86_64-unknown-linux-musl",
+  "aarch64-pc-windows-msvc",
+  "x86_64-pc-windows-msvc",
+]
+installers = ["shell", "powershell"]
+install-path = "CARGO_HOME"
+install-updater = false
+checksum = "sha256"
+pr-run-mode = "skip"
+auto-includes = false
+include = ["README.md", "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.md", "TRADEMARKS.md"]
+github-attestations = false
+source-tarball = false
+
+# aarch64-pc-windows-msvc builds on GitHub's Windows runner with Visual Studio, as ring documents:
+# dist's default, cargo-xwin on Linux, fails for ring (hushrun's finding).
+# aarch64-apple-darwin: GitHub retired dist's default image, macos-14, on 2026-11-02.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
+aarch64-pc-windows-msvc = "windows-2022"

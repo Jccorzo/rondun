@@ -1,0 +1,246 @@
+# hushrun.yaml: which files each check reads, and where its result counts.
+version: 1
+# `repository` and `backend` are written by `hushrun init`, which only the owner runs. Until
+# then results stay on each machine, and CI runs every check.
+
+# Each Rust scope is: the crates its checks test, whole; of each crate they depend on, only what
+# a build reads (Cargo.toml, src/**, build.rs); and the root files. `cargo xtask scopes` writes
+# the block below from `cargo metadata`, and `cargo xtask scopes --check` (the check
+# `scopes-check`) fails when it is stale. Don't edit it by hand: change the table in
+# xtask/src/scopes.rs and run `cargo xtask scopes`.
+scopes:
+  contract:
+    include:
+      - "crates/rules/**"
+      - "crates/api/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+    exclude:
+      - "**/*.md"
+  gen:
+    include:
+      - "xtask/**"
+      - "crates/api/Cargo.toml"
+      - "crates/api/src/**"
+      - "crates/rules/Cargo.toml"
+      - "crates/rules/src/**"
+      - "contract/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+  adapters:
+    include:
+      - "crates/adapters/**"
+      - "crates/testkit/**"
+      - "crates/api/Cargo.toml"
+      - "crates/api/src/**"
+      - "crates/rules/Cargo.toml"
+      - "crates/rules/src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+    exclude:
+      - "**/*.md"
+  settings-writer:
+    include:
+      - "crates/settings-writer/**"
+      - "crates/testkit/**"
+      - "crates/api/Cargo.toml"
+      - "crates/api/src/**"
+      - "crates/platform/Cargo.toml"
+      - "crates/platform/src/**"
+      - "crates/rules/Cargo.toml"
+      - "crates/rules/src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+    exclude:
+      - "**/*.md"
+  checkpoint:
+    include:
+      - "crates/checkpoint/**"
+      - "crates/testkit/**"
+      - "crates/api/Cargo.toml"
+      - "crates/api/src/**"
+      - "crates/rules/Cargo.toml"
+      - "crates/rules/src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+    exclude:
+      - "**/*.md"
+  platform:
+    include:
+      - "crates/platform/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+    exclude:
+      - "**/*.md"
+  local:
+    include:
+      - "crates/store/**"
+      - "crates/local-core/**"
+      - "crates/cli/**"
+      - "crates/testkit/**"
+      - "crates/adapters/Cargo.toml"
+      - "crates/adapters/src/**"
+      - "crates/api/Cargo.toml"
+      - "crates/api/src/**"
+      - "crates/checkpoint/Cargo.toml"
+      - "crates/checkpoint/src/**"
+      - "crates/platform/Cargo.toml"
+      - "crates/platform/src/**"
+      - "crates/rules/Cargo.toml"
+      - "crates/rules/src/**"
+      - "crates/settings-writer/Cargo.toml"
+      - "crates/settings-writer/src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+    exclude:
+      - "**/*.md"
+  desktop-logic:
+    include:
+      - "desktop/model/**"
+      - "desktop/link/**"
+      - "crates/testkit/**"
+      - "crates/api/Cargo.toml"
+      - "crates/api/src/**"
+      - "crates/rules/Cargo.toml"
+      - "crates/rules/src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+    exclude:
+      - "**/*.md"
+  desktop-ui:
+    include:
+      - "desktop/model/**"
+      - "desktop/link/**"
+      - "desktop/views/**"
+      - "crates/testkit/**"
+      - "crates/api/Cargo.toml"
+      - "crates/api/src/**"
+      - "crates/rules/Cargo.toml"
+      - "crates/rules/src/**"
+      - "brand/fonts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+    exclude:
+      - "**/*.md"
+  desktop-scan:
+    include:
+      - "desktop/model/**"
+      - "crates/api/Cargo.toml"
+      - "crates/api/src/**"
+      - "crates/rules/Cargo.toml"
+      - "crates/rules/src/**"
+      - "desktop/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+    exclude:
+      - "**/*.md"
+  desktop-app:
+    include:
+      - "desktop/model/**"
+      - "desktop/link/**"
+      - "desktop/views/**"
+      - "desktop/native/**"
+      - "desktop/app/**"
+      - "crates/testkit/**"
+      - "crates/api/Cargo.toml"
+      - "crates/api/src/**"
+      - "crates/rules/Cargo.toml"
+      - "crates/rules/src/**"
+      - "desktop/packaging/**"
+      - "brand/fonts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - "clippy.toml"
+    exclude:
+      - "**/*.md"
+  rust-fmt:
+    include:
+      - "**/*.rs"
+      - "rustfmt.toml"
+      - "rust-toolchain.toml"
+  scopes:
+    include:
+      - "**"
+# No rule at the top: a pass counts on any machine (C-25). That is sound because OS-specific code
+# lives in crates/platform and desktop/, and the crates Windows changes without a cfg have
+# `-windows` checks of their own (06, sections 2.1 and 3.3).
+checks:
+  # Test binaries (and single tests, with rust-analyzer) that already passed on the files they
+  # read don't run again.
+  contract-test:        {tests: {mode: reuse, unit: test}}
+  adapters-test:        {tests: {mode: reuse, unit: test}}
+  settings-writer-test: {tests: {mode: reuse, unit: test}}
+  checkpoint-test:      {tests: {mode: reuse, unit: test}}
+  local-test:           {tests: {mode: reuse, unit: test}}
+  desktop-logic-test:   {tests: {mode: reuse, unit: test}}
+  desktop-ui-test:      {tests: {mode: reuse, unit: test}}
+  # The rule test on Postgres counts only from Linux, the system CI uses. A Mac with Postgres can
+  # still run it; `hushrun ready` shows it as `ci` there, so a Mac agent isn't blocked.
+  rules-pg:
+    counts_from: {os: linux}
+    tests: {mode: reuse, unit: test}
+  # OS-specific code lives in crates/platform, so its checks run on each system.
+  platform-test:
+    counts_from: {os: linux}
+  platform-clippy:
+    counts_from: {os: linux}
+  platform-test-macos:
+    counts_from: {os: macos}
+  platform-clippy-macos:
+    counts_from: {os: macos}
+  platform-test-windows:
+    counts_from: {os: windows}
+  platform-clippy-windows:
+    counts_from: {os: windows}
+  # Crates that touch real files, processes and git behave differently on Windows without any
+  # cfg. The same command as their any-system check, under another name, so a Mac or Linux pass
+  # skips the first and never the second.
+  local-test-windows:
+    counts_from: {os: windows}
+    tests: {mode: reuse, unit: test}
+  checkpoint-test-windows:
+    counts_from: {os: windows}
+    tests: {mode: reuse, unit: test}
+  settings-writer-test-windows:
+    counts_from: {os: windows}
+    tests: {mode: reuse, unit: test}
+  # The desktop app and its clippy count only from the system they ran on: each system compiles
+  # another cfg branch of desktop-native and desktop.
+  desktop-app-macos:      {counts_from: {os: macos}}
+  desktop-app-windows:    {counts_from: {os: windows}}
+  desktop-app-linux:      {counts_from: {os: linux}}
+  desktop-clippy-macos:   {counts_from: {os: macos}}
+  desktop-clippy-windows: {counts_from: {os: windows}}
+  desktop-clippy-linux:   {counts_from: {os: linux}}
