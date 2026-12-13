@@ -16,6 +16,6 @@ mod tests {
     #[test]
     fn the_app_links_its_crates() {
         let _ = desktop_model::SessionWord::Working;
-        let _ = desktop_views::SessionWord::Working;
+        let _ = desktop_native::Tray::Shown;
     }
 }

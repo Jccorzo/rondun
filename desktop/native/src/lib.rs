@@ -1,19 +1,14 @@
 //! The system pieces of the desktop app, one module per system behind one trait
 //! (desktop/experience.md, sections 6.1 and 12.1): the menu bar item or tray icon, start at
-//! login, opening a terminal. No GPUI. A stub for now.
+//! login, opening a terminal. No GPUI. Being built.
 
-/// The two states of the tray, set only by this crate's watcher and read by the model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tray {
-    Shown,
-    NoHost,
-}
+/// The tray's state lives in the model; this crate's watcher is the only one that sets it.
+pub use desktop_model::Tray;
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn native_builds_on_the_model() {
-        let _ = desktop_model::SessionWord::Working;
+    fn the_tray_state_is_the_models() {
         assert_ne!(super::Tray::Shown, super::Tray::NoHost);
     }
 }
