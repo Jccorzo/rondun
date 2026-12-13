@@ -110,6 +110,12 @@ impl FakeServer {
         }
     }
 
+    /// The oldest client version the server accepts from now on: an older one gets 426
+    /// `update_required` on every route but `version`, as the server answers.
+    pub fn require_client(&self, minimum: Version) {
+        self.with(|w| w.minimum_client = Some(minimum));
+    }
+
     /// `false`: every connection is closed without an answer, as when the network is down.
     pub fn set_reachable(&self, on: bool) {
         self.reachable.store(on, Ordering::SeqCst);
@@ -388,6 +394,8 @@ const OFFER_FOR: Millis = Millis::minutes(30);
 
 struct World {
     url: String,
+    /// Set by [`FakeServer::require_client`].
+    minimum_client: Option<Version>,
     people: HashMap<UserId, String>,
     teams: HashMap<TeamId, BTreeMap<UserId, Role>>,
     machines: HashMap<MachineId, Machine>,
@@ -445,6 +453,7 @@ impl World {
     fn new(url: String) -> World {
         World {
             url,
+            minimum_client: None,
             people: HashMap::new(),
             teams: HashMap::new(),
             machines: HashMap::new(),
@@ -779,6 +788,11 @@ async fn serve(
         .path_and_query()
         .map(|p| p.as_str().to_owned())
         .unwrap_or_default();
+    let client = req
+        .headers()
+        .get(api::VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(Version::parse);
     let token = req
         .headers()
         .get("authorization")
@@ -806,7 +820,13 @@ async fn serve(
                 "POST" => Some(Method::Post),
                 _ => None,
             };
+            let too_old = w
+                .minimum_client
+                .is_some_and(|min| client.is_none_or(|c| c < min));
             let (status, value) = match m.and_then(|m| api::routes::find(m, &path)) {
+                Some(matched) if too_old && matched.route.name != "version" => {
+                    refusal(Refusal::new(Code::UpdateRequired))
+                }
                 Some(matched) => {
                     *w.counts.entry(matched.route.name.to_owned()).or_default() += 1;
                     route(&mut w, &matched, token.as_deref(), &body, now)
