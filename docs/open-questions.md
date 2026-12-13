@@ -386,6 +386,13 @@ G2. **`doctor`'s ruleset and admin checks** (plan 01, 7, "Admins can skip it"; B
        fails for this account. Without `bypass_actors` (not an admin), say "an admin of the
        repository must run `agent-sync doctor` once to check who may bypass it".
     Owner: `settings-writer` (`cmd/connect.rs`, doctor).
+    **Done 2026-12-13 (baefb01):** `doctor`'s "Merge gate" section (`cmd/connect/gate.rs`) does the
+    above. `any_source` warns rather than fails, as main asked; `not_required`, `not_mirrored`
+    and `unknown` fail (a GitHub that didn't answer can't vouch for the gate). A repository not
+    shared with a team, no sign-in, or a server that doesn't answer is said, not failed; so is
+    `gh` missing or signed out (`gh auth login`), which skips the admin and bypass checks. A
+    ruleset without `bypass_actors` (the account can't edit it) warns that an admin must run
+    `doctor` once.
 G3. **New actions.** `rules::actions::Action` gained `override_gate` ("Let it merge") and
     `tie_installation` ("Connect to this team"), with `gate_actions` and
     `installation_actions`. Who may let a pull request merge over a live claim: in the browser,
