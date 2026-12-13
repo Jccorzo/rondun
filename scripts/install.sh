@@ -23,7 +23,7 @@
 # Needs sh, curl or wget, tar with gzip, and sha256sum or shasum. No Node, Bun or Python.
 set -eu
 
-# Filled from crates/settings-writer/src/release.conf by release.yml when it publishes this file.
+# Filled from crates/release/src/release.conf by release.yml when it publishes this file.
 DOWNLOAD_BASE="${AGENT_SYNC_DOWNLOAD_BASE:-@DOWNLOAD_BASE@}"
 GITHUB_REPOSITORY="${AGENT_SYNC_GITHUB_REPOSITORY:-@GITHUB_REPOSITORY@}"
 

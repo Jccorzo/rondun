@@ -10,8 +10,13 @@ name: Release
 # Each version goes to two places with the same bytes and the same SHA256SUMS: the downloads
 # bucket behind the product's domain (https://<domain>/download/<version>/, with /download/latest
 # naming the newest) and GitHub Releases (the `latest` asset names the newest there). The install
-# scripts read their download places from crates/settings-writer/src/release.conf, the one file
-# that names them.
+# scripts read their download places from crates/release/src/release.conf, the one file that
+# names them and the update key.
+#
+# The updater (crates/update) reads <domain>/download/versions.json and its .sig: the list of
+# this version's programs, one file per system, each with its SHA-256 and its own ed25519
+# signature, and the list signed too. It is built and signed here with the `release`
+# environment's secret UPDATE_SIGNING_KEY, and uploaded last, after every file it names.
 
 on:
   push:
@@ -67,6 +72,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: release
+    # One publish at a time across tags, so two versions never write versions.json at once.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
       id-token: write
@@ -95,10 +104,13 @@ jobs:
           ls -l ../publish
       # Signing and notarizing the Mac files and signing the Windows .exe come here, with keys
       # from this environment only (open question 14 of the plan; docs/open-questions.md).
+      # The updater downloads the program itself, not an archive: agent-sync-<target>[.exe].
+      - name: Program files for the updater
+        run: scripts/release-programs.sh target/publish
       # The install scripts get the download places from the one file that names them.
       - name: Install scripts and the version pointer
         run: |
-          conf=crates/settings-writer/src/release.conf
+          conf=crates/release/src/release.conf
           base=$(sed -n 's/^DOWNLOAD_BASE=//p' "$conf")
           repo=$(sed -n 's/^GITHUB_REPOSITORY=//p' "$conf")
           [ -n "$base" ] && [ -n "$repo" ] || { echo "$conf names no DOWNLOAD_BASE or GITHUB_REPOSITORY"; exit 1; }
@@ -109,7 +121,19 @@ jobs:
           printf '%s\n' "$VERSION" > target/publish/latest
       - name: Checksums
         working-directory: target/publish
-        run: sha256sum agent-sync-*.tar.gz agent-sync-*.zip install.sh install.ps1 > SHA256SUMS
+        run: sha256sum agent-sync-*.tar.gz agent-sync-*.zip agent-sync-*-apple-darwin agent-sync-*-linux-musl agent-sync-*.exe install.sh install.ps1 > SHA256SUMS
+      # The updater's list, built from the program files and signed with the key whose public
+      # half is release.conf's UPDATE_KEY (xtask refuses another key). Without the secret there
+      # is no list, and the updater keeps saying updates aren't signed yet.
+      - name: The updater's list of versions
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::notice::The release environment has no UPDATE_SIGNING_KEY: versions.json is not published."
+            exit 0
+          fi
+          cargo xtask versions-list target/publish "$VERSION"
       # The x86_64 Linux build runs on this runner: install it the way people will, from a server
       # on this machine, before anything is published.
       - name: Test the installer
@@ -122,7 +146,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd target/publish
-          files="agent-sync-*.tar.gz agent-sync-*.zip install.sh install.ps1 SHA256SUMS latest"
+          files="agent-sync-*.tar.gz agent-sync-*.zip agent-sync-*-apple-darwin agent-sync-*-linux-musl agent-sync-*.exe install.sh install.ps1 SHA256SUMS latest"
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$draft" = false ]; then
               gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --output /tmp/published-SHA256SUMS
@@ -138,8 +162,10 @@ jobs:
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
       # The product's domain serves the downloads bucket (the private repository's deploy/). Until
       # the environment has DOWNLOADS_BUCKET, GitHub Releases is the only source. Order is the
-      # state: a version's files, then its SHA256SUMS, then the install scripts, then `latest`, so
-      # nothing points at a file that isn't there yet.
+      # state: a version's files, then its SHA256SUMS, then the install scripts, then `latest`,
+      # then versions.json's signature and last versions.json, so nothing points at a file that
+      # isn't there yet. The updater reads the list before its signature, and reads both again
+      # once when they don't match, so the moment between the two uploads costs it a second.
       - name: Sign in to Google Cloud
         if: vars.DOWNLOADS_BUCKET != ''
         uses: google-github-actions/auth@v3 # pin to a commit SHA before the first release
@@ -160,8 +186,22 @@ jobs:
             cmp -s /tmp/bucket-SHA256SUMS SHA256SUMS || { echo "$VERSION is in the bucket with other files"; exit 1; }
           else
             gcloud storage cp --cache-control='public, max-age=31536000, immutable' \
-              agent-sync-*.tar.gz agent-sync-*.zip install.sh install.ps1 "$dest/"
+              agent-sync-*.tar.gz agent-sync-*.zip agent-sync-*-apple-darwin agent-sync-*-linux-musl \
+              agent-sync-*.exe install.sh install.ps1 "$dest/"
             gcloud storage cp --cache-control='public, max-age=31536000, immutable' SHA256SUMS "$dest/SHA256SUMS"
           fi
           gcloud storage cp --cache-control='public, max-age=60' install.sh install.ps1 "gs://$BUCKET/"
           gcloud storage cp --cache-control='public, max-age=60' latest "gs://$BUCKET/download/latest"
+          # The list, only when it was built, and never back to an older version: a run of an
+          # older tag after a newer one leaves the newer list in place.
+          if [ -f versions.json ]; then
+            list="gs://$BUCKET/download/versions.json"
+            published=$( (gcloud storage cat "$list" 2>/dev/null || true) | jq -r '.versions[].version' 2>/dev/null | sort -V | tail -n 1)
+            newest=$(printf '%s\n%s\n' "$published" "$VERSION" | sort -V | tail -n 1)
+            if [ -n "$published" ] && [ "$newest" != "$VERSION" ]; then
+              echo "::notice::$list names $published, newer than $VERSION: left as it is."
+            else
+              gcloud storage cp --cache-control='no-cache' versions.json.sig "$list.sig"
+              gcloud storage cp --cache-control='no-cache' versions.json "$list"
+            fi
+          fi

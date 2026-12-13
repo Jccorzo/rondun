@@ -36,7 +36,7 @@ function Install-AgentSync {
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'
 
-  # Filled from crates/settings-writer/src/release.conf by release.yml when it publishes this file.
+  # Filled from crates/release/src/release.conf by release.yml when it publishes this file.
   $DownloadBase = '@DOWNLOAD_BASE@'
   $GitHubRepository = '@GITHUB_REPOSITORY@'
   if ($env:AGENT_SYNC_DOWNLOAD_BASE) { $DownloadBase = $env:AGENT_SYNC_DOWNLOAD_BASE }
