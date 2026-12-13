@@ -20,7 +20,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 /// `CHECK (<col> IN (…))`, or NULL.
 fn check_in_or_null<T: ClosedList>(column: &str) -> String {
@@ -251,6 +251,40 @@ CREATE TABLE team_copies (
         path_max = rules::claim::PATH_MAX_BYTES,
         path_mode = check_in::<PathMode>("mode"),
         upload = check_in::<UploadState>("upload"),
+    )
+}
+
+/// The SQL that makes version 2 from version 1: takeovers (plan 01, 3.7).
+pub fn version_2() -> String {
+    use rules::takeover::{TakeoverReason, TakeoverState};
+    let accepted = quoted(&[TakeoverState::Accepted, TakeoverState::Confirmed]);
+    format!(
+        r#"
+-- Another session continues an item's work. At most one open offer per item.
+CREATE TABLE takeovers (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES items ON DELETE CASCADE,
+  from_session TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  reason TEXT NOT NULL {reason},
+  state TEXT NOT NULL {state},
+  to_session TEXT REFERENCES sessions ON DELETE CASCADE,
+  -- The checkpoint it continues from, fixed when accepted.
+  from_seq INTEGER,
+  -- What the new session restated, as JSON: exactly when confirmed.
+  restated TEXT,
+  offered_at INTEGER NOT NULL,
+  offered_until INTEGER NOT NULL,
+  CHECK ((state IN ({accepted})) = (to_session IS NOT NULL)),
+  CHECK ((state = '{confirmed}') = (restated IS NOT NULL)),
+  CHECK (to_session IS NULL OR to_session <> from_session)
+) STRICT;
+CREATE UNIQUE INDEX takeovers_one_offer ON takeovers (item_id) WHERE state = '{offered}';
+CREATE INDEX takeovers_to ON takeovers (to_session);
+"#,
+        reason = check_in::<TakeoverReason>("reason"),
+        state = check_in::<TakeoverState>("state"),
+        confirmed = TakeoverState::Confirmed.as_str(),
+        offered = TakeoverState::Offered.as_str(),
     )
 }
 
