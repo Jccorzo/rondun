@@ -307,3 +307,24 @@ async fn a_cloud_without_hooks_pulls_and_pushes_by_hand() {
     assert_eq!(ran.code, 0);
     assert!(ran.out.contains("Not in a cloud sandbox"), "{}", ran.out);
 }
+
+/// In a sandbox any turn's end may be the last: a second Stop with no prompt in between still
+/// sends what the agent wrote since the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_stop_with_no_prompt_between_still_sends_the_new_file() {
+    let t = team().await;
+    let w = World::new().in_sandbox(&t.fake, Some(&t.key));
+    w.send("claude-code/session-start", "conv-twice");
+    w.put("shop/notes/first.md", "first");
+    w.send("claude-code/stop", "conv-twice");
+    assert_eq!(
+        sent(&t.fake, &t.shop),
+        ["notes/first.md", "notes/rollout.md"]
+    );
+    w.put("shop/notes/second.md", "second");
+    w.send("claude-code/stop", "conv-twice");
+    assert_eq!(
+        sent(&t.fake, &t.shop),
+        ["notes/first.md", "notes/rollout.md", "notes/second.md"]
+    );
+}

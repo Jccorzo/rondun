@@ -892,3 +892,20 @@ PF48. **Laptops get the line too, and the hook makes the repository's project fo
     session's start on a laptop the hook calls `files::project_of_repository` (which makes the
     project row when the repository has none, as `save_session_plan` does) to name its folder.
     It never makes the folder and never sends a request.
+
+PF49. **A shortcut that goes away keeps its source's folder (files-core).** Each pass of a team
+    project with repositories reads `GET …/repositories/{r}/project`: its shortcuts are kept as
+    the server's copy, and each new one's source is followed. When a shortcut is removed, lapses
+    or loses its source, and no repository of this machine reaches that project any more, the
+    project gets `follow = off` and its folder stays as it is (3.9). Its files are not cleared
+    the way leaving clears them: that would record the clean copies as deleted, and if the
+    person later follows the project again, those deletes would reach the team, whose project
+    still exists. A removed shortcut stays removed in the store, whatever a stale answer says
+    (`save_shortcuts`).
+    **Settled** with the coordinator: follow off, folder kept, no new store move (572d593).
+
+PF50. **The files step of an event with no session (files-core).** A second Stop with no prompt
+    between, or an event the store spooled, records no session, and the sandbox's files step
+    was skipped. In a sandbox any turn's end may be the last chance, so the hook now finds the
+    repository from the checkout (`ensure_repository`) and runs the step; only the plan, which
+    needs the session's transcript, is skipped.

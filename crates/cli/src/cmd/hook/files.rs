@@ -113,7 +113,25 @@ pub fn at_event(
     let Some(folders) = Folders::from_env().ok() else {
         return say(None);
     };
-    let (Some(mut store), Some(repository)) = (open(&folders), ids.repository.clone()) else {
+    let Some(mut store) = open(&folders) else {
+        return say(None);
+    };
+    // The event may have found no session (a second Stop with no prompt between, an event that
+    // waits in the spool): the repository is still the checkout's, and in a sandbox any turn's
+    // end may be the last chance to send. Only the plan needs the session.
+    let repository = ids.repository.clone().or_else(|| {
+        store
+            .ensure_repository(
+                &store::RepositorySpec {
+                    root_key: repo.root_key.clone(),
+                    name: repo.name.clone(),
+                },
+                now(),
+            )
+            .ok()
+            .map(|r| r.id)
+    });
+    let Some(repository) = repository else {
         return say(None);
     };
     let due = line_due(&mut store, ev.event, carries, ids.session.as_deref());
