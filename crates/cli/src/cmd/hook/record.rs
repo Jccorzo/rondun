@@ -303,12 +303,18 @@ mod takeover {
         {
             return None;
         }
-        if let Ok(restated) = checkpoint::handover::read_restated(top)
-            && confirm(restated)
-        {
-            return None;
+        let hint = checkpoint::handover::confirm_hint();
+        let written = top
+            .join(checkpoint::handover::DIR)
+            .join(checkpoint::handover::RESTATED)
+            .is_file();
+        match checkpoint::handover::read_restated(top) {
+            Ok(restated) => (!confirm(restated)).then_some(hint),
+            // Written but refused: the reason `checkpoint confirm` and `sync_confirm` give,
+            // then what to do.
+            Err(why) if written => Some(format!("{why} {hint}")),
+            Err(_) => Some(hint),
         }
-        Some(checkpoint::handover::confirm_hint())
     }
 }
 
@@ -354,6 +360,27 @@ mod tests {
             Some(checkpoint::handover::confirm_hint())
         );
         assert!(!confirmed);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn the_gate_says_why_a_restatement_was_refused() {
+        use checkpoint::handover::{DIR, PLAN_FILE, PLAN_MISSING, RESTATED};
+        let top = std::env::temp_dir().join(format!("as-gate-why-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let dir = top.join(DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(PLAN_FILE), "# Plan\n\n- [ ] Add tests\n").unwrap();
+        std::fs::write(
+            dir.join(RESTATED),
+            "## Goal\nStats.\n## Done\nCounting.\n## Failed\nnothing\n## Next\nIndent.\n## Tests\n3 failed\n",
+        )
+        .unwrap();
+        let mut confirmed = false;
+        let why = gate_of(&["src/a.rs".into()], &top, &mut confirmed).expect("refused");
+        assert!(!confirmed);
+        // The words `checkpoint confirm` and `sync_confirm` give, from the same place.
+        assert!(why.starts_with(PLAN_MISSING), "{why}");
         let _ = std::fs::remove_dir_all(&top);
     }
 
