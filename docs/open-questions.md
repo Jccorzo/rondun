@@ -161,3 +161,43 @@ H7. **Claude Code's attended flag.** `claude -p` sets `CLAUDE_CODE_SESSION_ATTEN
     hooks (seen in a recorded run; not documented). The adapter reads it only when the input is
     Claude Code's own, because Claude Code's variables leak into every program it starts (agy's
     recorded hooks saw `CLAUDECODE=1`).
+
+## Checkpoints and continue
+
+C1. **Saved work is a folder, not a table.** A checkpoint on this machine is
+    `<checkpoints>/<session>/<seq>/` (facts.json, manifest.json, code.bundle); the folder's name
+    is its state (`<seq>.partial` uploading, `<seq>` stored, `<seq>.deleting` deleting). Each
+    session has a lock file and `.last-seq`, so numbers are never reused. Kept 14 days and 2 GB.
+    The store keeps only the takeovers.
+C2. **The code bundle.** It is made with a scratch index and object folder, so the person's
+    status, index, objects and refs don't change. Its prerequisites are the remote-tracking tips,
+    or the base commit when there is no remote: restoring needs that commit. Unchanged code links
+    the previous bundle (`code_same_as`). Left out whole: `.env*`, key files, build folders, files
+    over 8 MiB, and files holding a secret of a known shape.
+C3. **Where `continue` puts the code.** In this folder when the old session is gone; in a new
+    worktree beside it (`<name>.continue-<session>-<seq>`, branch
+    `agent-sync/continue-<session>-<seq>`) when its word is Working or Waiting, or with
+    `--worktree`. `--here` forces this folder; the handover then lists what changed since the
+    checkpoint.
+C4. **Confirming a takeover.** The new agent writes `.agent-sync/handoff/restated.md` (Goal,
+    Done, Failed, Next, Tests); the edit hook refuses other edits until then and confirms when
+    it sees the file, or the agent runs `agent-sync checkpoint confirm`. `.agent-sync/` is added
+    to `.git/info/exclude`.
+C5. **Offer lifetime on one machine: 24 hours** (`store::OFFER_FOR`), against question 3's 30
+    minutes in the examples: the person may print the handover and start the tool later. A new
+    `continue` replaces an open offer.
+C6. **The old conversation after a takeover.** All its events are refused (`session_over`, a
+    `before_edit` gets `refuse`), so a stopped agent that wakes up can't go on. Only a start
+    opens a new generation, with an empty hand.
+C7. **Conversations that aren't read.** Claude Code and Codex conversation files are read;
+    Antigravity's and Grok Build's are not (their formats aren't documented), so their handover
+    has the prompts the hook stored and no conversation file. Hidden: system reminders,
+    thinking, images, and tool calls on the tools' own settings and memory files.
+C8. **Launching the next tool.** `claude <prompt>`, `codex --cd <folder> --sandbox
+    workspace-write <prompt>`, and `grok <prompt>` with its Claude-compatibility loaders off;
+    Antigravity is print-only. The interactive `grok "<prompt>"` form is not tested.
+C9. **Allowed commands** in the handover come from the repository's `.claude/settings*.json`
+    `Bash(…)` rules and the programs the old session ran; the person's own settings are not read.
+C10. **Redaction.** Our own token shape `as[a-z]_…` is a placeholder until server-people fixes
+    it. The encryption nonce is derived from the file's content, so the same file encrypts the
+    same way (a retried upload is the same bytes).

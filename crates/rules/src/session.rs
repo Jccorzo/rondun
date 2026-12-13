@@ -123,6 +123,26 @@ pub fn start_needs_new_generation(latest: Option<SessionState>) -> bool {
     latest.is_some_and(|s| !s.is_open())
 }
 
+/// What the old conversation hears after another session took its work over.
+pub const TAKEN_OVER_MESSAGE: &str = "Another session continues this work now. Stop: don't edit files, and don't start new work by yourself.";
+
+/// An event of a conversation whose latest row is closed. After a takeover or a revoke, its
+/// writes are refused (plan 01, 3.7: "every write by the old session is refused"): an agent that
+/// was stopped and wakes up must not go on editing. Only a start, which comes when its person
+/// resumes the conversation on purpose, opens a new row with `generation + 1` and an empty hand.
+/// After a normal end, any event starts a new row.
+pub fn closed_conversation_event(
+    latest: Option<SessionState>,
+    event: HookEvent,
+) -> Result<(), Refusal> {
+    match latest {
+        Some(SessionState::TakenOver | SessionState::Revoked) if event != HookEvent::Start => {
+            Err(Refusal::with_message(Code::SessionOver, TAKEN_OVER_MESSAGE))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// "One order for events": late events from an outbox must not undo newer ones. An event applies
 /// only if its machine number is higher than the last one applied to the session.
 pub fn event_applies(last_applied: Option<i64>, incoming: i64) -> bool {
@@ -273,6 +293,24 @@ mod tests {
             hook_move(HookEvent::AfterTools, None),
             Some(SessionMove::Activity)
         );
+    }
+
+    #[test]
+    fn a_taken_over_conversation_is_refused_until_its_person_resumes_it() {
+        for latest in [SessionState::TakenOver, SessionState::Revoked] {
+            for event in HookEvent::ALL {
+                let got = closed_conversation_event(Some(latest), *event);
+                if *event == HookEvent::Start {
+                    assert!(got.is_ok());
+                } else {
+                    assert_eq!(got.unwrap_err().code, Code::SessionOver, "{event}");
+                }
+            }
+        }
+        assert!(
+            closed_conversation_event(Some(SessionState::Ended), HookEvent::BeforeEdit).is_ok()
+        );
+        assert!(closed_conversation_event(None, HookEvent::Prompt).is_ok());
     }
 
     #[test]

@@ -14,7 +14,7 @@ mod record;
 pub(crate) mod repo;
 
 use super::Exit;
-use adapters::{Agent, Dialect, Env, Output, Parsed, Reply, ToolPath};
+use adapters::{Agent, Dialect, Env, Output, Parsed, ToolPath};
 use rules::ClosedList;
 use rules::session::HookEvent;
 use std::io::Write as _;
@@ -66,11 +66,18 @@ pub fn run(cmd: Command) -> Exit {
 
     // Nothing the hook does may reach the tool as an error.
     std::panic::set_hook(Box::new(|_| {}));
-    let out = std::panic::catch_unwind(|| handle(flag, &event, started, budget))
+    let done = std::panic::catch_unwind(|| handle(flag, &event, started, budget))
         .ok()
-        .flatten()
-        .unwrap_or(quiet);
+        .flatten();
+    let (out, then) = match done {
+        Some((out, then)) => (out, then),
+        None => (quiet, None),
+    };
     answer.give(&out);
+    // After the answer: the tool goes on while a checkpoint is saved by a process of its own.
+    if let Some(save) = then {
+        let _ = std::panic::catch_unwind(|| save.start());
+    }
     Exit::Done
 }
 
@@ -102,8 +109,14 @@ fn is_end(event: &str) -> bool {
     matches!(event, "SessionEnd" | "sessionEnd" | "end")
 }
 
-/// Reads, records and answers one event. `None`: say nothing.
-fn handle(flag: Agent, event: &str, started: Instant, budget: Duration) -> Option<Output> {
+/// Reads, records and answers one event, and says what to do after answering. `None`: say
+/// nothing.
+fn handle(
+    flag: Agent,
+    event: &str,
+    started: Instant,
+    budget: Duration,
+) -> Option<(Output, Option<record::SaveCheckpoint>)> {
     let bytes = input::read(READ_WAIT.min(budget.saturating_sub(started.elapsed())))?;
     let vars: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
@@ -121,13 +134,9 @@ fn handle(flag: Agent, event: &str, started: Instant, budget: Duration) -> Optio
         return None;
     }
     let carries = adapters::carries_context(ev.agent, ev.dialect, &ev.tool_event);
-    let reply: Reply = record::record(&ev, &repo, &paths, carries).unwrap_or_default();
-    Some(adapters::answer(
-        ev.agent,
-        ev.dialect,
-        &ev.tool_event,
-        &reply,
-    ))
+    let done = record::record(&ev, &repo, &paths, carries).unwrap_or_default();
+    let out = adapters::answer(ev.agent, ev.dialect, &ev.tool_event, &done.reply);
+    Some((out, done.then))
 }
 
 #[cfg(test)]
