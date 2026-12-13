@@ -1,0 +1,332 @@
+//! An agent is stopped in the middle of an edit, after a checkpoint; `agent-sync continue` gives
+//! the next session the code and the handover; the new session restates the work before it may
+//! edit; the old session wakes up and its writes are refused.
+//!
+//! The agents are scripted (`testkit::fake_agent`). Their hook events go straight into the local
+//! store, as `agent-sync hook` records them; the commands under test run as the real binary,
+//! with a temporary HOME and no git config.
+
+use rules::claim::EditVerdict;
+use rules::session::{Agent, HookEvent};
+use rules::takeover::{TakeoverState, edits_wait_for_confirm};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use store::{EventOutcome, Store};
+use testkit::fake_agent::FakeAgent;
+
+struct World {
+    root: PathBuf,
+    home: PathBuf,
+    sync_home: PathBuf,
+    work: PathBuf,
+}
+
+impl World {
+    fn new(name: &str) -> World {
+        let root =
+            std::env::temp_dir().join(format!("agent-sync-continue-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let w = World {
+            sync_home: root.join("agent-sync-home"),
+            work: root.join("work"),
+            home,
+            root,
+        };
+        let origin = w.root.join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        w.git(&origin, &["init", "-q", "-b", "main"]);
+        std::fs::write(origin.join("README.md"), "stats tool\n").unwrap();
+        std::fs::create_dir_all(origin.join("src")).unwrap();
+        std::fs::write(origin.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(origin.join(".gitignore"), "target/\n.env\n").unwrap();
+        w.git(&origin, &["add", "-A"]);
+        w.git(&origin, &["commit", "-q", "-m", "start"]);
+        w.git(
+            &w.root,
+            &[
+                "clone",
+                "-q",
+                origin.to_str().unwrap(),
+                w.work.to_str().unwrap(),
+            ],
+        );
+        w
+    }
+
+    /// The person's git: an identity for their own commits, no global config.
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", &self.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Test Person")
+            .env("GIT_AUTHOR_EMAIL", "person@company.test")
+            .env("GIT_COMMITTER_NAME", "Test Person")
+            .env("GIT_COMMITTER_EMAIL", "person@company.test")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// Runs `agent-sync` as the person would, in `dir`.
+    fn agent_sync(&self, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent-sync"));
+        cmd.args(args)
+            .current_dir(dir)
+            .env("HOME", &self.home)
+            .env("AGENT_SYNC_HOME", &self.sync_home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("AGENT_SYNC_TAKEOVER");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.sync_home.join("data").join(store::FILE_NAME)).unwrap()
+    }
+}
+
+fn now() -> rules::Millis {
+    rules::Millis(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64,
+    )
+}
+
+/// A hook event, as `agent-sync hook` gives it to the store.
+fn event(agent: &FakeAgent, kind: HookEvent, seq: i64, root_key: &str) -> store::Event {
+    store::Event {
+        root_key: root_key.into(),
+        repository_name: "work".into(),
+        agent: api::Word(Agent::ClaudeCode),
+        external_id: agent.external_id.clone(),
+        parent_id: None,
+        event: api::Word(kind),
+        reason: None,
+        attended: None,
+        at: now().0,
+        seq,
+        paths: vec![],
+        title: None,
+        repeat_key: None,
+        ran_shell: false,
+        carries_context: true,
+        transcript_path: Some(agent.transcript.to_string_lossy().into_owned()),
+        prompt: None,
+    }
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// A key only a scanner of this shape would flag, made at run time.
+fn fake_key() -> String {
+    format!("gh{}_{}", "p", "Zq9".repeat(12))
+}
+
+#[test]
+fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
+    let w = World::new("main");
+    let root_key = format!("path:{}", w.work.display());
+    let mut s = w.store();
+    let mut seq = 0;
+    let mut next = || {
+        seq += 1;
+        seq
+    };
+
+    // The old agent works: two messages from the person, an edit, failing tests piped through
+    // grep (exit 0), and a build folder.
+    let mut old = FakeAgent::new(&w.home.join(".claude/projects/work"), "conv-old");
+    let messages = [
+        "Add a `stats` command that prints the word count. It has a --json option.".to_owned(),
+        format!(
+            "In the JSON the key must be `word_count`. Two spaces of indent per level. Use the token {} for the API.",
+            fake_key()
+        ),
+    ];
+    let start = s
+        .apply_event(&event(&old, HookEvent::Start, next(), &root_key), now())
+        .unwrap();
+    let old_id = start.session.unwrap().id;
+    for m in &messages {
+        old.user(m);
+        let mut p = event(&old, HookEvent::Prompt, next(), &root_key);
+        p.prompt = Some(m.clone());
+        s.apply_event(&p, now()).unwrap();
+    }
+    old.say("I'll add the command and its tests.");
+    old.write(&w.work, "src/stats.rs", "pub fn stats() -> usize { 0 }\n");
+    std::fs::create_dir_all(w.work.join("target/debug")).unwrap();
+    std::fs::write(w.work.join("target/debug/old-program"), "stale").unwrap();
+    old.bash(
+        "cargo test 2>&1 | grep -E '^test '",
+        "test stats::json_output ... FAILED\ntest stats::indent ... FAILED\ntest result: FAILED. 0 passed; 2 failed",
+        0,
+    );
+    let mut after = event(&old, HookEvent::AfterTools, next(), &root_key);
+    after.paths = vec!["src/stats.rs".into()];
+    let item = s.apply_event(&after, now()).unwrap().item.unwrap();
+    let before = w.git(&w.work, &["status", "--short"]);
+
+    // The hook's checkpoint, after the turn.
+    let out = w.agent_sync(
+        &w.work,
+        &[
+            "checkpoint",
+            "save",
+            "--session",
+            &old_id,
+            "--agent",
+            "claude-code",
+            "--item",
+            &item,
+            "--transcript",
+            old.transcript.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        w.git(&w.work, &["status", "--short"]),
+        before,
+        "git status unchanged"
+    );
+
+    // Then it is killed in the middle of the next edit.
+    old.killed_mid_edit(&w.work, "src/stats.rs", "pub fn stats() -> usize { 0 +");
+
+    // The person continues. The old session still looks alive, so the code goes to a new
+    // worktree.
+    let out = w.agent_sync(
+        &w.work,
+        &["continue", "--with", "claude-code", "--print"],
+        &[],
+    );
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    let takeover = said
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("Takeover ")?
+                .split(' ')
+                .next()
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("no takeover in: {said}"));
+    let folder = said
+        .lines()
+        .find_map(|l| l.strip_prefix("Code restored into a new worktree: "))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("no worktree in: {said}"));
+    assert!(said.contains("AGENT_SYNC_TAKEOVER="), "{said}");
+
+    // The code is the checkpoint's: not the half edit, and no build folder.
+    assert_eq!(
+        std::fs::read_to_string(folder.join("src/stats.rs")).unwrap(),
+        "pub fn stats() -> usize { 0 }\n"
+    );
+    assert!(!folder.join("target").exists());
+
+    // The handover: every message word for word (the key hidden), the test verdict read from the
+    // output, and no secret in any file.
+    let handoff = folder.join(".agent-sync/handoff");
+    let summary = std::fs::read_to_string(handoff.join("summary.md")).unwrap();
+    assert!(summary.contains(&messages[0]), "{summary}");
+    assert!(
+        summary
+            .contains("In the JSON the key must be `word_count`. Two spaces of indent per level.")
+    );
+    assert!(summary.contains("FAILED, exit code 0"), "{summary}");
+    assert!(summary.contains("stats::json_output, stats::indent"));
+    for f in ["summary.md", "commands.md", "conversation.md", "prompt.txt"] {
+        let t = std::fs::read_to_string(handoff.join(f)).unwrap();
+        assert!(!t.contains(&fake_key()), "the key reached {f}");
+        assert!(
+            !t.contains(&*w.home.to_string_lossy()),
+            "the home folder reached {f}"
+        );
+    }
+    let conversation = std::fs::read_to_string(handoff.join("conversation.md")).unwrap();
+    assert!(conversation.contains("I'll add the command and its tests."));
+    assert!(
+        !w.git(&folder, &["status", "--short"])
+            .contains(".agent-sync")
+    );
+
+    // The old agent keeps its claim until the new session arrives.
+    assert_eq!(s.held_claim(&old_id, now()).unwrap().unwrap().item_id, item);
+
+    // The new session starts with the takeover's id; its start hook accepts.
+    let new = FakeAgent::new(&w.home.join(".claude/projects/continue"), "conv-new");
+    let started = s
+        .apply_event(&event(&new, HookEvent::Start, next(), &root_key), now())
+        .unwrap();
+    let new_id = started.session.unwrap().id;
+    let t = s
+        .accept_takeover(&takeover, &new_id, Some(1), now())
+        .unwrap();
+    assert_eq!(t.state, TakeoverState::Accepted);
+
+    // Its edits wait until it has restated the work.
+    let mine = s
+        .takeover_of_session(&new_id, now())
+        .unwrap()
+        .map(|t| t.state);
+    assert!(edits_wait_for_confirm(mine));
+    assert!(checkpoint::handover::is_restatement(
+        ".agent-sync/handoff/restated.md"
+    ));
+    let early = w.agent_sync(
+        &folder,
+        &["checkpoint", "confirm"],
+        &[("AGENT_SYNC_TAKEOVER", &takeover)],
+    );
+    assert_eq!(early.status.code(), Some(2), "{}", text(&early));
+    std::fs::write(
+        handoff.join("restated.md"),
+        "## Goal\nA `stats` command with --json.\n## Done\nThe command exists.\n## Failed\nTwo tests.\n## Next\nThe `word_count` key, then two-space indent.\n## Tests\n2 failed: stats::json_output, stats::indent\n",
+    )
+    .unwrap();
+    let ok = w.agent_sync(
+        &folder,
+        &["checkpoint", "confirm"],
+        &[("AGENT_SYNC_TAKEOVER", &takeover)],
+    );
+    assert!(ok.status.success(), "{}", text(&ok));
+    let mine = s
+        .takeover_of_session(&new_id, now())
+        .unwrap()
+        .map(|t| t.state);
+    assert_eq!(mine, Some(TakeoverState::Confirmed));
+    assert!(!edits_wait_for_confirm(mine));
+
+    // The old agent wakes up and tries to finish its edit: refused.
+    let mut late = event(&old, HookEvent::BeforeEdit, next(), &root_key);
+    late.paths = vec!["src/stats.rs".into()];
+    let answer = s.apply_event(&late, now()).unwrap();
+    assert_eq!(answer.outcome, EventOutcome::Refused);
+    assert_eq!(answer.verdict, Some(EditVerdict::Refuse));
+    assert_eq!(s.held_claim(&new_id, now()).unwrap().unwrap().item_id, item);
+
+    let _ = std::fs::remove_dir_all(&w.root);
+}
