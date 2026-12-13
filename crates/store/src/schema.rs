@@ -22,6 +22,14 @@ use rules::sql::{
 /// The schema's version, kept in `PRAGMA user_version`.
 pub const VERSION: i64 = 3;
 
+/// Each version's step from the one before, in order: version `n` is the `n`th. A new version
+/// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
+/// another branch's new version takes the next number (the test refuses two of one number).
+pub const MIGRATIONS: &[(i64, Step)] = &[(1, version_1), (2, version_2)];
+
+/// The SQL of one version's step.
+pub type Step = fn() -> String;
+
 /// `CHECK (<col> IN (…))`, or NULL.
 fn check_in_or_null<T: ClosedList>(column: &str) -> String {
     let words: Vec<String> = T::ALL.iter().map(|w| format!("'{}'", w.as_str())).collect();
@@ -733,6 +741,168 @@ mod tests {
                     .is_err(),
                 "{path}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use crate::Store;
+    use rusqlite::Connection;
+
+    /// Realistic rows added at each version, in the schema of that version: what a person's
+    /// store holds by then. A new version adds its own.
+    const ROWS_ADDED_AT: &[(i64, &str)] = &[
+        (
+            1,
+            r#"
+INSERT INTO machine (one, id, hardware_id, name) VALUES (1, 'mach-1', 'hw-1', 'ana-mac');
+INSERT INTO repositories (id, root_key, name) VALUES ('repo-here', 'path:/work/notes', 'notes');
+INSERT INTO repositories (id, root_key, name, home, team_id, team_repository_id, version)
+  VALUES ('repo-team', 'github:1001', 'shop', 'team', 'team-1', 'srv-repo-1', 3);
+INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+    started_at, last_event_at, last_event_seq, fresh_until, title, transcript_path)
+  VALUES ('sess-working', 'repo-team', 's_aaaaaa', 'claude-code', 'conv-1', 'mach-1', 'working',
+    1000, 2000, 7, 900000, 'Fix the login page', '/home/ana/.claude/x.jsonl');
+INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+    pause_reason, started_at, last_event_at, last_event_seq, fresh_until)
+  VALUES ('sess-paused', 'repo-team', 's_bbbbbb', 'codex', 'conv-2', 'mach-1', 'paused',
+    'rate_limit', 1000, 3000, 4, 900000);
+INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+    started_at, last_event_at, last_event_seq, fresh_until, ended_at)
+  VALUES ('sess-ended', 'repo-here', 's_cccccc', 'claude-code', 'conv-3', 'mach-1', 'ended',
+    500, 600, 3, 900, 600);
+INSERT INTO items (id, repository_id, source, number, title, tracker_updated_at, created_at)
+  VALUES ('item-42', 'repo-team', 'github', 42, 'Fix the login page', 100, 100);
+INSERT INTO items (id, repository_id, source, title, created_at, started_by)
+  VALUES ('item-note', 'repo-here', 'local', 'Tidy the notes', 600, 'sess-ended');
+INSERT INTO pull_requests (repository_id, number, item_id, state, head_sha, github_updated_at)
+  VALUES ('repo-team', 7, 'item-42', 'open', 'abc123', 2000);
+INSERT INTO claims (id, item_id, session_id, lease_until, created_at, paths_version)
+  VALUES ('claim-1', 'item-42', 'sess-working', 900000, 1500, 2);
+INSERT INTO claims (id, item_id, session_id, state, lease_until, created_at, ended_at)
+  VALUES ('claim-old', 'item-note', 'sess-ended', 'released', 600, 550, 600);
+INSERT INTO claim_paths (claim_id, path, mode) VALUES ('claim-1', 'src/login/', 'exclusive');
+INSERT INTO touches (session_id, path, first_at, last_at)
+  VALUES ('sess-working', 'src/login/form.rs', 1800, 1900);
+INSERT INTO prompts (session_id, seq, at, text) VALUES ('sess-working', 1, 1000, 'Fix the login');
+INSERT INTO applied_keys (key, at) VALUES ('conv-1:7', 2000);
+INSERT INTO outbox (repository_id, change_id, kind, entity, body, at)
+  VALUES ('repo-team', 'chg-1', 'request', 'claim-1',
+    '{"route":"claim","params":["claim-1"],"body":{"item":"item-42","session":"sess-working"}}', 1500);
+INSERT INTO outbox (repository_id, change_id, kind, entity, body, at, upload, answer)
+  VALUES ('repo-team', 'chg-2', 'request', 'claim-1',
+    '{"route":"claim_release","params":["claim-1"],"body":{"session":"sess-working"}}', 1600,
+    'refused', '{"error":{"code":"stale","message":"Stale."}}');
+INSERT INTO join_mappings (repository_id, local_id, shared_id)
+  VALUES ('repo-team', 'item-42', 'srv-item-42');
+INSERT INTO team_copies (repository_id, last_seq, as_of, board)
+  VALUES ('repo-team', 12, 2500, '{BOARD}');
+"#,
+        ),
+        (
+            2,
+            r#"
+INSERT INTO takeovers (id, item_id, from_session, reason, state, offered_at, offered_until)
+  VALUES ('take-1', 'item-42', 'sess-paused', 'limit', 'offered', 3000, 3600000);
+"#,
+        ),
+    ];
+
+    #[test]
+    fn versions_are_numbered_one_by_one_up_to_the_newest() {
+        let steps: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
+        let expected: Vec<i64> = (1..=VERSION).collect();
+        assert_eq!(
+            steps, expected,
+            "MIGRATIONS must be 1, 2, … VERSION, once each"
+        );
+        let rows: Vec<i64> = ROWS_ADDED_AT.iter().map(|(v, _)| *v).collect();
+        assert_eq!(rows, expected, "each version adds rows to ROWS_ADDED_AT");
+    }
+
+    fn counts(conn: &Connection) -> Vec<(String, i64)> {
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        tables
+            .into_iter()
+            .map(|t| {
+                let n = conn
+                    .query_row(&format!("SELECT count(*) FROM \"{t}\""), [], |r| r.get(0))
+                    .unwrap();
+                (t, n)
+            })
+            .collect()
+    }
+
+    /// A store made at each earlier version, with that version's rows, opens at the newest and
+    /// keeps every row.
+    #[test]
+    fn a_store_of_each_earlier_version_moves_to_the_newest_and_keeps_its_rows() {
+        for at in 1..VERSION {
+            let dir = std::env::temp_dir().join(format!("as-migrate-{}-{at}", crate::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("store.db");
+            let before = {
+                let conn = Connection::open(&file).unwrap();
+                conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+                for (step, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= at) {
+                    conn.execute_batch(&sql())
+                        .unwrap_or_else(|e| panic!("version {step}: {e}"));
+                }
+                conn.execute_batch(&format!("PRAGMA user_version = {at}"))
+                    .unwrap();
+                // The contract's example board, as the core saves a copy.
+                let board = api::examples::all()
+                    .into_iter()
+                    .find(|e| e.name == "board")
+                    .expect("an example board")
+                    .json
+                    .to_string()
+                    .replace('\'', "''");
+                for (step, rows) in ROWS_ADDED_AT.iter().filter(|(v, _)| *v <= at) {
+                    conn.execute_batch(&rows.replace("{BOARD}", &board))
+                        .unwrap_or_else(|e| panic!("rows of version {step} at {at}: {e}"));
+                }
+                counts(&conn)
+            };
+            let mut store = Store::open(&file).unwrap_or_else(|e| panic!("from {at}: {e}"));
+            let version: i64 = store
+                .conn()
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, VERSION, "from {at}");
+            let after = counts(store.conn());
+            for (table, n) in &before {
+                let kept = after.iter().find(|(t, _)| t == table).map(|(_, n)| *n);
+                assert_eq!(kept, Some(*n), "from {at}: rows of {table}");
+            }
+            let problems: Vec<String> = store
+                .conn()
+                .prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            assert!(problems.is_empty(), "from {at}: {problems:?}");
+            // The store reads them.
+            let now = rules::Millis(2500);
+            let s = store.session("s_aaaaaa", now).unwrap();
+            assert_eq!(s.repository_id, "repo-team");
+            assert!(store.held_claim("sess-working", now).unwrap().is_some());
+            store
+                .board("repo-team", rules::actions::Surface::Command, now)
+                .unwrap();
+            assert!(!store.pending("repo-team", 10, now).unwrap().is_empty());
+            drop(store);
+            std::fs::remove_dir_all(&dir).unwrap();
         }
     }
 }
