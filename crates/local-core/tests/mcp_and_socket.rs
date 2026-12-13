@@ -315,6 +315,7 @@ async fn the_socket_answers_from_the_store_and_asks_the_server_for_the_rest() {
             now: || testkit::NOW.into(),
             poke: None,
             routes: None,
+            files: None,
         },
     ));
     let (read, mut w) = tokio::io::split(client);
@@ -422,6 +423,7 @@ async fn a_client_too_old_for_the_core_is_told_and_closed() {
             now: || Millis(5),
             poke: None,
             routes: None,
+            files: None,
         },
     ));
     let (read, mut w) = tokio::io::split(client);
@@ -457,6 +459,7 @@ async fn a_local_route_the_core_doesnt_answer_is_not_found_not_signed_out() {
             now: || Millis(5),
             poke: None,
             routes: None,
+            files: None,
         },
     ));
     let (read, mut w) = tokio::io::split(client);
