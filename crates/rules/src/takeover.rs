@@ -19,6 +19,43 @@ closed_list! {
 }
 
 closed_list! {
+    /// What a takeover reads as now: its stored state, except that an offer past its
+    /// `offered_until` reads `expired`. Computed when read ([`takeover_status`]), never stored.
+    pub enum TakeoverStatus("takeover_status") {
+        Offered = "offered", "Offered",
+        Expired = "expired", "Offer ran out",
+        Accepted = "accepted", "Accepted",
+        Confirmed = "confirmed", "Confirmed",
+        Cancelled = "cancelled", "Cancelled",
+    }
+}
+
+/// How long an offer made on this machine can be accepted (`agent-sync continue` in a repository
+/// at home here). The person may print the handover and start the tool hours later.
+pub const LOCAL_OFFER_LIFETIME: Millis = Millis::hours(24);
+
+/// How long an offer on the team server can be accepted. An open offer blocks every other offer
+/// of the item for the whole team, so it lapses soon; the new session's start hook accepts it.
+pub const TEAM_OFFER_LIFETIME: Millis = Millis::minutes(15);
+
+/// The rule `takeover_status(state, offer_left)`. `offer_left` is `offered_until > now`, read
+/// with the home's one clock. The same text is `sql/takeover_status.sql`.
+pub fn takeover_status(state: TakeoverState, offer_left: bool) -> TakeoverStatus {
+    match state {
+        TakeoverState::Offered if offer_left => TakeoverStatus::Offered,
+        TakeoverState::Offered => TakeoverStatus::Expired,
+        TakeoverState::Accepted => TakeoverStatus::Accepted,
+        TakeoverState::Confirmed => TakeoverStatus::Confirmed,
+        TakeoverState::Cancelled => TakeoverStatus::Cancelled,
+    }
+}
+
+/// [`takeover_status`] from the deadline and the time now.
+pub fn takeover_status_at(state: TakeoverState, offered_until: Millis, now: Millis) -> TakeoverStatus {
+    takeover_status(state, offered_until.is_after(now))
+}
+
+closed_list! {
     /// Why a takeover was offered.
     pub enum TakeoverReason("takeover_reason") {
         Person = "person", "Asked by a person",
@@ -32,7 +69,9 @@ closed_list! {
 /// - While the claim is live: the session's own person (from any machine, not through an agent)
 ///   or an admin in the browser. No tool takes work from a live session.
 /// - Once it is paused or expired: any member.
-/// - Only one open offer per item (`takeovers_one_offer`).
+/// - Only one open offer per item (`takeovers_one_offer`). `open_offer_exists` means an offer
+///   whose [`takeover_status`] is `offered` now: an expired one doesn't count. The writer first
+///   moves an expired offer out of the way with [`TakeoverMove::Lapse`].
 pub fn may_offer(
     claim: Option<ClaimStatus>,
     open_offer_exists: bool,
@@ -90,6 +129,10 @@ pub enum TakeoverMove {
     Confirm { by_new_session: bool },
     /// Who offered it, or the old session working again. `WHERE state = 'offered'`.
     Cancel { by_offerer_or_old_session: bool },
+    /// An offer nobody accepted in time is stored as `cancelled`, so a new offer of the item can
+    /// be made. `WHERE state = 'offered' AND offered_until <= now`. `offer_left` is
+    /// `offered_until > now`.
+    Lapse { offer_left: bool },
 }
 
 /// The one function that moves a takeover.
@@ -147,6 +190,10 @@ pub fn takeover_step(from: TakeoverState, mv: TakeoverMove) -> Result<TakeoverSt
             },
         ) => refuse(Code::NotAllowed),
         (_, TakeoverMove::Cancel { .. }) => refuse(Code::TakeoverGone),
+        (S::Offered, TakeoverMove::Lapse { offer_left: false }) => Ok(S::Cancelled),
+        (S::Offered, TakeoverMove::Lapse { offer_left: true }) => refuse(Code::TakeoverOpen),
+        (S::Cancelled, TakeoverMove::Lapse { .. }) => Ok(S::Cancelled),
+        (S::Accepted | S::Confirmed, TakeoverMove::Lapse { .. }) => refuse(Code::TakeoverGone),
     }
 }
 
@@ -159,6 +206,7 @@ pub fn edits_wait_for_confirm(mine: Option<TakeoverState>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ClosedList;
     use crate::people::Role;
 
     fn actor(surface: Surface, role: Role, is_holders_person: bool) -> Actor {
@@ -319,6 +367,64 @@ mod tests {
             .code,
             Code::TakeoverGone
         );
+    }
+
+    #[test]
+    fn an_offer_reads_expired_once_its_time_is_up() {
+        let until = Millis(100);
+        assert_eq!(
+            takeover_status_at(TakeoverState::Offered, until, Millis(99)),
+            TakeoverStatus::Offered
+        );
+        // The deadline itself has passed, as in `offered_until > now`.
+        assert_eq!(
+            takeover_status_at(TakeoverState::Offered, until, Millis(100)),
+            TakeoverStatus::Expired
+        );
+        // Only an offer lapses: an accepted takeover stays accepted after the offer's time.
+        assert_eq!(
+            takeover_status_at(TakeoverState::Accepted, until, Millis(500)),
+            TakeoverStatus::Accepted
+        );
+        for &state in TakeoverState::ALL {
+            let status = takeover_status(state, true);
+            assert_eq!(status.as_str(), state.as_str());
+        }
+    }
+
+    #[test]
+    fn a_lapsed_offer_makes_room_for_the_next() {
+        assert_eq!(
+            takeover_step(
+                TakeoverState::Offered,
+                TakeoverMove::Lapse { offer_left: false }
+            ),
+            Ok(TakeoverState::Cancelled)
+        );
+        assert_eq!(
+            takeover_step(
+                TakeoverState::Offered,
+                TakeoverMove::Lapse { offer_left: true }
+            )
+            .unwrap_err()
+            .code,
+            Code::TakeoverOpen
+        );
+        assert_eq!(
+            takeover_step(
+                TakeoverState::Accepted,
+                TakeoverMove::Lapse { offer_left: false }
+            )
+            .unwrap_err()
+            .code,
+            Code::TakeoverGone
+        );
+    }
+
+    #[test]
+    fn offers_on_this_machine_wait_longer_than_on_the_team() {
+        assert_eq!(LOCAL_OFFER_LIFETIME, Millis::hours(24));
+        assert_eq!(TEAM_OFFER_LIFETIME, Millis::minutes(15));
     }
 
     #[test]

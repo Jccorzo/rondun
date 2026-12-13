@@ -76,6 +76,7 @@ fn item_view(i: &ItemRow, holder: Option<&SessionRow>, actor: &Actor) -> ItemVie
                 person: None,
                 claim: claim.into(),
                 lease_until: lease.into(),
+                paths: Vec::new(),
             }),
             _ => None,
         },

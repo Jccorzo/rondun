@@ -39,6 +39,10 @@ pub fn note_word(state: NoteState, review_after: Option<Millis>, now: Millis) ->
     }
 }
 
+/// How long an accepted note reads `accepted` before it reads `may_be_old`: its
+/// `review_after` is the time it was accepted plus this. Plan 01 gives no number.
+pub const REVIEW_AFTER: Millis = Millis::days(90);
+
 /// The largest note, in bytes.
 pub const BODY_MAX_BYTES: usize = 2048;
 

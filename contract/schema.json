@@ -1816,6 +1816,14 @@
         "lease_until": {
           "$ref": "#/$defs/Time"
         },
+        "paths": {
+          "default": [],
+          "description": "The paths its claim declared, so a teammate's edit check sees them before the edit.\nMissing in copies saved before it existed: read as none.",
+          "items": {
+            "$ref": "#/$defs/PathView"
+          },
+          "type": "array"
+        },
         "person": {
           "anyOf": [
             {
@@ -2601,7 +2609,7 @@
       "type": "object"
     },
     "MeAnswer": {
-      "description": "`GET /v0/me`, in the browser: who is signed in and their teams. 401 when signed out.",
+      "description": "`GET /v0/me`: who is signed in and their teams, for the web app's cookie or a machine token\n(`join` by team name reads it). 401 when signed out.",
       "properties": {
         "person": {
           "$ref": "#/$defs/PersonRef"
@@ -3607,7 +3615,11 @@
         "signed_out",
         "not_found",
         "bad_input",
-        "update_required"
+        "update_required",
+        "internal",
+        "unavailable",
+        "no_answer",
+        "local_store"
       ],
       "type": "string",
       "x-labels": {
@@ -3615,9 +3627,12 @@
         "bad_input": "This request isn't valid.",
         "expired": "This ran out.",
         "id_reused": "This id was used before with other content.",
+        "internal": "Something failed on the server. Try again.",
         "item_closed": "This item is closed.",
         "item_taken": "Someone else holds this item.",
         "last_owner": "A team needs an owner. Make someone else owner first.",
+        "local_store": "agent-sync's store on this machine failed. Try again.",
+        "no_answer": "The team server didn't answer. Try again when it can be reached.",
         "not_allowed": "You can't do this.",
         "not_found": "Not found.",
         "not_member": "You are not in this team any more.",
@@ -3628,6 +3643,7 @@
         "stale": "This changed since you read it. Nothing was saved.",
         "takeover_gone": "This takeover was accepted by another session, cancelled or is too old.",
         "takeover_open": "A takeover of this item is already offered.",
+        "unavailable": "The team server can't do this right now. Try again later.",
         "update_required": "update agent-sync",
         "wrong_state": "This can't be done in its current state."
       }
@@ -4656,9 +4672,10 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
-    "TakeoverState": {
+    "TakeoverStatus": {
       "enum": [
         "offered",
+        "expired",
         "accepted",
         "confirmed",
         "cancelled"
@@ -4668,13 +4685,14 @@
         "accepted": "Accepted",
         "cancelled": "Cancelled",
         "confirmed": "Confirmed",
+        "expired": "Offer ran out",
         "offered": "Offered"
       }
     },
-    "TakeoverStateOrUnknown": {
+    "TakeoverStatusOrUnknown": {
       "anyOf": [
         {
-          "$ref": "#/$defs/TakeoverState"
+          "$ref": "#/$defs/TakeoverStatus"
         },
         {
           "type": "string"
@@ -4708,8 +4726,9 @@
         "reason": {
           "$ref": "#/$defs/TakeoverReasonOrUnknown"
         },
-        "state": {
-          "$ref": "#/$defs/TakeoverStateOrUnknown"
+        "status": {
+          "$ref": "#/$defs/TakeoverStatusOrUnknown",
+          "description": "Read now (`rules::takeover::takeover_status`): an offer past `offered_until` is\n`expired`, never `offered`."
         },
         "to_session": {
           "anyOf": [
@@ -4727,7 +4746,7 @@
         "item",
         "from_session",
         "reason",
-        "state",
+        "status",
         "offered_until"
       ],
       "type": "object"
@@ -4761,8 +4780,9 @@
         "server_time": {
           "$ref": "#/$defs/Time"
         },
-        "state": {
-          "$ref": "#/$defs/TakeoverStateOrUnknown"
+        "status": {
+          "$ref": "#/$defs/TakeoverStatusOrUnknown",
+          "description": "Read now (`rules::takeover::takeover_status`): an offer past `offered_until` is\n`expired`, never `offered`."
         },
         "to_session": {
           "anyOf": [
@@ -4781,7 +4801,7 @@
         "item",
         "from_session",
         "reason",
-        "state",
+        "status",
         "offered_until"
       ],
       "type": "object"
@@ -4961,6 +4981,25 @@
       "required": [
         "server_version",
         "minimum_client_version"
+      ],
+      "type": "object"
+    },
+    "WaitingAnswer": {
+      "description": "`202 Accepted` from the local core: a write in a team repository was recorded in the outbox\nand waits to be sent. The final answer is the outbox row's, once the core sent it.",
+      "properties": {
+        "outbox": {
+          "description": "The outbox row's number.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "share": {
+          "$ref": "#/$defs/ShareStatusOrUnknown",
+          "description": "Always `waiting` here."
+        }
+      },
+      "required": [
+        "share",
+        "outbox"
       ],
       "type": "object"
     }
@@ -5737,6 +5776,32 @@
       ]
     },
     {
+      "list": "takeover_status",
+      "type": "TakeoverStatus",
+      "words": [
+        {
+          "label": "Offered",
+          "word": "offered"
+        },
+        {
+          "label": "Offer ran out",
+          "word": "expired"
+        },
+        {
+          "label": "Accepted",
+          "word": "accepted"
+        },
+        {
+          "label": "Confirmed",
+          "word": "confirmed"
+        },
+        {
+          "label": "Cancelled",
+          "word": "cancelled"
+        }
+      ]
+    },
+    {
       "list": "takeover_reason",
       "type": "TakeoverReason",
       "words": [
@@ -6099,6 +6164,22 @@
         {
           "label": "update agent-sync",
           "word": "update_required"
+        },
+        {
+          "label": "Something failed on the server. Try again.",
+          "word": "internal"
+        },
+        {
+          "label": "The team server can't do this right now. Try again later.",
+          "word": "unavailable"
+        },
+        {
+          "label": "The team server didn't answer. Try again when it can be reached.",
+          "word": "no_answer"
+        },
+        {
+          "label": "agent-sync's store on this machine failed. Try again.",
+          "word": "local_store"
         }
       ]
     },
@@ -6456,7 +6537,7 @@
     },
     {
       "answer": "MeAnswer",
-      "caller": "browser",
+      "caller": "both",
       "method": "GET",
       "name": "me",
       "path": "/v0/me",

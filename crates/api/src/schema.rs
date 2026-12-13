@@ -59,6 +59,7 @@ pub fn document() -> Value {
         CloudKeyCreate,
         CloudKeysAnswer,
         NotesAnswer,
+        WaitingAnswer,
         ToolsAnswer,
         RepositoriesAnswer,
         SetupPreviewRequest,

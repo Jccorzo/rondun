@@ -103,7 +103,7 @@ routes! {
     "sign_in_start"      Post "/v0/sign-ins" "SignInStart" => "SignInAnswer" Machine,
     "sign_in_status"     Get  "/v0/sign-ins/{code}" - => "SignInStatusAnswer" Machine,
     "sign_in_use"        Post "/v0/sign-ins/{code}/use" "SignInUse" => "MachineToken" Machine,
-    "me"                 Get  "/v0/me" - => "MeAnswer" Browser,
+    "me"                 Get  "/v0/me" - => "MeAnswer" Both,
     "team_create"        Put  "/v0/teams/{team}" "TeamCreate" => "TeamViewAnswer" Browser,
     "members"            Get  "/v0/teams/{team}/members" - => "MembersAnswer" Browser,
     "member_change"      Put  "/v0/teams/{team}/members/{user}" "MemberChange" => "MemberViewAnswer" Browser,

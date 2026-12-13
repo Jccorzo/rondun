@@ -15,7 +15,7 @@ use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role};
 use rules::repository::{CheckpointSetting, Home, Overlap, ShareStatus};
 use rules::session::{Agent, PauseReason, SessionWord};
 use rules::setup::ConnectionWord;
-use rules::takeover::{TakeoverReason, TakeoverState};
+use rules::takeover::{TakeoverReason, TakeoverStatus};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +81,10 @@ pub struct HolderView {
     pub person: Option<PersonRef>,
     pub claim: OpenWord<ClaimStatus>,
     pub lease_until: Time,
+    /// The paths its claim declared, so a teammate's edit check sees them before the edit.
+    /// Missing in copies saved before it existed: read as none.
+    #[serde(default)]
+    pub paths: Vec<PathView>,
 }
 
 /// A work item.
@@ -146,7 +150,9 @@ pub struct TakeoverView {
     pub from_session: SessionId,
     pub to_session: Option<SessionId>,
     pub reason: OpenWord<TakeoverReason>,
-    pub state: OpenWord<TakeoverState>,
+    /// Read now (`rules::takeover::takeover_status`): an offer past `offered_until` is
+    /// `expired`, never `offered`.
+    pub status: OpenWord<TakeoverStatus>,
     pub offered_until: Time,
     /// The checkpoint it continues from, fixed when accepted.
     pub from_seq: Option<i64>,
