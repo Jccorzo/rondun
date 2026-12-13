@@ -39,6 +39,9 @@ const MAX_SIZE: u64 = 512 * 1024 * 1024;
 /// signature beside the old list.
 const LIST_RETRY: Duration = Duration::from_secs(1);
 
+/// The variable that names another download base than release.conf's.
+pub const DOWNLOAD_BASE_VARIABLE: &str = "RONDUN_DOWNLOAD_BASE";
+
 /// Where updates come from and the key that signs them. There is no feed without a usable key:
 /// [`ReleaseKey`] can't hold the placeholder or a weak key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,9 +53,14 @@ pub struct Feed {
 
 impl Feed {
     /// The released list under release.conf's `DOWNLOAD_BASE`, checked with its `UPDATE_KEY`.
-    /// An error says, in plain words, why there is nothing to update from yet.
+    /// `RONDUN_DOWNLOAD_BASE` names another base (a mirror, or a test server), as it does for
+    /// install.sh; the list must still be signed with `UPDATE_KEY`. An error says, in plain
+    /// words, why there is nothing to update from yet.
     pub fn published() -> Result<Feed, String> {
-        let list = ReleasePlaces::get().versions_url()?;
+        let list = match std::env::var(DOWNLOAD_BASE_VARIABLE) {
+            Ok(base) if !base.trim().is_empty() => release::versions_url(&base)?,
+            _ => ReleasePlaces::get().versions_url()?,
+        };
         let key = ReleaseKey::published().map_err(|r| r.says().to_owned())?;
         Ok(Feed { list, key })
     }
@@ -415,12 +423,15 @@ mod tests {
 
     #[test]
     fn nothing_is_checked_or_installed_while_the_key_is_the_placeholder() {
-        // release.conf has neither a domain nor a key yet; each is said in plain words.
-        let why = Feed::published().unwrap_err();
-        assert!(
-            why.contains("no download address") || why.contains("aren't signed"),
-            "{why}"
-        );
+        // release.conf's feed: its list under the download base, or, while it has no domain or
+        // no key, why not, in plain words.
+        match Feed::published() {
+            Ok(feed) => assert_eq!(Ok(feed.list), release::ReleasePlaces::get().versions_url()),
+            Err(why) => assert!(
+                why.contains("no download address") || why.contains("aren't signed"),
+                "{why}"
+            ),
+        }
         // And with an address, the placeholder key still gives no feed.
         assert_eq!(
             ReleaseKey::from_bytes(&[0; 32]).unwrap_err().says(),

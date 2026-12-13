@@ -26,6 +26,8 @@ fn rondun(t: &Path, args: &[&str]) -> Output {
         .env("HOME", t.join("home"))
         .env("USERPROFILE", t.join("home"))
         .env("RONDUN_HOME", t.join("as"))
+        // No download address, so no test reaches the network.
+        .env("RONDUN_DOWNLOAD_BASE", "https://rondun.invalid")
         .output()
         .unwrap()
 }
@@ -80,7 +82,7 @@ fn update_finishes_and_says_what_is_in_place() {
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("The command is in place"), "{text}");
-    // Until the product has a download address and a signing key, nothing is downloaded.
+    // Without a download address, nothing is downloaded.
     assert!(text.contains("There is no download address yet"), "{text}");
     assert_eq!(std::fs::read(&command).unwrap(), b"new");
     assert_eq!(
