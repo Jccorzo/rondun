@@ -1,0 +1,32 @@
+{
+  "name": "agent-sync dark",
+  "mode": "dark",
+  "flow": {
+    "canvas": "#0a0b0d",
+    "panel": "#111317",
+    "connector": "#262a33",
+    "text": "#f4f5f7",
+    "text_dim": "#a2a7ae",
+    "accent": "#34d399",
+    "alert": "#f87171",
+    "run_failed": "#f87171",
+    "diff_added": "#191c22",
+    "diff_removed": "#191c22"
+  },
+  "chrome": {
+    "secondary_bg": "#191c22",
+    "primary_bg": "#f4f5f7",
+    "primary_fg": "#0a0b0d",
+    "primary_hover": "#a2a7ae"
+  },
+  "sync": {
+    "ok": "#34d399", "ok_text": "#34d399", "ok_wash": "#0e2d20",
+    "wait": "#5a98f3", "wait_text": "#5a98f3", "wait_wash": "#17273c",
+    "warn": "#fbbf24", "warn_text": "#fbbf24", "warn_wash": "#35220c",
+    "stop": "#f87171", "stop_text": "#f87171", "stop_wash": "#3a1d1d",
+    "off": "#64696f", "off_text": "#a2a7ae", "off_wash": "#191c22",
+    "line_strong": "#64696f", "text_quiet": "#a2a7ae", "text_faint": "#80858c",
+    "lane_h": 12, "lane_gap": 2
+  },
+  "shell": { "radius": 6, "radius_control": 4, "radius_mark": 2, "gap": 4, "inset": 16 }
+}

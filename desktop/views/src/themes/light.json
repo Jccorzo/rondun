@@ -1,0 +1,32 @@
+{
+  "name": "agent-sync light",
+  "mode": "light",
+  "flow": {
+    "canvas": "#ffffff",
+    "panel": "#f7f8f9",
+    "connector": "#dcdfe5",
+    "text": "#0d0e11",
+    "text_dim": "#4c5157",
+    "accent": "#059669",
+    "alert": "#ce263e",
+    "run_failed": "#ce263e",
+    "diff_added": "#eef0f3",
+    "diff_removed": "#eef0f3"
+  },
+  "chrome": {
+    "secondary_bg": "#eef0f3",
+    "primary_bg": "#0d0e11",
+    "primary_fg": "#ffffff",
+    "primary_hover": "#4c5157"
+  },
+  "sync": {
+    "ok": "#059669", "ok_text": "#057b54", "ok_wash": "#dff7ea",
+    "wait": "#145ec1", "wait_text": "#145ec1", "wait_wash": "#e7f1fe",
+    "warn": "#c07704", "warn_text": "#9a5e00", "warn_wash": "#feeddb",
+    "stop": "#ce263e", "stop_text": "#ce263e", "stop_wash": "#ffebea",
+    "off": "#858991", "off_text": "#4c5157", "off_wash": "#eef0f3",
+    "line_strong": "#858991", "text_quiet": "#4c5157", "text_faint": "#696d74",
+    "lane_h": 12, "lane_gap": 2
+  },
+  "shell": { "radius": 6, "radius_control": 4, "radius_mark": 2, "gap": 4, "inset": 16 }
+}
