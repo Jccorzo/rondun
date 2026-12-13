@@ -350,6 +350,22 @@ fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
             Exit::WrongUse,
             "the server says this machine is signed out: agent-sync sign-in".to_owned(),
         )),
+        // 426: nothing more goes out until agent-sync is updated, so the join can't finish.
+        (Err(Stop::UpdateRequired(body)), _) => {
+            let _ = writeln!(
+                env.out,
+                "The list waits on this machine; it goes out once agent-sync is updated."
+            );
+            Err((
+                Exit::for_refusal(rules::Code::UpdateRequired),
+                format!(
+                    "{}: {}",
+                    rules::ClosedList::label(rules::Code::UpdateRequired),
+                    body.error.message
+                ),
+            ))
+        }
+        (Err(Stop::Local(e)), _) => Err(unexpected(e)),
         (_, Home::Machine) => Err((
             Exit::Conflict,
             "the server refused: you aren't a member of that team".to_owned(),

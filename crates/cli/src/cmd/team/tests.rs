@@ -313,3 +313,41 @@ async fn a_removed_machine_signs_in_again_as_a_new_one() {
         "{reply:?}"
     );
 }
+
+/// The server answers 426 to this version. Before, `join` printed "Joining: the rest goes out
+/// with the core." and exited 0, though nothing would go out until an update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_client_is_told_to_update_when_it_joins() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let home = TempHome::new();
+    let machine = home.store().machine_id(system_now()).unwrap();
+    let token = fake.add_machine(&ana, &api::MachineId::new(&machine), "mac");
+    home.secrets.set(TOKEN_SECRET, &token).unwrap();
+    config::save_server_url(&home.folders, &fake.url).unwrap();
+    fake.require_client(api::Version::new(999, 0, 0));
+    let h = Arc::new(home);
+    let h2 = h.clone();
+    let team_id = team.as_str().to_owned();
+    let (exit, printed) = tokio::task::spawn_blocking(move || {
+        h2.run(
+            Command::Join {
+                team: team_id,
+                yes: true,
+            },
+            None,
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(exit, Exit::WrongUse, "{printed}");
+    assert!(printed.contains("once agent-sync is updated"), "{printed}");
+    assert!(!printed.contains("goes out with the core"), "{printed}");
+    let row = h
+        .store()
+        .repository_by_key(&repo::find(&h.repo).unwrap().root_key, system_now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.home, Home::Joining);
+}
