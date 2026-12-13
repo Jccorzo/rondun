@@ -132,10 +132,94 @@ pub fn fill(path: &str, values: &[&str]) -> String {
     out
 }
 
+/// A request matched to its route: the route, the values of its `{placeholders}` in order, and
+/// the query string without its `?`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Matched<'a> {
+    pub route: &'static Route,
+    pub params: Vec<&'a str>,
+    pub query: Option<&'a str>,
+}
+
+impl Matched<'_> {
+    /// The value of a placeholder, by its name without braces.
+    pub fn param(&self, name: &str) -> Option<&str> {
+        self.route
+            .path
+            .split('/')
+            .filter(|s| s.starts_with('{'))
+            .position(|s| &s[1..s.len() - 1] == name)
+            .and_then(|i| self.params.get(i).copied())
+    }
+
+    /// The value of a query parameter, as it is (no decoding: the API's values are ids and
+    /// numbers).
+    pub fn query_value(&self, name: &str) -> Option<&str> {
+        self.query?.split('&').find_map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (k == name).then_some(v)
+        })
+    }
+}
+
+/// The route a method and a filled path (with an optional query string) belong to. The local
+/// core's socket and test servers use this, so both match paths the same way. A placeholder
+/// matches one non-empty segment.
+pub fn find(method: Method, path_and_query: &str) -> Option<Matched<'_>> {
+    let (path, query) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path_and_query, None),
+    };
+    ROUTES.iter().filter(|r| r.method == method).find_map(|r| {
+        let mut params = Vec::new();
+        let mut want = r.path.split('/');
+        let mut got = path.split('/');
+        loop {
+            match (want.next(), got.next()) {
+                (None, None) => {
+                    return Some(Matched {
+                        route: r,
+                        params,
+                        query,
+                    });
+                }
+                (Some(w), Some(g)) if w.starts_with('{') => {
+                    if g.is_empty() {
+                        return None;
+                    }
+                    params.push(g);
+                }
+                (Some(w), Some(g)) if w == g => {}
+                _ => return None,
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn find_matches_every_route_by_method_and_path() {
+        for r in ROUTES {
+            let values: Vec<String> = (0..r.path.matches('{').count())
+                .map(|i| format!("v{i}"))
+                .collect();
+            let refs: Vec<&str> = values.iter().map(String::as_str).collect();
+            let path = fill(r.path, &refs);
+            let m = find(r.method, &path).unwrap_or_else(|| panic!("{}", r.name));
+            assert_eq!(m.route.name, r.name);
+            assert_eq!(m.params, refs);
+        }
+        let m = find(Method::Get, "/v0/teams/t/repositories/r/feed?after=8").unwrap();
+        assert_eq!(m.route.name, "feed");
+        assert_eq!(m.param("repository"), Some("r"));
+        assert_eq!(m.query_value("after"), Some("8"));
+        assert!(find(Method::Get, "/v0/teams/t/repositories//feed").is_none());
+        assert!(find(Method::Post, "/v0/teams/t/repositories/r/feed").is_none());
+    }
 
     #[test]
     fn names_and_method_paths_are_unique() {
