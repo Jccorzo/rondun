@@ -51,7 +51,11 @@ pub fn takeover_status(state: TakeoverState, offer_left: bool) -> TakeoverStatus
 }
 
 /// [`takeover_status`] from the deadline and the time now.
-pub fn takeover_status_at(state: TakeoverState, offered_until: Millis, now: Millis) -> TakeoverStatus {
+pub fn takeover_status_at(
+    state: TakeoverState,
+    offered_until: Millis,
+    now: Millis,
+) -> TakeoverStatus {
     takeover_status(state, offered_until.is_after(now))
 }
 

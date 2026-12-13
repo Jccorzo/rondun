@@ -142,12 +142,96 @@ pub fn handle(id: &str) -> String {
     out
 }
 
-/// The reverse of [`handle`]: whether `text`, as typed, names the session `id`. A lookup by
-/// handle must find exactly one session among those it searches; two matches are ambiguous and
-/// are refused, with the full ids to choose from.
-pub fn is_handle_of(text: &str, id: &str) -> bool {
+/// What a typed session name finds among a set of sessions ([`resolve_handle`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandleMatch<'a> {
+    /// Exactly one session: its id.
+    One(&'a str),
+    /// No session has this handle or id.
+    None,
+    /// Several sessions share it: their ids. Never pick one of them.
+    Ambiguous(Vec<&'a str>),
+}
+
+/// The letters and digits of an id, lowercased: what a handle is a prefix of.
+fn id_chars(id: &str) -> String {
+    id.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Finds the session that `text` names among `ids`: its full id, or `s_` and a prefix of the
+/// id's letters and digits at least [`HANDLE_CHARS`] long (`s_f1319e`, or `s_f1319e55` when two
+/// sessions share the six). Six hex digits can repeat, so the lookup never picks one of several:
+/// it answers [`HandleMatch::Ambiguous`], and [`HandleMatch::refusal`] says how to choose.
+pub fn resolve_handle<'a>(text: &str, ids: impl IntoIterator<Item = &'a str>) -> HandleMatch<'a> {
     let text = text.trim();
-    text.len() == 2 + HANDLE_CHARS && text.to_ascii_lowercase() == handle(id)
+    let prefix = text
+        .strip_prefix("s_")
+        .or_else(|| text.strip_prefix("S_"))
+        .filter(|p| p.len() >= HANDLE_CHARS && p.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(str::to_ascii_lowercase);
+    let mut found: Vec<&'a str> = Vec::new();
+    for id in ids {
+        let hit = id == text
+            || prefix
+                .as_deref()
+                .is_some_and(|p| id_chars(id).starts_with(p));
+        if hit && !found.contains(&id) {
+            found.push(id);
+        }
+    }
+    match found.len() {
+        0 => HandleMatch::None,
+        1 => HandleMatch::One(found[0]),
+        _ => HandleMatch::Ambiguous(found),
+    }
+}
+
+impl<'a> HandleMatch<'a> {
+    /// The id, or the refusal to answer with: `not_found`, or `bad_input` naming longer handles
+    /// that tell the sessions apart.
+    pub fn refusal(self, text: &str) -> Result<&'a str, Refusal> {
+        match self {
+            HandleMatch::One(id) => Ok(id),
+            HandleMatch::None => Err(Refusal::with_message(
+                Code::NotFound,
+                format!("No session is called {}.", text.trim()),
+            )),
+            HandleMatch::Ambiguous(ids) => {
+                let longer = distinct_handles(&ids);
+                Err(Refusal::with_message(
+                    Code::BadInput,
+                    format!(
+                        "{} names more than one session. Use one of {}.",
+                        text.trim(),
+                        longer.join(", ")
+                    ),
+                ))
+            }
+        }
+    }
+}
+
+/// For sessions whose handles clash, the shortest longer handles that tell each apart.
+pub fn distinct_handles(ids: &[&str]) -> Vec<String> {
+    let chars: Vec<String> = ids.iter().map(|id| id_chars(id)).collect();
+    let longest = chars.iter().map(String::len).max().unwrap_or(0);
+    let mut n = HANDLE_CHARS;
+    while n < longest {
+        let mut cut: Vec<&str> = chars.iter().map(|c| &c[..n.min(c.len())]).collect();
+        cut.sort_unstable();
+        cut.dedup();
+        if cut.len() == chars.len() {
+            break;
+        }
+        n += 1;
+    }
+    chars
+        .iter()
+        .map(|c| format!("s_{}", &c[..n.min(c.len())]))
+        .collect()
 }
 
 /// What the old conversation hears after another session took its work over.
@@ -258,11 +342,43 @@ mod handle_tests {
         let id = "f1319e55-0b2c-4f2e-9b7a-1c2d3e4f5a60";
         assert_eq!(handle(id), "s_f1319e");
         assert_eq!(handle("F1-319E55"), "s_f1319e");
-        assert!(is_handle_of("s_f1319e", id));
-        assert!(is_handle_of(" S_F1319E ", id));
-        assert!(!is_handle_of("s_f131", id));
-        assert!(!is_handle_of("s_dad10d", id));
-        assert!(!is_handle_of(id, id));
+    }
+
+    #[test]
+    fn a_handle_two_sessions_share_is_never_resolved_to_one() {
+        let a = "f1319e55-0b2c-4f2e-9b7a-1c2d3e4f5a60";
+        let b = "f1319e77-9d00-4000-8000-000000000001";
+        let c = "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60";
+        let ids = [a, b, c];
+        assert_eq!(handle(a), handle(b));
+        assert_eq!(
+            resolve_handle("s_f1319e", ids),
+            HandleMatch::Ambiguous(vec![a, b])
+        );
+        let refused = resolve_handle("s_f1319e", ids)
+            .refusal("s_f1319e")
+            .unwrap_err();
+        assert_eq!(refused.code, Code::BadInput);
+        assert_eq!(
+            refused.message,
+            "s_f1319e names more than one session. Use one of s_f1319e5, s_f1319e7."
+        );
+        // A longer prefix, or the full id, finds one.
+        assert_eq!(resolve_handle("s_f1319e5", ids), HandleMatch::One(a));
+        assert_eq!(resolve_handle(" S_F1319E77 ", ids), HandleMatch::One(b));
+        assert_eq!(resolve_handle(b, ids), HandleMatch::One(b));
+        assert_eq!(resolve_handle("s_0b8e3c", ids), HandleMatch::One(c));
+        // Too short, unknown, or not a handle at all.
+        assert_eq!(resolve_handle("s_f131", ids), HandleMatch::None);
+        assert_eq!(resolve_handle("s_dad10d", ids), HandleMatch::None);
+        assert_eq!(resolve_handle("f1319e", ids), HandleMatch::None);
+        assert_eq!(
+            resolve_handle("s_dad10d", ids)
+                .refusal("s_dad10d")
+                .unwrap_err()
+                .code,
+            Code::NotFound
+        );
     }
 }
 
