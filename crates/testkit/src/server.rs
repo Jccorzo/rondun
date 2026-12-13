@@ -243,6 +243,11 @@ impl FakeServer {
     }
 
     /// Every repository: `(id, team, root key)`.
+    /// What `GET …/gate-setup` answers for `repository` from now on; without it, 404.
+    pub fn set_gate_setup(&self, repository: &RepositoryId, view: GateSetupView) {
+        self.with(|w| w.gate_setups.insert(repository.clone(), view));
+    }
+
     pub fn repositories(&self) -> Vec<(RepositoryId, TeamId, String)> {
         self.with(|w| {
             w.repositories
@@ -443,6 +448,8 @@ struct World {
     sign_ins: HashMap<String, SignIn>,
     sign_in_order: Vec<String>,
     repositories: HashMap<RepositoryId, Repo>,
+    /// What `gate_setup` answers, set by [`FakeServer::set_gate_setup`].
+    gate_setups: HashMap<RepositoryId, GateSetupView>,
     items: HashMap<ItemId, Item>,
     /// `(machine, local id) → shared id`.
     mappings: HashMap<(MachineId, ItemId), ItemId>,
@@ -503,6 +510,7 @@ impl World {
             sign_ins: HashMap::new(),
             sign_in_order: Vec::new(),
             repositories: HashMap::new(),
+            gate_setups: HashMap::new(),
             items: HashMap::new(),
             mappings: HashMap::new(),
             sessions: HashMap::new(),
@@ -1114,6 +1122,16 @@ fn route(
             now,
         ),
         "item_checkpoint" => item_checkpoint(w, &ItemId::new(p("item")), now),
+        "gate_setup" => match w.gate_setups.get(&repo) {
+            Some(view) => (
+                200,
+                json(&One {
+                    server_time: now.into(),
+                    view: view.clone(),
+                }),
+            ),
+            None => refusal(Refusal::new(Code::NotFound)),
+        },
         "checkpoint_delete" => checkpoint_delete(
             w,
             &repo,
