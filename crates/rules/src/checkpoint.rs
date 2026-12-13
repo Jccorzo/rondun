@@ -157,6 +157,10 @@ closed_list! {
         Sent = "sent", "On the team server",
         Refused = "refused", "Refused by the team server",
         Skipped = "skipped", "Not sent",
+        /// The person deleted it here; the team server's copy is being deleted.
+        Withdrawing = "withdrawing", "Deleting on the team server",
+        /// The team server answered the delete: deleted, or it never had it.
+        Withdrawn = "withdrawn", "Deleted on the team server",
     }
 }
 
@@ -179,9 +183,16 @@ pub enum UploadMove {
     Refused,
     /// Not sent, for this reason.
     Skip(UploadSkip),
+    /// The person deleted it on this machine (`agent-sync checkpoint delete`): whatever may be
+    /// on the team server goes too. One still waiting may be in flight, so it is deleted there
+    /// as well; the server answers "not found" if it never arrived.
+    Withdraw,
+    /// The team server answered the delete ([`withdraw_settles`]).
+    Withdrawn,
 }
 
-/// The one function that moves a checkpoint's upload: `waiting → sent | refused | skipped`.
+/// The one function that moves a checkpoint's upload: `waiting → sent | refused | skipped`,
+/// and, when the person deletes it, `waiting | sent → withdrawing → withdrawn`.
 /// Repeating the move that settled it changes nothing, so a pass that crashed after the server
 /// answered converges.
 pub fn checkpoint_upload_step(
@@ -193,6 +204,10 @@ pub fn checkpoint_upload_step(
         (U::Waiting, UploadMove::Stored) | (U::Sent, UploadMove::Stored) => Ok(U::Sent),
         (U::Waiting, UploadMove::Refused) | (U::Refused, UploadMove::Refused) => Ok(U::Refused),
         (U::Waiting | U::Skipped, UploadMove::Skip(_)) => Ok(U::Skipped),
+        (U::Waiting | U::Sent | U::Withdrawing, UploadMove::Withdraw) => Ok(U::Withdrawing),
+        // Nothing of it is on the server: deleting here is all.
+        (U::Refused | U::Skipped | U::Withdrawn, UploadMove::Withdraw) => Ok(from),
+        (U::Withdrawing | U::Withdrawn, UploadMove::Withdrawn) => Ok(U::Withdrawn),
         _ => refuse(Code::WrongState),
     }
 }
@@ -234,6 +249,14 @@ pub fn upload_refusal_settles(code: Code) -> bool {
         code,
         Code::NotMember | Code::SignedOut | Code::UpdateRequired
     )
+}
+
+/// Whether the team server's answer to deleting a checkpoint ends the withdrawal. Deleted, not
+/// found (it never arrived) and wrong state (still uploading: never readable, abandoned later)
+/// all end it, as does any other refusal; not a member, signed out and update required wait for
+/// the machine to be fixed, and no answer is tried again.
+pub fn withdraw_settles(code: Code) -> bool {
+    upload_refusal_settles(code)
 }
 
 #[cfg(test)]
@@ -388,5 +411,30 @@ mod tests {
         assert!(!upload_refusal_settles(Code::NotMember));
         assert!(!upload_refusal_settles(Code::SignedOut));
         assert!(!upload_refusal_settles(Code::UpdateRequired));
+    }
+
+    #[test]
+    fn a_deleted_checkpoint_is_withdrawn_from_the_server_once() {
+        use CheckpointUpload as U;
+        let w = UploadMove::Withdraw;
+        assert_eq!(checkpoint_upload_step(U::Sent, w), Ok(U::Withdrawing));
+        assert_eq!(checkpoint_upload_step(U::Waiting, w), Ok(U::Withdrawing));
+        assert_eq!(
+            checkpoint_upload_step(U::Withdrawing, w),
+            Ok(U::Withdrawing)
+        );
+        assert_eq!(checkpoint_upload_step(U::Skipped, w), Ok(U::Skipped));
+        assert_eq!(checkpoint_upload_step(U::Refused, w), Ok(U::Refused));
+        let done = UploadMove::Withdrawn;
+        assert_eq!(
+            checkpoint_upload_step(U::Withdrawing, done),
+            Ok(U::Withdrawn)
+        );
+        assert_eq!(checkpoint_upload_step(U::Withdrawn, done), Ok(U::Withdrawn));
+        assert!(checkpoint_upload_step(U::Sent, done).is_err());
+        // A withdrawn one is never sent again.
+        assert!(checkpoint_upload_step(U::Withdrawing, UploadMove::Stored).is_err());
+        assert!(withdraw_settles(Code::NotFound));
+        assert!(!withdraw_settles(Code::SignedOut));
     }
 }
