@@ -854,6 +854,7 @@ fn local_project(folder: rules::project::FolderState) -> LocalProjectView {
         },
         last_sync_at: Some(at(-1)),
         stopped: None,
+        share_to: None,
         actions: action_views(local_project_actions(Follow::On, folder, &reader())),
     }
 }
@@ -876,6 +877,7 @@ fn local_file(word: rules::project_file::FileWord) -> LocalFileView {
         .into(),
         word: word.into(),
         held: (word == FileWord::HeldBack).then(|| HeldBack::Secret.into()),
+        secret: (word == FileWord::HeldBack).then(|| "an AWS access key".into()),
         refused: (word == FileWord::Refused).then(|| crate::error::ErrorDetail {
             code: rules::Code::QuotaFull.into(),
             message: rules::ClosedList::label(rules::Code::QuotaFull).into(),
@@ -1014,6 +1016,17 @@ fn project_examples(out: &mut Vec<Example>) {
     push(out, "error.stale_project_file".into(), &stale);
     for s in FolderState::ALL {
         push(out, format!("local.project.{s}"), &one(local_project(*s)));
+    }
+    {
+        // Only on this machine, and its repository is in a team now: the app offers to share.
+        let mut offer = local_project(rules::project::FolderState::Ok);
+        offer.home = Home::Machine.into();
+        offer.team = None;
+        offer.share_to = Some(crate::project::TeamRef {
+            id: TeamId::new(TEAM),
+            name: "Acme".into(),
+        });
+        push(out, "local.project.share_offer".into(), &one(offer));
     }
     push(
         out,

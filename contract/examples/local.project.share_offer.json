@@ -1,0 +1,78 @@
+{
+  "actions": [
+    {
+      "action": "follow_project",
+      "allowed": false,
+      "reason": "It is kept here already."
+    },
+    {
+      "action": "unfollow_project",
+      "allowed": true
+    },
+    {
+      "action": "put_back",
+      "allowed": false,
+      "reason": "The folder is in place."
+    },
+    {
+      "action": "confirm_deletes",
+      "allowed": false,
+      "reason": "The folder is in place."
+    }
+  ],
+  "counts": {
+    "conflicts": 1,
+    "files": 12,
+    "held_back": 1,
+    "incoming": 1,
+    "pending": 1,
+    "refused": 0
+  },
+  "folder": "/Users/ana/agent-sync/projects/shop",
+  "folder_state": "ok",
+  "follow": "on",
+  "home": "machine",
+  "last_sync_at": 1797163140000,
+  "missing": null,
+  "project": {
+    "id": "9a0e0000-0000-4000-8000-000000000001",
+    "name": "shop"
+  },
+  "repositories": [
+    {
+      "home": "team",
+      "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+      "name": "shop"
+    }
+  ],
+  "server_time": 1797163200000,
+  "share_to": {
+    "id": "7ea30000-0000-4000-8000-000000000001",
+    "name": "Acme"
+  },
+  "shortcuts": [
+    {
+      "actions": [
+        {
+          "action": "remove_shortcut",
+          "allowed": true
+        }
+      ],
+      "created_at": 1797076800000,
+      "created_by": {
+        "id": "b0b00000-0000-4000-8000-000000000002",
+        "name": "Bob"
+      },
+      "id": "5c0e0000-0000-4000-8000-000000000001",
+      "prefix": "design/",
+      "repository": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+      "source": {
+        "id": "9a0e0000-0000-4000-8000-000000000002",
+        "name": "brand"
+      },
+      "status": "active"
+    }
+  ],
+  "stopped": null,
+  "team": null
+}

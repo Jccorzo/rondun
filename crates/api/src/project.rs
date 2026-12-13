@@ -331,7 +331,18 @@ pub struct LocalProjectView {
     pub last_sync_at: Option<Time>,
     /// Why sending stopped for the whole project, if it did.
     pub stopped: Option<ErrorDetail>,
+    /// For a project of this machine one of whose repositories is in a team: the team a share
+    /// would go to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_to: Option<TeamRef>,
     pub actions: Vec<ActionView>,
+}
+
+/// A team, by id and name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamRef {
+    pub id: TeamId,
+    pub name: String,
 }
 
 /// A file as this machine has it.
@@ -342,6 +353,9 @@ pub struct LocalFileView {
     pub visibility: OpenWord<Visibility>,
     pub word: OpenWord<FileWord>,
     pub held: Option<OpenWord<HeldBack>>,
+    /// For `held = secret`: what kind of secret, as a phrase. Example: "an AWS access key".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
     /// The server's refusal, for `refused`.
     pub refused: Option<ErrorDetail>,
     pub size: Option<i64>,
@@ -426,7 +440,9 @@ pub struct FilesEvent {
 // ---- MCP tools (4.4) ----
 
 /// `sync_files_list`.
+/// An agent's input is guessed: a key this tool doesn't know is refused, never dropped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FilesListInput {
     pub session: SessionHandle,
     /// Only paths that start with this. Example: "plans/".
@@ -474,10 +490,13 @@ pub struct FilesList {
 }
 
 /// `sync_file_read`.
+/// An agent's input is guessed: a key this tool doesn't know is refused, never dropped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FileReadInput {
     pub session: SessionHandle,
     pub path: String,
+    /// Another project's name, to read what a shortcut shows. Default: this repository's project.
     pub project: Option<String>,
     /// A number from sync_file_history. Default: the content now.
     pub version: Option<i64>,
@@ -491,10 +510,16 @@ pub struct FileRead {
 }
 
 /// `sync_file_write`.
+/// An agent's input is guessed: a key this tool doesn't know is refused, never dropped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FileWriteInput {
     pub session: SessionHandle,
     pub path: String,
+    /// The project to write in. Only this repository's project can be written: another one, a
+    /// shortcut's, is refused (`not_allowed`). Default: this repository's project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub text: String,
     /// `seen` from your last read or list of this file. Leave out only for a new file.
     pub seen: Option<String>,
@@ -508,10 +533,13 @@ pub struct FileWritten {
 }
 
 /// `sync_file_history`.
+/// An agent's input is guessed: a key this tool doesn't know is refused, never dropped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FileHistoryInput {
     pub session: SessionHandle,
     pub path: String,
+    /// Another project's name, for a file a shortcut shows. Default: this repository's project.
     pub project: Option<String>,
     /// Also return this version's text.
     pub version: Option<i64>,
@@ -536,4 +564,32 @@ pub struct FileHistory {
     pub file: FileEntry,
     pub versions: Vec<FileHistoryEntry>,
     pub text: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_input_with_a_key_the_tool_doesnt_know_is_refused() {
+        // A write that names another project is a refusal, never a write into this one.
+        let named = serde_json::json!({
+            "session": "s_aaaaaa", "path": "design/logo.md", "project": "brand", "text": "x",
+        });
+        let input: FileWriteInput = serde_json::from_value(named).unwrap();
+        assert_eq!(input.project.as_deref(), Some("brand"));
+        // A key no tool has, in every file tool's input.
+        let extra = |mut v: serde_json::Value| {
+            v["projekt"] = "brand".into();
+            v
+        };
+        let write = serde_json::json!({"session": "s_aaaaaa", "path": "a.md", "text": "x"});
+        let read = serde_json::json!({"session": "s_aaaaaa", "path": "a.md"});
+        let list = serde_json::json!({"session": "s_aaaaaa"});
+        assert!(serde_json::from_value::<FileWriteInput>(write.clone()).is_ok());
+        assert!(serde_json::from_value::<FileWriteInput>(extra(write)).is_err());
+        assert!(serde_json::from_value::<FileReadInput>(extra(read.clone())).is_err());
+        assert!(serde_json::from_value::<FileHistoryInput>(extra(read)).is_err());
+        assert!(serde_json::from_value::<FilesListInput>(extra(list)).is_err());
+    }
 }

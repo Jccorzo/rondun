@@ -2075,12 +2075,14 @@
       "type": "object"
     },
     "FileHistoryInput": {
-      "description": "`sync_file_history`.",
+      "additionalProperties": false,
+      "description": "`sync_file_history`.\nAn agent's input is guessed: a key this tool doesn't know is refused, never dropped.",
       "properties": {
         "path": {
           "type": "string"
         },
         "project": {
+          "description": "Another project's name, for a file a shortcut shows. Default: this repository's project.",
           "type": [
             "string",
             "null"
@@ -2141,12 +2143,14 @@
       "type": "object"
     },
     "FileReadInput": {
-      "description": "`sync_file_read`.",
+      "additionalProperties": false,
+      "description": "`sync_file_read`.\nAn agent's input is guessed: a key this tool doesn't know is refused, never dropped.",
       "properties": {
         "path": {
           "type": "string"
         },
         "project": {
+          "description": "Another project's name, to read what a shortcut shows. Default: this repository's project.",
           "type": [
             "string",
             "null"
@@ -2175,10 +2179,18 @@
       "type": "string"
     },
     "FileWriteInput": {
-      "description": "`sync_file_write`.",
+      "additionalProperties": false,
+      "description": "`sync_file_write`.\nAn agent's input is guessed: a key this tool doesn't know is refused, never dropped.",
       "properties": {
         "path": {
           "type": "string"
+        },
+        "project": {
+          "description": "The project to write in. Only this repository's project can be written: another one, a\nshortcut's, is refused (`not_allowed`). Default: this repository's project.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "seen": {
           "description": "`seen` from your last read or list of this file. Leave out only for a new file.",
@@ -2269,7 +2281,8 @@
       "type": "object"
     },
     "FilesListInput": {
-      "description": "`sync_files_list`.",
+      "additionalProperties": false,
+      "description": "`sync_files_list`.\nAn agent's input is guessed: a key this tool doesn't know is refused, never dropped.",
       "properties": {
         "prefix": {
           "description": "Only paths that start with this. Example: \"plans/\".",
@@ -3819,6 +3832,13 @@
           ],
           "description": "The server's refusal, for `refused`."
         },
+        "secret": {
+          "description": "For `held = secret`: what kind of secret, as a phrase. Example: \"an AWS access key\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "seen": {
           "description": "The SHA-256 of the content on disk: what a restore sends as `seen`.",
           "type": [
@@ -3900,6 +3920,13 @@
             }
           ],
           "description": "The server's refusal, for `refused`."
+        },
+        "secret": {
+          "description": "For `held = secret`: what kind of secret, as a phrase. Example: \"an AWS access key\".",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "seen": {
           "description": "The SHA-256 of the content on disk: what a restore sends as `seen`.",
@@ -4016,6 +4043,17 @@
           },
           "type": "array"
         },
+        "share_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a project of this machine one of whose repositories is in a team: the team a share\nwould go to."
+        },
         "shortcuts": {
           "items": {
             "$ref": "#/$defs/ShortcutView"
@@ -4113,6 +4151,17 @@
         },
         "server_time": {
           "$ref": "#/$defs/Time"
+        },
+        "share_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a project of this machine one of whose repositories is in a team: the team a share\nwould go to."
         },
         "shortcuts": {
           "items": {
@@ -8070,6 +8119,22 @@
     "TeamId": {
       "description": "A team's id (a UUID). A repository whose home is this machine uses [`LOCAL_TEAM`].",
       "type": "string"
+    },
+    "TeamRef": {
+      "description": "A team, by id and name.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TeamId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
     },
     "TeamView": {
       "description": "A team the reader belongs to, with the reader's role and the team's repositories.",

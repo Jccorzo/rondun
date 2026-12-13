@@ -624,3 +624,11 @@ PF1. **Where the landed contract differs from plan 07, section 4.** The code is 
       longer than the whole budget can't be cut, so the line can then pass 700 bytes.
     - `conflict_path` treats an extension longer than 15 bytes as part of the name, and puts a
       copy that can't fit in its folder (path over 400 bytes) at the top of the project.
+    - Second contract commit: `SyncMove::DeleteDropped { disk_is_what_was_sent }` (5.5, a
+      delete answered `stale` with no conflict copy: `pending → synced` when the file is still
+      gone here, else it stays `pending` on its old base). `FileWriteInput.project` (only the
+      repository's own project can be written; P2 refuses another with `not_allowed`). The four
+      file tools' inputs refuse a key they don't know (`deny_unknown_fields`); the older tools'
+      inputs and the wire types between client and server are as they were.
+      `LocalProjectView.share_to: Option<TeamRef>` and `LocalFileView.secret` (the kind of
+      secret, as a phrase) answer the desktop's PF5, items 1 and 3; both default to none.
