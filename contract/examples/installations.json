@@ -1,0 +1,21 @@
+{
+  "install_url": "https://github.com/apps/agent-sync/installations/new",
+  "installations": [
+    {
+      "account": "octo",
+      "actions": [
+        {
+          "action": "tie_installation",
+          "allowed": true
+        }
+      ],
+      "id": 41,
+      "repositories": [
+        "octo/shop"
+      ],
+      "state": "active",
+      "team": null
+    }
+  ],
+  "server_time": 1797163200000
+}
