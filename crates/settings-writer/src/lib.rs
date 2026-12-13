@@ -4,19 +4,681 @@
 //! Our entry is inserted as text and every other byte stays; undo removes exactly the text we
 //! added. The states of a change and the word "connected" are in `rules::setup`. Files are
 //! replaced only through `platform`, which retries a busy file on Windows. A file's own line
-//! endings are kept.
+//! endings, indent, byte order mark, comments and trailing commas are kept.
+//!
+//! How a change moves:
+//!
+//! - [`Writer::preview`] reads the files and shows the exact change. Nothing is written.
+//! - [`Writer::apply`] records the change as `planned` (refused while another change of the same
+//!   file is live), then, under our lock for that file, reads it again: if its hash is no longer
+//!   the one previewed, the change is `dropped` and nothing is written. Otherwise the file is
+//!   replaced whole and read back, and the change is `applied`.
+//! - [`Writer::undo`] removes each piece's exact text when each is found once. When a tool
+//!   rewrote the file with its own spacing, it removes our entries by content instead. When our
+//!   entries are gone already, the change ends with nothing to remove.
+//! - [`Writer::settle`], at each start, settles a `planned` change a crash left behind by
+//!   looking in the file.
 
-// Dependency edges of the crate map, used by the code to come.
-use platform as _;
+pub mod diff;
+pub mod disk;
+pub mod edit;
+pub mod journal;
+pub mod jsonc;
+pub mod plan;
+pub mod sha;
+pub mod tools;
 
-pub use rules::setup::{ConnectionWord, SetupState};
+pub use disk::{Disk, RealDisk};
+pub use journal::{Change, FileJournal, Journal, MemoryJournal};
+pub use plan::Unreadable;
+pub use rules::setup::{ConnectionWord, PieceInFile, SetupState};
+pub use tools::{AGENTS, Machine, Target, agent_named, targets};
 
-#[cfg(test)]
-mod tests {
-    use rules::ClosedList;
+use rules::session::Agent;
+use rules::setup::{ConnectionFacts, SetupMove, connection_word, setup_step};
+use rules::{ClosedList, Millis, Refusal};
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-    #[test]
-    fn a_change_starts_planned() {
-        assert_eq!(super::SetupState::ALL[0].as_str(), "planned");
+/// Why a file wasn't changed.
+#[derive(Debug)]
+pub enum Error {
+    /// The file can't be read as a settings file.
+    Unreadable {
+        file: PathBuf,
+        why: Unreadable,
+    },
+    /// Our entries are in the file, but not as we wrote them. Repair or remove them by hand.
+    Edited {
+        file: PathBuf,
+    },
+    /// The file changed after the preview; nothing was written. Preview again.
+    ChangedSincePreview {
+        file: PathBuf,
+    },
+    /// Another program held the file, or another agent-sync process held our lock for it.
+    Busy {
+        file: PathBuf,
+        why: String,
+    },
+    /// `rules::setup` refused the move.
+    Refused {
+        file: PathBuf,
+        refusal: Refusal,
+    },
+    Io {
+        file: PathBuf,
+        err: io::Error,
+    },
+}
+
+impl Error {
+    pub fn file(&self) -> &Path {
+        match self {
+            Error::Unreadable { file, .. }
+            | Error::Edited { file }
+            | Error::ChangedSincePreview { file }
+            | Error::Busy { file, .. }
+            | Error::Refused { file, .. }
+            | Error::Io { file, .. } => file,
+        }
+    }
+
+    /// Whether trying again after a new preview may work: the file changed or was busy, or a
+    /// change of it is already live (a 409 in the API's words).
+    pub fn is_conflict(&self) -> bool {
+        matches!(
+            self,
+            Error::ChangedSincePreview { .. } | Error::Busy { .. } | Error::Refused { .. }
+        )
+    }
+
+    fn io(file: &Path, err: io::Error) -> Error {
+        if platform::is_busy(&err) {
+            Error::Busy {
+                file: file.to_path_buf(),
+                why: err.to_string(),
+            }
+        } else {
+            Error::Io {
+                file: file.to_path_buf(),
+                err,
+            }
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let file = self.file().display();
+        match self {
+            Error::Unreadable { why, .. } => write!(f, "{file}: {why}; nothing was written"),
+            Error::Edited { .. } => write!(
+                f,
+                "{file}: our entries were edited. Repair or remove them by hand, then run this again"
+            ),
+            Error::ChangedSincePreview { .. } => write!(
+                f,
+                "{file} changed after the preview; nothing was written. Look at the new preview"
+            ),
+            Error::Busy { why, .. } => write!(f, "{file} is busy ({why}); nothing was written"),
+            Error::Refused { refusal, .. } => write!(f, "{file}: {}", refusal.message),
+            Error::Io { err, .. } => write!(f, "{file}: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The hash recorded for a file that doesn't exist.
+pub const NO_FILE: &str = "none";
+
+/// The hash of a file's bytes, or [`NO_FILE`].
+pub fn hash_of(bytes: Option<&[u8]>) -> String {
+    bytes.map_or_else(|| NO_FILE.to_string(), sha::hex)
+}
+
+/// The change one file would get.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePreview {
+    pub target: Target,
+    pub before: Option<Vec<u8>>,
+    pub sha_before: String,
+    /// The file after the change; the same as `before` when there is nothing to do.
+    pub after: Vec<u8>,
+    pub pieces: Vec<String>,
+    pub created: Vec<Vec<String>>,
+    /// Our entries are there already, exactly: nothing to write.
+    pub already: bool,
+}
+
+/// One hook as the preview explains it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookLine {
+    /// The tool's own event name.
+    pub event: &'static str,
+    /// What it does, in our words ("Before an edit").
+    pub does: &'static str,
+    /// The line the tool runs.
+    pub line: String,
+}
+
+impl FilePreview {
+    /// Whether applying creates the file.
+    pub fn creates_file(&self) -> bool {
+        self.before.is_none() && !self.already
+    }
+
+    /// The lines that change, with two lines of context.
+    pub fn diff(&self) -> Vec<diff::Line> {
+        let before = self
+            .before
+            .as_deref()
+            .map(String::from_utf8_lossy)
+            .unwrap_or_default();
+        diff::diff(&before, &String::from_utf8_lossy(&self.after), 2)
+    }
+
+    /// Each hook, what it does, and the exact line the tool runs.
+    pub fn hooks(&self, command: &str) -> Vec<HookLine> {
+        self.target
+            .hooks
+            .iter()
+            .map(|h| HookLine {
+                event: h.event,
+                does: h.does.label(),
+                line: tools::line(self.target.form, command, self.target.agent, h.event),
+            })
+            .collect()
+    }
+}
+
+/// What `connect` would change for one tool: one entry per file.
+#[derive(Debug)]
+pub struct Preview {
+    pub agent: Agent,
+    pub files: Vec<Result<FilePreview, Error>>,
+}
+
+/// What applying did to one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// Our entries were there already.
+    Already,
+    /// Written: the change is `applied`.
+    Written { id: String },
+}
+
+/// What undo did to one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Undone {
+    /// Our entries weren't there and no change was live.
+    NotConnected,
+    /// Each piece's exact text was removed.
+    Exact,
+    /// Our entries were removed by content: the tool had rewritten the file.
+    ByContent,
+    /// We had created the file and nothing else was in it, so it was deleted.
+    Deleted,
+    /// Our entries were already gone; the change is ended.
+    AlreadyGone,
+}
+
+/// A file's state now, for `doctor` and the app.
+#[derive(Debug)]
+pub struct FileStatus {
+    pub target: Target,
+    pub exists: bool,
+    pub found: Result<plan::Found, Unreadable>,
+    /// The live change of this file, if any.
+    pub change: Option<Change>,
+}
+
+impl FileStatus {
+    /// The word for this file. `event_since_added` comes from the store: whether a hook event
+    /// of this tool arrived since the change was applied.
+    pub fn word(&self, event_since_added: bool) -> ConnectionWord {
+        let Ok(found) = &self.found else {
+            return ConnectionWord::Changed;
+        };
+        connection_word(ConnectionFacts {
+            piece: found.piece,
+            hooks_switched_off: found.switched_off,
+            // Codex keeps whether a hook is trusted to itself; until its first event arrives,
+            // the person may still have to approve it with `/hooks`.
+            awaiting_approval: self.target.agent == Agent::Codex && !event_since_added,
+            event_since_added,
+        })
+    }
+}
+
+/// Preview, apply and undo for one machine.
+pub struct Writer<'a> {
+    pub machine: Machine,
+    pub disk: &'a dyn Disk,
+    pub journal: &'a dyn Journal,
+    /// Where copies of files before a change go; `None` keeps none.
+    pub backups: Option<PathBuf>,
+}
+
+fn file_key(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+fn new_id(file: &str, now: Millis) -> String {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let seed = format!("{file}\n{}\n{}\n{n}", now.0, std::process::id());
+    sha::hex(seed.as_bytes())[..16].to_string()
+}
+
+impl Writer<'_> {
+    fn journal_err(&self, file: &Path) -> impl Fn(io::Error) -> Error + '_ {
+        let file = file.to_path_buf();
+        move |e| Error::io(&file, e)
+    }
+
+    /// The change `connect` would make for `agent`. Nothing is written.
+    pub fn preview(&self, agent: Agent) -> Preview {
+        Preview {
+            agent,
+            files: targets(agent, &self.machine)
+                .into_iter()
+                .map(|t| self.preview_file(t))
+                .collect(),
+        }
+    }
+
+    fn preview_file(&self, target: Target) -> Result<FilePreview, Error> {
+        let file = target.file.clone();
+        let before = self.disk.read(&file).map_err(|e| Error::io(&file, e))?;
+        let text = match &before {
+            Some(b) => plan::text_of(b).map_err(|why| Error::Unreadable {
+                file: file.clone(),
+                why,
+            })?,
+            None => "",
+        };
+        let unreadable = |why| Error::Unreadable {
+            file: file.clone(),
+            why,
+        };
+        let found = plan::found(&target, &self.machine.command, text).map_err(unreadable)?;
+        let sha_before = hash_of(before.as_deref());
+        match found.piece {
+            PieceInFile::Exact => Ok(FilePreview {
+                after: before.clone().unwrap_or_default(),
+                before,
+                sha_before,
+                pieces: Vec::new(),
+                created: Vec::new(),
+                already: true,
+                target,
+            }),
+            PieceInFile::Edited => Err(Error::Edited { file }),
+            PieceInFile::Absent => {
+                let ins = plan::insert(&target, &self.machine.command, text).map_err(unreadable)?;
+                Ok(FilePreview {
+                    after: ins.after.into_bytes(),
+                    before,
+                    sha_before,
+                    pieces: ins.pieces,
+                    created: ins.created,
+                    already: false,
+                    target,
+                })
+            }
+        }
+    }
+
+    /// Applies a preview the person accepted, file by file.
+    pub fn apply(&self, preview: &Preview, now: Millis) -> Vec<Result<Applied, Error>> {
+        preview
+            .files
+            .iter()
+            .filter_map(|f| f.as_ref().ok())
+            .map(|f| self.apply_file(f, now))
+            .collect()
+    }
+
+    /// Applies one file's preview.
+    pub fn apply_file(&self, p: &FilePreview, now: Millis) -> Result<Applied, Error> {
+        if p.already {
+            return Ok(Applied::Already);
+        }
+        let file = &p.target.file;
+        let key = file_key(file);
+        let id = new_id(&key, now);
+        // none → planned, refused while another change of this file is live. Checked and
+        // written under the journal's lock.
+        let mut refused = None;
+        self.journal
+            .update(&mut |rows| {
+                let live = rows
+                    .iter()
+                    .any(|r| r.file == key && r.tool == p.target.agent.as_str() && r.is_live());
+                match setup_step(
+                    None,
+                    SetupMove::Plan {
+                        live_change_exists: live,
+                    },
+                ) {
+                    Ok(state) => rows.push(Change {
+                        id: id.clone(),
+                        tool: p.target.agent.as_str().into(),
+                        file: key.clone(),
+                        sha_before: p.sha_before.clone(),
+                        pieces: p.pieces.clone(),
+                        created: p.created.clone(),
+                        created_file: p.before.is_none(),
+                        backup: None,
+                        state,
+                        changed_ms: now,
+                    }),
+                    Err(r) => refused = Some(r),
+                }
+            })
+            .map_err(self.journal_err(file))?;
+        if let Some(refusal) = refused {
+            return Err(Error::Refused {
+                file: file.clone(),
+                refusal,
+            });
+        }
+        let (mv, result) = self.write_planned(p, &id);
+        self.finish(&id, SetupState::Planned, mv, now, file)?;
+        result
+    }
+
+    /// Under our lock: read the file again, write it if it is still the previewed one, and
+    /// read it back. Returns the move that settles the planned change, and the answer.
+    fn write_planned(&self, p: &FilePreview, id: &str) -> (SetupMove, Result<Applied, Error>) {
+        let file = &p.target.file;
+        let dropped = SetupMove::Write {
+            file_unchanged: false,
+        };
+        let _held = match self.disk.lock(file) {
+            Ok(g) => g,
+            Err(e) => return (dropped, Err(Error::io(file, e))),
+        };
+        let now_bytes = match self.disk.read(file) {
+            Ok(b) => b,
+            Err(e) => return (dropped, Err(Error::io(file, e))),
+        };
+        if hash_of(now_bytes.as_deref()) != p.sha_before {
+            return (
+                dropped,
+                Err(Error::ChangedSincePreview { file: file.clone() }),
+            );
+        }
+        if let (Some(dir), Some(before)) = (&self.backups, &p.before)
+            && let Err(e) = self.disk.replace(&dir.join(format!("{id}.bak")), before)
+        {
+            return (dropped, Err(Error::io(file, e)));
+        }
+        if let Err(e) = self.disk.replace(file, &p.after) {
+            return (dropped, Err(Error::io(file, e)));
+        }
+        // Read back: a tool may have written in the same instant.
+        let back = self.disk.read(file).ok().flatten();
+        if back.as_deref() == Some(p.after.as_slice()) {
+            return (
+                SetupMove::Write {
+                    file_unchanged: true,
+                },
+                Ok(Applied::Written { id: id.into() }),
+            );
+        }
+        let ours = back
+            .as_deref()
+            .and_then(|b| plan::text_of(b).ok())
+            .and_then(|t| plan::found(&p.target, &self.machine.command, t).ok())
+            .is_some_and(|f| f.piece == PieceInFile::Exact);
+        (
+            SetupMove::Settle {
+                piece_in_file: ours,
+            },
+            if ours {
+                Ok(Applied::Written { id: id.into() })
+            } else {
+                Err(Error::ChangedSincePreview { file: file.clone() })
+            },
+        )
+    }
+
+    /// Moves change `id` from `from` by `mv`, only if it is still in `from` (compare and set).
+    fn finish(
+        &self,
+        id: &str,
+        from: SetupState,
+        mv: SetupMove,
+        now: Millis,
+        file: &Path,
+    ) -> Result<(), Error> {
+        let to = setup_step(Some(from), mv).map_err(|refusal| Error::Refused {
+            file: file.to_path_buf(),
+            refusal,
+        })?;
+        self.journal
+            .update(&mut |rows| {
+                if let Some(r) = rows.iter_mut().find(|r| r.id == id && r.state == from) {
+                    r.state = to;
+                    r.changed_ms = now;
+                    if to == SetupState::Applied
+                        && let Some(dir) = &self.backups
+                        && !r.created_file
+                    {
+                        r.backup = Some(file_key(&dir.join(format!("{id}.bak"))));
+                    }
+                }
+            })
+            .map_err(self.journal_err(file))
+    }
+
+    /// Settles the `planned` changes a crash left behind, by looking in each file: our entries
+    /// there make it `applied`, otherwise `dropped`.
+    pub fn settle(&self, now: Millis) -> io::Result<Vec<(String, SetupState)>> {
+        let planned: Vec<Change> = self
+            .journal
+            .rows()?
+            .into_iter()
+            .filter(|r| r.state == SetupState::Planned)
+            .collect();
+        let mut out = Vec::new();
+        for r in planned {
+            let Some(target) = Agent::parse(&r.tool).and_then(|a| {
+                targets(a, &self.machine)
+                    .into_iter()
+                    .find(|t| file_key(&t.file) == r.file)
+            }) else {
+                continue;
+            };
+            let in_file = {
+                let _held = self.disk.lock(&target.file)?;
+                self.disk
+                    .read(&target.file)?
+                    .as_deref()
+                    .and_then(|b| plan::text_of(b).ok())
+                    .map(|t| {
+                        r.pieces.iter().all(|p| t.matches(p.as_str()).count() == 1)
+                            || plan::found(&target, &self.machine.command, t)
+                                .is_ok_and(|f| f.piece == PieceInFile::Exact)
+                    })
+                    .unwrap_or(false)
+            };
+            let mv = SetupMove::Settle {
+                piece_in_file: in_file,
+            };
+            if let Ok(to) = setup_step(Some(SetupState::Planned), mv) {
+                self.finish(&r.id, SetupState::Planned, mv, now, &target.file)
+                    .map_err(|e| io::Error::other(e.to_string()))?;
+                out.push((r.id, to));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Removes what `connect` added for `agent`, file by file.
+    pub fn undo(&self, agent: Agent, now: Millis) -> Vec<Result<Undone, Error>> {
+        if let Err(e) = self.settle(now) {
+            return vec![Err(Error::Io {
+                file: PathBuf::new(),
+                err: e,
+            })];
+        }
+        targets(agent, &self.machine)
+            .into_iter()
+            .map(|t| self.undo_file(&t, now))
+            .collect()
+    }
+
+    fn undo_file(&self, t: &Target, now: Millis) -> Result<Undone, Error> {
+        let file = &t.file;
+        let key = file_key(file);
+        let change = self
+            .journal
+            .rows()
+            .map_err(self.journal_err(file))?
+            .into_iter()
+            .find(|r| {
+                r.file == key && r.tool == t.agent.as_str() && r.state == SetupState::Applied
+            });
+        let (mv, result) = {
+            let _held = self.disk.lock(file).map_err(|e| Error::io(file, e))?;
+            let bytes = self.disk.read(file).map_err(|e| Error::io(file, e))?;
+            let text = match &bytes {
+                Some(b) => Some(plan::text_of(b).map_err(|why| Error::Unreadable {
+                    file: file.clone(),
+                    why,
+                })?),
+                None => None,
+            };
+            self.remove_ours(t, text, change.as_ref())?
+        };
+        if let (Some(c), Some(mv)) = (&change, mv) {
+            self.finish(&c.id, SetupState::Applied, mv, now, file)?;
+        }
+        Ok(result)
+    }
+
+    /// Under the lock: works out and writes the file without our entries. Returns the move for
+    /// the live change, if there is one, and what was done.
+    fn remove_ours(
+        &self,
+        t: &Target,
+        text: Option<&str>,
+        change: Option<&Change>,
+    ) -> Result<(Option<SetupMove>, Undone), Error> {
+        let file = &t.file;
+        let command = &self.machine.command;
+        let found = match text {
+            Some(text) => plan::found(t, command, text).map_err(|why| Error::Unreadable {
+                file: file.clone(),
+                why,
+            })?,
+            None => plan::Found {
+                piece: PieceInFile::Absent,
+                switched_off: false,
+            },
+        };
+        let exact = change
+            .zip(text)
+            .and_then(|(c, text)| plan::remove_exact(t, command, text, &c.pieces));
+        let (new_text, how) = match (exact, text) {
+            (Some(t), _) => (t, Undone::Exact),
+            (None, Some(text)) if found.piece != PieceInFile::Absent => {
+                match plan::remove_by_content(
+                    t,
+                    command,
+                    text,
+                    change.map(|c| c.created.as_slice()),
+                ) {
+                    Ok(out) => (out, Undone::ByContent),
+                    Err(nf) => {
+                        let refusal = setup_step(
+                            Some(SetupState::Applied),
+                            SetupMove::Undo {
+                                pieces_found: nf.pieces_found,
+                            },
+                        )
+                        .err();
+                        return Err(match (change, refusal) {
+                            (Some(_), Some(refusal)) => Error::Refused {
+                                file: file.clone(),
+                                refusal,
+                            },
+                            _ => Error::Edited { file: file.clone() },
+                        });
+                    }
+                }
+            }
+            // Nothing of ours in the file.
+            _ => {
+                return Ok(match change {
+                    Some(_) => (Some(SetupMove::Gone), Undone::AlreadyGone),
+                    None => (None, Undone::NotConnected),
+                });
+            }
+        };
+        let ours_alone = change.map_or(t.own_file(), |c| c.created_file);
+        let how = if ours_alone && plan::only_ours_left(t, &new_text) {
+            self.disk.remove(file).map_err(|e| Error::io(file, e))?;
+            Undone::Deleted
+        } else {
+            self.disk
+                .replace(file, new_text.as_bytes())
+                .map_err(|e| Error::io(file, e))?;
+            how
+        };
+        Ok((Some(SetupMove::Undo { pieces_found: 1 }), how))
+    }
+
+    /// Each file of `agent`, as it is now.
+    pub fn status(&self, agent: Agent) -> Vec<FileStatus> {
+        let rows = self.journal.rows().unwrap_or_default();
+        targets(agent, &self.machine)
+            .into_iter()
+            .map(|t| {
+                let key = file_key(&t.file);
+                let change = rows
+                    .iter()
+                    .find(|r| r.file == key && r.tool == t.agent.as_str() && r.is_live())
+                    .cloned();
+                let bytes = self.disk.read(&t.file);
+                let exists = matches!(bytes, Ok(Some(_)));
+                let found = match &bytes {
+                    Ok(Some(b)) => plan::text_of(b)
+                        .and_then(|text| plan::found(&t, &self.machine.command, text)),
+                    Ok(None) => Ok(plan::Found {
+                        piece: PieceInFile::Absent,
+                        switched_off: false,
+                    }),
+                    Err(e) => Err(Unreadable::NotJson(e.to_string())),
+                };
+                FileStatus {
+                    target: t,
+                    exists,
+                    found,
+                    change,
+                }
+            })
+            .collect()
+    }
+
+    /// The tools whose files hold a live change or our entries: what `uninstall` undoes.
+    pub fn connected_agents(&self) -> Vec<Agent> {
+        AGENTS
+            .into_iter()
+            .filter(|a| {
+                self.status(*a).iter().any(|s| {
+                    s.change.is_some()
+                        || s.found
+                            .as_ref()
+                            .is_ok_and(|f| f.piece != PieceInFile::Absent)
+                })
+            })
+            .collect()
     }
 }
