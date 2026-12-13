@@ -88,13 +88,13 @@ decides. Add new ones at the end; when one is decided, write the decision and th
 24. **Updating the command on Windows.** `install.ps1` does the rename steps with a stamp file
     per version (`update-<version>.stamp`). `agent-sync update` and the command's own start
     should run the same steps (finish a crashed update, delete `agent-sync.old-*.exe` nothing
-    runs): `platform` owns that code. install.ps1 was not run: no PowerShell on the machine that
-    wrote it.
+    runs): `platform` owns that code. install.ps1 and scripts/test-install.ps1 were reviewed but
+    not run: this Mac has no PowerShell, and the PowerShell container hung under emulation. Run
+    `pwsh -File scripts/test-install.ps1` on Windows (probe 7) or add it to CI's Windows job.
 25. **The server's lowest version, in a sandbox.** The cloud install script asks
     `<server>/v0/version` without a key, so that route must answer without one (it is `Both`
     in `api::ROUTES`). `connect --cloud --server <url>` names the server until the team
     commands store it.
-
 
 ## Hooks and adapters
 
