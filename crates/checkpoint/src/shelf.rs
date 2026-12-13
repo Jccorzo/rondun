@@ -1,8 +1,9 @@
 //! Checkpoints on this machine: one folder per checkpoint, beside the database (plan 01,
 //! section 2, "Storage": 2 GB at most, oldest deleted first, 14 days).
 //!
-//! `<root>/<session>/<seq>/` holds `facts.json`, `manifest.json` and `code.bundle`. A folder's
-//! name is its state, read by one function, [`state_of`]:
+//! `<root>/<session>/<seq>/` holds `facts.json`, `manifest.json`, `code.bundle`, and `plan.md`
+//! when the session had a plan ([`PLAN_FILE`]). A folder's name is its state, read by one
+//! function, [`state_of`]:
 //!
 //! | Name | `rules::checkpoint::CheckpointState` |
 //! |---|---|
@@ -89,6 +90,11 @@ impl Saved {
         self.dir.join(BUNDLE_FILE)
     }
 
+    /// The session's plan as it was at this checkpoint, if it had one.
+    pub fn plan(&self) -> Option<String> {
+        std::fs::read_to_string(self.dir.join(PLAN_FILE)).ok()
+    }
+
     /// Past this, every reader treats it as gone.
     pub fn delete_after(&self) -> Millis {
         Millis::from(self.facts.saved_at) + LOCAL_KEEP
@@ -107,6 +113,8 @@ pub struct Take<'a> {
     pub hook_prompts: Vec<String>,
     /// Values hidden in the facts and handover later; also decides which code files hold secrets.
     pub redactor: &'a Redactor,
+    /// The text of `plan.md` (`session_plan::render`), when the session has a plan.
+    pub plan: Option<&'a str>,
 }
 
 /// Why a checkpoint wasn't taken.
@@ -245,8 +253,18 @@ impl Shelf {
         out
     }
 
-    /// Takes a checkpoint of a session: code and facts, written whole, then stored.
+    /// Takes a checkpoint of a session: code, facts and plan, written whole, then stored.
     pub fn take(&self, t: Take<'_>) -> Result<Saved, TakeError> {
+        self.take_with(t, |_| Ok(()))
+    }
+
+    /// [`Shelf::take`], calling `before_store` with the `.partial` folder once every file is in
+    /// it and before it is renamed. Tests look at the folder there.
+    fn take_with(
+        &self,
+        t: Take<'_>,
+        before_store: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<Saved, TakeError> {
         let dir = self.session_dir(t.session);
         std::fs::create_dir_all(&dir)?;
         // One checkpoint per session at a time. A second caller (the core's timer while a hook
@@ -342,6 +360,11 @@ impl Shelf {
             partial.join(UPLOAD_FILE),
             serde_json::to_vec(&UploadRecord::waiting(t.now)).expect("record serializes"),
         )?;
+        // Inside the partial folder: a checkpoint has its plan or doesn't exist.
+        if let Some(plan) = t.plan {
+            std::fs::write(partial.join(PLAN_FILE), plan)?;
+        }
+        before_store(&partial)?;
         let stored = dir.join(seq.to_string());
         std::fs::rename(&partial, &stored)?;
         drop(lock);
@@ -674,6 +697,10 @@ fn folder_size(dir: &Path) -> u64 {
 
 // ---- Uploads to the team server ----
 
+/// The session's plan, written by [`Shelf::take`] beside `facts.json`. Not part of the
+/// manifest, which describes the code. Sent in every sharing mode: it is the agent's summary,
+/// not the conversation.
+pub const PLAN_FILE: &str = "plan.md";
 /// The file in a checkpoint's folder that says whether it reached the team server.
 pub const UPLOAD_FILE: &str = "upload.json";
 /// The facts as they leave the machine in `mode`, written once at the first try in that mode, so
@@ -778,6 +805,7 @@ mod tests {
             folder,
             transcript_path: None,
             hook_prompts: vec!["Make it work.".into()],
+            plan: None,
             redactor: r,
         }
     }
@@ -825,6 +853,55 @@ mod tests {
         assert!(shelf.delete("sess-1", 3).unwrap());
         let four = shelf.take(take(&work, Millis(4_000), &r)).unwrap();
         assert_eq!(four.seq(), 4);
+    }
+
+    #[test]
+    fn a_checkpoint_has_its_plan_before_its_folder_gets_its_final_name() {
+        let t = TempDir::new("plan");
+        let work = clone_with_work(t.path());
+        let shelf = Shelf::new(t.path().join("checkpoints"));
+        let r = Redactor::new();
+        let plan = "# Plan\n\n## Steps\n\n- [ ] Add tests\n";
+        let mut seen = false;
+        let saved = shelf
+            .take_with(
+                Take {
+                    plan: Some(plan),
+                    ..take(&work, Millis(1_000), &r)
+                },
+                |partial| {
+                    // Still `.partial`, so nobody reads it yet, and the plan is already in it.
+                    assert!(partial.to_string_lossy().ends_with("1.partial"));
+                    assert_eq!(std::fs::read_to_string(partial.join(PLAN_FILE))?, plan);
+                    assert!(!partial.with_file_name("1").exists());
+                    seen = true;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(seen);
+        assert_eq!(saved.plan().as_deref(), Some(plan));
+        assert_eq!(
+            shelf.load("sess-1", 1).unwrap().plan().as_deref(),
+            Some(plan)
+        );
+        // The manifest describes the code only.
+        assert!(saved.manifest.files.iter().all(|f| f.name != PLAN_FILE));
+        // A crash after the plan was written leaves no stored checkpoint.
+        let crashed = shelf.take_with(
+            Take {
+                plan: Some(plan),
+                ..take(&work, Millis(2_000), &r)
+            },
+            |_| Err(std::io::Error::other("crash")),
+        );
+        assert!(crashed.is_err());
+        assert!(shelf.load("sess-1", 2).is_none());
+        assert_eq!(shelf.newest("sess-1", Millis(2_000)).unwrap().seq(), 1);
+        // A session without a plan has no plan file.
+        let none = shelf.take(take(&work, Millis(3_000), &r)).unwrap();
+        assert!(none.plan().is_none());
+        assert!(!none.dir.join(PLAN_FILE).exists());
     }
 
     #[test]

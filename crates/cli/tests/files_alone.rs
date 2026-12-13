@@ -1,6 +1,8 @@
-//! Project files on one machine with no server and no sign-in (plan 07, 11.9): a session's plan
-//! is saved into the folder, a tool writes a file twice, and `agent-sync files` shows the
-//! history, restores the first version and says the files are only on this machine.
+//! Project files on one machine with no server and no sign-in (plan 07, 11.9): `agent-sync
+//! checkpoint save` puts a session's plan into the folder, a tool writes a file twice, and
+//! `agent-sync files` shows the history, restores the first version and says the files are only
+//! on this machine. Also the plan file's own moves (11.4): an edited plan is never overwritten,
+//! and the file keeps its name when the session takes an item later.
 
 use api::Word;
 use local_core::mcp::Mcp;
@@ -8,7 +10,7 @@ use local_core::stored::StoreLocal;
 use rules::Millis;
 use rules::session::{Agent, HookEvent};
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -29,8 +31,75 @@ impl Place {
     fn new() -> Place {
         let root =
             std::env::temp_dir().join(format!("as-files-alone-{}-{}", std::process::id(), now().0));
-        std::fs::create_dir_all(root.join("shop").join(".git")).unwrap();
-        Place { root }
+        let place = Place { root };
+        let shop = place.root.join("shop");
+        std::fs::create_dir_all(&shop).unwrap();
+        std::fs::create_dir_all(place.person()).unwrap();
+        // A real repository with one commit and no remote: `checkpoint save` needs one.
+        std::fs::write(shop.join("README.md"), "shop\n").unwrap();
+        place.git(&["init", "-q", "-b", "main"]);
+        place.git(&["add", "-A"]);
+        place.git(&["commit", "-q", "-m", "start"]);
+        place
+    }
+
+    /// The person's own home folder: a temporary one, never the real one.
+    fn person(&self) -> PathBuf {
+        self.root.join("person")
+    }
+
+    fn git(&self, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(self.root.join("shop"))
+            .env("HOME", self.person())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Test Person")
+            .env("GIT_AUTHOR_EMAIL", "person@company.test")
+            .env("GIT_COMMITTER_NAME", "Test Person")
+            .env("GIT_COMMITTER_EMAIL", "person@company.test")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+    }
+
+    /// A Claude Code conversation file with these lines.
+    fn transcript(&self, lines: &[serde_json::Value]) -> PathBuf {
+        let path = self.root.join("conversation.jsonl");
+        let mut body = String::new();
+        for l in lines {
+            body.push_str(&l.to_string());
+            body.push('\n');
+        }
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    /// `agent-sync checkpoint save` for the session, as the stop hook runs it. Where the
+    /// session's plan was saved in the project folder, when it was.
+    fn save(&self, session: &str, transcript: &Path) -> Option<PathBuf> {
+        let out = self.run(&[
+            "checkpoint",
+            "save",
+            "--session",
+            session,
+            "--agent",
+            "claude-code",
+            "--transcript",
+            transcript.to_str().unwrap(),
+        ]);
+        let said = text(&out.stdout);
+        assert!(out.status.success(), "{said}{}", text(&out.stderr));
+        assert!(
+            !text(&out.stderr).contains("wasn't saved"),
+            "{}",
+            text(&out.stderr)
+        );
+        said.lines().find_map(|l| {
+            l.strip_prefix("Saved the session's plan as ")
+                .and_then(|p| p.strip_suffix('.'))
+                .map(PathBuf::from)
+        })
     }
 
     fn home(&self) -> PathBuf {
@@ -50,6 +119,7 @@ impl Place {
         Command::new(env!("CARGO_BIN_EXE_agent-sync"))
             .args(args)
             .current_dir(self.root.join("shop"))
+            .env("HOME", self.person())
             .env(platform::HOME_VARIABLE, self.home())
             // Never the system's keychain in a test.
             .env(platform::secrets::SECRETS_VARIABLE, "file")
@@ -73,6 +143,69 @@ impl Drop for Place {
 
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
+}
+
+/// A plan the person approved, shown with ExitPlanMode at `at` (`hh:mm`).
+fn approved_plan(id: &str, plan: &str, at: &str) -> [serde_json::Value; 2] {
+    [
+        json!({"type":"assistant","timestamp":format!("2026-12-13T{at}:00Z"),"message":{"role":"assistant","content":[
+            {"type":"tool_use","id":id,"name":"ExitPlanMode","input":{"plan": plan}}]}}),
+        json!({"type":"user","timestamp":format!("2026-12-13T{at}:01Z"),"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":"User has approved your plan. You can now start coding."}]}}),
+    ]
+}
+
+/// A step made with TaskCreate at `at`.
+fn task(n: u32, subject: &str, at: &str) -> [serde_json::Value; 2] {
+    let id = format!("tc{n}");
+    [
+        json!({"type":"assistant","timestamp":format!("2026-12-13T{at}:00Z"),"message":{"role":"assistant","content":[
+            {"type":"tool_use","id":id,"name":"TaskCreate","input":{"subject":subject,"description":"","activeForm":subject}}]}}),
+        json!({"type":"user","timestamp":format!("2026-12-13T{at}:01Z"),"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":format!("Task #{n} created successfully: {subject}")}]},
+            "toolUseResult":{"task":{"id":n.to_string(),"subject":subject}}}),
+    ]
+}
+
+/// A step marked done with TaskUpdate at `at`.
+fn done(n: u32, at: &str) -> [serde_json::Value; 2] {
+    let id = format!("tu{n}");
+    [
+        json!({"type":"assistant","timestamp":format!("2026-12-13T{at}:00Z"),"message":{"role":"assistant","content":[
+            {"type":"tool_use","id":id,"name":"TaskUpdate","input":{"taskId":n.to_string(),"status":"completed"}}]}}),
+        json!({"type":"user","timestamp":format!("2026-12-13T{at}:01Z"),"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":format!("Updated task #{n} status")}]}}),
+    ]
+}
+
+/// A session of Claude Code started in the place's repository.
+fn start_session(place: &Place) -> store::SessionRow {
+    let root_key = format!(
+        "path:{}",
+        place.root.join("shop").canonicalize().unwrap().display()
+    );
+    let mut store = place.store();
+    let event = store::Event {
+        root_key,
+        repository_name: "shop".into(),
+        agent: Word(Agent::ClaudeCode),
+        external_id: "conv-1".into(),
+        parent_id: None,
+        event: Word(HookEvent::Start),
+        reason: None,
+        attended: None,
+        at: now().0,
+        seq: 1,
+        paths: vec![],
+        title: None,
+        repeat_key: None,
+        ran_shell: false,
+        carries_context: true,
+        transcript_path: None,
+        prompt: None,
+        folder: None,
+    };
+    store.apply_event(&event, now()).unwrap().session.unwrap()
 }
 
 #[test]
@@ -108,33 +241,33 @@ fn one_machine_with_no_server_keeps_files_plans_and_history() {
     };
     let session = store.apply_event(&event, now()).unwrap().session.unwrap();
 
-    // The session's plan is saved into the project folder.
-    let saved = local_core::files::save_session_plan(
-        &mut store,
-        &folders,
-        &session.id,
-        "# Plan\n\n- [ ] Write the CSV writer\n",
-        now(),
-    )
-    .unwrap()
-    .expect("saved");
-    assert!(saved.path.starts_with("personal/plans/"), "{}", saved.path);
-    assert_eq!(
-        std::fs::read_to_string(&saved.full_path).unwrap(),
-        "# Plan\n\n- [ ] Write the CSV writer\n"
-    );
-    // The same text again changes nothing.
-    assert!(
-        local_core::files::save_session_plan(
-            &mut store,
-            &folders,
-            &session.id,
-            "# Plan\n\n- [ ] Write the CSV writer\n",
-            now(),
-        )
+    // The session's plan is saved into the project folder by `checkpoint save`, the way the
+    // stop hook runs it.
+    drop(store);
+    let plan_lines = [
+        approved_plan("e1", "# CSV\n\nWrite the CSV writer.", "15:02"),
+        task(1, "Write the CSV writer", "15:03"),
+    ]
+    .concat();
+    let transcript = place.transcript(&plan_lines);
+    let saved = place
+        .save(&session.id, &transcript)
+        .expect("the plan was saved");
+    let folder = saved.ancestors().nth(3).unwrap().to_path_buf();
+    let path = saved
+        .strip_prefix(&folder)
         .unwrap()
-        .is_none()
-    );
+        .to_string_lossy()
+        .replace('\\', "/");
+    assert!(path.starts_with("personal/plans/"), "{path}");
+    let plan = std::fs::read_to_string(&saved).unwrap();
+    assert!(plan.starts_with("# Plan\n"), "{plan}");
+    assert!(plan.contains("Write the CSV writer."), "{plan}");
+    assert!(plan.contains("- [ ] Write the CSV writer"), "{plan}");
+    // The same conversation again, later: nothing changes.
+    assert_eq!(place.save(&session.id, &transcript), None);
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), plan);
+    let store = place.store();
 
     // A tool writes a file twice.
     let local = StoreLocal::new(store, now);
@@ -143,6 +276,7 @@ fn one_machine_with_no_server_keeps_files_plans_and_history() {
         api: &local,
         now,
         new_id: local_core::files::new_id,
+        folder: None,
     };
     let (status, first) = mcp
         .call(
@@ -169,7 +303,6 @@ fn one_machine_with_no_server_keeps_files_plans_and_history() {
 
     let restore = place.run(&["files", "restore", "notes.md", "--version", "1"]);
     assert!(restore.status.success(), "{}", text(&restore.stderr));
-    let folder = saved.full_path.ancestors().nth(3).unwrap().to_path_buf();
     assert_eq!(
         std::fs::read_to_string(folder.join("notes.md")).unwrap(),
         "first"
@@ -180,6 +313,98 @@ fn one_machine_with_no_server_keeps_files_plans_and_history() {
     let out = text(&status.stdout);
     assert!(out.contains("Only on this machine"), "{out}");
     assert!(out.contains("shop"), "{out}");
+}
+
+#[test]
+fn a_saved_plan_the_person_edited_is_never_overwritten() {
+    let place = Place::new();
+    let session = start_session(&place);
+    let mut lines = [
+        approved_plan("e1", "Write the CSV writer.", "15:02"),
+        task(1, "Write the CSV writer", "15:03"),
+    ]
+    .concat();
+    let first = place
+        .save(&session.id, &place.transcript(&lines))
+        .expect("saved");
+
+    // The person writes their own notes into the saved plan; then the agent finishes a step.
+    std::fs::write(&first, "My own notes on the plan.\n").unwrap();
+    lines.extend(done(1, "15:10"));
+    let second = place
+        .save(&session.id, &place.transcript(&lines))
+        .expect("the plan goes on");
+    assert_ne!(second, first);
+    assert_eq!(second.parent(), first.parent());
+    assert_eq!(
+        std::fs::read_to_string(&first).unwrap(),
+        "My own notes on the plan.\n"
+    );
+    assert!(
+        std::fs::read_to_string(&second)
+            .unwrap()
+            .contains("- [x] Write the CSV writer")
+    );
+
+    // Later saves go on in the new file, and the person's file stays as they left it.
+    lines.extend(task(2, "Add tests", "15:20"));
+    let third = place
+        .save(&session.id, &place.transcript(&lines))
+        .expect("saved");
+    assert_eq!(third, second);
+    assert!(
+        std::fs::read_to_string(&third)
+            .unwrap()
+            .contains("- [ ] Add tests")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&first).unwrap(),
+        "My own notes on the plan.\n"
+    );
+}
+
+#[test]
+fn the_plan_file_keeps_its_name_when_the_session_takes_an_item_later() {
+    let place = Place::new();
+    let session = start_session(&place);
+    let mut lines = [
+        approved_plan("e1", "Write the CSV writer.", "15:02"),
+        task(1, "Write the CSV writer", "15:03"),
+    ]
+    .concat();
+    let first = place
+        .save(&session.id, &place.transcript(&lines))
+        .expect("saved");
+    let name = first.file_name().unwrap().to_string_lossy().into_owned();
+    // Named after the session, as it holds no item yet.
+    assert!(
+        name.contains(session.handle.trim_start_matches("s_")),
+        "{name}"
+    );
+
+    // The session takes an item, and its plan changes.
+    let mut store = place.store();
+    let item = store
+        .add_local_item(&session.repository_id, "Export the orders to CSV", now())
+        .unwrap();
+    store
+        .claim(
+            &item,
+            &session.id,
+            None,
+            rules::actions::Surface::Agent,
+            now(),
+        )
+        .unwrap();
+    drop(store);
+    lines.extend(done(1, "15:10"));
+    let second = place
+        .save(&session.id, &place.transcript(&lines))
+        .expect("saved");
+    assert_eq!(second, first);
+    let plan = std::fs::read_to_string(&second).unwrap();
+    assert!(plan.contains("Export the orders to CSV"), "{plan}");
+    assert!(plan.contains("- [x] Write the CSV writer"), "{plan}");
 }
 
 #[test]
