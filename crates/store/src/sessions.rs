@@ -103,6 +103,9 @@ pub enum EventOutcome {
     Repeated,
     /// The repository isn't watched, or an end arrived for a session never seen.
     Ignored,
+    /// The conversation's work was taken over (or revoked): nothing changed, and the agent is
+    /// told to stop. A `before_edit` gets the verdict `refuse`.
+    Refused,
 }
 
 /// The store's answer to one event: what the hook tells the tool.
@@ -315,14 +318,26 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             {
                 return Ok(EventAnswer::nothing(EventOutcome::Late, None));
             }
-            // An end for a conversation never seen, or already ended, changes nothing.
-            if e.event.0 == HookEvent::End {
-                return Ok(EventAnswer::nothing(EventOutcome::Ignored, None));
-            }
             let latest_state = latest
                 .as_ref()
                 .map(|(_, s, _)| word::<SessionState>(s))
                 .transpose()?;
+            // After a takeover, the old conversation's writes are refused (plan 01, 3.7).
+            if let Err(refusal) = rules::session::closed_conversation_event(latest_state, e.event.0)
+            {
+                return Ok(EventAnswer {
+                    outcome: EventOutcome::Refused,
+                    session: None,
+                    item: None,
+                    verdict: (e.event.0 == HookEvent::BeforeEdit)
+                        .then_some(rules::claim::EditVerdict::Refuse),
+                    context: Some(refusal.message),
+                });
+            }
+            // An end for a conversation never seen, or already ended, changes nothing.
+            if e.event.0 == HookEvent::End {
+                return Ok(EventAnswer::nothing(EventOutcome::Ignored, None));
+            }
             let generation = match &latest {
                 Some((g, _, _)) if rules::session::start_needs_new_generation(latest_state) => {
                     g + 1

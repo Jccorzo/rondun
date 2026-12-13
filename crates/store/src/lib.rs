@@ -20,6 +20,7 @@ mod repositories;
 pub mod schema;
 mod sessions;
 pub mod spool;
+mod takeovers;
 mod team;
 
 pub use claims::{ClaimRow, Taken};
@@ -29,6 +30,7 @@ pub use machine::MachineCheck;
 pub use outbox::{OutboxKind, OutboxRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
+pub use takeovers::{OFFER_FOR, Restated, TakeoverRow};
 pub use team::TeamCopy;
 
 use rules::Millis;
@@ -109,6 +111,9 @@ impl Store {
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < 1 {
             tx.execute_batch(&schema::version_1())?;
+        }
+        if version < 2 {
+            tx.execute_batch(&schema::version_2())?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {}", schema::VERSION))?;
         tx.commit()?;
