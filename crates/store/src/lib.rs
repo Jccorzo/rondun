@@ -22,6 +22,7 @@ mod sessions;
 pub mod spool;
 mod takeovers;
 mod team;
+mod tool_process;
 
 pub use claims::{ClaimRow, Taken};
 pub use error::StoreError;
@@ -32,6 +33,7 @@ pub use repositories::{RepositoryRow, RepositorySpec};
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
 pub use takeovers::{OFFER_FOR, Restated, TakeoverRow};
 pub use team::TeamCopy;
+pub use tool_process::ToolProcess;
 
 use rules::Millis;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
@@ -114,6 +116,9 @@ impl Store {
         }
         if version < 2 {
             tx.execute_batch(&schema::version_2())?;
+        }
+        if version < 3 {
+            tx.execute_batch(&schema::version_tool_process())?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {}", schema::VERSION))?;
         tx.commit()?;

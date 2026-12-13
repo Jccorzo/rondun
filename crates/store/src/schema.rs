@@ -20,7 +20,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 /// `CHECK (<col> IN (…))`, or NULL.
 fn check_in_or_null<T: ClosedList>(column: &str) -> String {
@@ -255,6 +255,22 @@ CREATE TABLE team_copies (
 }
 
 /// The SQL that makes version 2 from version 1: takeovers (plan 01, 3.7).
+/// The process of the tool each session runs in, so a git hook below it knows which session a
+/// commit comes from (open question G1). Named by its id and start time, so a reused id doesn't
+/// match. Refreshed at each hook event.
+pub fn version_tool_process() -> String {
+    r#"
+CREATE TABLE tool_processes (
+  session_id TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE,
+  pid INTEGER NOT NULL CHECK (pid > 1),
+  started INTEGER NOT NULL,
+  seen_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX tool_processes_pid ON tool_processes (pid, started);
+"#
+    .to_owned()
+}
+
 pub fn version_2() -> String {
     use rules::takeover::{TakeoverReason, TakeoverState};
     let accepted = quoted(&[TakeoverState::Accepted, TakeoverState::Confirmed]);
