@@ -72,6 +72,12 @@ Several agents build this repository and the private one at the same time. Each 
 | `local-core` | `crates/local-core` | `cmd/core.rs`, `cmd/mcp.rs` |
 | `team` | sign-in, join and leave on the client; the server side is `server-people` | `cmd/team.rs` (sign-in, sign-out, join, leave) |
 | `desktop` | `desktop/*` | none |
+| `files-contract` | project files: `crates/rules/src/project*.rs`, `crates/api/src/project.rs` and their additions, generated files | none |
+| `files-store` | project files: `crates/store/src/projects.rs`, `project_files.rs`, store version 6 | none |
+| `files-core` | project files: `crates/local-core/src/files/`, the four tools, the socket routes, `platform` additions | `cmd/files.rs` |
+| `files-plan` | the session plan: `crates/checkpoint` (`session_plan.rs`, handover), `local-core/src/transfer.rs` | `cmd/checkpoint.rs` |
+| `files-hook` | project files in hooks and sandboxes: `cmd/hook*`, `local-core/src/files/cloud.rs`, `settings-writer` cloud files | `cmd/hook.rs` |
+| `files-desktop` | the desktop app's project files: `desktop/*` | none |
 | shared | `crates/testkit`, `crates/cli/src/main.rs` and `cmd/mod.rs`, `xtask/`, root `Cargo.toml`, `Cargo.lock`, `hushrun.yaml`, `.github/`, `scripts/`, this file | none |
 
 In the private repository (`agent-sync-server`): `server-sync`, `server-checkpoints`,

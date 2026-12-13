@@ -1,0 +1,28 @@
+{
+  "actions": [
+    {
+      "action": "delete_project",
+      "allowed": false,
+      "reason": "It is being deleted already."
+    }
+  ],
+  "created_at": 1796558400000,
+  "id": "9a0e0000-0000-4000-8000-000000000001",
+  "live_files": 12,
+  "max_bytes": 209715200,
+  "max_files": 2000,
+  "name": "shop",
+  "open_conflicts": 1,
+  "repositories": [
+    {
+      "home": "team",
+      "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+      "name": "shop"
+    }
+  ],
+  "seq": 42,
+  "server_time": 1797163200000,
+  "state": "deleted",
+  "stored_bytes": 81920,
+  "team": "7ea30000-0000-4000-8000-000000000001"
+}

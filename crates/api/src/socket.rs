@@ -56,6 +56,8 @@ pub struct SocketRequest {
 pub enum SocketMessage {
     Answer(SocketAnswer),
     Event(SocketEvent),
+    /// Something changed for a project on this machine: reload its files.
+    Files(crate::project::FilesEvent),
 }
 
 /// The answer to one request: its HTTP status and the same JSON the server would send.
@@ -87,5 +89,11 @@ mod tests {
         let line = serde_json::to_string(&m).unwrap();
         assert_eq!(line, r#"{"type":"answer","id":3,"status":200,"body":{}}"#);
         assert_eq!(serde_json::from_str::<SocketMessage>(&line).unwrap(), m);
+        let f = SocketMessage::Files(crate::project::FilesEvent {
+            project: crate::common::ProjectId::new("p1"),
+        });
+        let line = serde_json::to_string(&f).unwrap();
+        assert_eq!(line, r#"{"type":"files","project":"p1"}"#);
+        assert_eq!(serde_json::from_str::<SocketMessage>(&line).unwrap(), f);
     }
 }

@@ -1,0 +1,54 @@
+{
+  "file": {
+    "changed_at": 1797163020000,
+    "conflict_of": null,
+    "held": null,
+    "id": "f11e0000-0000-4000-8000-000000000001",
+    "path": "personal/plans/2026-12-13-42-add-csv-export.md",
+    "plan_of": "5e55a1c0-0000-4000-8000-000000000001",
+    "refused": null,
+    "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "size": 2311,
+    "visibility": "personal",
+    "word": "synced"
+  },
+  "server_time": 1797163200000,
+  "versions": [
+    {
+      "at": 1797162600000,
+      "kept": true,
+      "kind": "write",
+      "made_by": "folder",
+      "n": 1,
+      "server_version": null,
+      "size": 100
+    },
+    {
+      "at": 1797162000000,
+      "kept": true,
+      "kind": "write",
+      "made_by": "tool",
+      "n": 2,
+      "server_version": null,
+      "size": 200
+    },
+    {
+      "at": 1797161400000,
+      "kept": true,
+      "kind": "write",
+      "made_by": "plan",
+      "n": 3,
+      "server_version": null,
+      "size": 300
+    },
+    {
+      "at": 1797160800000,
+      "kept": true,
+      "kind": "write",
+      "made_by": "team",
+      "n": 4,
+      "server_version": 4,
+      "size": 400
+    }
+  ]
+}

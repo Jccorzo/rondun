@@ -1,0 +1,1614 @@
+//! A project file: one file of a project's tree, its versions on the team server, its sync on a
+//! machine, and its conflict copies (plan 07, sections 3.5 to 3.7, 4.1, 8.1 and 9).
+//!
+//! The path decides who sees a file, for its whole life: everything under `personal/` is only
+//! its person's, the rest is the team's ([`visibility`]). Every save names the version it was
+//! based on; a late save becomes a conflict copy, decided by [`write`]. What time does to a file
+//! or a version is decided when read ([`file_status`], [`version_status`]), never stored.
+
+use crate::actions::{Action, Actor, Allowed, NOT_FOR_AGENTS, NOT_MEMBER, Surface, no, yes};
+use crate::people::Role;
+use crate::refusal::{Code, Refusal, check_version, refuse};
+use crate::repository::Home;
+use crate::{Millis, closed_list};
+
+closed_list! {
+    /// A file's stored state on the team server. Its path never changes.
+    pub enum FileState("project_file_state") {
+        Live = "live", "In the project",
+        Deleted = "deleted", "Deleted",
+        Purged = "purged", "Gone",
+    }
+}
+
+closed_list! {
+    /// A file as every reader sees it, decided on read ([`file_status`]).
+    pub enum FileStatus("project_file_status") {
+        Live = "live", "In the project",
+        /// Deleted, and it can still be restored.
+        Deleted = "deleted", "Deleted",
+        Gone = "gone", "Gone",
+    }
+}
+
+closed_list! {
+    /// What one version of a file did.
+    pub enum VersionKind("project_file_version_kind") {
+        Write = "write", "Saved",
+        Delete = "delete", "Deleted",
+        Restore = "restore", "Restored",
+    }
+}
+
+closed_list! {
+    /// A version's stored state: whether its content is still in the database.
+    pub enum VersionState("project_file_version_state") {
+        Stored = "stored", "Kept",
+        Purged = "purged", "No longer kept",
+    }
+}
+
+closed_list! {
+    /// A version as readers see it, decided on read ([`version_status`]).
+    pub enum VersionStatus("project_file_version_status") {
+        Stored = "stored", "Kept",
+        Expired = "expired", "No longer kept",
+        Purged = "purged", "No longer kept",
+    }
+}
+
+closed_list! {
+    /// Who sees a file. Decided by its path ([`visibility`]), never by a flag.
+    pub enum Visibility("project_file_visibility") {
+        Personal = "personal", "Only you",
+        Team = "team", "The team",
+    }
+}
+
+closed_list! {
+    /// Where a file of this machine stands against its project's home. Stored in the store's
+    /// `project_files.sync`; moved only by [`file_sync_step`].
+    pub enum FileSync("project_file_sync") {
+        /// The disk has content (or a delete) the home doesn't have yet.
+        Pending = "pending", "Waiting to send",
+        Synced = "synced", "Up to date",
+        /// Not sent, and it won't be until its content changes.
+        HeldBack = "held_back", "Not sent",
+        Refused = "refused", "Refused by the team server",
+        /// The server answered `stale` and made a conflict copy; this machine hasn't yet put
+        /// the two files in place.
+        Conflict = "conflict", "Conflict: both versions kept",
+    }
+}
+
+closed_list! {
+    /// The word a screen shows for a file on this machine. Derived by [`file_word`].
+    pub enum FileWord("project_file_word") {
+        OnlyHere = "only_here", "Only on this machine",
+        Pending = "pending", "Waiting to send",
+        Synced = "synced", "Up to date",
+        Incoming = "incoming", "A newer version is coming",
+        HeldBack = "held_back", "Not sent",
+        Refused = "refused", "Refused by the team server",
+        Conflict = "conflict", "Conflict: both versions kept",
+    }
+}
+
+closed_list! {
+    /// Why a file stays on its machine.
+    pub enum HeldBack("project_file_held") {
+        Secret = "secret", "It holds a secret",
+        SecretFile = "secret_file", "Key and .env files stay on this machine",
+        TooLarge = "too_large", "It is over 1 MiB",
+        BadName = "bad_name", "Its name can't be used on every system",
+    }
+}
+
+closed_list! {
+    /// How a content reached this machine's local history (the store's
+    /// `project_file_versions.made_by`).
+    pub enum VersionSource("project_file_version_source") {
+        /// The scan found it in the folder.
+        Folder = "folder", "Found in the folder",
+        /// An agent wrote it with `sync_file_write`.
+        Tool = "tool", "Written by an agent",
+        /// The saved plan of a session.
+        Plan = "plan", "Saved session plan",
+        /// Pulled from the team server.
+        Team = "team", "From the team",
+    }
+}
+
+closed_list! {
+    /// What a person does with a conflict copy.
+    pub enum ResolveAction("project_file_resolve") {
+        /// Both stay as two ordinary files.
+        KeepBoth = "keep_both", "Keep both",
+        /// The copy's content becomes the file's next version; the copy is deleted.
+        UseCopy = "use_copy", "Use this version",
+    }
+}
+
+closed_list! {
+    /// One step of a session's plan, as `plan.md` shows it (plan 07, 7.2).
+    pub enum PlanStep("session_plan_step") {
+        Pending = "pending", "To do",
+        InProgress = "in_progress", "Doing",
+        Done = "done", "Done",
+        Dropped = "dropped", "Dropped",
+    }
+}
+
+impl PlanStep {
+    /// The step for a tool's own status word: `completed` is done; `deleted` and `cancelled` are
+    /// dropped; the rest by name. `None` for a word no tool is known to use.
+    pub fn from_tool(word: &str) -> Option<PlanStep> {
+        Some(match word {
+            "pending" => PlanStep::Pending,
+            "in_progress" => PlanStep::InProgress,
+            "completed" | "done" => PlanStep::Done,
+            "deleted" | "cancelled" | "dropped" => PlanStep::Dropped,
+            _ => return None,
+        })
+    }
+}
+
+// ---- Limits and times. Other crates never write these numbers. ----
+
+/// The largest file that is sent: 1 MiB.
+pub const MAX_FILE_BYTES: usize = 1_048_576;
+/// The longest path, in bytes.
+pub const MAX_PATH_BYTES: usize = 400;
+/// The longest part of a path, in bytes.
+pub const MAX_SEGMENT_BYTES: usize = 255;
+/// Live files in one project.
+pub const MAX_FILES: usize = 2_000;
+/// Stored bytes in one project, every stored version counted.
+pub const MAX_PROJECT_BYTES: i64 = 200 * 1_048_576;
+/// Stored bytes in one team, all its projects.
+pub const MAX_TEAM_BYTES: i64 = 2 * 1_024 * 1_048_576;
+/// The newest versions of a file that are always kept.
+pub const VERSIONS_KEPT: i64 = 20;
+/// How long an older version is kept.
+pub const VERSION_KEEP: Millis = Millis::days(90);
+/// How long a deleted file can be restored.
+pub const DELETED_KEEP: Millis = Millis::days(30);
+/// How long a personal file is kept after its person left the team.
+pub const PERSONAL_AFTER_LEAVING: Millis = Millis::days(7);
+/// A file changed more recently than this isn't read yet: an editor may still be writing.
+pub const SETTLE: Millis = Millis(2_000);
+/// The largest `plan.md`; a longer plan is cut, and says so.
+pub const PLAN_MAX_BYTES: usize = 262_144;
+/// How often the core scans a followed project's folder.
+pub const SCAN_EVERY: Millis = Millis(5_000);
+/// How often a scan hashes every file, whatever its size and time say.
+pub const FULL_SCAN_EVERY: Millis = Millis::HOUR;
+/// Files sent in one pass; the rest go at the next pass.
+pub const SEND_PER_PASS: usize = 50;
+/// Files in one list answer; more is `more: true`.
+pub const LIST_LIMIT: usize = 500;
+
+/// The sentence of `quota_full` when the team, not the project, is full.
+pub const TEAM_FULL: &str =
+    "This team's project files are full (2 GiB). Delete files or old versions you don't need.";
+
+/// The sentence of a write refused as `stale`, naming the conflict copy that keeps the caller's
+/// content.
+pub fn stale_message(copy_path: &str) -> String {
+    format!("This file changed since you read it. Your version was kept as \"{copy_path}\".")
+}
+
+/// Whether a file whose modification time is `mtime` has been still long enough to be read.
+pub fn settled(mtime: Millis, now: Millis) -> bool {
+    !(mtime + SETTLE).is_after(now)
+}
+
+// ---- Paths ----
+
+const DEVICE_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// The name of the file that ties a folder to its project. Never synced, never a project file.
+pub const MARKER: &str = ".agent-sync-project";
+
+fn bad_path(why: &str) -> Refusal {
+    Refusal::with_message(Code::BadInput, format!("This path can't be used: {why}."))
+}
+
+/// Whether `path` can be a project file's path on every system (plan 07, 4.1.1). The refusal is
+/// `bad_input`, and its sentence names the rule that failed.
+pub fn check_path(path: &str) -> Result<(), Refusal> {
+    if path.is_empty() {
+        return Err(bad_path("it is empty"));
+    }
+    if path.len() > MAX_PATH_BYTES {
+        return Err(bad_path("it is longer than 400 bytes"));
+    }
+    if path.contains('\\') {
+        return Err(bad_path("it has a backslash; parts are joined by /"));
+    }
+    if path.starts_with('/') || path.ends_with('/') {
+        return Err(bad_path("it starts or ends with /"));
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    for part in &parts {
+        if part.is_empty() {
+            return Err(bad_path("it has an empty part (//)"));
+        }
+        if *part == "." || *part == ".." {
+            return Err(bad_path("a part is . or .."));
+        }
+        if part.len() > MAX_SEGMENT_BYTES {
+            return Err(bad_path("a part is longer than 255 bytes"));
+        }
+        if part.chars().any(|c| c < ' ' || c == '\u{7f}') {
+            return Err(bad_path("it has a control character"));
+        }
+        if part.chars().any(|c| "<>:\"|?*".contains(c)) {
+            return Err(bad_path("it has one of < > : \" | ? *"));
+        }
+        if part.ends_with(' ') || part.ends_with('.') {
+            return Err(bad_path("a part ends with a space or a dot"));
+        }
+        if part.starts_with(' ') {
+            return Err(bad_path("a part starts with a space"));
+        }
+        let base = part.split('.').next().unwrap_or(part);
+        if DEVICE_NAMES
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(base.trim_end()))
+        {
+            return Err(bad_path(
+                "a part is a Windows device name (CON, NUL, COM1…)",
+            ));
+        }
+    }
+    if parts.last() == Some(&MARKER) {
+        return Err(bad_path("the name .agent-sync-project is agent-sync's own"));
+    }
+    Ok(())
+}
+
+/// The path's key: two paths with the same key are one file. Lower case, from the standard
+/// library's Unicode rules. The server never takes a key from a request.
+pub fn path_key(path: &str) -> String {
+    path.to_lowercase()
+}
+
+/// Who sees the file at `path`: `personal/…` (in any letter case) is only its person's.
+pub fn visibility(path: &str) -> Visibility {
+    if path_key(path).starts_with("personal/") {
+        Visibility::Personal
+    } else {
+        Visibility::Team
+    }
+}
+
+/// Names the scan never tracks (plan 07, 5.3): system and editor litter, the marker, and every
+/// folder named `.git`, `node_modules`, `__pycache__` or `.venv` with all it holds.
+pub fn ignored(path: &str) -> bool {
+    const FOLDERS: &[&str] = &[".git", "node_modules", "__pycache__", ".venv"];
+    const NAMES: &[&str] = &[".ds_store", "thumbs.db", "desktop.ini", "icon\r", MARKER];
+    const STARTS: &[&str] = &["._", ".#", "~$"];
+    const ENDS: &[&str] = &["~", ".swp", ".swx", ".tmp", ".part", ".crdownload"];
+    let parts: Vec<&str> = path.split('/').collect();
+    let Some((name, folders)) = parts.split_last() else {
+        return false;
+    };
+    if folders.iter().any(|f| FOLDERS.contains(f)) || FOLDERS.contains(name) {
+        return true;
+    }
+    let lower = name.to_lowercase();
+    NAMES.contains(&lower.as_str())
+        || STARTS.iter().any(|s| lower.starts_with(s))
+        || ENDS.iter().any(|e| lower.ends_with(e))
+}
+
+/// The date of `at` in UTC as `yyyy-mm-dd hhmm`.
+pub fn utc_minute(at: Millis) -> String {
+    let secs = at.0.div_euclid(1_000);
+    let days = secs.div_euclid(86_400);
+    let rest = secs.rem_euclid(86_400);
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}{:02}",
+        rest / 3_600,
+        (rest % 3_600) / 60
+    )
+}
+
+fn cut(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// The path of a conflict copy (plan 07, 3.7): `notes/rollout.md` becomes
+/// `notes/rollout (conflict, anas-macbook, 2026-12-13 1502).md`. `who` is cleaned by
+/// [`crate::project::name_from`] and cut to 40 characters; `at` is shown in UTC. While
+/// `taken(path)` is true, ` 2`, ` 3`… goes before the closing bracket. For any `path` that passes
+/// [`check_path`], the result does too: a long name is cut, and a copy that can't fit in its
+/// folder goes to the top of the project.
+pub fn conflict_path(path: &str, who: &str, at: Millis, taken: impl Fn(&str) -> bool) -> String {
+    let (dir, name) = match path.rsplit_once('/') {
+        Some((d, n)) => (Some(d), n),
+        None => (None, path),
+    };
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && name.len() - i <= 16 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let who = crate::project::name_from(who);
+    let who = cut(&who, 40).trim_end_matches('-');
+    let date = utc_minute(at);
+    for n in 1u32.. {
+        let number = if n == 1 {
+            String::new()
+        } else {
+            format!(" {n}")
+        };
+        let suffix = format!(" (conflict, {who}, {date}{number}){ext}");
+        let room = MAX_SEGMENT_BYTES - suffix.len();
+        let mut dir_here = dir;
+        if let Some(d) = dir_here {
+            if d.len() + 1 + suffix.len() + 1 > MAX_PATH_BYTES {
+                dir_here = None;
+            }
+        }
+        let room = match dir_here {
+            Some(d) => room.min(MAX_PATH_BYTES - d.len() - 1 - suffix.len()),
+            None => room,
+        };
+        let mut stem_here = cut(stem, room);
+        if stem_here.is_empty() {
+            stem_here = "file";
+        }
+        let segment = format!("{stem_here}{suffix}");
+        let candidate = match dir_here {
+            Some(d) => format!("{d}/{segment}"),
+            None => segment,
+        };
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("some number is free")
+}
+
+/// Where a session's saved plan goes: `personal/plans/<date>-<name>.md`. `name` (an item's
+/// title or a session's handle) is cleaned by [`crate::project::name_from`] and cut to 80
+/// characters, so the result always passes [`check_path`].
+pub fn plan_path(date: &str, name: &str) -> String {
+    let name = crate::project::name_from(name);
+    let name = cut(&name, 80).trim_end_matches('-');
+    let date: String = date
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '-')
+        .take(10)
+        .collect();
+    format!("personal/plans/{date}-{name}.md")
+}
+
+// ---- The one write, on the server (3.5) ----
+
+/// A version row with this write's id already exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Repeated {
+    /// Its SHA-256 equals this write's.
+    pub same_content: bool,
+    /// It is version 1 of a conflict copy: the answer is the same 409 as the first time.
+    pub was_conflict_copy: bool,
+}
+
+/// What `PUT …/files/{file}/writes/{write}` finds, read under the project's and the file's locks.
+/// The caller runs [`check_path`] on the request's path first, and checks the reader may write
+/// there ([`can_write`], [`crate::project::agent_reach`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteFacts {
+    /// A version row with this write's id already exists.
+    pub repeated: Option<Repeated>,
+    /// The file with this id, if it exists: its status now and its head version.
+    pub file: Option<(FileStatus, i64)>,
+    /// No file has this id, and another live file of the same audience has this path: its head.
+    pub path_taken_by: Option<i64>,
+    /// The content and the executable flag equal the head version's (of `file`, or of the file
+    /// that has the path).
+    pub same_as_head: bool,
+    /// The version the caller saw. 0: none.
+    pub base_version: i64,
+    pub size: usize,
+    pub live_files: usize,
+    pub stored_bytes: i64,
+    pub team_bytes: i64,
+}
+
+/// What a write does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteOutcome {
+    /// The same write again: 200 with what it made the first time (or its 409 again).
+    Same,
+    /// The file already has exactly this content: 200, and nothing is stored.
+    Unchanged,
+    /// A new file, version 1.
+    Created,
+    /// The next version of the file.
+    NewVersion,
+    /// The file was deleted; this write brings it back. The answer says so.
+    Restored,
+    /// The caller's base is old, or another file has the path: the content is stored as a
+    /// conflict copy, and the answer is 409 `stale`.
+    ConflictCopy,
+}
+
+fn quota(f: &WriteFacts, new_live_file: bool) -> Result<(), Refusal> {
+    let size = i64::try_from(f.size).unwrap_or(i64::MAX);
+    if (new_live_file && f.live_files + 1 > MAX_FILES)
+        || f.stored_bytes.saturating_add(size) > MAX_PROJECT_BYTES
+    {
+        return refuse(Code::QuotaFull);
+    }
+    if f.team_bytes.saturating_add(size) > MAX_TEAM_BYTES {
+        return Err(Refusal::with_message(Code::QuotaFull, TEAM_FULL));
+    }
+    Ok(())
+}
+
+/// The one write of a project file (plan 07, 3.5). Nothing a refused write stores.
+pub fn write(f: &WriteFacts) -> Result<WriteOutcome, Refusal> {
+    if let Some(r) = f.repeated {
+        return if r.same_content {
+            Ok(WriteOutcome::Same)
+        } else {
+            refuse(Code::IdReused)
+        };
+    }
+    if f.size > MAX_FILE_BYTES {
+        return Err(Refusal::with_message(
+            Code::BadInput,
+            "This file is over 1 MiB. It stays on its machine.",
+        ));
+    }
+    let outcome = match f.file {
+        Some((FileStatus::Gone, _)) => return refuse(Code::NotFound),
+        Some((FileStatus::Deleted, _)) => WriteOutcome::Restored,
+        Some((FileStatus::Live, _)) if f.same_as_head => return Ok(WriteOutcome::Unchanged),
+        Some((FileStatus::Live, head)) if f.base_version == head => WriteOutcome::NewVersion,
+        Some((FileStatus::Live, _)) => WriteOutcome::ConflictCopy,
+        None => match f.path_taken_by {
+            Some(_) if f.same_as_head => return Ok(WriteOutcome::Unchanged),
+            Some(_) => WriteOutcome::ConflictCopy,
+            None => WriteOutcome::Created,
+        },
+    };
+    let new_live_file = matches!(
+        outcome,
+        WriteOutcome::Created | WriteOutcome::Restored | WriteOutcome::ConflictCopy
+    );
+    quota(f, new_live_file)?;
+    Ok(outcome)
+}
+
+// ---- Other moves of a file, on the server ----
+
+/// A move of a file's stored state, other than a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileMove {
+    /// A person deletes it, having seen version `seen`; `head` is its head now.
+    Delete { seen: i64, head: i64 },
+    /// A person restores it. `version: None` undoes a delete; `Some(status)` brings back the
+    /// content of an old version, whose status is given.
+    Restore {
+        seen: i64,
+        head: i64,
+        version: Option<VersionStatus>,
+    },
+    /// The sweep purges it; `due`: its time is up (30 days deleted, or 7 days after its person
+    /// left), read in the same `WHERE`.
+    Purge { due: bool },
+}
+
+/// The one function that moves a file's stored state. `status` is [`file_status`] now. Who may
+/// do it is [`can_delete`]'s; the caller checks that first.
+pub fn file_step(from: FileState, status: FileStatus, mv: FileMove) -> Result<FileState, Refusal> {
+    match mv {
+        FileMove::Purge { due } => match from {
+            FileState::Purged => Ok(FileState::Purged),
+            _ if due => Ok(FileState::Purged),
+            _ => refuse(Code::WrongState),
+        },
+        _ if status == FileStatus::Gone => match mv {
+            FileMove::Restore { .. } => Err(Refusal::with_message(
+                Code::Expired,
+                "This file can't be restored any more.",
+            )),
+            _ => refuse(Code::NotFound),
+        },
+        FileMove::Delete { seen, head } => {
+            check_version(seen, head)?;
+            Ok(FileState::Deleted)
+        }
+        FileMove::Restore {
+            seen,
+            head,
+            version: None,
+        } => {
+            if from != FileState::Deleted {
+                return Err(Refusal::with_message(
+                    Code::WrongState,
+                    "This file isn't deleted.",
+                ));
+            }
+            check_version(seen, head)?;
+            Ok(FileState::Live)
+        }
+        FileMove::Restore {
+            seen,
+            head,
+            version: Some(v),
+        } => {
+            check_version(seen, head)?;
+            if v != VersionStatus::Stored {
+                return Err(Refusal::with_message(
+                    Code::Expired,
+                    "This version is no longer kept.",
+                ));
+            }
+            Ok(FileState::Live)
+        }
+    }
+}
+
+/// A file as readers see it (the twin of the SQL rule `file_status`). `delete_left`: it isn't
+/// deleted, or its 30 days aren't over. `owner_allowed`: it isn't a personal file whose person
+/// left the team, after it was made, 7 or more days ago.
+pub fn file_status(state: FileState, delete_left: bool, owner_allowed: bool) -> FileStatus {
+    match state {
+        FileState::Purged => FileStatus::Gone,
+        _ if !owner_allowed => FileStatus::Gone,
+        FileState::Deleted if !delete_left => FileStatus::Gone,
+        FileState::Deleted => FileStatus::Deleted,
+        FileState::Live => FileStatus::Live,
+    }
+}
+
+/// `delete_left` for [`file_status`]: not deleted, or deleted less than [`DELETED_KEEP`] ago.
+pub fn delete_left(deleted_at: Option<Millis>, now: Millis) -> bool {
+    deleted_at.is_none_or(|d| (d + DELETED_KEEP).is_after(now))
+}
+
+/// When a deleted file stops being restorable.
+pub fn restorable_until(deleted_at: Millis) -> Millis {
+    deleted_at + DELETED_KEEP
+}
+
+/// `owner_allowed` for [`file_status`]. `left_at`: when the file's person left the team, if they
+/// did and haven't joined again; `None` for a team file.
+pub fn owner_allowed(created_at: Millis, left_at: Option<Millis>, now: Millis) -> bool {
+    match left_at {
+        Some(left) if left >= created_at => (left + PERSONAL_AFTER_LEAVING).is_after(now),
+        _ => true,
+    }
+}
+
+/// A version as readers see it (the twin of the SQL rule `file_version_status`).
+pub fn version_status(state: VersionState, among_newest: bool, within_keep: bool) -> VersionStatus {
+    match state {
+        VersionState::Purged => VersionStatus::Purged,
+        VersionState::Stored if among_newest || within_keep => VersionStatus::Stored,
+        VersionState::Stored => VersionStatus::Expired,
+    }
+}
+
+/// `among_newest` for [`version_status`]: one of the newest [`VERSIONS_KEPT`] of its file.
+pub fn among_newest(version: i64, head: i64) -> bool {
+    version > head - VERSIONS_KEPT
+}
+
+/// `within_keep` for [`version_status`]: made less than [`VERSION_KEEP`] ago.
+pub fn within_keep(created_at: Millis, now: Millis) -> bool {
+    (created_at + VERSION_KEEP).is_after(now)
+}
+
+// ---- A file's sync, on a machine (3.6) ----
+
+/// A move of a file's sync on a machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncMove {
+    /// The scan, a tool or a checkpoint found new content, or that the file is gone.
+    Changed,
+    /// Before sending: a secret, too large, a name other systems can't take.
+    Hold(HeldBack),
+    /// The server stored the write. `disk_is_what_was_sent`: nobody edited meanwhile.
+    Accepted { disk_is_what_was_sent: bool },
+    /// The server refused it for good ([`push_refusal_settles`]).
+    Refused,
+    /// The server answered `stale` and made the conflict copy.
+    Stale,
+    /// Both files are in place on this machine.
+    Resolved { disk_is_what_was_sent: bool },
+    /// A newer version from the server replaced the clean file on disk.
+    Pulled,
+}
+
+/// Every [`SyncMove`] with one sample reason, for tests that go over every pair.
+pub const SYNC_MOVES: &[SyncMove] = &[
+    SyncMove::Changed,
+    SyncMove::Hold(HeldBack::Secret),
+    SyncMove::Accepted {
+        disk_is_what_was_sent: true,
+    },
+    SyncMove::Accepted {
+        disk_is_what_was_sent: false,
+    },
+    SyncMove::Refused,
+    SyncMove::Stale,
+    SyncMove::Resolved {
+        disk_is_what_was_sent: true,
+    },
+    SyncMove::Resolved {
+        disk_is_what_was_sent: false,
+    },
+    SyncMove::Pulled,
+];
+
+/// The one function that moves a file's sync on a machine (plan 07, 3.6). The store puts `from`
+/// in its `WHERE`. Repeating the move that settled a row gives the same state; every other pair
+/// not in the table is `wrong_state`.
+pub fn file_sync_step(from: FileSync, mv: SyncMove) -> Result<FileSync, Refusal> {
+    use FileSync as S;
+    match (from, mv) {
+        (S::Conflict, SyncMove::Changed) => Ok(S::Conflict),
+        (_, SyncMove::Changed) => Ok(S::Pending),
+        (S::Pending | S::HeldBack, SyncMove::Hold(_)) => Ok(S::HeldBack),
+        (
+            S::Pending,
+            SyncMove::Accepted {
+                disk_is_what_was_sent: true,
+            },
+        ) => Ok(S::Synced),
+        (
+            S::Pending,
+            SyncMove::Accepted {
+                disk_is_what_was_sent: false,
+            },
+        ) => Ok(S::Pending),
+        (S::Pending | S::Refused, SyncMove::Refused) => Ok(S::Refused),
+        (S::Pending | S::Conflict, SyncMove::Stale) => Ok(S::Conflict),
+        (
+            S::Conflict,
+            SyncMove::Resolved {
+                disk_is_what_was_sent: true,
+            },
+        ) => Ok(S::Synced),
+        (
+            S::Conflict,
+            SyncMove::Resolved {
+                disk_is_what_was_sent: false,
+            },
+        ) => Ok(S::Pending),
+        (S::Synced, SyncMove::Pulled) => Ok(S::Synced),
+        _ => refuse(Code::WrongState),
+    }
+}
+
+/// The word a screen shows for a file on this machine (the twin of the SQL rule `file_word`).
+/// `incoming`: the team has a newer version than the one on disk.
+pub fn file_word(home: Home, sync: FileSync, incoming: bool) -> FileWord {
+    if home == Home::Machine {
+        return FileWord::OnlyHere;
+    }
+    match sync {
+        FileSync::Synced if incoming => FileWord::Incoming,
+        FileSync::Pending => FileWord::Pending,
+        FileSync::Synced => FileWord::Synced,
+        FileSync::HeldBack => FileWord::HeldBack,
+        FileSync::Refused => FileWord::Refused,
+        FileSync::Conflict => FileWord::Conflict,
+    }
+}
+
+/// Whether the server's refusal of a file write settles it (`refused`). Not a member, signed
+/// out and update required leave it `pending` for the sending loop to handle; so does a failure
+/// that may pass if sent again (500, 503), which isn't a refusal of the write.
+pub fn push_refusal_settles(code: Code) -> bool {
+    !matches!(
+        code,
+        Code::NotMember | Code::SignedOut | Code::UpdateRequired
+    ) && !code.is_retryable()
+}
+
+// ---- Who may do what (8.1) ----
+
+/// Who asks about a file, read again in the same transaction as the write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reader {
+    /// `None`: not a member (any more).
+    pub role: Option<Role>,
+    pub surface: Surface,
+    /// A cloud key acts as an agent of its maker.
+    pub via_cloud_key: bool,
+}
+
+impl Reader {
+    /// The reader for an actor.
+    pub fn from_actor(actor: &Actor, via_cloud_key: bool) -> Reader {
+        Reader {
+            role: actor.role,
+            surface: actor.surface,
+            via_cloud_key,
+        }
+    }
+
+    /// A person, not an agent and not a cloud key.
+    pub fn is_person(&self) -> bool {
+        self.surface.is_person() && !self.via_cloud_key
+    }
+}
+
+/// Whether the reader may read a file of this audience. `owner_is_reader`: the file is under
+/// `personal/` and is the reader's own. Nobody else reads a personal file, not even an admin.
+/// What an agent reaches across projects is [`crate::project::agent_reach`]'s.
+pub fn can_read(reader: &Reader, owner_is_reader: bool, visibility: Visibility) -> bool {
+    reader.role.is_some() && (visibility == Visibility::Team || owner_is_reader)
+}
+
+/// Whether the reader may write a file of this audience. The same as reading; a shortcut's
+/// read-only reach is [`crate::project::agent_reach`]'s.
+pub fn can_write(reader: &Reader, owner_is_reader: bool, visibility: Visibility) -> bool {
+    can_read(reader, owner_is_reader, visibility)
+}
+
+/// Whether the reader may delete, restore, resolve or share: a person who may write it. Never an
+/// agent, never a cloud key.
+pub fn can_delete(reader: &Reader, owner_is_reader: bool, visibility: Visibility) -> bool {
+    reader.is_person() && can_write(reader, owner_is_reader, visibility)
+}
+
+/// The guard of resolving a conflict copy (plan 07, 3.7). `copy`: the copy's status;
+/// `is_open`: its `conflict_of` is set; `original`: the original's status and head;
+/// `seen_original`: for `use_copy`, the original's version the person saw.
+pub fn resolve(
+    action: ResolveAction,
+    copy: FileStatus,
+    is_open: bool,
+    original: Option<(FileStatus, i64)>,
+    seen_original: Option<i64>,
+    actor: &Reader,
+) -> Result<(), Refusal> {
+    if actor.role.is_none() {
+        return refuse(Code::NotMember);
+    }
+    if !actor.is_person() {
+        return Err(Refusal::with_message(
+            Code::NotAllowed,
+            "Only a person resolves a conflict.",
+        ));
+    }
+    if copy == FileStatus::Gone {
+        return refuse(Code::NotFound);
+    }
+    if !is_open || copy != FileStatus::Live {
+        return Err(Refusal::with_message(
+            Code::WrongState,
+            "This file isn't an open conflict copy.",
+        ));
+    }
+    match action {
+        ResolveAction::KeepBoth => Ok(()),
+        ResolveAction::UseCopy => {
+            let Some((status, head)) = original else {
+                return refuse(Code::WrongState);
+            };
+            if status == FileStatus::Gone {
+                return refuse(Code::WrongState);
+            }
+            let Some(seen) = seen_original else {
+                return Err(Refusal::with_message(
+                    Code::BadInput,
+                    "Say which version of the original you saw.",
+                ));
+            };
+            check_version(seen, head)
+        }
+    }
+}
+
+const GONE: &str = "It is gone.";
+
+/// The buttons of a file, for this reader.
+pub fn file_actions(
+    status: FileStatus,
+    is_open_conflict: bool,
+    visibility: Visibility,
+    owner_is_reader: bool,
+    reader: &Reader,
+) -> Vec<Allowed> {
+    let all = [
+        Action::WriteFile,
+        Action::DeleteFile,
+        Action::RestoreFile,
+        Action::KeepBoth,
+        Action::UseCopy,
+        Action::ShareFile,
+    ];
+    if reader.role.is_none() {
+        return all.into_iter().map(|a| no(a, NOT_MEMBER)).collect();
+    }
+    let write = can_write(reader, owner_is_reader, visibility);
+    let person = |a: Action| -> Option<Allowed> {
+        if !reader.is_person() {
+            Some(no(a, NOT_FOR_AGENTS))
+        } else if !write {
+            Some(no(a, "Only its person may change it."))
+        } else {
+            None
+        }
+    };
+    let mut out = Vec::new();
+    out.push(match status {
+        FileStatus::Gone => no(Action::WriteFile, GONE),
+        _ if !write => no(Action::WriteFile, "Only its person may change it."),
+        _ => yes(Action::WriteFile),
+    });
+    out.push(person(Action::DeleteFile).unwrap_or(match status {
+        FileStatus::Live => yes(Action::DeleteFile),
+        FileStatus::Deleted => no(Action::DeleteFile, "It is deleted already."),
+        FileStatus::Gone => no(Action::DeleteFile, GONE),
+    }));
+    out.push(person(Action::RestoreFile).unwrap_or(match status {
+        FileStatus::Deleted => yes(Action::RestoreFile),
+        FileStatus::Live => no(Action::RestoreFile, "It isn't deleted."),
+        FileStatus::Gone => no(Action::RestoreFile, GONE),
+    }));
+    for a in [Action::KeepBoth, Action::UseCopy] {
+        out.push(
+            person(a).unwrap_or(if is_open_conflict && status == FileStatus::Live {
+                yes(a)
+            } else {
+                no(a, "It isn't an open conflict copy.")
+            }),
+        );
+    }
+    out.push(
+        person(Action::ShareFile).unwrap_or(match (visibility, status) {
+            (Visibility::Team, _) => no(Action::ShareFile, "The team has it already."),
+            (Visibility::Personal, FileStatus::Live) => yes(Action::ShareFile),
+            (Visibility::Personal, _) => no(Action::ShareFile, "It isn't in the project now."),
+        }),
+    );
+    out
+}
+
+/// The button of one version in a file's history: bring its content back.
+pub fn version_actions(
+    version: VersionStatus,
+    kind: VersionKind,
+    is_newest: bool,
+    file: FileStatus,
+    visibility: Visibility,
+    owner_is_reader: bool,
+    reader: &Reader,
+) -> Vec<Allowed> {
+    let a = Action::RestoreVersion;
+    let verdict = if reader.role.is_none() {
+        no(a, NOT_MEMBER)
+    } else if !reader.is_person() {
+        no(a, NOT_FOR_AGENTS)
+    } else if !can_write(reader, owner_is_reader, visibility) {
+        no(a, "Only its person may change it.")
+    } else if file == FileStatus::Gone {
+        no(a, GONE)
+    } else if kind == VersionKind::Delete {
+        no(a, "This version is a delete.")
+    } else if is_newest && file == FileStatus::Live {
+        no(a, "This is the file now.")
+    } else if version != VersionStatus::Stored {
+        no(a, "This version is no longer kept.")
+    } else {
+        yes(a)
+    };
+    vec![verdict]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ClosedList;
+
+    fn facts() -> WriteFacts {
+        WriteFacts {
+            repeated: None,
+            file: Some((FileStatus::Live, 7)),
+            path_taken_by: None,
+            same_as_head: false,
+            base_version: 7,
+            size: 100,
+            live_files: 10,
+            stored_bytes: 1_000,
+            team_bytes: 1_000,
+        }
+    }
+
+    fn person(surface: Surface, role: Option<Role>) -> Reader {
+        Reader {
+            role,
+            surface,
+            via_cloud_key: false,
+        }
+    }
+
+    #[test]
+    fn every_project_and_file_word_is_in_every_list() {
+        let lists = crate::every_list();
+        let names: Vec<&str> = lists.iter().map(|l| l.list).collect();
+        for list in [
+            FileState::LIST,
+            FileStatus::LIST,
+            VersionKind::LIST,
+            VersionState::LIST,
+            VersionStatus::LIST,
+            Visibility::LIST,
+            FileSync::LIST,
+            FileWord::LIST,
+            HeldBack::LIST,
+            ResolveAction::LIST,
+            PlanStep::LIST,
+            VersionSource::LIST,
+            crate::project::ProjectState::LIST,
+            crate::project::ShortcutState::LIST,
+            crate::project::ShortcutStatus::LIST,
+            crate::project::FolderState::LIST,
+            crate::project::Follow::LIST,
+            crate::project::FolderChoice::LIST,
+        ] {
+            assert!(names.contains(&list), "{list} is not in every_list()");
+        }
+        // Every sync word is also a screen word, and the screen adds exactly two.
+        for s in FileSync::ALL {
+            assert!(FileWord::parse(s.as_str()).is_some(), "{s}");
+        }
+        assert_eq!(FileWord::ALL.len(), FileSync::ALL.len() + 2);
+    }
+
+    #[test]
+    fn a_late_write_becomes_a_conflict_copy_and_never_a_new_version() {
+        let late = WriteFacts {
+            base_version: 6,
+            ..facts()
+        };
+        assert_eq!(write(&late), Ok(WriteOutcome::ConflictCopy));
+        let none = WriteFacts {
+            base_version: 0,
+            ..facts()
+        };
+        assert_eq!(write(&none), Ok(WriteOutcome::ConflictCopy));
+        assert_eq!(write(&facts()), Ok(WriteOutcome::NewVersion));
+        let taken = WriteFacts {
+            file: None,
+            path_taken_by: Some(3),
+            base_version: 0,
+            ..facts()
+        };
+        assert_eq!(write(&taken), Ok(WriteOutcome::ConflictCopy));
+        let free = WriteFacts {
+            file: None,
+            ..facts()
+        };
+        assert_eq!(write(&free), Ok(WriteOutcome::Created));
+    }
+
+    #[test]
+    fn the_same_write_again_is_the_same_answer_and_other_content_is_id_reused() {
+        for was_conflict_copy in [false, true] {
+            let again = WriteFacts {
+                repeated: Some(Repeated {
+                    same_content: true,
+                    was_conflict_copy,
+                }),
+                base_version: 1,
+                ..facts()
+            };
+            assert_eq!(write(&again), Ok(WriteOutcome::Same));
+        }
+        let other = WriteFacts {
+            repeated: Some(Repeated {
+                same_content: false,
+                was_conflict_copy: false,
+            }),
+            ..facts()
+        };
+        assert_eq!(write(&other).unwrap_err().code, Code::IdReused);
+    }
+
+    #[test]
+    fn a_write_with_the_heads_content_is_unchanged_whatever_its_base() {
+        for base in [0, 3, 7, 9] {
+            let f = WriteFacts {
+                same_as_head: true,
+                base_version: base,
+                ..facts()
+            };
+            assert_eq!(write(&f), Ok(WriteOutcome::Unchanged), "base {base}");
+        }
+        let full = WriteFacts {
+            same_as_head: true,
+            stored_bytes: MAX_PROJECT_BYTES,
+            ..facts()
+        };
+        assert_eq!(write(&full), Ok(WriteOutcome::Unchanged));
+    }
+
+    #[test]
+    fn a_write_to_a_deleted_file_restores_it() {
+        for base in [0, 5, 8] {
+            let f = WriteFacts {
+                file: Some((FileStatus::Deleted, 8)),
+                base_version: base,
+                ..facts()
+            };
+            assert_eq!(write(&f), Ok(WriteOutcome::Restored));
+        }
+    }
+
+    #[test]
+    fn a_write_to_a_gone_file_is_not_found() {
+        let f = WriteFacts {
+            file: Some((FileStatus::Gone, 8)),
+            ..facts()
+        };
+        assert_eq!(write(&f).unwrap_err().code, Code::NotFound);
+    }
+
+    #[test]
+    fn a_write_over_a_limit_is_quota_full_and_stores_nothing() {
+        let files = WriteFacts {
+            file: None,
+            live_files: MAX_FILES,
+            ..facts()
+        };
+        assert_eq!(write(&files).unwrap_err().code, Code::QuotaFull);
+        // A new version adds no file, so the file count doesn't stop it.
+        let version = WriteFacts {
+            live_files: MAX_FILES,
+            ..facts()
+        };
+        assert_eq!(write(&version), Ok(WriteOutcome::NewVersion));
+        let bytes = WriteFacts {
+            stored_bytes: MAX_PROJECT_BYTES - 50,
+            ..facts()
+        };
+        assert_eq!(write(&bytes).unwrap_err().code, Code::QuotaFull);
+        let team = WriteFacts {
+            team_bytes: MAX_TEAM_BYTES,
+            ..facts()
+        };
+        let r = write(&team).unwrap_err();
+        assert_eq!(r.code, Code::QuotaFull);
+        assert_eq!(r.message, TEAM_FULL);
+        let copy = WriteFacts {
+            base_version: 1,
+            live_files: MAX_FILES,
+            ..facts()
+        };
+        assert_eq!(write(&copy).unwrap_err().code, Code::QuotaFull);
+        let big = WriteFacts {
+            size: MAX_FILE_BYTES + 1,
+            ..facts()
+        };
+        assert_eq!(write(&big).unwrap_err().code, Code::BadInput);
+    }
+
+    #[test]
+    fn every_pair_of_sync_state_and_move_is_decided() {
+        use FileSync as S;
+        let t = true;
+        let f = false;
+        // The table of plan 07, 3.6, plus repeats of a settling move. Everything else is
+        // wrong_state.
+        let allowed = |from: S, mv: SyncMove| -> Option<S> {
+            Some(match (from, mv) {
+                (S::Conflict, SyncMove::Changed) => S::Conflict,
+                (_, SyncMove::Changed) => S::Pending,
+                (S::Pending | S::HeldBack, SyncMove::Hold(_)) => S::HeldBack,
+                (
+                    S::Pending,
+                    SyncMove::Accepted {
+                        disk_is_what_was_sent,
+                    },
+                ) if disk_is_what_was_sent == t => S::Synced,
+                (
+                    S::Pending,
+                    SyncMove::Accepted {
+                        disk_is_what_was_sent,
+                    },
+                ) if disk_is_what_was_sent == f => S::Pending,
+                (S::Pending | S::Refused, SyncMove::Refused) => S::Refused,
+                (S::Pending | S::Conflict, SyncMove::Stale) => S::Conflict,
+                (
+                    S::Conflict,
+                    SyncMove::Resolved {
+                        disk_is_what_was_sent: true,
+                    },
+                ) => S::Synced,
+                (
+                    S::Conflict,
+                    SyncMove::Resolved {
+                        disk_is_what_was_sent: false,
+                    },
+                ) => S::Pending,
+                (S::Synced, SyncMove::Pulled) => S::Synced,
+                _ => return None,
+            })
+        };
+        let mut pairs = 0;
+        for from in S::ALL {
+            for mv in SYNC_MOVES {
+                pairs += 1;
+                match (file_sync_step(*from, *mv), allowed(*from, *mv)) {
+                    (Ok(got), Some(want)) => assert_eq!(got, want, "{from} {mv:?}"),
+                    (Err(r), None) => assert_eq!(r.code, Code::WrongState, "{from} {mv:?}"),
+                    (got, want) => panic!("{from} {mv:?}: {got:?}, wanted {want:?}"),
+                }
+            }
+        }
+        assert_eq!(pairs, 45);
+        // A held file and a refused one get a new try with new content.
+        assert_eq!(
+            file_sync_step(S::HeldBack, SyncMove::Changed),
+            Ok(S::Pending)
+        );
+        assert_eq!(
+            file_sync_step(S::Refused, SyncMove::Changed),
+            Ok(S::Pending)
+        );
+        assert!(file_sync_step(S::Synced, SyncMove::Stale).is_err());
+    }
+
+    #[test]
+    fn a_file_of_a_machine_only_project_reads_only_here_whatever_its_sync() {
+        for sync in FileSync::ALL {
+            for incoming in [false, true] {
+                assert_eq!(
+                    file_word(Home::Machine, *sync, incoming),
+                    FileWord::OnlyHere
+                );
+            }
+        }
+        assert_eq!(
+            file_word(Home::Team, FileSync::Synced, true),
+            FileWord::Incoming
+        );
+        assert_eq!(
+            file_word(Home::Team, FileSync::Pending, true),
+            FileWord::Pending
+        );
+    }
+
+    #[test]
+    fn an_agent_never_deletes_restores_resolves_or_adds_a_shortcut() {
+        let agent = person(Surface::Agent, Some(Role::Owner));
+        let key = Reader {
+            via_cloud_key: true,
+            ..person(Surface::Agent, Some(Role::Owner))
+        };
+        for reader in [agent, key] {
+            assert!(!can_delete(&reader, true, Visibility::Team));
+            assert!(can_write(&reader, true, Visibility::Team));
+            for a in file_actions(FileStatus::Deleted, true, Visibility::Team, true, &reader) {
+                let expect = a.action == Action::WriteFile;
+                assert_eq!(a.allowed, expect, "{a:?}");
+            }
+            for action in ResolveAction::ALL {
+                let r = resolve(
+                    *action,
+                    FileStatus::Live,
+                    true,
+                    Some((FileStatus::Live, 3)),
+                    Some(3),
+                    &reader,
+                );
+                assert_eq!(r.unwrap_err().code, Code::NotAllowed);
+            }
+            let actor = Actor {
+                surface: reader.surface,
+                role: reader.role,
+                is_holders_person: true,
+                is_sender: false,
+            };
+            for mv in [
+                crate::project::ShortcutMove::Create,
+                crate::project::ShortcutMove::Remove,
+            ] {
+                let from = (mv == crate::project::ShortcutMove::Remove)
+                    .then_some(crate::project::ShortcutState::Active);
+                let r = crate::project::shortcut_step(from, mv, &actor, true);
+                assert_eq!(r.unwrap_err().code, Code::NotAllowed);
+            }
+        }
+        let p = person(Surface::Browser, Some(Role::Member));
+        assert!(can_delete(&p, false, Visibility::Team));
+        assert!(
+            resolve(
+                ResolveAction::UseCopy,
+                FileStatus::Live,
+                true,
+                Some((FileStatus::Live, 3)),
+                Some(3),
+                &p
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            resolve(
+                ResolveAction::UseCopy,
+                FileStatus::Live,
+                true,
+                Some((FileStatus::Live, 4)),
+                Some(3),
+                &p
+            )
+            .unwrap_err()
+            .code,
+            Code::Stale
+        );
+        assert_eq!(
+            resolve(
+                ResolveAction::KeepBoth,
+                FileStatus::Live,
+                false,
+                None,
+                None,
+                &p
+            )
+            .unwrap_err()
+            .code,
+            Code::WrongState
+        );
+    }
+
+    #[test]
+    fn nobody_but_its_person_reads_a_personal_file_not_even_an_admin() {
+        for role in Role::ALL {
+            for surface in Surface::ALL {
+                let r = person(*surface, Some(*role));
+                assert!(
+                    !can_read(&r, false, Visibility::Personal),
+                    "{role} {surface}"
+                );
+                assert!(!can_write(&r, false, Visibility::Personal));
+                assert!(can_read(&r, true, Visibility::Personal));
+                assert!(can_read(&r, false, Visibility::Team));
+            }
+        }
+        let gone = person(Surface::Browser, None);
+        assert!(!can_read(&gone, true, Visibility::Personal));
+        assert!(!can_read(&gone, false, Visibility::Team));
+        assert_eq!(visibility("Personal/x.md"), Visibility::Personal);
+        assert_eq!(visibility("personal"), Visibility::Team);
+        assert_eq!(visibility("notes/personal/x.md"), Visibility::Team);
+    }
+
+    #[test]
+    fn a_path_is_refused_for_each_rule() {
+        let long_part = "a".repeat(256);
+        let long_path = vec!["abcdefghij"; 40].join("/") + "/x";
+        let cases: &[(&str, &str)] = &[
+            ("", "empty"),
+            (&long_path, "400 bytes"),
+            ("a\\b", "backslash"),
+            ("/a", "starts or ends"),
+            ("a/", "starts or ends"),
+            ("a//b", "empty part"),
+            ("a/./b", ". or .."),
+            ("../a", ". or .."),
+            (&long_part, "255 bytes"),
+            ("a\tb", "control"),
+            ("a\u{7f}", "control"),
+            ("a<b", "< >"),
+            ("a:b", "< >"),
+            ("a?", "< >"),
+            ("a/b ", "ends with a space"),
+            ("a/b.", "ends with a space or a dot"),
+            (" a", "starts with a space"),
+            ("con", "device"),
+            ("x/Nul.txt", "device"),
+            ("LPT9.tar.gz", "device"),
+            ("x/.agent-sync-project", "agent-sync's own"),
+        ];
+        for (path, why) in cases {
+            let r = check_path(path).expect_err(path);
+            assert_eq!(r.code, Code::BadInput);
+            assert!(r.message.contains(why), "{path:?}: {}", r.message);
+        }
+        for ok in [
+            "a",
+            "notes/rollout.md",
+            ".bashrc",
+            "con-notes.md",
+            "COM10",
+            "a b/c d.txt",
+            "日本/メモ.md",
+        ] {
+            assert!(check_path(ok).is_ok(), "{ok}");
+        }
+        assert!(check_path(&"a".repeat(255)).is_ok());
+    }
+
+    #[test]
+    fn a_conflict_path_always_passes_check_path() {
+        let at = Millis(1_797_163_200_000 + 15 * 60_000 + 2 * 3_600_000);
+        let p = conflict_path("notes/rollout.md", "Ana's MacBook", at, |_| false);
+        assert_eq!(
+            p,
+            "notes/rollout (conflict, ana-s-macbook, 2026-12-13 1415).md"
+        );
+        let taken = |c: &str| !c.contains(" 3)");
+        assert_eq!(
+            conflict_path("rollout.md", "cloud", at, taken),
+            "rollout (conflict, cloud, 2026-12-13 1415 3).md"
+        );
+        let dir = vec!["d".repeat(50); 7].join("/");
+        let inputs = [
+            "README".to_owned(),
+            ".env.local".to_owned(),
+            "a".repeat(255),
+            format!("{}.md", "b".repeat(252)),
+            format!("{dir}/{}", "c".repeat(40)),
+            format!("{}/x", "e".repeat(255)),
+            format!("{}/{}", "f".repeat(200), "g".repeat(199)),
+            format!("x.{}", "y".repeat(100)),
+            "日本語のメモ.md".repeat(10),
+        ];
+        let who = "w".repeat(90);
+        for input in &inputs {
+            assert!(check_path(input).is_ok(), "{input}");
+            for taken_until in [0u32, 1, 12] {
+                let taken = |c: &str| {
+                    let n = (2..=taken_until + 1).find(|n| c.contains(&format!(" {n})")));
+                    taken_until > 0 && (n.is_none() || n.is_some_and(|n| n <= taken_until))
+                };
+                let c = conflict_path(input, &who, at, taken);
+                assert!(
+                    check_path(&c).is_ok(),
+                    "{input} -> {c}: {:?}",
+                    check_path(&c)
+                );
+                assert!(c.contains("(conflict, "), "{c}");
+                assert_eq!(visibility(&c), visibility(input));
+            }
+        }
+    }
+
+    #[test]
+    fn plan_paths_pass_check_path_and_stay_personal() {
+        let p = plan_path("2026-12-13", "#42 Add CSV export");
+        assert_eq!(p, "personal/plans/2026-12-13-42-add-csv-export.md");
+        assert!(check_path(&p).is_ok());
+        assert_eq!(visibility(&p), Visibility::Personal);
+        assert!(check_path(&plan_path("2026-12-13", &"x".repeat(500))).is_ok());
+    }
+
+    #[test]
+    fn litter_and_tool_folders_are_ignored() {
+        for p in [
+            ".DS_Store",
+            "a/Thumbs.db",
+            "._x",
+            "a/.#x",
+            "~$doc.docx",
+            "x~",
+            "a.swp",
+            "b.TMP",
+            "c.part",
+            "d.crdownload",
+            "node_modules/x/y.js",
+            ".git/config",
+            "a/__pycache__/m.pyc",
+            ".venv/bin/python",
+            ".agent-sync-project",
+            "Icon\r",
+        ] {
+            assert!(ignored(p), "{p}");
+        }
+        for p in [
+            "notes.md",
+            "gitignore",
+            "a/.gitignore",
+            "tmp/x.md",
+            "modules/x",
+        ] {
+            assert!(!ignored(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn time_decides_file_and_version_status_on_read() {
+        let made = Millis(1_000_000);
+        let deleted = made + Millis::DAY;
+        assert!(delete_left(None, deleted + Millis::days(400)));
+        assert!(delete_left(
+            Some(deleted),
+            deleted + DELETED_KEEP - Millis(1)
+        ));
+        assert!(!delete_left(Some(deleted), deleted + DELETED_KEEP));
+        assert_eq!(
+            file_status(FileState::Deleted, false, true),
+            FileStatus::Gone
+        );
+        assert_eq!(file_status(FileState::Live, true, false), FileStatus::Gone);
+        assert_eq!(file_status(FileState::Purged, true, true), FileStatus::Gone);
+        let left = made + Millis::DAY;
+        assert!(owner_allowed(
+            made,
+            Some(left),
+            left + PERSONAL_AFTER_LEAVING - Millis(1)
+        ));
+        assert!(!owner_allowed(
+            made,
+            Some(left),
+            left + PERSONAL_AFTER_LEAVING
+        ));
+        // A departure before the file was made doesn't count: they joined again since.
+        assert!(owner_allowed(
+            left + Millis(1),
+            Some(left),
+            left + Millis::days(30)
+        ));
+        assert!(among_newest(30, 49) && !among_newest(29, 49));
+        assert_eq!(
+            version_status(VersionState::Stored, false, false),
+            VersionStatus::Expired
+        );
+        assert!(within_keep(made, made + VERSION_KEEP - Millis(1)));
+        assert!(!within_keep(made, made + VERSION_KEEP));
+        assert!(!settled(made, made + Millis(1_999)));
+        assert!(settled(made, made + SETTLE));
+    }
+
+    #[test]
+    fn file_moves_check_what_the_person_saw() {
+        let live = FileStatus::Live;
+        assert_eq!(
+            file_step(FileState::Live, live, FileMove::Delete { seen: 3, head: 3 }),
+            Ok(FileState::Deleted)
+        );
+        assert_eq!(
+            file_step(FileState::Live, live, FileMove::Delete { seen: 2, head: 3 })
+                .unwrap_err()
+                .code,
+            Code::Stale
+        );
+        let undo = FileMove::Restore {
+            seen: 4,
+            head: 4,
+            version: None,
+        };
+        assert_eq!(
+            file_step(FileState::Deleted, FileStatus::Deleted, undo),
+            Ok(FileState::Live)
+        );
+        assert_eq!(
+            file_step(FileState::Live, live, undo).unwrap_err().code,
+            Code::WrongState
+        );
+        assert_eq!(
+            file_step(FileState::Deleted, FileStatus::Gone, undo)
+                .unwrap_err()
+                .code,
+            Code::Expired
+        );
+        let old = |v| FileMove::Restore {
+            seen: 4,
+            head: 4,
+            version: Some(v),
+        };
+        assert_eq!(
+            file_step(FileState::Live, live, old(VersionStatus::Stored)),
+            Ok(FileState::Live)
+        );
+        assert_eq!(
+            file_step(FileState::Live, live, old(VersionStatus::Expired))
+                .unwrap_err()
+                .code,
+            Code::Expired
+        );
+        assert_eq!(
+            file_step(
+                FileState::Deleted,
+                FileStatus::Gone,
+                FileMove::Purge { due: true }
+            ),
+            Ok(FileState::Purged)
+        );
+        assert_eq!(
+            file_step(
+                FileState::Deleted,
+                FileStatus::Deleted,
+                FileMove::Purge { due: false }
+            )
+            .unwrap_err()
+            .code,
+            Code::WrongState
+        );
+        assert_eq!(
+            file_step(
+                FileState::Purged,
+                FileStatus::Gone,
+                FileMove::Purge { due: false }
+            ),
+            Ok(FileState::Purged)
+        );
+    }
+
+    #[test]
+    fn a_write_waits_on_these_refusals_and_settles_on_the_rest() {
+        for code in Code::ALL {
+            let waits = matches!(
+                code,
+                Code::NotMember | Code::SignedOut | Code::UpdateRequired
+            ) || code.is_retryable();
+            assert_eq!(push_refusal_settles(*code), !waits, "{code}");
+        }
+    }
+
+    #[test]
+    fn plan_steps_map_the_tools_words() {
+        assert_eq!(PlanStep::from_tool("completed"), Some(PlanStep::Done));
+        assert_eq!(PlanStep::from_tool("cancelled"), Some(PlanStep::Dropped));
+        assert_eq!(PlanStep::from_tool("deleted"), Some(PlanStep::Dropped));
+        assert_eq!(
+            PlanStep::from_tool("in_progress"),
+            Some(PlanStep::InProgress)
+        );
+        assert_eq!(PlanStep::from_tool("sleeping"), None);
+    }
+
+    #[test]
+    fn every_refused_file_action_says_why() {
+        for status in FileStatus::ALL {
+            for vis in Visibility::ALL {
+                for surface in Surface::ALL {
+                    for role in [None, Some(Role::Member)] {
+                        for open in [false, true] {
+                            for own in [false, true] {
+                                let r = person(*surface, role);
+                                for a in file_actions(*status, open, *vis, own, &r) {
+                                    assert_eq!(a.allowed, a.reason.is_none(), "{a:?}");
+                                }
+                                for v in VersionStatus::ALL {
+                                    for a in version_actions(
+                                        *v,
+                                        VersionKind::Write,
+                                        false,
+                                        *status,
+                                        *vis,
+                                        own,
+                                        &r,
+                                    ) {
+                                        assert_eq!(a.allowed, a.reason.is_none(), "{a:?}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

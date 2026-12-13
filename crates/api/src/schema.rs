@@ -6,6 +6,7 @@ use crate::error::ErrorBody;
 use crate::feed::{FeedAnswer, FeedEvent};
 use crate::local::*;
 use crate::mcp::*;
+use crate::project::*;
 use crate::requests::*;
 use crate::socket::{Hello, HelloAnswer, SocketMessage, SocketRequest};
 use crate::views::*;
@@ -105,6 +106,44 @@ pub fn document() -> Value {
         ConfirmInput,
         HandoffInput,
         SuggestNoteInput,
+        ProjectPut,
+        ProjectDelete,
+        RepositoryProjectSet,
+        ShortcutPut,
+        ProjectFileWrite,
+        ProjectFileDelete,
+        ProjectFileRestore,
+        ProjectFileResolve,
+        ProjectFileShare,
+        One<Projects>,
+        One<ProjectView>,
+        One<RepositoryProject>,
+        One<ShortcutView>,
+        One<CloudKeyScope>,
+        One<ProjectChanges>,
+        One<ProjectFiles>,
+        One<ProjectFileContent>,
+        One<ProjectFileVersions>,
+        One<ProjectFileWritten>,
+        One<ProjectFileView>,
+        One<LocalProjects>,
+        One<LocalProjectFiles>,
+        One<LocalFileVersions>,
+        One<LocalFileView>,
+        One<LocalProjectView>,
+        LocalFileRestore,
+        FolderDecision,
+        FollowSet,
+        ProjectShare,
+        FilesEvent,
+        FilesListInput,
+        FilesList,
+        FileReadInput,
+        FileRead,
+        FileWriteInput,
+        FileWritten,
+        FileHistoryInput,
+        FileHistory,
     );
     let definitions = generator.take_definitions(true);
     let mut lists = rules::every_list();
