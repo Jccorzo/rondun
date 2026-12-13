@@ -1222,3 +1222,40 @@ async fn a_repository_moved_to_another_project_follows_it_and_leaves_the_old() {
     assert_eq!(paths, ["web.md"]);
     assert!(on_server(&fake, &shop, "mine.md").is_none());
 }
+
+/// Plan 07, 3.2: a person leaves the team while their core is down, after editing a team file
+/// and removing another. The leaving pass records both first, so the edited file stays as this
+/// machine's and the project ends `machine`, never stuck at `leaving`.
+#[tokio::test]
+async fn leaving_after_edits_made_while_the_core_was_down_finishes() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("ana");
+    let carla = fake.add_person("carla");
+    let team = fake.add_team(&ana);
+    fake.add_member(&team, &carla, rules::people::Role::Member);
+    let project = fake.add_project(&team, "shop");
+    let mut m = Machine::of(&fake, &carla, &team, &project).await;
+    m.put("notes/draft.md", b"v1");
+    m.put("notes/gone.md", b"gone");
+    m.put("shared.md", b"team");
+    m.put("personal/mine.md", b"carla's own");
+    m.pass().await;
+    // The core is down: she edits one file and removes another, then leaves the team.
+    m.put("notes/draft.md", b"v2, edited while down");
+    m.remove("notes/gone.md");
+    fake.remove_member(&team, &carla);
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    let p = m.store.project(&m.project).unwrap();
+    assert_eq!(p.home, Home::Machine, "left, then cleared: {p:?}");
+    assert_eq!(p.stopped, None);
+    assert_eq!(
+        m.read("notes/draft.md").as_deref(),
+        Some(&b"v2, edited while down"[..])
+    );
+    assert_eq!(m.read("shared.md"), None, "a clean copy goes");
+    assert_eq!(
+        m.read("personal/mine.md").as_deref(),
+        Some(&b"carla's own"[..])
+    );
+}

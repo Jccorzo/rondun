@@ -554,6 +554,45 @@ impl Pass<'_> {
     /// project is this machine's. Safe to repeat.
     fn clear_leaving(&mut self, p: &ProjectRow, folder: &Path) -> Result<(), FilesError> {
         let _lock = lock_project(self.folders, &p.id)?;
+        // What changed on disk since the last scan (the core may have been down) is recorded
+        // first, however new: an edit stays as this machine's file, and a clean copy is only
+        // what the row says it is.
+        for f in self.store.files(&p.id)? {
+            if !f.on_disk || f.sync != FileSync::Synced {
+                continue;
+            }
+            self.at = Some(f.path.clone());
+            let at = disk_path(folder, &f.path);
+            let bytes = match std::fs::symlink_metadata(&at) {
+                Ok(m) if m.is_file() => Some(std::fs::read(&at)?),
+                Ok(_) => None,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            let content = match &bytes {
+                Some(b) if Some(sha256_hex(b)) == f.disk_sha256 => continue,
+                Some(b) => {
+                    let sha = self.blobs.put(b)?;
+                    Some(stat_of(&at, Some(sha), f.executable)?)
+                }
+                None => None,
+            };
+            let change = DiskChange {
+                project: p.id.clone(),
+                path: f.path.clone(),
+                new_id: uuid::Uuid::new_v4().to_string(),
+                content,
+                seen: f.disk_sha256.clone(),
+                made_by: VersionSource::Folder,
+                session: None,
+            };
+            match self.store.record_change(&change, now()) {
+                Ok(_) => self.report.changed += 1,
+                // Recorded meanwhile by a tool: the row already says what is on disk.
+                Err(store::StoreError::Refused(r)) if r.code == Code::Stale => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         for f in self.store.files(&p.id)? {
             self.at = Some(f.path.clone());
             if f.personal || !f.on_disk || f.sync != FileSync::Synced {
@@ -578,6 +617,8 @@ impl Pass<'_> {
                 )?;
             }
         }
+        // The store names the file it refuses for; no file of this loop is at fault.
+        self.at = None;
         self.store
             .project_home(&p.id, ProjectHomeMove::LeftCleared, None)?;
         Ok(())
