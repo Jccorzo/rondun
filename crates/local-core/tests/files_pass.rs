@@ -804,3 +804,27 @@ async fn a_stale_send_cut_short_after_the_copy_finishes() {
 async fn a_stale_send_cut_short_after_the_original_finishes() {
     stale_send_cut_short(CrashAfter::Original).await;
 }
+
+#[tokio::test]
+async fn the_cores_round_passes_over_each_followed_project_and_says_which_changed() {
+    let home = Temp::new();
+    let folders = folders(&home.0);
+    let mut store = open_store(&folders);
+    let p = store.create_project(&new_id(), "notes", "notes").unwrap();
+    let local = std::sync::Arc::new(local_core::stored::StoreLocal::new(
+        open_store(&folders),
+        local_core::daemon::system_now,
+    ));
+    let core = local_core::run::Core::new(local, Box::new(|| None), local_core::daemon::system_now);
+    let _ = core
+        .files
+        .set(local_core::run::FilesCtx::new(store, folders.clone()));
+    let mut changed = core.files_changed.subscribe();
+    core.files_round().await;
+    let folder = folders.projects().join("notes");
+    assert!(folder.join(".agent-sync-project").is_file());
+    std::fs::write(folder.join("a.md"), b"one").unwrap();
+    settle(&folder.join("a.md"));
+    core.files_round().await;
+    assert_eq!(changed.try_recv().unwrap().as_str(), p.id);
+}

@@ -22,6 +22,9 @@ use store::{ClaimRow, OutboxKind, RepositoryRow, Store, StoreError};
 pub struct StoreLocal {
     store: Mutex<Store>,
     now: fn() -> Millis,
+    /// This machine's folders, for project files: set once by the program that opened the store
+    /// (the core, the MCP server). Without them the file tools answer `unavailable`.
+    folders: std::sync::OnceLock<platform::Folders>,
 }
 
 fn local_err(e: StoreError) -> LocalError {
@@ -83,7 +86,18 @@ impl StoreLocal {
         StoreLocal {
             store: Mutex::new(store),
             now,
+            folders: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Keeps project files in `folders` (plan 07, 5.1). Set once; a second call changes nothing.
+    pub fn keep_files_in(&self, folders: platform::Folders) {
+        let _ = self.folders.set(folders);
+    }
+
+    /// The folders project files are kept in, once set.
+    pub fn files_folders(&self) -> Option<&platform::Folders> {
+        self.folders.get()
     }
 
     /// Reads back what hooks spooled while the store was busy, and ends claims whose lease ran
@@ -482,6 +496,46 @@ impl crate::local::LocalApi for StoreLocal {
             // yet; a team's reads beyond the board go to the server.
             _ => None,
         }
+    }
+
+    fn files_tool(
+        &self,
+        session: &HandleRef,
+        call: &crate::local::FilesCall,
+    ) -> Result<serde_json::Value, Refusal> {
+        use crate::files::tools;
+        use crate::local::FilesCall;
+        let Some(folders) = self.folders.get() else {
+            return Err(Refusal::with_message(
+                Code::Unavailable,
+                "Project files aren't kept by this server.",
+            ));
+        };
+        let repository = session.repository.as_str();
+        let json = |v: Result<serde_json::Value, serde_json::Error>| {
+            v.map_err(|e| Refusal::with_message(Code::Internal, e.to_string()))
+        };
+        self.with(|s, now| match call {
+            FilesCall::List(i) => tools::files_list(s, folders, repository, i, now)
+                .map_err(|e| e.refusal())
+                .and_then(|v| json(serde_json::to_value(v))),
+            FilesCall::Read(i) => tools::file_read(s, folders, repository, i, now)
+                .map_err(|e| e.refusal())
+                .and_then(|v| json(serde_json::to_value(v))),
+            FilesCall::History(i) => tools::file_history(s, folders, repository, i, now)
+                .map_err(|e| e.refusal())
+                .and_then(|v| json(serde_json::to_value(v))),
+            FilesCall::Write(i) => {
+                let (written, said) =
+                    tools::file_write(s, folders, repository, session.session.as_str(), i, now)
+                        .map_err(|e| e.refusal())?;
+                let mut v = json(serde_json::to_value(written))?;
+                if let (Some(said), Some(o)) = (said, v.as_object_mut()) {
+                    o.insert("message".into(), said.into());
+                }
+                Ok(v)
+            }
+        })
     }
 
     fn session_by_handle(&self, handle: &api::SessionHandle) -> LocalResult<Option<HandleRef>> {

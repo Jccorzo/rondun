@@ -1,0 +1,288 @@
+//! The local socket's project routes (plan 07, 4.6 and 11.3), answered from the store and the
+//! folder.
+
+use api::Word;
+use local_core::local::ApiCall;
+use local_core::local_routes::LocalRoutes;
+use local_core::stored::StoreLocal;
+use rules::Millis;
+use rules::actions::Surface;
+use rules::session::{Agent, HookEvent};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+use store::Store;
+use testkit::server::new_id;
+
+const T0: Millis = Millis(1_800_000_000_000);
+
+fn now() -> Millis {
+    T0
+}
+
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Setup {
+    _home: Temp,
+    local: Arc<StoreLocal>,
+    routes: LocalRoutes,
+    folders: platform::Folders,
+    project: String,
+    repository: String,
+}
+
+impl Setup {
+    /// A repository of this machine with its project, one file in it, and a scan done.
+    fn new() -> Setup {
+        let root = std::env::temp_dir().join(format!("as-files-routes-{}", new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let vars = platform::Vars {
+            agent_sync_home: Some(root.clone()),
+            user_id: Some("test".into()),
+            ..platform::Vars::default()
+        };
+        let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+        std::fs::create_dir_all(folders.data()).unwrap();
+        let store = Store::open(&folders.data().join(store::FILE_NAME)).unwrap();
+        let local = Arc::new(StoreLocal::new(store, now));
+        local.keep_files_in(folders.clone());
+        let event = store::Event {
+            root_key: "path:/work/shop".into(),
+            repository_name: "shop".into(),
+            agent: Word(Agent::ClaudeCode),
+            external_id: "c1".into(),
+            parent_id: None,
+            event: Word(HookEvent::Start),
+            reason: None,
+            attended: None,
+            at: T0.0,
+            seq: 1,
+            paths: vec![],
+            title: None,
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: true,
+            transcript_path: None,
+            prompt: None,
+            folder: Some("/work/shop".into()),
+        };
+        let session = local
+            .with(|s, now| s.apply_event(&event, now))
+            .unwrap()
+            .session
+            .unwrap();
+        let (project, repository) = local.with(|s, now| {
+            let p =
+                local_core::files::project_of_repository(s, &folders, &session.repository_id, now)
+                    .unwrap();
+            local_core::files::write_text(
+                s,
+                &folders,
+                &p.id,
+                "notes.md",
+                "one",
+                None,
+                rules::project_file::VersionSource::Tool,
+                Some(&session.id),
+                now,
+            )
+            .unwrap();
+            (p.id, session.repository_id.clone())
+        });
+        let routes = LocalRoutes {
+            setup: Err("no settings files in this test".into()),
+            facts: local.clone(),
+            now,
+        };
+        Setup {
+            _home: Temp(root),
+            local,
+            routes,
+            folders,
+            project,
+            repository,
+        }
+    }
+
+    fn ask(&self, name: &str, params: &[&str], body: Option<Value>) -> (u16, Value) {
+        let r = api::routes::route(name).unwrap();
+        let path = api::routes::fill(r.path, params);
+        let a = self
+            .routes
+            .answer(&ApiCall {
+                method: r.method,
+                path: &path,
+                body: body.as_ref(),
+                surface: Surface::App,
+            })
+            .expect("a local route");
+        (a.status, a.body)
+    }
+
+    fn file_id(&self) -> String {
+        self.local
+            .with(|s, _| s.file_at(&self.project, "notes.md").unwrap().unwrap().id)
+    }
+}
+
+#[test]
+fn each_local_files_route_answers() {
+    let s = Setup::new();
+    let p = s.project.as_str();
+    let file = s.file_id();
+    let mut answered = Vec::new();
+
+    let (status, body) = s.ask("local_projects", &[], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["projects"][0]["project"]["name"], "shop");
+    assert_eq!(body["projects"][0]["counts"]["files"], 1);
+    assert!(body["server_time"].is_number());
+    answered.push("local_projects");
+
+    let (status, body) = s.ask("local_project_files", &[p], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["files"][0]["path"], "notes.md");
+    answered.push("local_project_files");
+
+    let (status, body) = s.ask("local_project_file_versions", &[p, &file], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["versions"][0]["n"], 1);
+    assert_eq!(body["versions"][0]["kept"], true);
+    answered.push("local_project_file_versions");
+
+    // Restore needs what the person saw on disk.
+    let seen = body["file"]["seen"].clone();
+    local_core::files::write_text(
+        &mut Store::open(&s.folders.data().join(store::FILE_NAME)).unwrap(),
+        &s.folders,
+        p,
+        "notes.md",
+        "two",
+        seen.as_str(),
+        rules::project_file::VersionSource::Tool,
+        None,
+        T0,
+    )
+    .unwrap();
+    let (status, body) = s.ask(
+        "local_project_file_restore",
+        &[p, &file],
+        Some(json!({"n": 1, "seen": local_core::files::blobs::sha256_hex(b"two")})),
+    );
+    assert_eq!(status, 200, "{body}");
+    let folder = s
+        .local
+        .with(|st, _| local_core::files::folder_of(&s.folders, &st.project(p).unwrap()));
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "one"
+    );
+    answered.push("local_project_file_restore");
+
+    let (status, body) = s.ask("local_project_follow", &[p], Some(json!({"follow": "off"})));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["follow"], "off");
+    answered.push("local_project_follow");
+
+    let (status, body) = s.ask("local_project_sync", &[p], None);
+    assert_eq!(status, 200, "{body}");
+    answered.push("local_project_sync");
+
+    // The folder is in place: there is nothing to decide.
+    let (status, body) = s.ask(
+        "local_project_folder",
+        &[p],
+        Some(json!({"decision": "put_back", "seen": "ok"})),
+    );
+    assert_eq!(status, 409, "{body}");
+    answered.push("local_project_folder");
+
+    let (status, body) = s.ask("local_project_share", &[p], Some(json!({"team": "t-1"})));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["home"], "joining");
+    answered.push("local_project_share");
+
+    let other = new_id();
+    let (status, body) = s.ask(
+        "local_repository_project",
+        &[&s.repository],
+        Some(json!({"project": other, "name": "shop-notes", "seen": p})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["project"]["name"], "shop-notes");
+    answered.push("local_repository_project");
+
+    // A shortcut from shop into another project of this machine, then removed.
+    let brand = s
+        .local
+        .with(|st, _| st.create_project(&new_id(), "brand", "brand").unwrap());
+    let shortcut = new_id();
+    let (status, body) = s.ask(
+        "local_shortcut",
+        &[&s.repository, &shortcut],
+        Some(json!({"source": brand.id, "prefix": "design/"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    answered.push("local_shortcut");
+    let (status, body) = s.ask("local_shortcut_remove", &[&s.repository, &shortcut], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "removed");
+    answered.push("local_shortcut_remove");
+
+    let mut all: Vec<&str> = api::routes::LOCAL_PROJECT_ROUTES.to_vec();
+    all.sort_unstable();
+    answered.sort_unstable();
+    assert_eq!(answered, all);
+}
+
+#[test]
+fn a_folder_decision_with_an_old_seen_state_is_409() {
+    let s = Setup::new();
+    let p = s.project.as_str();
+    let folder = s
+        .local
+        .with(|st, _| local_core::files::folder_of(&s.folders, &st.project(p).unwrap()));
+    std::fs::remove_dir_all(&folder).unwrap();
+    s.local.with(|st, _| {
+        st.folder_move(
+            p,
+            rules::project::FolderMove::NotFound,
+            rules::project::FolderState::Ok,
+        )
+        .unwrap();
+    });
+    let (status, body) = s.ask(
+        "local_project_folder",
+        &[p],
+        Some(json!({"decision": "delete_them", "seen": "many_missing"})),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "stale");
+    // The answer carries the project as it is, and nothing was decided.
+    assert_eq!(body["current"]["about"], "local_project");
+    assert_eq!(body["current"]["folder_state"], "missing");
+    assert_eq!(body["current"]["missing"]["count"], 1);
+    let file = s
+        .local
+        .with(|st, _| st.file_at(p, "notes.md").unwrap().unwrap());
+    assert!(file.on_disk, "no delete was recorded");
+    // With what the person saw, it is decided.
+    let (status, body) = s.ask(
+        "local_project_folder",
+        &[p],
+        Some(json!({"decision": "put_back", "seen": "missing"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["folder_state"], "ok");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "one"
+    );
+}

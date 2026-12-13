@@ -117,23 +117,7 @@ pub fn project_view(
     for repository in store.project_repositories(&p.id)? {
         let r = store.repository(&repository, Millis::ZERO)?;
         for s in store.shortcuts(&repository)? {
-            shortcuts.push(ShortcutView {
-                id: api::ShortcutId::new(&s.id),
-                repository: api::RepositoryId::new(&s.repository_id),
-                source: ProjectRef {
-                    id: api::ProjectId::new(&s.source_project_id),
-                    name: s.source_name.clone(),
-                },
-                prefix: s.prefix.clone(),
-                status: s.status.into(),
-                created_by: None,
-                created_at: Time(0),
-                actions: action_views(rules::project::shortcut_actions(
-                    s.status,
-                    false,
-                    &actor(surface),
-                )),
-            });
+            shortcuts.push(shortcut_view(&s, surface));
         }
         if p.home == rules::repository::Home::Machine
             && share_to.is_none()
@@ -443,4 +427,67 @@ pub fn repository_project(
     }
     let p = store.set_repository_project(repository, to, body.seen.as_ref().map(|s| s.as_str()))?;
     project_view(store, folders, &p, surface)
+}
+
+/// A shortcut as the app shows it. The store keeps neither its maker nor its time: those are
+/// the server's, for a team repository.
+pub fn shortcut_view(s: &store::ShortcutRow, surface: Surface) -> ShortcutView {
+    ShortcutView {
+        id: api::ShortcutId::new(&s.id),
+        repository: api::RepositoryId::new(&s.repository_id),
+        source: ProjectRef {
+            id: api::ProjectId::new(&s.source_project_id),
+            name: s.source_name.clone(),
+        },
+        prefix: s.prefix.clone(),
+        status: s.status.into(),
+        created_by: None,
+        created_at: Time(0),
+        actions: action_views(rules::project::shortcut_actions(
+            s.status,
+            true,
+            &actor(surface),
+        )),
+    }
+}
+
+/// `local_shortcut`: a repository of this machine reads a part of another project.
+pub fn put_shortcut(
+    store: &mut Store,
+    repository: &str,
+    shortcut: &str,
+    body: &api::project::ShortcutPut,
+    surface: Surface,
+) -> Result<ShortcutView, FilesError> {
+    if !surface.is_person() {
+        return Err(refused(
+            Code::NotAllowed,
+            "Only a person makes a shortcut. Ask your person to run this.",
+        ));
+    }
+    let s = store.put_shortcut(shortcut, repository, body.source.as_str(), &body.prefix)?;
+    Ok(shortcut_view(&s, surface))
+}
+
+/// `local_shortcut_remove`.
+pub fn remove_shortcut(
+    store: &mut Store,
+    repository: &str,
+    shortcut: &str,
+    surface: Surface,
+) -> Result<ShortcutView, FilesError> {
+    if !surface.is_person() {
+        return Err(refused(
+            Code::NotAllowed,
+            "Only a person removes a shortcut. Ask your person to run this.",
+        ));
+    }
+    let s = store.remove_shortcut(shortcut)?;
+    if s.repository_id != repository {
+        return Err(refused(
+            Code::NotFound,
+            "No such shortcut in this repository.",
+        ));
+    }
+    Ok(shortcut_view(&s, surface))
 }

@@ -26,11 +26,9 @@ fn refused(code: Code, message: impl Into<String>) -> FilesError {
 
 /// The project a tool call is about: this repository's (made now if it has none), or another
 /// one this repository has a shortcut into, by name or id.
+/// What each path of it reaches is `agent_reach`'s to say.
 struct Target {
     project: ProjectRow,
-    /// `None`: the session's own project, which it writes. `Some(prefixes)`: read only, these
-    /// prefixes.
-    prefixes: Option<Vec<String>>,
 }
 
 fn target(
@@ -42,10 +40,7 @@ fn target(
 ) -> Result<Target, FilesError> {
     let own = project_of_repository(store, folders, repository, now)?;
     let Some(wanted) = project.filter(|w| *w != own.name && *w != own.id) else {
-        return Ok(Target {
-            project: own,
-            prefixes: None,
-        });
+        return Ok(Target { project: own });
     };
     let scope = store.scope_of(repository)?;
     let shortcuts: Vec<_> = store
@@ -66,10 +61,7 @@ fn target(
         ));
     };
     let project = store.project(&first.source_project_id)?;
-    Ok(Target {
-        project,
-        prefixes: Some(shortcuts.into_iter().map(|s| s.prefix).collect()),
-    })
+    Ok(Target { project })
 }
 
 fn entry(store: &mut Store, p: &ProjectRow, f: &FileRow, read_only: bool) -> FileEntry {
@@ -106,6 +98,13 @@ pub fn files_list(
 ) -> Result<FilesList, FilesError> {
     let t = target(store, folders, repository, input.project.as_deref(), now)?;
     let scope = store.scope_of(repository)?;
+    if scope.own.as_deref() == Some(t.project.id.as_str()) {
+        // The folder the agent is told of exists from its first look. One that went away
+        // waits for its person; the list still answers.
+        let folder = folder_of(folders, &t.project);
+        let _lock = super::lock_project(folders, &t.project.id)?;
+        let _ = super::ready_folder(store, &t.project, &folder);
+    }
     let mut files = Vec::new();
     let mut more = false;
     for f in store.files(&t.project.id)? {
@@ -250,13 +249,19 @@ pub fn file_write(
     repository: &str,
     session: &str,
     input: &FileWriteInput,
-    project: Option<&str>,
     now: Millis,
 ) -> Result<(FileWritten, Option<&'static str>), FilesError> {
-    let t = target(store, folders, repository, project, now)?;
-    if t.prefixes.is_some() {
+    // Only this repository's project is written: any other one, under a shortcut or not, is
+    // refused before anything is looked up or made.
+    let own = project_of_repository(store, folders, repository, now)?;
+    if input
+        .project
+        .as_deref()
+        .is_some_and(|p| p != own.name && p != own.id)
+    {
         return Err(refused(Code::NotAllowed, READ_ONLY));
     }
+    let t = Target { project: own };
     let created = store
         .file_at(&t.project.id, &input.path)?
         .is_none_or(|f| !f.on_disk);
