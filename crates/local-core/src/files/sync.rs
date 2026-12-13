@@ -239,6 +239,17 @@ fn wait_refusal(w: &Wait) -> Refusal {
     }
 }
 
+/// The core's own follow decisions (plan 07, 3.9: a team project a repository here reaches is
+/// followed, and one nothing here reaches any more is not), made for the person on this machine.
+fn this_machine() -> rules::actions::Actor {
+    rules::actions::Actor {
+        surface: rules::actions::Surface::Command,
+        role: None,
+        is_holders_person: true,
+        is_sender: false,
+    }
+}
+
 impl Pass<'_> {
     fn late(&mut self) -> bool {
         Instant::now() >= self.options.deadline
@@ -507,7 +518,7 @@ impl Pass<'_> {
                     && source.home != Home::Machine
                     && self.store.project_repositories(id)?.is_empty()
                 {
-                    self.store.set_follow(id, Follow::Off)?;
+                    self.store.set_follow(id, Follow::Off, &this_machine())?;
                 }
             }
         }
@@ -545,7 +556,7 @@ impl Pass<'_> {
             .store
             .seen_project(view, &|name: &str| name.to_owned())?;
         if row.follow == Follow::Off {
-            self.store.set_follow(&row.id, Follow::On)?;
+            self.store.set_follow(&row.id, Follow::On, &this_machine())?;
         }
         Ok(())
     }
