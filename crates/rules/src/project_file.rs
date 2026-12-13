@@ -101,6 +101,9 @@ closed_list! {
         SecretFile = "secret_file", "Key and .env files stay on this machine",
         TooLarge = "too_large", "It is over 1 MiB",
         BadName = "bad_name", "Its name can't be used on every system",
+        /// A file of another project that this machine reaches only through a shortcut: it is
+        /// pulled, never sent.
+        ReadOnly = "read_only", "From another project: read only",
     }
 }
 
@@ -365,12 +368,7 @@ pub fn conflict_path(path: &str, who: &str, at: Millis, taken: impl Fn(&str) -> 
         };
         let suffix = format!(" (conflict, {who}, {date}{number}){ext}");
         let room = MAX_SEGMENT_BYTES - suffix.len();
-        let mut dir_here = dir;
-        if let Some(d) = dir_here {
-            if d.len() + 1 + suffix.len() + 1 > MAX_PATH_BYTES {
-                dir_here = None;
-            }
-        }
+        let dir_here = dir.filter(|d| d.len() + 1 + suffix.len() < MAX_PATH_BYTES);
         let room = match dir_here {
             Some(d) => room.min(MAX_PATH_BYTES - d.len() - 1 - suffix.len()),
             None => room,
@@ -642,7 +640,9 @@ pub enum SyncMove {
     Stale,
     /// Both files are in place on this machine.
     Resolved { disk_is_what_was_sent: bool },
-    /// A newer version from the server replaced the clean file on disk.
+    /// A newer version from the server replaced the clean file on disk. Also a read-only
+    /// file's pull: `held_back` (with `read_only`, which the store checks in its `WHERE`) to
+    /// `synced`.
     Pulled,
 }
 
@@ -702,7 +702,7 @@ pub fn file_sync_step(from: FileSync, mv: SyncMove) -> Result<FileSync, Refusal>
                 disk_is_what_was_sent: false,
             },
         ) => Ok(S::Pending),
-        (S::Synced, SyncMove::Pulled) => Ok(S::Synced),
+        (S::Synced | S::HeldBack, SyncMove::Pulled) => Ok(S::Synced),
         _ => refuse(Code::WrongState),
     }
 }
@@ -1152,7 +1152,7 @@ mod tests {
                         disk_is_what_was_sent: false,
                     },
                 ) => S::Pending,
-                (S::Synced, SyncMove::Pulled) => S::Synced,
+                (S::Synced | S::HeldBack, SyncMove::Pulled) => S::Synced,
                 _ => return None,
             })
         };
