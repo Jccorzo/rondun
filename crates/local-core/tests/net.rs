@@ -257,6 +257,38 @@ async fn the_version_and_surface_headers_are_sent() {
     assert!(head.contains("agent-sync-surface: agent"));
 }
 
+/// The head of the one request `server` sends to `version`.
+async fn head_of_one_request(make: impl FnOnce(&str) -> Server) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let head = read_head(&mut s).await.unwrap();
+        let _ = s
+            .write_all(b"HTTP/1.1 500 x\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await;
+        head.to_ascii_lowercase()
+    });
+    let reply: Reply<VersionView> = make(&base).route::<(), _>("version", &[], None, None).await;
+    assert!(matches!(reply, Reply::NoAnswer(_)));
+    seen.await.unwrap()
+}
+
+#[tokio::test]
+async fn a_cloud_client_sends_its_key_only_when_it_holds_one_and_always_as_an_agent() {
+    let head =
+        head_of_one_request(|base| Server::for_cloud(base, Some("asc_test".into())).unwrap()).await;
+    assert!(head.contains("authorization: bearer asc_test"), "{head}");
+    assert!(head.contains("agent-sync-surface: agent"), "{head}");
+    // The cloud's proxy adds the key: the client sends no header of its own, not even an empty
+    // one.
+    for key in [None, Some(String::new()), Some("  ".into())] {
+        let head = head_of_one_request(|base| Server::for_cloud(base, key).unwrap()).await;
+        assert!(!head.contains("authorization"), "{head}");
+        assert!(head.contains("agent-sync-surface: agent"), "{head}");
+    }
+}
+
 #[test]
 fn answers_are_sorted_once() {
     let err = |code: &str| format!(r#"{{"error":{{"code":"{code}","message":"m"}}}}"#).into_bytes();

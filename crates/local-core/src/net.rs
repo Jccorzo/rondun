@@ -20,6 +20,10 @@ pub use api::SURFACE_HEADER;
 
 pub use crate::local::Surface;
 
+/// The variable that holds a cloud key in a sandbox whose cloud can't add it to requests itself
+/// (and in the end-to-end tests). Plan 07, 6.2.
+pub const CLOUD_KEY_VARIABLE: &str = "AGENT_SYNC_CLOUD_KEY";
+
 /// How long one request may take before it counts as "no answer".
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -156,7 +160,18 @@ impl Server {
         }
     }
 
-    /// The same server, with calls made for `surface`.
+    /// The server as a cloud sandbox reaches it (plan 07, 6.2), with the proxy and roots of the
+    /// environment. A cloud key acts as an agent of the person who made it, so every call is
+    /// made for [`Surface::Agent`]. `key`: sent as `Bearer` when the sandbox holds the key
+    /// itself ([`CLOUD_KEY_VARIABLE`]). `None`: no `Authorization` header at all, because the
+    /// cloud's proxy adds the key to requests for this host. A 401 then means no key reaches
+    /// this sandbox.
+    pub fn for_cloud(address: &str, key: Option<String>) -> Result<Server, NetError> {
+        let http = http_client(&NetConfig::from_env()?)?;
+        let key = key.filter(|k| !k.trim().is_empty());
+        Ok(Server::new(http, address, key).for_surface(Surface::Agent))
+    }
+
     /// The machine token it sends, if any.
     pub fn token(&self) -> Option<&str> {
         self.token.as_deref()
