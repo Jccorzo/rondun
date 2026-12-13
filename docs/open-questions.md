@@ -110,6 +110,8 @@ C9. **Words the core answers with that `rules` doesn't list.** The socket answer
 C10. **Paths of a team claim.** `store::Store::set_paths` doesn't queue `claim_paths`; the core
     queues it right after, in a second write. A crash between the two leaves the paths only on
     this machine. The store could queue it in the same write, as it does for claims.
+    **Settled 2026-12-13 (b088056, 64263d8):** `set_paths` queues `claim_paths` in its own
+    write, with the session's id and the store's claim id; the core no longer queues it.
 C11. **Accepted rows keep no answer.** The store keeps the server's answer only for a refused
     row, so `Local::outcome` of an accepted row has no body (a takeover's `from_seq`, a
     message's id). The checkpoint to continue is read again with `GET …/items/{item}/checkpoint`.
