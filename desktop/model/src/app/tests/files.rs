@@ -492,6 +492,117 @@ fn a_list_asked_while_the_core_was_away_is_read_again_when_it_is_back() {
 }
 
 #[test]
+fn a_change_while_the_projects_are_being_read_reads_them_once_more() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    let first = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let first = ask_for(&first, "/local/projects");
+    // Two more changes while that read is out: the core may have answered before them.
+    for _ in 0..2 {
+        let out = m.update(Msg::FilesChanged {
+            project: api::ProjectId::new("p1"),
+            now: T0,
+        });
+        assert!(
+            out.iter()
+                .all(|o| !format!("{o:?}").contains("/local/projects")),
+            "one read at a time: {out:?}"
+        );
+    }
+    let out = answer(
+        &mut m,
+        &first,
+        projects(&[project("p1", "shop", &[], "ok")]),
+    );
+    let again = ask_for(&out, "/local/projects");
+    let out = answer(
+        &mut m,
+        &again,
+        projects(&[project("p1", "shop", &[], "missing")]),
+    );
+    assert!(
+        out.iter()
+            .all(|o| !format!("{o:?}").contains("/local/projects")),
+        "and only once: {out:?}"
+    );
+    assert_eq!(files_props(&m).projects[0].sentence, "Folder not found");
+}
+
+#[test]
+fn a_secret_held_back_says_which_kind() {
+    let mut p = project("p1", "shop", &[], "ok");
+    p["counts"]["held_back"] = 1.into();
+    let mut m = connected(&[]);
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let out = answer(&mut m, &ask_for(&out, "/local/projects"), projects(&[p]));
+    let mut list = files_of("p1", &[("deploy.sh", "held_back")]);
+    list["files"][0]["held"] = "secret".into();
+    list["files"][0]["secret"] = "an AWS access key".into();
+    answer(&mut m, &ask_for(&out, "/projects/p1/files"), list);
+    assert_eq!(
+        files_props(&m).needs[0].text,
+        "deploy.sh wasn't sent: it holds an AWS access key."
+    );
+}
+
+#[test]
+fn the_share_offer_names_the_team_and_shares_there_once_the_core_says_so() {
+    let only_here = |share: bool| {
+        let mut p = project("p1", "shop", &["r1"], "ok");
+        p["home"] = "machine".into();
+        p["team"] = Value::Null;
+        if share {
+            p["share_to"] = json!({"id": "t1", "name": "Acme"});
+        }
+        p
+    };
+    // The core decides whether there is an offer: no `share_to`, no offer.
+    let m = with_projects(&[], &[only_here(false)]);
+    assert!(files_props(&m).needs.is_empty());
+
+    let mut m = with_projects(&[], &[only_here(true)]);
+    let n = &files_props(&m).needs[0];
+    assert!(n.text.contains("Acme"), "{}", n.text);
+    assert_eq!(n.share, Some(("t1".into(), "Share with Acme".into())));
+    let out = m.update(Msg::ShareProject {
+        project: api::ProjectId::new("p1"),
+        team: api::TeamId::new("t1"),
+        now: T0,
+    });
+    let ask = ask_for(&out, "/local/projects/p1/share");
+    assert_eq!(ask.body, Some(json!({"team": "t1"})));
+    assert!(files_props(&m).needs[0].busy);
+    // Pressed again while busy: nothing more is sent.
+    assert!(
+        m.update(Msg::ShareProject {
+            project: api::ProjectId::new("p1"),
+            team: api::TeamId::new("t1"),
+            now: T0,
+        })
+        .is_empty()
+    );
+    let mut shared = only_here(false);
+    shared["home"] = "team".into();
+    shared["team"] = "t1".into();
+    let out = answer(&mut m, &ask, json!({"server_time": T0.0}));
+    assert!(
+        files_props(&m).needs[0].busy,
+        "busy until the new list is read"
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/projects"),
+        projects(&[shared]),
+    );
+    assert!(files_props(&m).needs.is_empty());
+}
+
+#[test]
 fn a_shortcuts_read_only_file_needs_nobody() {
     let mut p = project("p1", "shop", &[], "ok");
     p["counts"]["held_back"] = 1.into();

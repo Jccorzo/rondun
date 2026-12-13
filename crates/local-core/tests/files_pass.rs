@@ -914,3 +914,95 @@ async fn a_shared_project_joins_its_team_and_then_sends_its_files() {
         Some(&b"made alone"[..])
     );
 }
+
+/// A sandbox's pass over a shortcut's source: nothing is sent, the folder is never treated as
+/// deleted, and with `pull` the team's version comes back.
+fn read_only(push: bool, pull: bool) -> PassOptions {
+    PassOptions {
+        read_only: true,
+        push,
+        pull,
+        ..sandbox()
+    }
+}
+
+/// Plan 07, 6.3: an agent that changes a read-only file anyway gets the team's version back at
+/// the next pull, even when the team has nothing newer, and its bytes are kept in the blob
+/// folder.
+async fn read_only_edit_is_put_back(turn_end_first: bool) {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    let (status, _) = fake.save_project_file(&bob, &project, "design/logo.md", b"the logo", 0);
+    assert_eq!(status, 200);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    // The sandbox starts: the source is fetched.
+    let r = m.pass_with(&read_only(false, true)).await;
+    assert_eq!(r.fetched, 1, "{r:?}");
+    assert_eq!(m.read("design/logo.md").as_deref(), Some(&b"the logo"[..]));
+    // The agent changes it anyway.
+    m.put("design/logo.md", b"the agent's logo");
+    if turn_end_first {
+        let r = m.pass_with(&read_only(true, false)).await;
+        assert_eq!(r.sent, 0, "{r:?}");
+        let row = m.row("design/logo.md");
+        assert_eq!(
+            (row.sync, row.held),
+            (FileSync::HeldBack, Some(HeldBack::ReadOnly))
+        );
+    }
+    // The next pull: the team has nothing newer, and its version comes back.
+    let r = m.pass_with(&read_only(false, true)).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert_eq!(
+        m.read("design/logo.md").as_deref(),
+        Some(&b"the logo"[..]),
+        "{r:?}"
+    );
+    let row = m.row("design/logo.md");
+    assert_eq!((row.sync, row.held), (FileSync::Synced, None));
+    assert_eq!(row.disk_sha256, row.base_sha256);
+    let blobs = local_core::files::blobs::Blobs::new(&m.folders);
+    assert!(blobs.has(&sha256_hex(b"the agent's logo")));
+    // Nothing of the agent's reached the server.
+    let on = on_server(&fake, &project, "design/logo.md").unwrap();
+    assert_eq!(on.content.as_deref(), Some(&b"the logo"[..]));
+    // Another pull changes nothing.
+    let r = m.pass_with(&read_only(false, true)).await;
+    assert_eq!((r.fetched, r.changed), (0, 0), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_read_only_file_held_back_at_turn_end_is_put_back_at_the_next_pull() {
+    read_only_edit_is_put_back(true).await;
+}
+
+#[tokio::test]
+async fn a_read_only_file_changed_between_two_pulls_is_put_back() {
+    read_only_edit_is_put_back(false).await;
+}
+
+/// The team saves a newer version while the agent's change is held back: the newer one replaces
+/// it.
+#[tokio::test]
+async fn a_read_only_file_held_back_takes_the_teams_newer_version() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    fake.save_project_file(&bob, &project, "design/logo.md", b"v1", 0);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass_with(&read_only(false, true)).await;
+    m.put("design/logo.md", b"the agent's logo");
+    m.pass_with(&read_only(true, false)).await;
+    fake.save_project_file(&bob, &project, "design/logo.md", b"v2", 1);
+    let r = m.pass_with(&read_only(false, true)).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert_eq!(
+        m.read("design/logo.md").as_deref(),
+        Some(&b"v2"[..]),
+        "{r:?}"
+    );
+    assert_eq!(m.row("design/logo.md").sync, FileSync::Synced);
+}

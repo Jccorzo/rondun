@@ -295,9 +295,11 @@ pub fn checkpoint_command(agent: Agent) -> String {
 }
 
 /// The commands a cloud without hooks asks its agent to run for the project files (plan 07,
-/// 6.5): fetch at the start, send before it finishes.
+/// 6.5): fetch at the start, send before it finishes. Through `hook.sh`, which knows the team
+/// server's address, installs agent-sync when no install step ran, and does nothing on a laptop
+/// (whose core syncs the files).
 pub fn files_command(direction: &str) -> String {
-    format!("~/.agent-sync/bin/agent-sync files {direction}")
+    format!("sh .agent-sync/cloud/hook.sh files {direction}")
 }
 
 /// The versions of the `AGENTS.md` section, oldest first. A repository connected by an older
@@ -938,11 +940,11 @@ mod tests {
         for agent in [Agent::Codex, Agent::Antigravity] {
             let text = agents_md_section(agent, Section::NEWEST);
             assert!(
-                text.contains("~/.agent-sync/bin/agent-sync files pull"),
+                text.contains("sh .agent-sync/cloud/hook.sh files pull"),
                 "{text}"
             );
             assert!(
-                text.contains("~/.agent-sync/bin/agent-sync files push"),
+                text.contains("sh .agent-sync/cloud/hook.sh files push"),
                 "{text}"
             );
             assert!(text.contains("personal/plans/<name>.md"), "{text}");

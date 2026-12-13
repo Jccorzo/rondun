@@ -53,6 +53,10 @@ pub struct Restated {
     pub failed: String,
     pub next: String,
     pub test_result: String,
+    /// Which steps of the stopped agent's plan are left, when its handover had a plan. Stored
+    /// in the same JSON text, so the schema doesn't change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
 
 const COLUMNS: &str = "id, item_id, from_session, on_server, reason, state, to_session, from_seq, restated, offered_at, offered_until";
@@ -495,6 +499,7 @@ mod tests {
             failed: "f".into(),
             next: "n".into(),
             test_result: "3 failed".into(),
+            plan: None,
         };
         let c = s.confirm_takeover(&offer.id, &r, T0).unwrap();
         assert_eq!(c.state, TakeoverState::Confirmed);
@@ -542,6 +547,7 @@ mod tests {
             failed: String::new(),
             next: "n".into(),
             test_result: "ok".into(),
+            plan: None,
         };
         assert_eq!(
             s.confirm_takeover(&second.id, &r, T0).unwrap_err().code(),
@@ -648,6 +654,7 @@ mod tests {
             failed: "f".into(),
             next: "n".into(),
             test_result: "t".into(),
+            plan: Some("Add tests is left.".into()),
         };
         let c = s.confirm_takeover("t-1", &r, T0).unwrap();
         assert_eq!(c.state, TakeoverState::Confirmed);
@@ -659,6 +666,8 @@ mod tests {
         assert_eq!(confirm.body["body"]["session"], new.as_str());
         assert_eq!(confirm.body["body"]["goal"], "g");
         assert_eq!(confirm.body["body"]["test_result"], "t");
+        // The restated plan reaches the server with the rest (`TakeoverConfirm.plan`).
+        assert_eq!(confirm.body["body"]["plan"], "Add tests is left.");
     }
 
     #[test]

@@ -885,7 +885,22 @@ impl Pass<'_> {
                 }
             }
         }
+        if self.options.read_only {
+            self.hold_read_only_changes(p)?;
+        }
         self.put_heads_in_place(p, folder).await
+    }
+
+    /// In a read-only pass, a change the agent made since the last send is held back as
+    /// `read_only` before the fetch, so the team's version is put back over it (plan 07, 6.3).
+    fn hold_read_only_changes(&mut self, p: &ProjectRow) -> Result<(), FilesError> {
+        let _lock = lock_project(self.folders, &p.id)?;
+        for f in self.store.files(&p.id)? {
+            if f.sync == FileSync::Pending && f.write_id.is_none() && f.head_version > 0 {
+                self.store.hold(&f.id, HeldBack::ReadOnly)?;
+            }
+        }
+        Ok(())
     }
 
     /// Records one change of the team's. A file of this machine, never sent, at the same path
@@ -922,7 +937,9 @@ impl Pass<'_> {
     }
 
     /// Every clean file whose team version is newer than the disk's: fetched and put in place,
-    /// or removed. Each is checked against the disk again, under the lock, just before.
+    /// or removed. In a read-only pass, also every file held back as `read_only`, even when the
+    /// team has nothing newer: its version goes back over the agent's change (plan 07, 6.3).
+    /// Each is checked against the disk again, under the lock, just before.
     async fn put_heads_in_place(
         &mut self,
         p: &ProjectRow,
@@ -933,9 +950,10 @@ impl Pass<'_> {
             .files(&p.id)?
             .into_iter()
             .filter(|f| {
-                f.head_version > f.base_version
-                    && (f.sync == FileSync::Synced
-                        || (f.sync == FileSync::HeldBack && f.held == Some(HeldBack::ReadOnly)))
+                let held_read_only =
+                    f.sync == FileSync::HeldBack && f.held == Some(HeldBack::ReadOnly);
+                (f.head_version > f.base_version && (f.sync == FileSync::Synced || held_read_only))
+                    || (self.options.read_only && held_read_only && f.head_version > 0)
             })
             .collect();
         for f in todo {
@@ -971,8 +989,7 @@ impl Pass<'_> {
         let _lock = lock_project(self.folders, &p.id)?;
         let f = self.store.file(&f.id)?;
         let at = disk_path(folder, &f.path);
-        let on_disk = disk_sha(&at)?;
-        if on_disk != f.disk_sha256 && !(on_disk.is_none() && !f.on_disk) {
+        if !self.disk_is_as_scanned(&f, &at)? {
             // The person changed it since the scan: the next scan records it, and it is sent.
             return Ok(());
         }
@@ -999,7 +1016,7 @@ impl Pass<'_> {
         let _lock = lock_project(self.folders, &p.id)?;
         let f = self.store.file(&f.id)?;
         let at = disk_path(folder, &f.path);
-        if disk_sha(&at)? != f.disk_sha256 {
+        if !self.disk_is_as_scanned(&f, &at)? {
             return Ok(());
         }
         if f.on_disk {
@@ -1018,6 +1035,28 @@ impl Pass<'_> {
         Ok(())
     }
 
+    /// Whether the disk still holds what the row says (nothing there when the row says gone).
+    /// A file held back here is about to be replaced: its bytes go to the blob folder first, so
+    /// the agent's change stays in this machine's history.
+    fn disk_is_as_scanned(&mut self, f: &FileRow, at: &Path) -> Result<bool, FilesError> {
+        let bytes = match std::fs::symlink_metadata(at) {
+            Ok(m) if m.is_file() => Some(std::fs::read(at)?),
+            Ok(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let on_disk = bytes.as_deref().map(sha256_hex);
+        if on_disk != f.disk_sha256 && !(on_disk.is_none() && !f.on_disk) {
+            return Ok(false);
+        }
+        if f.sync == FileSync::HeldBack
+            && let Some(b) = &bytes
+        {
+            self.blobs.put(b)?;
+        }
+        Ok(true)
+    }
+
     /// The bytes of a file's newest team version, checked against their SHA-256: from the blob
     /// folder when this machine has them, else from the server.
     async fn content_of(
@@ -1025,6 +1064,19 @@ impl Pass<'_> {
         p: &ProjectRow,
         f: &FileRow,
     ) -> Result<Option<(Vec<u8>, i64, bool)>, FilesError> {
+        if let Some(sha) = &f.head_sha256 {
+            let kept = self
+                .store
+                .versions(&f.id)?
+                .into_iter()
+                .find(|v| v.server_version == Some(f.head_version));
+            if let Some(v) = kept
+                && v.sha256.as_deref() == Some(sha.as_str())
+                && let Ok(bytes) = self.blobs.get(sha)
+            {
+                return Ok(Some((bytes, f.head_version, v.executable)));
+            }
+        }
         let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
             return Ok(None);
         };

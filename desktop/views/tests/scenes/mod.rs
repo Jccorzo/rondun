@@ -460,6 +460,7 @@ pub fn files_held_back() -> Scene {
     let mut files = synced_files();
     files[2]["word"] = "held_back".into();
     files[2]["held"] = "secret".into();
+    files[2]["secret"] = "an AWS access key".into();
     files_with(vec![p], files, false)
 }
 
@@ -501,6 +502,7 @@ pub fn files_share_offer() -> Scene {
     let mut p = project("ok");
     p["home"] = "machine".into();
     p["team"] = Value::Null;
+    p["share_to"] = json!({"id": "7ea70000-0000-4000-8000-000000000001", "name": "Acme"});
     files_with(vec![p], synced_files(), false)
 }
 

@@ -594,8 +594,10 @@ PF11. **Store version 6 (files-store), where it differs from plan 07, 3.6 and 12
       first. It also keeps the team's head as `head_version`, `head_deleted` and `head_sha256`.
       A CHECK ties `head_sha256` to a live head.
     - A present file may lack its SHA-256 only when held back as `too_large`: its bytes are
-      never read. A `synced` row is either on disk as its base, or gone with the team's head a
-      delete or with no base (a team file not fetched yet).
+      never read. A `synced` row is either on disk as its base, or gone with its base a delete
+      (`base_deleted`, so a newer restore can be incoming) or with no base (a team file not
+      fetched yet). Before the fix the CHECK tied a gone row to the head being a delete, so a
+      restore after a pulled delete broke the fetch page (P8's scenario 12).
     - A delete the server drops (5.5, `DeleteDropped`) leaves the row `synced`, gone, with
       `base_version = 0` and the team's head: exactly the row `record_head` makes for a team
       file never fetched, so the next pass fetches it. Nothing on disk is based on a version
@@ -700,10 +702,15 @@ PF5. **The desktop's Files screen (files-desktop).** Decided while building it; 
        `agent-sync files share <project> --team <team>` and a Copy button. To get the [Share]
        button of plan 07, 10.2, the contract would need the team a share would go to (for
        example `share_to: Option<TeamRef>` on `LocalProjectView`).
+       **Settled** in 68230c9: the second contract commit (e23db8f) added `share_to`; the offer
+       names the team and has [Share with <team>], which sends `local_project_share`. No
+       `share_to`, no offer.
     2. **"Open in the web app" for a conflict** isn't shown: the app doesn't know the team
        server's web address. [Show both in the folder] is (GPUI's `reveal_path`).
     3. **A secret's kind** ("an AWS access key") isn't in `LocalFileView`, so a held-back file
        says "it holds a secret", the `HeldBack` label.
+       **Settled** in 68230c9: `LocalFileView.secret` (e23db8f) is used when the core sends it
+       ("it holds an AWS access key"); without it the label stays.
     4. **"Computer" and "machine".** The app's own sentences say "this computer", as the rest of
        the app does; `rules`' words say "this machine" ("Only on this machine", "Kept on this
        machine"), and the app shows those as they are. One of the two should change; `rules`
@@ -747,6 +754,11 @@ PF26. **`files pull` and `files push` for tools without hooks in the cloud (6.5)
     `cmd/files.rs` yet: they are the sandbox's session-start and turn-end steps, which
     `local_core::files::cloud::at_event` runs. The files-hook area wires them, or asks files-core
     to add the two subcommands calling it.
+    **Settled** by files-hook: `agent-sync files pull` runs the start's step and `files push` the
+    turn end's step without a plan, each with 60 seconds (`cmd::hook::files::by_hand`). The
+    `AGENTS.md` section runs them through `sh .agent-sync/cloud/hook.sh files pull|push`, which
+    knows the server's address, installs agent-sync when no install step ran, and does nothing
+    on a laptop. `push` says "Project files sent." only when the state file shows a new send.
 
 PF27. **Putting back a file over 1 MiB (files-core).** Its bytes are never kept, so "Put the files
     back" can't write it again from this machine; it stays gone, and `files status` keeps
@@ -755,3 +767,113 @@ PF27. **Putting back a file over 1 MiB (files-core).** Its bytes are never kept,
 PF28. **A secret's sentence in `sync_file_write`'s answer (files-core).** The answer is
     `FileWritten` with one more key, `message`: "Saved on this machine. Not sent to the team: it
     holds a secret." `FileWritten` has no field for it; the contract could add one.
+
+### The session plan (files-plan)
+
+PF31. **Where the plan samples come from.** The builders may not read the real `~/.claude` or
+    `~/.codex`, so the Claude Code samples (`crates/testkit/plans/plan_claude_code_*.jsonl`) are
+    written from plan 07, section 7.2's description of ExitPlanMode, the `plan_mode` attachment
+    and the task tools, not copied from a real conversation. The hand check "a checkpoint made
+    from a real Claude Code session with a plan has a `plan.md`" is an owner step
+    (docs/owner-steps.md). If a real conversation differs, the parser and its sample change
+    together.
+PF32. **Approved or not.** A result whose text starts with "User has approved your plan" is
+    approved; a result with `is_error: true` is "not approved"; no result, or any other text, is
+    "not yet shown to the person". A newer ExitPlanMode call replaces an older one and its
+    answer.
+PF33. **The plan file against the call.** The newer of the two is the plan: the file's
+    modification time against the call's `timestamp`. A file newer than the call but with the
+    same text (Claude Code writes the file, then calls) keeps the call and its answer. A file
+    that wins is "not yet shown to the person". A conversation with only `plan_mode` lines
+    (still planning) gives the file. The `planFilePath` used is the newest one this
+    conversation names, from a call or an attachment.
+PF34. **What else the exception refuses.** Beyond the five cases of section 7.3: a relative
+    path, a link to another plan in the same folder (the name itself must not be a link), a
+    file over 256 KiB (refused, not cut), and text that isn't UTF-8. Lines of subagents
+    (`isSidechain`) are skipped for the plan as they are for the conversation.
+PF35. **Codex.** Only the steps of the newest `update_plan` are kept; its `explanation` isn't
+    saved as the plan's text, since it describes the last change, not the plan. A status word
+    no tool is known to use reads as "To do" (`PlanStep::from_tool` gives `None`).
+PF36. **When redaction fails** (`redact_checked` finds a shape it couldn't hide), `plan.md`
+    keeps its header and says "The plan wasn't saved: hiding its secrets failed (…)", with no
+    plan text or steps.
+PF37. **The handover's plan part.** The summary's part is headed `## Plan of the stopped
+    agent`; the plan's own headings move one level down there, and its `# Plan` title is
+    left out. "The rest is in plan.md, beside this file." is said only when the part was cut.
+    The prompt always says "Read plan.md before anything else, if it is there." and lists
+    `## Plan` among the headings of `restated.md`, "only when plan.md is there".
+PF38. **Who checks the restated plan.** `checkpoint::handover::read_restated` asks for a Plan
+    part exactly when `.agent-sync/handoff/plan.md` is beside it, so `agent-sync checkpoint
+    confirm` and the edit hook's gate check it the same way. The MCP `sync_confirm` looks in
+    the checkout of the folder `agent-sync mcp` was started in (`Mcp.folder`), and refuses
+    with `bad_input`. Found on the way, not fixed here: `StoreLocal::session_by_handle` (and
+    `MemoryLocal`) always give `takeover: None`, so `sync_confirm` answers "This session took
+    nothing over." for every session today; a takeover is confirmed through restated.md. An
+    owner for local-core.
+
+PF39. **The plan's time.** `plan.md`'s header says when the plan last changed (the newest of
+    the plan's call or file and its step calls), not when the checkpoint was taken, so the same
+    plan gives the same text at every checkpoint and `save_session_plan` adds no version for
+    it. When the conversation gives no time, the checkpoint's time is used. `checkpoint save`
+    writes the plan into the project folder after the checkpoint is stored; a failure there is
+    said on stderr and doesn't fail the checkpoint.
+
+PF41. **Which hook event runs which files step in a sandbox (files-hook).** Plan 07, 6.4 names
+    Claude Code's events; the hook maps them by meaning (`rules::session::HookEvent`), so every
+    tool gets the same steps (`local_core::files::cloud::CloudStep`):
+
+    | Step | Hook events | Time | Does |
+    |---|---|---|---|
+    | Start | `Start`, or a `Prompt` when the sandbox has no state yet (Grok Build, Cursor) | 12 s | scope, first project, `hide_from_git`, the line, fetch, `README.md` |
+    | Prompt | `Prompt` | 6 s | send and fetch; asks the scope again when it is 10 minutes old |
+    | AfterTools | `AfterTools` | 3 s | send, only when the last send is 10 minutes old |
+    | TurnEnd | `TurnDone`, `TurnFailed` | 14 s | save the plan, send `personal/plans/` first, then the rest |
+    | End | `End` | 3 s | send |
+    | none | `BeforeEdit` | | nothing: it must stay fast |
+
+    The answer to the tool comes first, except at a start, whose line waits for the scope. The
+    hook's 2 s watchdog moves to the step's time plus 1.5 s, only later, never earlier
+    (`cmd::hook::Deadline`). A step that runs out of time stops between files; the next event
+    finishes it.
+
+PF42. **Where a sandbox keeps what the server said (files-hook).** One file per checkout,
+    `<data>/files/cloud-<first 16 hex of the checkout path's SHA-256>.json` (`CloudState`: scope, where the
+    files are, when the scope was read, when the files were last sent), written whole by
+    `platform::replace_file`. Two hooks at once can each write it; the later one wins, and a lost
+    `sent_at` only means one more send. The projects themselves are kept in the store
+    (`Store::keep_cloud_projects`), so the pass reads them as on a laptop.
+
+PF43. **`README.md` has no author column.** Plan 07, 6.3 lists path, size, author and date. The
+    store keeps who wrote a file only on the server's file view, not per local file, so the list
+    has path, size and the local file's time. Adding the author needs a store column (files-store).
+
+PF44. **The session-end step has 3 s, but Claude Code gives a `SessionEnd` hook 1.5 s by
+    default** (`CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`). In a sandbox the hook sends at
+    `End` for at most 3 s; if Claude Code stops it first, the turn's end already sent the files,
+    so at most the last edits after it wait for the next sandbox. The settings writer doesn't
+    change that variable.
+
+PF45. **A plan saved twice at a turn's end.** In a sandbox, `checkpoint save` (run detached by the
+    hook) also captures the plan into the checkpoint. The files step saves it to
+    `personal/plans/` first, before it sends, so the plan reaches the team even when the
+    checkpoint is late. The two are the same text (`checkpoint::session_plan::plan_md`), so
+    `save_session_plan` keeps one version when both write it.
+
+PF46. **AGENTS.md sections written by an older version.** The cloud section has versions
+    (`settings_writer::cloud::Section`). `connect --cloud` replaces an older version's block with
+    the newest, and `disconnect` removes any version. A block the person edited is left alone,
+    as before.
+
+PF47. **A shortcut's file an agent changed in a sandbox stays changed (files-core).** Plan 07,
+    6.3: "its bytes go to the blob folder and the team's version replaces it". Today the pass
+    holds the edit back as `read_only` and never sends it, but puts the team's version back only
+    when the server has a newer one. Reported to files-core; when it lands,
+    `a_turn_end_sends_changed_files_and_a_shortcuts_files_never` (local-core/tests/files_cloud.rs)
+    gets the put-back assertion.
+    **Settled** by files-core in f7d2801: the pass keeps the agent's bytes in the blob folder and
+    puts the team's version back; the test asserts it.
+
+PF48. **Laptops get the line too, and the hook makes the repository's project for it.** At a
+    session's start on a laptop the hook calls `files::project_of_repository` (which makes the
+    project row when the repository has none, as `save_session_plan` does) to name its folder.
+    It never makes the folder and never sends a request.

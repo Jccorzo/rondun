@@ -13,7 +13,7 @@
 //! and exits 0, so the tool works as if agent-sync weren't there. It never exits with a code a
 //! tool reads as "block"; a refused edit is said in JSON.
 
-mod files;
+pub(crate) mod files;
 mod git;
 mod input;
 mod record;
@@ -109,7 +109,6 @@ impl Deadline {
     }
 
     /// Moves the deadline to `at`, never earlier than it is.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the files step uses it next"))]
     pub(crate) fn extend_to(&self, at: Instant) {
         let mut g = match self.0.lock() {
             Ok(g) => g,
@@ -190,7 +189,7 @@ fn handle(
     }
     let carries = adapters::carries_context(ev.agent, ev.dialect, &ev.tool_event);
     let done = record::record(&ev, &repo, &paths, carries).unwrap_or_default();
-    let record::Recorded { reply, then } = done;
+    let record::Recorded { reply, then, ids } = done;
     // The answer, with the project files' line when there is one, then the checkpoint. The
     // files step says when: as early as it can.
     let say = |line: Option<String>| {
@@ -207,7 +206,7 @@ fn handle(
             let _ = std::panic::catch_unwind(|| save.start());
         }
     };
-    files::at_event(&ev, &repo, carries, started, deadline, say);
+    files::at_event(&ev, &repo, &ids, carries, started, deadline, say);
     Some(())
 }
 

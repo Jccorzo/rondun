@@ -36,6 +36,8 @@ pub struct FileRow {
     /// The server version the disk's content is based on. 0: none.
     pub base_version: i64,
     pub base_sha256: Option<String>,
+    /// The base version is a delete: the file is clean while gone.
+    pub base_deleted: bool,
     /// The newest server version this machine knows of, and whether it is a delete.
     pub head_version: i64,
     pub head_deleted: bool,
@@ -139,7 +141,7 @@ pub struct VersionRow {
     pub server_version: Option<i64>,
 }
 
-const COLUMNS: &str = "f.id, f.project_id, f.path, f.path_key, f.personal, f.disk, f.disk_sha256, f.disk_size, f.disk_mtime_ns, f.executable, f.base_version, f.base_sha256, f.head_version, f.head_deleted, f.head_sha256, f.sync, f.held, f.answer, f.write_id, f.write_sha256, f.write_base, f.write_executable, f.conflict_of, f.plan_of_session, f.changed_at, w.word";
+const COLUMNS: &str = "f.id, f.project_id, f.path, f.path_key, f.personal, f.disk, f.disk_sha256, f.disk_size, f.disk_mtime_ns, f.executable, f.base_version, f.base_sha256, f.head_version, f.head_deleted, f.head_sha256, f.sync, f.held, f.answer, f.write_id, f.write_sha256, f.write_base, f.write_executable, f.conflict_of, f.plan_of_session, f.changed_at, f.base_deleted, w.word";
 
 const FROM: &str = "project_files f JOIN temp.project_file_words w ON w.id = f.id";
 
@@ -173,7 +175,8 @@ fn from_row(r: &Row<'_>) -> Result<FileRow> {
         conflict_of: r.get(22)?,
         plan_of_session: r.get(23)?,
         changed_at: Millis(r.get(24)?),
-        word: word(&r.get::<_, String>(25)?)?,
+        base_deleted: r.get::<_, i64>(25)? == 1,
+        word: word(&r.get::<_, String>(26)?)?,
     })
 }
 
@@ -511,6 +514,7 @@ fn claim_write(tx: &Transaction<'_>, id: &str, new_write_id: &str) -> Result<Opt
             },
             "head_deleted = CASE WHEN base_version = 0 THEN head_deleted ELSE 1 END,
              base_sha256 = CASE WHEN base_version = 0 THEN base_sha256 ELSE NULL END,
+             base_deleted = CASE WHEN base_version = 0 THEN 0 ELSE 1 END,
              base_version = CASE WHEN base_version = 0 THEN 0 ELSE head_version END",
             "AND write_id IS NULL AND disk = 'gone'",
             &[],
@@ -602,7 +606,7 @@ fn settle_write(
             } else {
                 r.write_sha256.is_none()
             };
-            let set = "base_version = ?2, base_sha256 = ?3,
+            let set = "base_version = ?2, base_sha256 = ?3, base_deleted = ?4,
                  head_deleted = CASE WHEN ?2 >= head_version THEN ?4 ELSE head_deleted END,
                  head_sha256 = CASE WHEN ?2 >= head_version THEN ?3 ELSE head_sha256 END,
                  head_version = max(head_version, ?2),
@@ -673,6 +677,7 @@ fn settle_write(
                  head_version = max(head_version, ?2),
                  base_version = CASE WHEN disk = 'gone' THEN 0 ELSE base_version END,
                  base_sha256 = CASE WHEN disk = 'gone' THEN NULL ELSE base_sha256 END,
+                 base_deleted = CASE WHEN disk = 'gone' THEN 0 ELSE base_deleted END,
                  write_id = NULL, write_sha256 = NULL, write_base = NULL,
                  write_executable = NULL, answer = NULL";
             let args: [&dyn rusqlite::ToSql; 4] = [&version, &i64::from(deleted), &sha, &write_id];
@@ -795,7 +800,10 @@ fn pulled(
     now: Millis,
 ) -> Result<FileRow> {
     let r = get(tx, id)?;
-    if r.base_version >= version {
+    // A read-only file the agent changed anyway gets the team's version back, even the version
+    // it already had (plan 07, 6.3).
+    let put_back = r.sync == FileSync::HeldBack && r.held == Some(HeldBack::ReadOnly);
+    if r.base_version > version || (r.base_version == version && !put_back) {
         return Ok(r);
     }
     if on_disk.and_then(|d| d.sha256.as_deref()) != sha256 {
@@ -809,14 +817,15 @@ fn pulled(
         tx,
         &r,
         SyncMove::Pulled,
-        "held = NULL, base_version = ?2, base_sha256 = ?3,
+        "held = NULL, base_version = ?2, base_sha256 = ?3, base_deleted = ?4,
          head_deleted = CASE WHEN ?2 >= head_version THEN ?4 ELSE head_deleted END,
          head_sha256 = CASE WHEN ?2 >= head_version THEN ?3 ELSE head_sha256 END,
          head_version = max(head_version, ?2),
          disk = CASE WHEN ?3 IS NULL THEN 'gone' ELSE 'present' END,
          disk_sha256 = ?3, disk_size = ?5, disk_mtime_ns = ?6,
          executable = coalesce(?7, executable), changed_at = ?8",
-        "AND base_version < ?2 AND disk_sha256 IS base_sha256",
+        "AND ((base_version < ?2 AND disk_sha256 IS base_sha256)
+              OR (held = ?9 AND base_version <= ?2))",
         &[
             &version,
             &sha256,
@@ -825,6 +834,7 @@ fn pulled(
             &d.map(|d| d.mtime_ns),
             &d.map(|d| i64::from(d.executable)),
             &now.0,
+            &HeldBack::ReadOnly.as_str(),
         ],
     )?;
     match (sha256, d) {
@@ -927,7 +937,7 @@ fn conflict_placed(
                 disk_is_what_was_sent: true,
             },
             "answer = NULL, write_id = NULL, write_sha256 = NULL, write_base = NULL,
-             write_executable = NULL, base_version = ?2, base_sha256 = ?3,
+             write_executable = NULL, base_version = ?2, base_sha256 = ?3, base_deleted = ?4,
              head_deleted = CASE WHEN ?2 >= head_version THEN ?4 ELSE head_deleted END,
              head_sha256 = CASE WHEN ?2 >= head_version THEN ?3 ELSE head_sha256 END,
              head_version = max(head_version, ?2),
@@ -992,7 +1002,8 @@ fn reissue_file(tx: &Transaction<'_>, id: &str, new_id: &str) -> Result<FileRow>
         FileSync::Synced
     };
     tx.execute(
-        "UPDATE project_files SET base_version = 0, base_sha256 = NULL, head_version = 0,
+        "UPDATE project_files SET base_version = 0, base_sha256 = NULL, base_deleted = 0,
+           head_version = 0,
            head_deleted = 0, head_sha256 = NULL, write_id = NULL, write_sha256 = NULL, write_base = NULL,
            write_executable = NULL, conflict_of = NULL,
            answer = CASE WHEN ?2 IN ('refused','conflict') THEN answer ELSE NULL END,
@@ -1010,7 +1021,8 @@ fn reissue_file(tx: &Transaction<'_>, id: &str, new_id: &str) -> Result<FileRow>
 /// again, to be sent as new. Used when a project leaves a team, or merges into another one.
 pub(crate) fn forget_server(tx: &Transaction<'_>, project: &str) -> Result<()> {
     tx.execute(
-        "UPDATE project_files SET base_version = 0, base_sha256 = NULL, head_version = 0,
+        "UPDATE project_files SET base_version = 0, base_sha256 = NULL, base_deleted = 0,
+           head_version = 0,
            head_deleted = 0, head_sha256 = NULL, write_id = NULL, write_sha256 = NULL, write_base = NULL,
            write_executable = NULL, conflict_of = NULL, answer = NULL,
            sync = CASE WHEN held IS NOT NULL THEN 'held_back'
@@ -1465,6 +1477,23 @@ mod tests {
         assert!(s.conn().execute(&ok("aa"), []).is_ok());
         let err = s.conn().execute(&ok("bb"), []).unwrap_err().to_string();
         assert!(err.contains("CHECK"), "{err}");
+        // Gone and synced only against a delete: a live base would be a removal nobody sends.
+        let gone = |base_deleted: i64, sha: &str| {
+            format!(
+                "INSERT INTO project_files (id, project_id, path, path_key, personal, disk,
+                   base_version, base_sha256, base_deleted, head_version, head_deleted,
+                   head_sha256, sync, changed_at)
+                 VALUES ('g-{base_deleted}', '{p}', 'g{base_deleted}.md', 'g{base_deleted}.md',
+                   0, 'gone', 2, {sha}, {base_deleted}, 3, 0, 'cc', 'synced', 0)"
+            )
+        };
+        assert!(s.conn().execute(&gone(1, "NULL"), []).is_ok());
+        let err = s
+            .conn()
+            .execute(&gone(0, "'aa'"), [])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("CHECK"), "{err}");
     }
 
     #[test]
@@ -1663,6 +1692,36 @@ mod tests {
             .unwrap();
         assert_eq!(edited.held, Some(HeldBack::ReadOnly));
         assert_eq!(s.claim_write("f-1", "w-1").unwrap(), None);
+        // The team's version goes back over it, though the team has nothing newer.
+        let back = s
+            .pulled("f-1", 2, Some("aa"), Some(&stat("aa")), T0)
+            .unwrap();
+        assert_eq!((back.sync, back.held), (FileSync::Synced, None));
+        // Edited again, and the team saves a newer version: it replaces the edit.
+        s.record_change(&change("lib", "a.md", Some("aa"), Some("cc")), T0)
+            .unwrap();
+        s.record_head("lib", &view("f-1", "a.md", 3, Some("dd")))
+            .unwrap();
+        let newer = s
+            .pulled("f-1", 3, Some("dd"), Some(&stat("dd")), T0)
+            .unwrap();
+        assert_eq!((newer.sync, newer.base_version), (FileSync::Synced, 3));
+        // A clean file pulled again at the same version is left as it is.
+        let again = s
+            .pulled("f-1", 3, Some("dd"), Some(&stat("dd")), T0)
+            .unwrap();
+        assert_eq!(again.base_version, 3);
+        // The team deletes it, and the agent makes it again: the delete goes back over it.
+        s.record_head("lib", &view("f-1", "a.md", 4, None)).unwrap();
+        let gone = s.pulled("f-1", 4, None, None, T0).unwrap();
+        assert!(gone.base_deleted);
+        let made = s
+            .record_change(&change("lib", "a.md", None, Some("ee")), T0)
+            .unwrap();
+        assert_eq!(made.held, Some(HeldBack::ReadOnly));
+        let removed = s.pulled("f-1", 4, None, None, T0).unwrap();
+        assert_eq!((removed.sync, removed.on_disk), (FileSync::Synced, false));
+        assert!(removed.base_deleted && removed.base_sha256.is_none());
     }
 
     #[test]
@@ -1819,6 +1878,38 @@ mod tests {
         let f = s.file("f-1").unwrap();
         assert!(f.head_deleted);
         assert_eq!(f.head_sha256, None);
+    }
+
+    #[test]
+    fn a_file_restored_after_its_delete_was_pulled_comes_back() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        s.record_head(&p, &view("f-1", "notes/old.md", 1, Some("aa")))
+            .unwrap();
+        s.pulled("f-1", 1, Some("aa"), Some(&stat("aa")), T0)
+            .unwrap();
+        // Deleted in the browser: this machine removes it.
+        let seen = s
+            .record_head(&p, &view("f-1", "notes/old.md", 2, None))
+            .unwrap();
+        assert!(matches!(seen, HeadSeen::Remove(_)), "{seen:?}");
+        let gone = s.pulled("f-1", 2, None, None, T0).unwrap();
+        assert_eq!((gone.sync, gone.on_disk), (FileSync::Synced, false));
+        // Restored: version 3 has content again.
+        let seen = s
+            .record_head(&p, &view("f-1", "notes/old.md", 3, Some("aa")))
+            .unwrap();
+        let HeadSeen::Fetch(row) = seen else {
+            panic!("{seen:?}")
+        };
+        assert_eq!(row.word, FileWord::Incoming);
+        assert_eq!(row.head_version, 3);
+        let back = s
+            .pulled("f-1", 3, Some("aa"), Some(&stat("aa")), T0)
+            .unwrap();
+        assert_eq!(back.sync, FileSync::Synced);
+        assert!(back.on_disk);
+        assert_eq!(back.base_version, 3);
     }
 
     #[test]

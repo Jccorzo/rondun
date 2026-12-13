@@ -546,6 +546,8 @@ CREATE TABLE project_files (
   -- The server version the disk's content is based on, and that version's SHA-256. 0: none.
   base_version INTEGER NOT NULL DEFAULT 0 CHECK (base_version >= 0),
   base_sha256 TEXT,
+  -- The base version is a delete: a gone file is then up to date with it.
+  base_deleted INTEGER NOT NULL DEFAULT 0 CHECK (base_deleted IN (0, 1)),
   -- The newest server version this machine knows of, and whether it is a delete.
   head_version INTEGER NOT NULL DEFAULT 0 CHECK (head_version >= base_version),
   head_deleted INTEGER NOT NULL DEFAULT 0 CHECK (head_deleted IN (0, 1)),
@@ -569,9 +571,11 @@ CREATE TABLE project_files (
   CHECK (disk = 'gone' OR disk_sha256 IS NOT NULL OR held = '{too_large}'),
   CHECK ((sync = '{held_back}') = (held IS NOT NULL)),
   CHECK ((sync IN ('{refused}','{conflict}')) = (answer IS NOT NULL)),
-  -- Up to date: gone with the team's head a delete, or a file the team has that never was
-  -- here; or on disk exactly as its base.
-  CHECK (sync <> '{synced}' OR (disk = 'gone' AND (head_deleted = 1 OR base_version = 0))
+  CHECK (base_version > 0 OR base_deleted = 0),
+  CHECK ((base_version = 0 OR base_deleted = 1) = (base_sha256 IS NULL)),
+  -- Up to date: gone with its base a delete (a newer restore may be incoming), or a file the
+  -- team has that never was here; or on disk exactly as its base.
+  CHECK (sync <> '{synced}' OR (disk = 'gone' AND (base_deleted = 1 OR base_version = 0))
          OR (disk = 'present' AND disk_sha256 = base_sha256)),
   CHECK ((head_version = 0 OR head_deleted = 1) = (head_sha256 IS NULL)),
   CHECK (head_version > 0 OR head_deleted = 0),
