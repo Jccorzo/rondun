@@ -1,8 +1,8 @@
 //! The project files at a hook (plan 07, 4.5 and 6.4). Owner: the files-hook area.
 //!
 //! - The line an agent is told about the files (`rules::project::briefing_line`): at a session's
-//!   start and after a compaction, and for a tool whose start event carries nothing, once, at
-//!   the first event that carries text.
+//!   start and after a compaction, for a tool whose start event carries nothing, once, at the
+//!   first event that carries text, and again once the session takes another work item.
 //! - In a cloud sandbox, the files step of `local_core::files::cloud`, after the tool has its
 //!   answer, within the step's own deadline.
 //!
@@ -54,13 +54,20 @@ fn open(folders: &Folders) -> Option<Store> {
 }
 
 /// Whether this event tells the agent where the files are: at a start (and so after a
-/// compaction) when the event carries text, and for a tool whose start carries nothing, at the
-/// first event of the session that does (`Store::take_files_line`).
-fn line_due(store: &mut Store, event: HookEvent, carries: bool, session: Option<&str>) -> bool {
+/// compaction) when the event carries text; for a tool whose start carries nothing, at the
+/// first event of the session that does; and at the first such event after the session takes
+/// another work item, so it hears of that item's plan (`Store::take_files_line`).
+fn line_due(
+    store: &mut Store,
+    event: HookEvent,
+    carries: bool,
+    session: Option<&str>,
+    item: Option<&str>,
+) -> bool {
     if !carries {
         return false;
     }
-    let took = session.is_some_and(|s| store.take_files_line(s, now()).unwrap_or(false));
+    let took = session.is_some_and(|s| store.take_files_line(s, item, now()).unwrap_or(false));
     took || event == HookEvent::Start
 }
 
@@ -157,7 +164,13 @@ pub fn at_event(
     let Some(repository) = repository else {
         return say(None);
     };
-    let due = line_due(&mut store, ev.event, carries, ids.session.as_deref());
+    let due = line_due(
+        &mut store,
+        ev.event,
+        carries,
+        ids.session.as_deref(),
+        ids.item.as_deref(),
+    );
     if !in_sandbox(&folders, env) {
         let line = due
             .then(|| {

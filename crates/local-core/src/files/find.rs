@@ -58,6 +58,9 @@ pub fn found(
             ..Found::default()
         });
     };
+    // A plan pulled or written since the last pass is read now, so it is found by its item
+    // before that pass ends. Best effort: the pass reads it otherwise.
+    let _ = read_plan_items(store, blobs, project);
     let plan = store
         .item_plans(project, &item.id)?
         .into_iter()
@@ -85,6 +88,32 @@ pub fn found(
         mentions,
         recent,
     })
+}
+
+/// Reads the work item each saved plan of `project` names, from its content on disk, wherever
+/// that content came from (the scan, a tool, a pull), and keeps it with that content
+/// (`Store::note_plan_item`): from then on the plan is found by its item, on any machine that
+/// has the file. A plan whose content isn't kept here is read at a later pass. How many were
+/// read.
+pub fn read_plan_items(
+    store: &mut Store,
+    blobs: &Blobs,
+    project: &str,
+) -> Result<usize, FilesError> {
+    let mut read = 0;
+    for f in store.plans_to_read(project)? {
+        let Some(sha) = f.disk_sha256.as_deref() else {
+            continue;
+        };
+        let Some(start) = start_of(blobs, sha) else {
+            continue;
+        };
+        let item = pf::plan_item_of(&f.path, Some(&start));
+        if store.note_plan_item(&f.id, sha, item.as_deref())? {
+            read += 1;
+        }
+    }
+    Ok(read)
 }
 
 /// `find`, given at most `wait`: run on a thread of its own, so a slow store or disk never holds

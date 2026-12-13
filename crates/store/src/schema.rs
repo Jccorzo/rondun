@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 6;
+pub const VERSION: i64 = 7;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -33,7 +33,28 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (4, version_4),
     (5, version_tool_process),
     (6, version_project_files),
+    (7, version_plan_items),
 ];
+
+/// The SQL that makes version 7 from version 6: the work item each saved plan file names, read
+/// from the file itself, and the item a session was last told the files line for.
+pub fn version_plan_items() -> String {
+    r#"
+-- The work item a saved plan names (`rules::project_file::plan_item_of`: `#42`, or a cleaned
+-- title), and the content it was read from. Counted only while that content is still on disk;
+-- the files pass reads a newer content again. A read that found no item keeps the content and
+-- no key.
+ALTER TABLE project_files ADD COLUMN plan_item TEXT;
+ALTER TABLE project_files ADD COLUMN plan_item_sha256 TEXT
+  CHECK (plan_item_sha256 IS NOT NULL OR plan_item IS NULL);
+CREATE INDEX project_files_plan_item ON project_files (project_id, plan_item)
+  WHERE plan_item IS NOT NULL;
+-- The work item the files line was last told for: a session that takes another item is told
+-- again, with that item's plan.
+ALTER TABLE sessions ADD COLUMN files_line_item TEXT;
+"#
+    .to_owned()
+}
 
 /// The SQL of one version's step.
 pub type Step = fn() -> String;
@@ -1125,6 +1146,22 @@ INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_
     'cc', 4, 1, 'c0', 3, 'c3', 'conflict', '{"error":{"code":"stale"}}', 'write-2', 'cc', 1, 0,
     'sess-working', 400);
 UPDATE sessions SET files_line_at = 2500 WHERE id = 'sess-working';
+"#,
+        ),
+        (
+            7,
+            r#"
+-- A plan read for its item, and one read that names none.
+INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_sha256,
+    disk_size, sync, plan_item, plan_item_sha256, changed_at)
+  VALUES ('file-plan-42', 'proj-team', 'personal/plans/2026-12-13-42-fix-the-login-page.md',
+    'personal/plans/2026-12-13-42-fix-the-login-page.md', 1, 'present', 'dd', 9, 'pending',
+    '#42', 'dd', 500);
+INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_sha256,
+    disk_size, sync, plan_item_sha256, changed_at)
+  VALUES ('file-plan-none', 'proj-team', 'personal/plans/2026-12-13-s-aaaaaa.md',
+    'personal/plans/2026-12-13-s-aaaaaa.md', 1, 'present', 'ee', 9, 'pending', 'ee', 500);
+UPDATE sessions SET files_line_item = 'item-42' WHERE id = 'sess-working';
 "#,
         ),
     ];

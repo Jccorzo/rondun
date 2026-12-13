@@ -168,6 +168,9 @@ pub const NO_SERVER: &str =
     "agent-sync: no team server is set for this sandbox, so project files aren't synced here";
 /// How long the start may wait for the server before the agent gets its answer.
 pub const SCOPE_WAIT: Duration = Duration::from_secs(5);
+/// How long, from the hook's start, a start may wait for its fetch before the agent gets its
+/// answer: the line then names only what the sandbox has by then.
+pub const LINE_BY: Duration = Duration::from_secs(9);
 /// The prefix sent first at every send: the saved plans.
 pub const PLANS_FIRST: &str = "personal/plans/";
 
@@ -239,6 +242,8 @@ pub enum Stopped {
     NoKey,
     /// The server didn't answer, or refused; the next event tries again.
     Later(String),
+    /// The deadline came before the pass was through; the next pass goes on from there.
+    Late,
 }
 
 /// What [`at_event`] needs from the world. The hook gives the real one; tests count calls.
@@ -291,8 +296,10 @@ pub trait Sandbox {
 
 /// The files step of one hook event in a sandbox (plan 07, 6.4). `started`: when the hook
 /// started; every deadline counts from it. `line_due`: this event gives the agent the line
-/// about the files. `say` is called exactly once, as early as it can: at the start after the
-/// scope is known (its line needs it), at any other event before any network call.
+/// about the files. `say` is called exactly once: at a start that gives the line, after the
+/// scope is known and the repository's project is fetched (by [`LINE_BY`]; later, the line goes
+/// without what it would name), so the line names only files this sandbox has; at any other
+/// event before any network call.
 pub async fn at_event<S: Sandbox>(
     s: &mut S,
     event: HookEvent,
@@ -347,7 +354,7 @@ pub async fn within<S: Sandbox>(
                 return;
             }
             // The server is out of reach: go on with what this sandbox knew.
-            Err(Stopped::Later(_)) => state,
+            Err(Stopped::Later(_) | Stopped::Late) => state,
         }
     } else {
         state
@@ -356,12 +363,24 @@ pub async fn within<S: Sandbox>(
         say_now(None);
         return;
     };
-    let line = line_due.then(|| line_for(s, &state)).flatten();
-    say_now(line);
+    // At a start, the line names only files this sandbox has: it is made after the fetch, or,
+    // when the fetch isn't through by `LINE_BY`, without them. Elsewhere it comes first.
+    let fetch_first = line_due && step == CloudStep::Start;
+    let bare = |state: &CloudState| {
+        line_due
+            .then(|| state.line(&rules::project::Found::default()))
+            .flatten()
+    };
+    if !fetch_first {
+        let line = line_due.then(|| line_for(s, &state)).flatten();
+        say_now(line);
+    }
     let Some(project) = state.project().cloned() else {
+        say_now(None);
         return;
     };
     if s.keep(&state).is_err() {
+        say_now(bare(&state));
         return;
     }
     if step.saves_plan() {
@@ -369,23 +388,39 @@ pub async fn within<S: Sandbox>(
     }
     let push = step.sends_now(state.sent_at.map(Millis::from), now);
     let pull = step.pull();
-    if push || pull {
-        match s
-            .pass(&project, push, pull, false, step.last(), deadline)
-            .await
-        {
-            Err(Stopped::NoKey) => {
-                s.tell(NO_KEY);
-                return;
-            }
-            Err(Stopped::Later(_)) => {}
-            Ok(()) => {
-                if push {
-                    state.sent_at = Some(now.into());
-                    s.save(&state);
-                }
-            }
+    let mut passed = None;
+    if fetch_first && pull {
+        let by = (started + LINE_BY).min(deadline);
+        let first = s.pass(&project, push, pull, false, step.last(), by).await;
+        let line = match first {
+            Ok(()) => line_for(s, &state),
+            Err(_) => bare(&state),
+        };
+        say_now(line);
+        // A fetch cut by `LINE_BY` goes on, from where it stopped, up to the step's deadline.
+        if first != Err(Stopped::Late) || Instant::now() >= deadline {
+            passed = Some(first);
         }
+    } else if fetch_first {
+        let line = line_for(s, &state);
+        say_now(line);
+    }
+    if (push || pull) && passed.is_none() {
+        passed = Some(
+            s.pass(&project, push, pull, false, step.last(), deadline)
+                .await,
+        );
+    }
+    match passed {
+        Some(Err(Stopped::NoKey)) => {
+            s.tell(NO_KEY);
+            return;
+        }
+        Some(Ok(())) if push => {
+            state.sent_at = Some(now.into());
+            s.save(&state);
+        }
+        _ => {}
     }
     if pull {
         let sources: Vec<ProjectRef> = state
@@ -792,6 +827,7 @@ impl Sandbox for RealSandbox<'_> {
         match report.stopped {
             Some(r) if r.code == rules::Code::SignedOut => Err(Stopped::NoKey),
             Some(r) => Err(Stopped::Later(r.message)),
+            None if report.late => Err(Stopped::Late),
             None => Ok(()),
         }
     }
@@ -897,6 +933,8 @@ mod tests {
         state: Option<CloudState>,
         scope: Reply<One<CloudKeyScope>>,
         deadlines: Vec<Instant>,
+        /// How many of the next passes stop at their deadline with work left.
+        late: usize,
         found: rules::project::Found,
     }
 
@@ -963,6 +1001,7 @@ mod tests {
                 state,
                 scope,
                 deadlines: vec![],
+                late: 0,
                 found: rules::project::Found::default(),
             }
         }
@@ -1046,6 +1085,10 @@ mod tests {
                 project.name
             ));
             self.deadlines.push(deadline);
+            if self.late > 0 {
+                self.late -= 1;
+                return Err(Stopped::Late);
+            }
             Ok(())
         }
         fn save_plan(&mut self, project: &ProjectRef) {
@@ -1077,9 +1120,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_start_asks_the_scope_makes_the_project_then_answers_then_fetches() {
+    async fn a_start_asks_the_scope_makes_the_project_fetches_then_answers() {
         let mut f = Fake::new(None, done(scope_of(None)));
+        let started = Instant::now();
         let line = run(&mut f, HookEvent::Start, true).await.unwrap();
+        // The line names only files this sandbox has: it is made after the fetch.
         assert_eq!(
             f.log(),
             [
@@ -1087,14 +1132,18 @@ mod tests {
                 "attach shop",
                 "hide",
                 "save sent_at=None",
-                "found shop",
-                "say",
                 "keep",
                 "pass shop push=false pull=true read_only=false",
+                "found shop",
+                "say",
                 "pass brand push=false pull=true read_only=true",
                 "tidy",
             ]
         );
+        // The fetch before the answer ends by `LINE_BY`; the shortcut's, by the step's deadline.
+        assert!(f.deadlines[0] <= started + LINE_BY + Duration::from_secs(1));
+        assert!(f.deadlines[0] >= started + LINE_BY);
+        assert!(f.deadlines[1] >= started + CloudStep::Start.deadline());
         assert!(
             line.starts_with("Project files (not in git): .agent-sync/files/shop/"),
             "{line}"
@@ -1426,5 +1475,110 @@ mod tests {
             "{:?}",
             g.log()
         );
+    }
+
+    #[tokio::test]
+    async fn a_start_whose_fetch_runs_late_answers_without_what_it_found_and_fetches_on() {
+        let mut f = Fake::new(None, done(scope_of(None)));
+        f.late = 1;
+        f.found = rules::project::Found {
+            item: Some("#42".into()),
+            plan: Some("personal/plans/2026-12-13-42-add-csv-export.md".into()),
+            mentions: vec![],
+            recent: vec!["notes/rollout.md".into()],
+        };
+        let started = Instant::now();
+        let line = run(&mut f, HookEvent::Start, true).await.unwrap();
+        assert_eq!(
+            f.log(),
+            [
+                "scope",
+                "attach shop",
+                "hide",
+                "save sent_at=None",
+                "keep",
+                "pass shop push=false pull=true read_only=false",
+                "say",
+                "pass shop push=false pull=true read_only=false",
+                "pass brand push=false pull=true read_only=true",
+                "tidy",
+            ]
+        );
+        assert!(line.starts_with("Project files (not in git): "), "{line}");
+        assert!(!line.contains("A plan for"), "{line}");
+        assert!(!line.contains("Changed lately"), "{line}");
+        // The fetch goes on after the answer, up to the step's own deadline.
+        assert!(f.deadlines[1] >= started + CloudStep::Start.deadline());
+        // No key at the fetch: the line without what it found, then the one line on stderr.
+        let mut g = Fake::new(f.state.clone(), done(scope_of(Some(project("p1", "shop")))));
+        g.late = 0;
+        g.found = f.found.clone();
+        let mut h = NoKeyAtPass(g);
+        let line = {
+            let said = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let s2 = said.clone();
+            at_event(&mut h, HookEvent::Start, Instant::now(), true, move |l| {
+                *s2.borrow_mut() = Some(l);
+            })
+            .await;
+            said.borrow_mut().take().expect("the answer was given")
+        };
+        let line = line.unwrap();
+        assert!(!line.contains("A plan for"), "{line}");
+        assert_eq!(h.0.log().last().unwrap(), &format!("tell {NO_KEY}"));
+    }
+
+    /// A sandbox whose key stops working between the scope and the fetch.
+    struct NoKeyAtPass(Fake);
+
+    impl Sandbox for NoKeyAtPass {
+        fn now(&self) -> Millis {
+            self.0.now()
+        }
+        async fn scope(&mut self) -> Reply<One<CloudKeyScope>> {
+            self.0.scope().await
+        }
+        async fn attach(
+            &mut self,
+            scope: &CloudKeyScope,
+            set: &RepositoryProjectSet,
+        ) -> Reply<One<RepositoryProject>> {
+            self.0.attach(scope, set).await
+        }
+        fn hide(&mut self) -> FilesPlace {
+            self.0.hide()
+        }
+        fn load(&mut self) -> Option<CloudState> {
+            self.0.load()
+        }
+        fn save(&mut self, state: &CloudState) {
+            self.0.save(state)
+        }
+        fn keep(&mut self, state: &CloudState) -> Result<(), String> {
+            self.0.keep(state)
+        }
+        async fn pass(
+            &mut self,
+            _: &ProjectRef,
+            _: bool,
+            _: bool,
+            _: bool,
+            _: bool,
+            _: Instant,
+        ) -> Result<(), Stopped> {
+            Err(Stopped::NoKey)
+        }
+        fn save_plan(&mut self, project: &ProjectRef) {
+            self.0.save_plan(project)
+        }
+        fn tidy(&mut self, state: &CloudState) {
+            self.0.tidy(state)
+        }
+        fn tell(&mut self, why: &str) {
+            self.0.tell(why)
+        }
+        fn found(&mut self, project: &ProjectRef) -> rules::project::Found {
+            self.0.found(project)
+        }
     }
 }

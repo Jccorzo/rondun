@@ -934,17 +934,19 @@ PF53. **The command copies a word.** `cli/src/cmd/files.rs` writes "Only on this
     a literal for `Home::Machine`; it should use `FileWord::OnlyHere.label()` (files-core).
     **Settled**: it does now.
 
-PF54. **How a work item's plan is found on another machine (files-findable).** The line names
-    "A plan for #42 exists: …" when the session's item has a saved plan. There is no column
-    from an item to its plans, so the store follows relations it already has: the sessions
-    that worked on the item (`claims`, `takeovers` from or to them, and the team board copy's
-    sessions) and the files that are their plans (`plan_of_session` on the machine that saved
-    it, or a version whose `session_id` is one of them). A version pulled from the team now
-    keeps the session the server names (`FileAuthor::session`) in that existing column; it was
-    dropped before. Only files under `personal/plans/` count. Not found: the plan of a session
-    this machine never heard of (another machine's session that never held the item through
-    the board or a takeover seen here). A server-side link (the item on each version) would
-    close that gap; it needs a server change, so it is left until it is asked for.
+PF54. **How a work item's plan is found on another machine (files-findable).** Settled: by
+    the item the plan file itself names. `rules::project_file::plan_item_of` reads it from the
+    line under `plan.md`'s heading ("Item #42 …", or a local item's quoted title), else from
+    the file's name (`<date>-<number>-…`, as `item_plan_name` makes it). Each pass reads it for
+    every plan under `personal/plans/` whose content changed (pulled, scanned or written) and
+    keeps it with that content (`project_files.plan_item` and `plan_item_sha256`, store
+    version 7); a read kept for an older content doesn't count. The line's search reads any
+    plan the pass hasn't reached yet. The key is `#<number>`, or the cleaned title of an item
+    without one: two items with one title share a key, which only matters for local items.
+    The older ways stay (the sessions that worked on the item, here or through the board).
+    A session that takes another item is told the line again at its next event that carries
+    text (`sessions.files_line_item`), so a fresh session that claims #42 hears of its plan.
+    Personal plans only ever reach their owner's machines, so a teammate's line can't name one.
 
 PF55. **What the line lists, and how long it looks (files-findable).** Up to 5 files that
     mention the item (`rules::project_file::mentions_item`: name or first heading) and up to 5
@@ -952,8 +954,12 @@ PF55. **What the line lists, and how long it looks (files-findable).** Up to 5 f
     is the newest version's time on this machine, so right after a first pull every pulled
     file is equally new. The search runs on a thread with its own store connection and gets
     at most 300 ms (less when the hook's deadline is near); late, the line goes without it.
-    A fresh cloud sandbox says the line before its first fetch, so its start line names only
-    what the sandbox already has; the next prompt or compaction sees more.
+    Settled for sandboxes: a start that gives the line fetches the repository's project first
+    and says the line after it, so it names only files the sandbox has. The fetch gets until
+    9 s after the hook's start (`cloud::LINE_BY`, inside the start's 12 s); a fetch not
+    through by then, or one that fails, gives the line without the plan and lists, and the
+    fetch goes on to the step's deadline. A pass cut by its deadline now reads as late
+    (`Stopped::Late`), so a cut send isn't recorded as a send.
 
 PF56. **What `sync_files_search` reads (files-findable).** The content the store last recorded
     for a file (its blob), not the folder now: what the scan saw is what was checked for

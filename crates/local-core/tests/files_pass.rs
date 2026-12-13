@@ -1259,3 +1259,40 @@ async fn leaving_after_edits_made_while_the_core_was_down_finishes() {
         Some(&b"carla's own"[..])
     );
 }
+
+#[tokio::test]
+async fn a_plan_pulled_or_scanned_is_known_by_the_item_it_names() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    // Saved by a session of Ana's in a cloud sandbox: this machine never saw that session.
+    let cloud = "personal/plans/2026-12-13-42-add-csv-export.md";
+    let header = "# Plan\n\nSession s_ab12cd, Claude Code. Item #42 \"Add CSV export\". \
+                  Last changed 2026-12-13 15:02 UTC.\n\n1. Add the button.\n";
+    let (status, _) = fake.save_project_file(&ana, &project, cloud, header.as_bytes(), 0);
+    assert_eq!(status, 200);
+    // A plan whose name says nothing, read by its header; a teammate's personal plan.
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    let bobs = "personal/plans/2026-12-13-42-add-csv-export-bob.md";
+    fake.save_project_file(&bob, &project, bobs, header.as_bytes(), 0);
+    m.put(
+        "personal/plans/2026-12-13-s-ef34ab.md",
+        b"# Plan\n\nSession s_ef34ab, Codex. Item #7 \"Other\". Last changed x UTC.\n",
+    );
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert_eq!(m.row(cloud).plan_item.as_deref(), Some("#42"));
+    assert_eq!(
+        m.row("personal/plans/2026-12-13-s-ef34ab.md")
+            .plan_item
+            .as_deref(),
+        Some("#7")
+    );
+    assert!(
+        m.store.file_at(&m.project.clone(), bobs).unwrap().is_none(),
+        "another person's personal plan never reaches this machine"
+    );
+    assert_eq!(m.store.plans_to_read(&m.project.clone()).unwrap(), vec![]);
+}

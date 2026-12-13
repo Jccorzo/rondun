@@ -76,6 +76,8 @@ pub struct PassReport {
     pub held_back: usize,
     /// Work left for the next pass: the deadline came, or a file waits.
     pub left: usize,
+    /// The deadline came before the pass was through: what it would have done next waits.
+    pub late: bool,
     /// Why the pass stopped early, or sending stopped for the whole project.
     pub stopped: Option<Refusal>,
     /// The error that ended the pass, if one did. The project then reads as stopped
@@ -261,7 +263,9 @@ fn this_machine() -> rules::actions::Actor {
 
 impl Pass<'_> {
     fn late(&mut self) -> bool {
-        Instant::now() >= self.options.deadline
+        let late = Instant::now() >= self.options.deadline;
+        self.report.late |= late;
+        late
     }
 
     async fn run(&mut self, project: &str) -> Result<(), FilesError> {
@@ -307,7 +311,9 @@ impl Pass<'_> {
             self.at = None;
             self.fetch(&p, &folder).await?;
         }
+        // 6. The item each new or changed saved plan names, read from the file itself.
         self.at = None;
+        super::find::read_plan_items(self.store, &self.blobs, &p.id)?;
         if team {
             self.store.set_project_times(&p.id, None, Some(now()))?;
         }

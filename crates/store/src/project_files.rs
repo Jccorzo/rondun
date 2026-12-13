@@ -54,6 +54,10 @@ pub struct FileRow {
     /// For a conflict copy: the file it was meant for.
     pub conflict_of: Option<String>,
     pub plan_of_session: Option<String>,
+    /// The work item this saved plan names (`rules::project_file::plan_item_of`), read from the
+    /// content `plan_item_sha256`; it counts only while that is the content on disk.
+    pub plan_item: Option<String>,
+    pub plan_item_sha256: Option<String>,
     pub changed_at: Millis,
     /// The word a screen shows, from the view (`rules::project_file::file_word`).
     pub word: FileWord,
@@ -141,7 +145,7 @@ pub struct VersionRow {
     pub server_version: Option<i64>,
 }
 
-const COLUMNS: &str = "f.id, f.project_id, f.path, f.path_key, f.personal, f.disk, f.disk_sha256, f.disk_size, f.disk_mtime_ns, f.executable, f.base_version, f.base_sha256, f.head_version, f.head_deleted, f.head_sha256, f.sync, f.held, f.answer, f.write_id, f.write_sha256, f.write_base, f.write_executable, f.conflict_of, f.plan_of_session, f.changed_at, f.base_deleted, w.word";
+const COLUMNS: &str = "f.id, f.project_id, f.path, f.path_key, f.personal, f.disk, f.disk_sha256, f.disk_size, f.disk_mtime_ns, f.executable, f.base_version, f.base_sha256, f.head_version, f.head_deleted, f.head_sha256, f.sync, f.held, f.answer, f.write_id, f.write_sha256, f.write_base, f.write_executable, f.conflict_of, f.plan_of_session, f.changed_at, f.base_deleted, w.word, f.plan_item, f.plan_item_sha256";
 
 const FROM: &str = "project_files f JOIN temp.project_file_words w ON w.id = f.id";
 
@@ -193,6 +197,8 @@ fn from_row(r: &Row<'_>) -> Result<FileRow> {
         changed_at: Millis(r.get(24)?),
         base_deleted: r.get::<_, i64>(25)? == 1,
         word: word(&r.get::<_, String>(26)?)?,
+        plan_item: r.get(27)?,
+        plan_item_sha256: r.get(28)?,
     })
 }
 
@@ -1195,12 +1201,25 @@ impl Store {
                                                   ELSE '{}' END, '$.sessions') s
                WHERE json_extract(s.value, '$.item') = ?2";
         self.read(Millis::ZERO, |tx| {
+            let key: Option<String> = tx
+                .query_row(
+                    "SELECT number, title FROM items WHERE id = ?1",
+                    [item],
+                    |r| {
+                        Ok(rules::project_file::plan_item_key(
+                            r.get(0)?,
+                            &r.get::<_, String>(1)?,
+                        ))
+                    },
+                )
+                .optional()?;
             query(
                 tx,
                 &format!(
                     "f.project_id = ?1 AND f.disk = 'present' AND f.held IS NULL
                      AND f.path_key LIKE ?3 ESCAPE '\\'
-                     AND (f.plan_of_session IN ({WORKED})
+                     AND ((f.plan_item = ?4 AND f.plan_item_sha256 = f.disk_sha256)
+                          OR f.plan_of_session IN ({WORKED})
                           OR EXISTS (SELECT 1 FROM project_file_versions v
                                      WHERE v.file_id = f.id AND v.session_id IN ({WORKED})))
                      ORDER BY {NEWEST} DESC, f.path"
@@ -1208,9 +1227,38 @@ impl Store {
                 params![
                     project,
                     item,
-                    like_prefix(rules::project_file::PLANS_FOLDER)
+                    like_prefix(rules::project_file::PLANS_FOLDER),
+                    key
                 ],
             )
+        })
+    }
+
+    /// The saved plans of a project whose item hasn't been read from their content on disk:
+    /// new, changed, or kept from before the item was read at all.
+    pub fn plans_to_read(&mut self, project: &str) -> Result<Vec<FileRow>> {
+        self.read(Millis::ZERO, |tx| {
+            query(
+                tx,
+                "f.project_id = ?1 AND f.disk = 'present' AND f.disk_sha256 IS NOT NULL
+                 AND f.path_key LIKE ?2 ESCAPE '\\'
+                 AND f.plan_item_sha256 IS NOT f.disk_sha256
+                 ORDER BY f.path",
+                params![project, like_prefix(rules::project_file::PLANS_FOLDER)],
+            )
+        })
+    }
+
+    /// The item a plan file names, read from `sha256` (`None`: it names none). Kept only while
+    /// that is still the content on disk: `WHERE disk_sha256 = sha256`. False when it isn't.
+    pub fn note_plan_item(&mut self, file: &str, sha256: &str, item: Option<&str>) -> Result<bool> {
+        self.write(Millis::ZERO, |tx| {
+            let changed = tx.execute(
+                "UPDATE project_files SET plan_item = ?3, plan_item_sha256 = ?2
+                 WHERE id = ?1 AND disk_sha256 = ?2",
+                params![file, sha256, item],
+            )?;
+            Ok(changed == 1)
         })
     }
 
@@ -2173,5 +2221,63 @@ mod tests {
             .unwrap();
         assert_eq!(paths(&s.recent_files(&p, 5).unwrap()), ["c.md", "b.md"]);
         assert_eq!(paths(&s.recent_files(&p, 1).unwrap()), ["c.md"]);
+    }
+
+    #[test]
+    fn a_plan_is_found_by_the_item_its_file_names_on_a_machine_that_never_saw_its_session() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        let r = repo(&mut s);
+        let item = s.add_issue(&r.id, 42, "Add CSV export", T0).unwrap();
+        // Pulled from the team, made by a session this machine never heard of.
+        let path = "personal/plans/2026-12-13-42-add-csv-export.md";
+        s.record_head(&p, &view("f-a", path, 1, Some("aa")))
+            .unwrap();
+        s.pulled(
+            "f-a",
+            1,
+            Some("aa"),
+            Some(&stat("aa")),
+            Some("sess-cloud"),
+            T0,
+        )
+        .unwrap();
+        assert_eq!(paths(&s.plans_to_read(&p).unwrap()), [path]);
+        assert_eq!(s.item_plans(&p, &item).unwrap(), vec![]);
+        // Its item, read from the file, is kept with the content it was read from.
+        assert!(s.note_plan_item("f-a", "aa", Some("#42")).unwrap());
+        assert_eq!(s.plans_to_read(&p).unwrap(), vec![]);
+        assert_eq!(paths(&s.item_plans(&p, &item).unwrap()), [path]);
+        // A read of a content no longer on disk is refused.
+        assert!(!s.note_plan_item("f-a", "zz", Some("#7")).unwrap());
+        // The person edits it: the old read no longer counts until the file is read again.
+        s.record_change(&change(&p, path, Some("aa"), Some("ab")), T0)
+            .unwrap();
+        assert_eq!(s.item_plans(&p, &item).unwrap(), vec![]);
+        assert_eq!(paths(&s.plans_to_read(&p).unwrap()), [path]);
+        assert!(s.note_plan_item("f-a", "ab", Some("#42")).unwrap());
+        assert_eq!(paths(&s.item_plans(&p, &item).unwrap()), [path]);
+        // A plan that names no item is read once, and found for none.
+        s.record_change(
+            &change(
+                &p,
+                "personal/plans/2026-12-13-s-ab12cd.md",
+                None,
+                Some("bb"),
+            ),
+            T0,
+        )
+        .unwrap();
+        let none = s.plans_to_read(&p).unwrap();
+        assert_eq!(paths(&none), ["personal/plans/2026-12-13-s-ab12cd.md"]);
+        assert!(s.note_plan_item(&none[0].id, "bb", None).unwrap());
+        assert_eq!(s.plans_to_read(&p).unwrap(), vec![]);
+        // A file outside the plans is never read for an item.
+        s.record_change(&change(&p, "notes/42.md", None, Some("cc")), T0)
+            .unwrap();
+        assert_eq!(s.plans_to_read(&p).unwrap(), vec![]);
+        // Another item with the number 42 in another repository's... no: another number.
+        let other = s.add_issue(&r.id, 7, "Other", T0).unwrap();
+        assert_eq!(s.item_plans(&p, &other).unwrap(), vec![]);
     }
 }

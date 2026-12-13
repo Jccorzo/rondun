@@ -72,13 +72,22 @@ impl Store {
     }
 
     /// Whether to tell this session where the project files are now: true once per session,
-    /// for the first event that asks (plan 07, 4.5). The guard is in the write, so two hooks at
+    /// for the first event that asks (plan 07, 4.5), and once more each time it holds another
+    /// work item (`item`), so it hears of that item's plan. The guard is in the write, so two hooks at
     /// once can't both say it.
-    pub fn take_files_line(&mut self, session: &str, now: Millis) -> Result<bool> {
+    pub fn take_files_line(
+        &mut self,
+        session: &str,
+        item: Option<&str>,
+        now: Millis,
+    ) -> Result<bool> {
         self.write(now, |tx| {
             let taken = tx.execute(
-                "UPDATE sessions SET files_line_at = ?2 WHERE id = ?1 AND files_line_at IS NULL",
-                params![session, now.0],
+                "UPDATE sessions SET files_line_at = coalesce(files_line_at, ?2),
+                   files_line_item = coalesce(?3, files_line_item)
+                 WHERE id = ?1
+                   AND (files_line_at IS NULL OR (?3 IS NOT NULL AND files_line_item IS NOT ?3))",
+                params![session, now.0, item],
             )?;
             Ok(taken == 1)
         })
@@ -250,9 +259,23 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert!(s.take_files_line("sess-1", T0).unwrap());
-        assert!(!s.take_files_line("sess-1", Millis(T0.0 + 1)).unwrap());
-        assert!(s.take_files_line("sess-2", T0).unwrap());
-        assert!(!s.take_files_line("no-such-session", T0).unwrap());
+        assert!(s.take_files_line("sess-1", None, T0).unwrap());
+        assert!(!s.take_files_line("sess-1", None, Millis(T0.0 + 1)).unwrap());
+        assert!(s.take_files_line("sess-2", None, T0).unwrap());
+        assert!(!s.take_files_line("no-such-session", None, T0).unwrap());
+        // A session that takes an item is told again, once, with that item's plan.
+        assert!(
+            s.take_files_line("sess-1", Some("item-42"), Millis(T0.0 + 2))
+                .unwrap()
+        );
+        assert!(
+            !s.take_files_line("sess-1", Some("item-42"), Millis(T0.0 + 3))
+                .unwrap()
+        );
+        assert!(!s.take_files_line("sess-1", None, Millis(T0.0 + 4)).unwrap());
+        assert!(
+            s.take_files_line("sess-1", Some("item-7"), Millis(T0.0 + 5))
+                .unwrap()
+        );
     }
 }

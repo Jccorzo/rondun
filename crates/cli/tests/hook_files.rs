@@ -443,3 +443,55 @@ fn no_plan_means_no_plan_sentence_but_the_files_to_look_at() {
         "{told}"
     );
 }
+
+#[test]
+fn a_new_session_that_takes_an_item_is_told_of_the_plan_made_for_it_elsewhere() {
+    let w = World::new();
+    let start = w.send("claude-code/session-start", "conv-fresh");
+    assert!(start.out.contains(LINE), "{}", start.out);
+    assert!(!start.out.contains("A plan for"), "{}", start.out);
+    let (mut store, folders) = local(&w);
+    let repo = store.repositories(now()).unwrap().remove(0).id;
+    let project =
+        local_core::files::project_of_repository(&mut store, &folders, &repo, now()).unwrap();
+    // A plan for #42 saved by a cloud session this machine never saw, just pulled: recorded,
+    // and no pass has read it yet.
+    let plan = "personal/plans/2026-12-13-42-add-csv-export.md";
+    local_core::files::write_text(
+        &mut store,
+        &folders,
+        &project.id,
+        plan,
+        "# Plan\n\nSession s_cl0ud1, Claude Code. Item #42 \"Add CSV export\". \
+         Last changed 2026-12-13 15:02 UTC.\n\n1. Add the button.\n",
+        None,
+        rules::project_file::VersionSource::Folder,
+        None,
+        now(),
+    )
+    .unwrap();
+    // The new session takes #42, not through `continue`: the next event that carries text
+    // names the plan, once.
+    let session = store
+        .open_sessions(&repo, now())
+        .unwrap()
+        .into_iter()
+        .find(|s| s.external_id == "conv-fresh")
+        .expect("the session")
+        .id;
+    let item = store.add_issue(&repo, 42, "Add CSV export", now()).unwrap();
+    store
+        .claim(&item, &session, None, rules::actions::Surface::Agent, now())
+        .unwrap();
+    drop(store);
+    let prompt = w.send("claude-code/user-prompt-submit", "conv-fresh");
+    let told = prompt.out.replace("\\n", "\n");
+    assert!(
+        told.contains(&format!(
+            "A plan for #42 exists: {plan}. Read it before you plan."
+        )),
+        "{told}"
+    );
+    let again = w.send("claude-code/user-prompt-submit", "conv-fresh");
+    assert!(!again.out.contains(LINE), "{}", again.out);
+}
