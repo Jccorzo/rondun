@@ -1,5 +1,6 @@
 //! An update left half way is finished by the next start of the command, whichever command
-//! it is, and `agent-sync update` says what is in place.
+//! it is, and `agent-sync update` says what is in place. The download itself is tested in the
+//! `update` crate, against a local stand-in with a key made in the test.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -79,6 +80,8 @@ fn update_finishes_and_says_what_is_in_place() {
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("The command is in place"), "{text}");
+    // Until the product has a download address and a signing key, nothing is downloaded.
+    assert!(text.contains("There is no download address yet"), "{text}");
     assert_eq!(std::fs::read(&command).unwrap(), b"new");
     assert_eq!(
         names(&bin),
@@ -88,4 +91,13 @@ fn update_finishes_and_says_what_is_in_place() {
     let again = agent_sync(&t.0, &["update"]);
     assert!(again.status.success());
     assert_eq!(std::fs::read(&command).unwrap(), b"new");
+}
+
+#[test]
+fn update_without_an_installed_command_points_at_the_installer() {
+    let t = temp("none");
+    let out = agent_sync(&t.0, &["update"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Run the installer"), "{text}");
 }
