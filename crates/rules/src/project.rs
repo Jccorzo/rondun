@@ -697,7 +697,9 @@ fn found_lines(found: &Found) -> Option<String> {
     let text = |plan: Option<&str>, mentions: &[String], recent: &[String]| {
         let mut lines = Vec::new();
         if let (Some(i), Some(p)) = (item, plan) {
-            lines.push(format!("A plan for {i} exists: {p}. Read it before you plan."));
+            lines.push(format!(
+                "A plan for {i} exists: {p}. Read it before you plan."
+            ));
         }
         if let (Some(i), false) = (item, mentions.is_empty()) {
             lines.push(format!("Files that mention {i}: {}", mentions.join(", ")));
@@ -1061,7 +1063,10 @@ mod tests {
         };
         let line = briefing(FOLDER, "shop", &[], true, false, &found);
         assert!(!line.contains("A plan for"), "{line}");
-        assert!(line.ends_with("\nChanged lately: notes/rollout.md"), "{line}");
+        assert!(
+            line.ends_with("\nChanged lately: notes/rollout.md"),
+            "{line}"
+        );
         // Nothing found: the line as before.
         assert_eq!(
             briefing(FOLDER, "shop", &[], true, false, &Found::default()),
@@ -1084,7 +1089,10 @@ mod tests {
         let base = briefing_line(FOLDER, "shop", &[], true, false);
         let line = briefing(FOLDER, "shop", &[], true, false, &found);
         assert!(line.len() <= base.len() + 1 + FOUND_MAX, "{}", line.len());
-        assert!(line.contains("A plan for #42 exists"), "the plan stays: {line}");
+        assert!(
+            line.contains("A plan for #42 exists"),
+            "the plan stays: {line}"
+        );
         // Short paths: five of each, the plan named once.
         let found = Found {
             item: Some("#42".into()),

@@ -412,9 +412,16 @@ fn an_existing_plan_of_the_sessions_item_is_named_at_the_start() {
         "A plan for #42 exists: {}. Read it before you plan.",
         saved.path
     );
-    assert!(saved.path.ends_with("-42-add-csv-export.md"), "{}", saved.path);
+    assert!(
+        saved.path.ends_with("-42-add-csv-export.md"),
+        "{}",
+        saved.path
+    );
     assert!(told.contains(&sentence), "{told}");
-    assert!(told.contains("Files that mention #42: notes/ideas.md"), "{told}");
+    assert!(
+        told.contains("Files that mention #42: notes/ideas.md"),
+        "{told}"
+    );
     assert!(told.contains("Changed lately: "), "{told}");
 }
 
@@ -426,9 +433,13 @@ fn no_plan_means_no_plan_sentence_but_the_files_to_look_at() {
     let told = again.out.replace("\\n", "\n");
     assert!(told.contains(LINE), "{told}");
     assert!(!told.contains("A plan for"), "{told}");
-    assert!(told.contains("Files that mention #42: notes/ideas.md"), "{told}");
     assert!(
-        told.contains("Changed lately: notes/rollout.md") || told.contains("Changed lately: notes/ideas.md"),
+        told.contains("Files that mention #42: notes/ideas.md"),
+        "{told}"
+    );
+    assert!(
+        told.contains("Changed lately: notes/rollout.md")
+            || told.contains("Changed lately: notes/ideas.md"),
         "{told}"
     );
 }

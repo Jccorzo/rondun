@@ -1171,7 +1171,9 @@ impl Store {
         session: Option<&str>,
         now: Millis,
     ) -> Result<FileRow> {
-        self.write(now, |tx| pulled(tx, id, version, sha256, on_disk, session, now))
+        self.write(now, |tx| {
+            pulled(tx, id, version, sha256, on_disk, session, now)
+        })
     }
 
     /// The saved plans of a work item in a project, newest first (plan 07, 4.5): files on disk
@@ -1203,7 +1205,11 @@ impl Store {
                                      WHERE v.file_id = f.id AND v.session_id IN ({WORKED})))
                      ORDER BY {NEWEST} DESC, f.path"
                 ),
-                params![project, item, like_prefix(rules::project_file::PLANS_FOLDER)],
+                params![
+                    project,
+                    item,
+                    like_prefix(rules::project_file::PLANS_FOLDER)
+                ],
             )
         })
     }
@@ -2055,7 +2061,12 @@ mod tests {
         let mine = DiskChange {
             made_by: VersionSource::Plan,
             session: Some(here.clone()),
-            ..change(&p, "personal/plans/2026-12-13-42-add-csv-export.md", None, Some("aa"))
+            ..change(
+                &p,
+                "personal/plans/2026-12-13-42-add-csv-export.md",
+                None,
+                Some("aa"),
+            )
         };
         let row = s.record_change(&mine, T0).unwrap();
         s.set_session_plan_file(&here, &row.id).unwrap();
@@ -2075,10 +2086,25 @@ mod tests {
         );
         // Pulled from the team: the plan of a session of another machine. Found once this
         // machine knows that session worked on the item: a takeover from it.
-        let theirs = view("f-b", "personal/plans/2026-12-14-42-add-csv-export.md", 1, Some("bb"));
-        assert!(matches!(s.record_head(&p, &theirs).unwrap(), HeadSeen::Fetch(_)));
-        s.pulled("f-b", 1, Some("bb"), Some(&stat("bb")), Some("sess-there"), T0 + Millis(10))
-            .unwrap();
+        let theirs = view(
+            "f-b",
+            "personal/plans/2026-12-14-42-add-csv-export.md",
+            1,
+            Some("bb"),
+        );
+        assert!(matches!(
+            s.record_head(&p, &theirs).unwrap(),
+            HeadSeen::Fetch(_)
+        ));
+        s.pulled(
+            "f-b",
+            1,
+            Some("bb"),
+            Some(&stat("bb")),
+            Some("sess-there"),
+            T0 + Millis(10),
+        )
+        .unwrap();
         assert_eq!(s.item_plans(&p, &item).unwrap().len(), 1);
         s.conn()
             .execute(
@@ -2099,8 +2125,15 @@ mod tests {
         // Or the team's board shows the session on the item.
         let board_plan = view("f-c", "personal/plans/2026-12-15-c.md", 1, Some("cc"));
         s.record_head(&p, &board_plan).unwrap();
-        s.pulled("f-c", 1, Some("cc"), Some(&stat("cc")), Some("sess-board"), T0)
-            .unwrap();
+        s.pulled(
+            "f-c",
+            1,
+            Some("cc"),
+            Some(&stat("cc")),
+            Some("sess-board"),
+            T0,
+        )
+        .unwrap();
         assert_eq!(s.item_plans(&p, &item).unwrap().len(), 2);
         let r = repo(&mut s);
         s.conn()
@@ -2127,7 +2160,9 @@ mod tests {
             .unwrap();
         }
         // A secret, held back; and a file that is gone.
-        let secret = s.record_change(&change(&p, "secret.env", None, Some("ee")), T0 + Millis(9)).unwrap();
+        let secret = s
+            .record_change(&change(&p, "secret.env", None, Some("ee")), T0 + Millis(9))
+            .unwrap();
         s.conn()
             .execute(
                 "UPDATE project_files SET sync = 'held_back', held = 'secret' WHERE id = ?1",

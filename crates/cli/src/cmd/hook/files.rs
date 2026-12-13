@@ -357,10 +357,7 @@ mod tests {
 
     /// A store in a temporary home, with the repository `shop`.
     fn home(name: &str) -> (std::path::PathBuf, Folders, Store, String) {
-        let root = std::env::temp_dir().join(format!(
-            "as-hook-line-{name}-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("as-hook-line-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let vars = platform::Vars {
             agent_sync_home: Some(root.clone()),

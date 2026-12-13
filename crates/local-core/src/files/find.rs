@@ -6,8 +6,8 @@
 //! on disk, not held back, and reachable by the session (`rules::project::agent_reach`). The
 //! words and limits are `rules`'.
 
-use super::blobs::Blobs;
 use super::FilesError;
+use super::blobs::Blobs;
 use api::project::{FileMatch, FilesSearch, FilesSearchInput};
 use rules::project::{Found, Reach, agent_reach, item_label};
 use rules::project_file::{self as pf, first_heading, mentions_item};
@@ -89,7 +89,10 @@ pub fn found(
 
 /// `find`, given at most `wait`: run on a thread of its own, so a slow store or disk never holds
 /// up the line. Nothing found when it isn't done in time, or fails.
-pub fn found_within(find: impl FnOnce() -> Option<Found> + Send + 'static, wait: Duration) -> Found {
+pub fn found_within(
+    find: impl FnOnce() -> Option<Found> + Send + 'static,
+    wait: Duration,
+) -> Found {
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("files-found".into())

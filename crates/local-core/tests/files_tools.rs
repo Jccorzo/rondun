@@ -355,7 +355,11 @@ fn search_finds_team_files_and_its_own_personal_files_and_nothing_it_may_not_see
             json!({"session": h, "path": path, "text": text}),
         )
     };
-    write(&shop, "notes/rollout.md", "# Rollout\nExport the orders to CSV.\n");
+    write(
+        &shop,
+        "notes/rollout.md",
+        "# Rollout\nExport the orders to CSV.\n",
+    );
     write(&shop, "personal/plans/p.md", "1. Write the csv writer.\n");
     // Held back: it holds a secret.
     let held = write(
@@ -450,10 +454,16 @@ fn search_keeps_to_its_limits() {
     );
     let found = s.ok("sync_files_search", json!({"session": h, "text": "csv"}));
     let matches = found["matches"].as_array().unwrap();
-    let in_many = matches.iter().filter(|m| m["path"] == "notes/many.md").count();
+    let in_many = matches
+        .iter()
+        .filter(|m| m["path"] == "notes/many.md")
+        .count();
     assert_eq!(in_many, rules::project_file::SEARCH_PER_FILE);
     assert_eq!(found["more"], true);
-    let cut = matches.iter().find(|m| m["path"] == "notes/long.md").unwrap();
+    let cut = matches
+        .iter()
+        .find(|m| m["path"] == "notes/long.md")
+        .unwrap();
     let text = cut["text"].as_str().unwrap();
     assert!(text.len() <= rules::project_file::SEARCH_CONTEXT_BYTES && text.contains("csv"));
     let one = s.ok(
@@ -470,12 +480,18 @@ fn search_keeps_to_its_limits() {
         assert_eq!(body["error"]["code"], "bad_input");
     }
     let (status, _) = s
-        .call("sync_files_search", json!({"session": h, "text": "csv", "limit": 0}))
+        .call(
+            "sync_files_search",
+            json!({"session": h, "text": "csv", "limit": 0}),
+        )
         .unwrap();
     assert_eq!(status, 400);
     // A key the tool doesn't know is refused.
     assert!(
-        s.call("sync_files_search", json!({"session": h, "text": "csv", "regex": true}))
-            .is_err()
+        s.call(
+            "sync_files_search",
+            json!({"session": h, "text": "csv", "regex": true})
+        )
+        .is_err()
     );
 }

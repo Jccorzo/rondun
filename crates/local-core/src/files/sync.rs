@@ -1242,15 +1242,14 @@ impl Pass<'_> {
             return Ok(());
         }
         let stat = stat_of(&at, Some(sha.clone()), executable)?;
-        self.store
-            .pulled(
-                &f.id,
-                version,
-                Some(&sha),
-                Some(&stat),
-                pulled.session.as_deref(),
-                now(),
-            )?;
+        self.store.pulled(
+            &f.id,
+            version,
+            Some(&sha),
+            Some(&stat),
+            pulled.session.as_deref(),
+            now(),
+        )?;
         self.report.fetched += 1;
         Ok(())
     }

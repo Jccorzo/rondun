@@ -1414,10 +1414,17 @@ mod tests {
         assert!(line.contains(
             "\nA plan for #42 exists: personal/plans/2026-12-13-42-add-csv-export.md. Read it before you plan.\n"
         ), "{line}");
-        assert!(line.ends_with("\nChanged lately: notes/rollout.md"), "{line}");
+        assert!(
+            line.ends_with("\nChanged lately: notes/rollout.md"),
+            "{line}"
+        );
         // No line due: nothing is looked for.
         let mut g = Fake::new(f.state.clone(), done(scope_of(None)));
         assert_eq!(run(&mut g, HookEvent::AfterTools, false).await, None);
-        assert!(!g.log().iter().any(|l| l.starts_with("found")), "{:?}", g.log());
+        assert!(
+            !g.log().iter().any(|l| l.starts_with("found")),
+            "{:?}",
+            g.log()
+        );
     }
 }

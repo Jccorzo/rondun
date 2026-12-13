@@ -1747,7 +1747,10 @@ mod tests {
 
     #[test]
     fn a_first_heading_is_the_first_line_that_isnt_blank_when_it_is_a_heading() {
-        assert_eq!(first_heading("\n\n# Add CSV export\n\nText"), Some("Add CSV export"));
+        assert_eq!(
+            first_heading("\n\n# Add CSV export\n\nText"),
+            Some("Add CSV export")
+        );
         assert_eq!(first_heading("### Rollout #42 ###\n"), Some("Rollout #42"));
         assert_eq!(first_heading("Text first\n# Later"), None);
         assert_eq!(first_heading("#!/bin/sh\necho"), None);
@@ -1769,12 +1772,27 @@ mod tests {
         assert!(!m("notes/v42.md", None));
         assert!(!m("notes/rollout.md", Some("Rollout #421")));
         assert!(!m("42/notes.md", None));
-        assert!(!mentions_item("personal/plans/2026-12-13-s-ab12cd.md", None, Some(12), "Fix it"));
-        assert!(!mentions_item("notes/x.md", Some("Done on 2026-12-13"), Some(13), "Fix it"));
+        assert!(!mentions_item(
+            "personal/plans/2026-12-13-s-ab12cd.md",
+            None,
+            Some(12),
+            "Fix it"
+        ));
+        assert!(!mentions_item(
+            "notes/x.md",
+            Some("Done on 2026-12-13"),
+            Some(13),
+            "Fix it"
+        ));
         // The title, cleaned, in the name or the heading.
         assert!(m("notes/add-csv-export-ideas.md", None));
         assert!(m("notes/ideas.md", Some("Add CSV Export: the ideas")));
-        assert!(mentions_item("notes/work-in-shop.md", None, None, "Work in shop"));
+        assert!(mentions_item(
+            "notes/work-in-shop.md",
+            None,
+            None,
+            "Work in shop"
+        ));
         // A short title is in too many names.
         assert!(!mentions_item("notes/fix.md", None, Some(7), "Fix"));
         // Nothing to go on.
@@ -1784,8 +1802,10 @@ mod tests {
 
     #[test]
     fn search_limits_keep_an_answer_small() {
-        assert!(SEARCH_MATCHES * (SEARCH_CONTEXT_BYTES + MAX_PATH_BYTES) < 64 * 1024);
-        assert!(SEARCH_PER_FILE < SEARCH_MATCHES);
+        const {
+            assert!(SEARCH_MATCHES * (SEARCH_CONTEXT_BYTES + MAX_PATH_BYTES) < 64 * 1024);
+            assert!(SEARCH_PER_FILE < SEARCH_MATCHES);
+        }
         assert!(plan_path("2026-12-13", "x").starts_with(PLANS_FOLDER));
     }
 }
