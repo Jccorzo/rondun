@@ -1,0 +1,299 @@
+//! The HTTPS client to the team server (plan 01, 4.1 and 4.4; 05, 4.4).
+//!
+//! rustls with the system's own certificate check (the platform verifier), never OpenSSL. Extra
+//! roots come from `SSL_CERT_FILE`, so a sandbox's proxy with its own certificate works. Proxies
+//! come from `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`. Every request sends the
+//! machine token, if there is one, and this client's version.
+//!
+//! An answer is sorted into one [`Reply`], so every caller reacts the same way: 401 signs the
+//! machine out, 403 moves the repository to `leaving`, 426 asks for an update, 5xx or no answer
+//! keeps the row `pending`.
+
+use api::routes::{Method, Route};
+use api::{ErrorBody, VERSION_HEADER};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::sync::Once;
+use std::time::Duration;
+
+/// The header that says who a machine's call is for: `agent` or `app`. Without it, the server
+/// counts the call as the command's. (The server's name for it; it moves to `api` when the
+/// contract names it.)
+pub const SURFACE_HEADER: &str = "agent-sync-surface";
+
+/// Who a call is made for, as the server's actions see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// The `agent-sync` command, run by a person: no header.
+    Command,
+    /// An agent, through MCP or a hook.
+    Agent,
+    /// The desktop app, through the core's socket.
+    App,
+}
+
+/// How long one request may take before it counts as "no answer".
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Where the client's proxy and extra roots come from. [`NetConfig::from_env`] reads the
+/// environment once; tests pass their own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetConfig {
+    /// PEM text of extra roots to trust beside the system's (from `SSL_CERT_FILE`).
+    pub extra_roots_pem: Option<Vec<u8>>,
+    /// A proxy for every request, and the hosts that go direct. `None`: the environment's.
+    pub proxy: Option<ProxyConfig>,
+}
+
+/// One proxy for all requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyConfig {
+    pub url: String,
+    /// `NO_PROXY`'s format: hosts, domains and addresses, separated by commas.
+    pub no_proxy: Option<String>,
+}
+
+impl NetConfig {
+    /// The configuration from the environment: `SSL_CERT_FILE` is read here; the proxy
+    /// variables are read by the HTTP client itself.
+    pub fn from_env() -> Result<NetConfig, NetError> {
+        let extra_roots_pem = match std::env::var_os("SSL_CERT_FILE") {
+            Some(path) if !path.is_empty() => Some(std::fs::read(&path).map_err(|e| {
+                NetError(format!(
+                    "SSL_CERT_FILE ({}) can't be read: {e}",
+                    std::path::Path::new(&path).display()
+                ))
+            })?),
+            _ => None,
+        };
+        Ok(NetConfig {
+            extra_roots_pem,
+            proxy: None,
+        })
+    }
+}
+
+/// The client couldn't be built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetError(pub String);
+
+impl std::fmt::Display for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NetError {}
+
+static PROVIDER: Once = Once::new();
+
+/// Builds the HTTP client: rustls with ring and the platform verifier, extra roots, proxies.
+pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
+    PROVIDER.call_once(|| {
+        // ring, as hushrun uses; rustls marks it deprecated because it has no post-quantum key
+        // exchange, which only aws-lc-rs (C code) offers today (docs/open-questions.md).
+        // Another part of the process may have installed a provider already.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
+    });
+    let mut b = reqwest::Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(Duration::from_secs(10))
+        .user_agent(concat!("agent-sync/", env!("CARGO_PKG_VERSION")));
+    if let Some(pem) = &config.extra_roots_pem {
+        let certs = reqwest::Certificate::from_pem_bundle(pem)
+            .map_err(|e| NetError(format!("SSL_CERT_FILE holds no readable certificate: {e}")))?;
+        if certs.is_empty() {
+            return Err(NetError("SSL_CERT_FILE holds no certificate".into()));
+        }
+        b = b.tls_certs_merge(certs);
+    }
+    if let Some(p) = &config.proxy {
+        let proxy = reqwest::Proxy::all(&p.url)
+            .map_err(|e| NetError(format!("proxy {}: {e}", p.url)))?
+            .no_proxy(
+                p.no_proxy
+                    .as_deref()
+                    .and_then(reqwest::NoProxy::from_string),
+            );
+        b = b.proxy(proxy);
+    }
+    b.build().map_err(|e| NetError(format!("HTTP client: {e}")))
+}
+
+/// How a request ended, sorted once so every caller reacts the same way (plan 01, 4.1).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reply<T> {
+    /// 2xx, with the answer.
+    Done { status: u16, answer: T },
+    /// 409 or another 4xx with the code and the current state: the caller reacts without
+    /// another request.
+    Refused { status: u16, body: ErrorBody },
+    /// 401: this machine must sign in again.
+    SignedOut,
+    /// 403 `not_member`: not in the team any more; the repository moves to `leaving`. Another
+    /// 403 (`not_allowed`) is a [`Reply::Refused`].
+    NotMember(ErrorBody),
+    /// 426: this client is too old for the server.
+    UpdateRequired(ErrorBody),
+    /// 5xx, no answer, or an answer that can't be read: try again later; nothing changed here.
+    NoAnswer(String),
+}
+
+impl<T> Reply<T> {
+    /// Whether the server answered at all (the network is back).
+    pub fn reached(&self) -> bool {
+        !matches!(self, Reply::NoAnswer(_))
+    }
+}
+
+/// The team server, as one machine talks to it.
+#[derive(Clone, Debug)]
+pub struct Server {
+    http: reqwest::Client,
+    /// Such as `https://sync.example.com`, without a trailing `/`.
+    base: String,
+    token: Option<String>,
+    surface: Surface,
+}
+
+impl Server {
+    pub fn new(http: reqwest::Client, base: &str, token: Option<String>) -> Server {
+        Server {
+            http,
+            base: base.trim_end_matches('/').to_owned(),
+            token,
+            surface: Surface::Command,
+        }
+    }
+
+    /// The same server, with calls made for `surface`.
+    pub fn for_surface(&self, surface: Surface) -> Server {
+        Server {
+            surface,
+            ..self.clone()
+        }
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// Calls one route of `api::ROUTES` with its placeholders filled in order, an optional
+    /// query string and an optional JSON body.
+    pub async fn call<B: Serialize, T: DeserializeOwned>(
+        &self,
+        route: &Route,
+        params: &[&str],
+        query: Option<&str>,
+        body: Option<&B>,
+    ) -> Reply<T> {
+        let mut url = format!("{}{}", self.base, api::routes::fill(route.path, params));
+        if let Some(q) = query {
+            url.push('?');
+            url.push_str(q);
+        }
+        self.send(route.method, &url, body).await
+    }
+
+    /// Calls a route by its name in `api::ROUTES`. Panics on an unknown name: that is a bug.
+    pub async fn route<B: Serialize, T: DeserializeOwned>(
+        &self,
+        name: &str,
+        params: &[&str],
+        query: Option<&str>,
+        body: Option<&B>,
+    ) -> Reply<T> {
+        let route = api::routes::route(name).unwrap_or_else(|| panic!("no route {name}"));
+        self.call(route, params, query, body).await
+    }
+
+    async fn send<B: Serialize, T: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&B>,
+    ) -> Reply<T> {
+        let mut req = match method {
+            Method::Get => self.http.get(url),
+            Method::Put => self.http.put(url),
+            Method::Post => self.http.post(url),
+        }
+        .header(VERSION_HEADER, api::THIS_VERSION);
+        if let Some(t) = &self.token {
+            req = req.bearer_auth(t);
+        }
+        match self.surface {
+            Surface::Command => {}
+            Surface::Agent => req = req.header(SURFACE_HEADER, "agent"),
+            Surface::App => req = req.header(SURFACE_HEADER, "app"),
+        }
+        if let Some(b) = body {
+            match serde_json::to_vec(b) {
+                Ok(bytes) => {
+                    req = req
+                        .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .body(bytes)
+                }
+                Err(e) => return Reply::NoAnswer(format!("request body: {e}")),
+            }
+        }
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => return Reply::NoAnswer(describe(&e)),
+        };
+        let status = resp.status().as_u16();
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => return Reply::NoAnswer(describe(&e)),
+        };
+        sort(status, &bytes)
+    }
+}
+
+/// Sorts a status and body into a [`Reply`].
+pub fn sort<T: DeserializeOwned>(status: u16, bytes: &[u8]) -> Reply<T> {
+    let error = || {
+        serde_json::from_slice::<ErrorBody>(bytes).unwrap_or_else(|_| ErrorBody {
+            error: api::ErrorDetail {
+                code: api::OpenWord::Unknown(format!("http_{status}")),
+                message: String::from_utf8_lossy(bytes).chars().take(200).collect(),
+            },
+            current: None,
+        })
+    };
+    match status {
+        200..=299 => match serde_json::from_slice(bytes) {
+            Ok(answer) => Reply::Done { status, answer },
+            Err(e) => Reply::NoAnswer(format!("an answer this version can't read: {e}")),
+        },
+        401 => Reply::SignedOut,
+        403 => {
+            let body = error();
+            if body.error.code.known() == Some(rules::Code::NotMember) {
+                Reply::NotMember(body)
+            } else {
+                Reply::Refused { status, body }
+            }
+        }
+        426 => Reply::UpdateRequired(error()),
+        400..=499 => Reply::Refused {
+            status,
+            body: error(),
+        },
+        _ => Reply::NoAnswer(format!("the server answered {status}")),
+    }
+}
+
+fn describe(e: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    let mut s = e.to_string();
+    let mut src = e.source();
+    while let Some(inner) = src {
+        s.push_str(": ");
+        s.push_str(&inner.to_string());
+        src = inner.source();
+    }
+    s
+}
