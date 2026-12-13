@@ -620,3 +620,13 @@ PF1. **Where the landed contract differs from plan 07, section 4.** The code is 
       longer than the whole budget can't be cut, so the line can then pass 700 bytes.
     - `conflict_path` treats an extension longer than 15 bytes as part of the name, and puts a
       copy that can't fit in its folder (path over 400 bytes) at the top of the project.
+
+PF21. **A read-only project in a sandbox needs one more word and one more move (for P1's second
+    contract commit).** In a cloud sandbox the source project of a shortcut is pulled read-only
+    (`PassOptions.read_only`): nothing is sent, and a file the agent changed anyway is kept in
+    the blob folder and replaced by the team's version. Asked of P1: `HeldBack::ReadOnly`
+    (`read_only`, "From another project: read only") and `file_sync_step(HeldBack, Pulled) ->
+    Synced`, so the scan holds such an edit back and the next fetch puts the team's file in its
+    place, each by `rules`. Until then a changed file of a read-only project stays `pending`, is
+    never sent, and the fetch only records the head: nothing is lost, and the file stays as the
+    agent left it.
