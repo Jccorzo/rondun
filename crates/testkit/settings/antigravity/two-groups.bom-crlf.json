@@ -1,0 +1,24 @@
+﻿{
+  "my-linter-hook": {
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./scripts/lint.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "reminder": {
+    "enabled": false,
+    "PreInvocation": [
+      {
+        "command": "./scripts/reminder.sh"
+      }
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  // Antigravity hooks for every workspace.
+  "format-on-save": {
+    "PostToolUse": [
+      { "matcher": "write_to_file|replace_file_content", "hooks": [ { "command": "~/bin/fmt.sh", "timeout": 20 } ] },
+    ],
+  },
+}

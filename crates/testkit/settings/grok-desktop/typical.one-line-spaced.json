@@ -1,0 +1,1 @@
+{"version": 1, "hooks": {"afterFileEdit": [{"command": "./hooks/format.sh"}], "beforeShellExecution": [{"command": "./hooks/audit.sh", "timeout": 10}]}}

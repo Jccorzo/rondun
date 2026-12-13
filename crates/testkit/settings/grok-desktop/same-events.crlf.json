@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "hooks": {
+    "stop": [
+      {
+        "command": "./hooks/notify.sh"
+      }
+    ],
+    "sessionStart": [
+      {
+        "command": "./hooks/hello.sh",
+        "matcher": ".*"
+      }
+    ]
+  }
+}

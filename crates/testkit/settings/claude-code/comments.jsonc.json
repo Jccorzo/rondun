@@ -1,0 +1,22 @@
+{
+  // My settings. Keep the model pinned.
+  "model": "opus",
+  /* Ask before anything touches the network. */
+  "permissions": {
+    "allow": [
+      "Bash(git diff:*)", // read-only
+      "Bash(git log:*)",
+    ],
+    "deny": ["WebFetch"], // no fetching
+  },
+  "hooks": {
+    // Sound when done.
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "afplay /System/Library/Sounds/Ping.aiff" }, // ping
+        ],
+      },
+    ],
+  }, // end of hooks
+}

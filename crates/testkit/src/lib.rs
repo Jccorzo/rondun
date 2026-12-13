@@ -1,5 +1,5 @@
-//! Fakes for tests (06, section 2.1): a clock, the example answers, and later saved hook events
-//! of each tool, temporary git repositories and the 16-process race.
+//! Fakes for tests (06, section 2.1): a clock, the example answers, sample settings files, and
+//! later saved hook events of each tool, temporary git repositories and the 16-process race.
 //!
 //! Only a dev-dependency. Files tests read at run time (saved hook samples) live under this
 //! crate, which every scope that uses it includes whole.
@@ -47,6 +47,28 @@ pub fn example(name: &str) -> serde_json::Value {
         .json
 }
 
+/// The sample settings files of one tool, by name, sorted: `claude-code`, `antigravity`, `codex`,
+/// `grok-desktop` or `grok-terminal`. Shaped like real files: comments, unknown keys, other hooks,
+/// CRLF, byte order marks, trailing commas. Kept byte for byte (`settings/.gitattributes`).
+pub fn settings_samples(tool: &str) -> Vec<(String, Vec<u8>)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("settings")
+        .join(tool);
+    let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| {
+            let path = e.expect("a readable folder").path();
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (name, std::fs::read(&path).expect("a readable sample"))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +82,16 @@ mod tests {
             start + rules::Millis::MINUTE
         );
         assert_eq!(example("session.waiting")["word"], "waiting");
+    }
+
+    #[test]
+    fn settings_samples_keep_their_bytes() {
+        let samples = settings_samples("claude-code");
+        assert!(samples.len() > 20);
+        let crlf = samples
+            .iter()
+            .find(|(n, _)| n == "typical.crlf.json")
+            .expect("the CRLF sample");
+        assert!(crlf.1.windows(2).any(|w| w == b"\r\n"));
     }
 }

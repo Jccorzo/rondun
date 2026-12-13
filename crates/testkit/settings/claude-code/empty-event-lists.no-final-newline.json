@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "Stop": [],
+    "SessionStart": [],
+    "PreToolUse": []
+  },
+  "theme": "dark"
+}

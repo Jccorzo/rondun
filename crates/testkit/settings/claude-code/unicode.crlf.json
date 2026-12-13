@@ -1,0 +1,13 @@
+{
+  "env": {
+    "GREETING": "¡Hola, señora Müller! 日本語 🚀",
+    "PATH_HINT": "C:\\Users\\Ana\\bin",
+    "QUOTE": "she said \"hi\"\ttab"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(echo é)"
+    ]
+  },
+  "apiKeyHelper": "/usr/local/bin/key-helper --profile 'work'"
+}

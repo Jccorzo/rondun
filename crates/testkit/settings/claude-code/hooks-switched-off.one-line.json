@@ -1,0 +1,1 @@
+{"disableAllHooks":true,"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}

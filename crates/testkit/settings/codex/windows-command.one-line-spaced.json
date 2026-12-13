@@ -1,0 +1,1 @@
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-send done", "commandWindows": "C:\\tools\\notify.exe done", "timeout": 5}]}]}}

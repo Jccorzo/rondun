@@ -1,0 +1,242 @@
+﻿{
+  "group-0": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-0.sh"
+      }
+    ]
+  },
+  "group-1": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-1.sh"
+      }
+    ]
+  },
+  "group-2": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-2.sh"
+      }
+    ]
+  },
+  "group-3": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-3.sh"
+      }
+    ]
+  },
+  "group-4": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-4.sh"
+      }
+    ]
+  },
+  "group-5": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-5.sh"
+      }
+    ]
+  },
+  "group-6": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-6.sh"
+      }
+    ]
+  },
+  "group-7": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-7.sh"
+      }
+    ]
+  },
+  "group-8": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-8.sh"
+      }
+    ]
+  },
+  "group-9": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-9.sh"
+      }
+    ]
+  },
+  "group-10": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-10.sh"
+      }
+    ]
+  },
+  "group-11": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-11.sh"
+      }
+    ]
+  },
+  "group-12": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-12.sh"
+      }
+    ]
+  },
+  "group-13": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-13.sh"
+      }
+    ]
+  },
+  "group-14": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-14.sh"
+      }
+    ]
+  },
+  "group-15": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-15.sh"
+      }
+    ]
+  },
+  "group-16": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-16.sh"
+      }
+    ]
+  },
+  "group-17": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-17.sh"
+      }
+    ]
+  },
+  "group-18": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-18.sh"
+      }
+    ]
+  },
+  "group-19": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-19.sh"
+      }
+    ]
+  },
+  "group-20": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-20.sh"
+      }
+    ]
+  },
+  "group-21": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-21.sh"
+      }
+    ]
+  },
+  "group-22": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-22.sh"
+      }
+    ]
+  },
+  "group-23": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-23.sh"
+      }
+    ]
+  },
+  "group-24": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-24.sh"
+      }
+    ]
+  },
+  "group-25": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-25.sh"
+      }
+    ]
+  },
+  "group-26": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-26.sh"
+      }
+    ]
+  },
+  "group-27": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-27.sh"
+      }
+    ]
+  },
+  "group-28": {
+    "enabled": true,
+    "Stop": [
+      {
+        "command": "./stop-28.sh"
+      }
+    ]
+  },
+  "group-29": {
+    "enabled": false,
+    "Stop": [
+      {
+        "command": "./stop-29.sh"
+      }
+    ]
+  }
+}

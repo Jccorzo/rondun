@@ -1,0 +1,25 @@
+{
+    "permissions": {
+        "additionalDirectories": [
+            "../shared",
+            "/opt/data"
+        ],
+        "allow": [],
+        "deny": []
+    },
+    "sandbox": {
+        "enabled": true,
+        "network": {
+            "allowedDomains": [
+                "github.com",
+                "crates.io"
+            ],
+            "proxy": {
+                "port": 8080
+            }
+        }
+    },
+    "outputStyle": "Explanatory",
+    "feedbackSurveyRate": 0,
+    "spinnerTipsEnabled": false
+}

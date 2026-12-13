@@ -1,0 +1,26 @@
+{
+  "env": {
+    "USERPROFILE_HINT": "C:\\Users\\Ana Li"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Program Files\\Git\\bin\\bash.exe",
+            "args": [
+              "-c",
+              "echo hi"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Read(C:\\Users\\Ana Li\\notes\\**)"
+    ]
+  }
+}

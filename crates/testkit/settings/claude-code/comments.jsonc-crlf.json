@@ -1,0 +1,9 @@
+{
+  // Windows machine, CRLF.
+  "model": "sonnet",
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "powershell -File C:\\hooks\\check.ps1" } ] }
+    ]
+  }
+}
