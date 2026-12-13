@@ -465,6 +465,10 @@ impl Files {
                             f.refused.as_ref().map_or("", |r| r.message.as_str())
                         ),
                     )),
+                    // A shortcut's file is read only by design: nothing to decide.
+                    Some(FileWord::HeldBack)
+                        if f.held.as_ref().and_then(OpenWord::known)
+                            == Some(rules::project_file::HeldBack::ReadOnly) => {}
                     Some(FileWord::HeldBack) => out.push(need(
                         NeedKind::HeldBack,
                         format!(

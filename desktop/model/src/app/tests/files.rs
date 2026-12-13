@@ -447,6 +447,22 @@ fn many_files_gone_names_them_and_a_held_back_file_says_why() {
 }
 
 #[test]
+fn a_shortcuts_read_only_file_needs_nobody() {
+    let mut p = project("p1", "shop", &[], "ok");
+    p["counts"]["held_back"] = 1.into();
+    let mut m = connected(&[]);
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let out = answer(&mut m, &ask_for(&out, "/local/projects"), projects(&[p]));
+    let mut list = files_of("p1", &[("design/logo.md", "held_back")]);
+    list["files"][0]["held"] = "read_only".into();
+    answer(&mut m, &ask_for(&out, "/projects/p1/files"), list);
+    assert!(files_props(&m).needs.is_empty());
+}
+
+#[test]
 fn the_menu_says_when_project_files_need_you() {
     let m = with_projects(&[], &[project("p2", "zulu", &[], "missing")]);
     let menu = crate::menu::menu_with_files(
