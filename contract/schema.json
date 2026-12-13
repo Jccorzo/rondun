@@ -291,6 +291,14 @@
           },
           "type": "array"
         },
+        "new_messages": {
+          "default": [],
+          "description": "The messages of `messages` this session gets for the first time: the hook shows these\nas new (\"new messages\" at a prompt). Each one now has a receipt for this session.",
+          "items": {
+            "$ref": "#/$defs/MessageId"
+          },
+          "type": "array"
+        },
         "notes": {
           "items": {
             "$ref": "#/$defs/NoteView"
@@ -623,6 +631,74 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "CheckpointReadAnswer": {
+      "description": "`GET /sessions/{session}/checkpoints/{seq}`, in the browser: one checkpoint's facts, its\ndownload links and key. Any member reads the code; the conversation only its own person and\nwhoever continues the work (`conversation` says which, and why not). Every read is audited,\nand its own person sees the reads.",
+      "properties": {
+        "checkpoint": {
+          "$ref": "#/$defs/CheckpointView"
+        },
+        "conversation": {
+          "$ref": "#/$defs/ConversationAccessOrUnknown"
+        },
+        "data_key": {
+          "description": "The data key, base64.",
+          "type": "string"
+        },
+        "downloads": {
+          "items": {
+            "$ref": "#/$defs/FileLink"
+          },
+          "type": "array"
+        },
+        "facts": true,
+        "reads": {
+          "description": "Who read it, newest first: only for its own person, else empty.",
+          "items": {
+            "$ref": "#/$defs/CheckpointReadView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "checkpoint",
+        "facts",
+        "downloads",
+        "data_key",
+        "conversation",
+        "reads"
+      ],
+      "type": "object"
+    },
+    "CheckpointReadView": {
+      "description": "One read of a checkpoint's files: who, when, and whether it included the conversation. Its\nown person sees \"Bob read this at 14:06\".",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "mode": {
+          "$ref": "#/$defs/CheckpointModeOrUnknown"
+        },
+        "person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "at"
+      ],
+      "type": "object"
+    },
     "CheckpointSetting": {
       "enum": [
         "off",
@@ -692,7 +768,7 @@
         },
         "delete_after": {
           "$ref": "#/$defs/Time",
-          "description": "Past this, every reader treats it as gone."
+          "description": "Past this, every reader treats it as gone. Read now (`rules::checkpoint::kept`), so it\nmoves with the session's events, the item and the repository's settings."
         },
         "item": {
           "anyOf": [
@@ -757,7 +833,7 @@
         },
         "delete_after": {
           "$ref": "#/$defs/Time",
-          "description": "Past this, every reader treats it as gone."
+          "description": "Past this, every reader treats it as gone. Read now (`rules::checkpoint::kept`), so it\nmoves with the session's events, the item and the repository's settings."
         },
         "item": {
           "anyOf": [
@@ -806,6 +882,25 @@
         "created_at",
         "delete_after",
         "actions"
+      ],
+      "type": "object"
+    },
+    "CheckpointsAnswer": {
+      "description": "`GET /sessions/{session}/checkpoints`, in the browser: the session's checkpoints that can\nstill be read, newest first.",
+      "properties": {
+        "checkpoints": {
+          "items": {
+            "$ref": "#/$defs/CheckpointView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "checkpoints"
       ],
       "type": "object"
     },
@@ -1231,6 +1326,32 @@
       "anyOf": [
         {
           "$ref": "#/$defs/ConnectionWord"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ConversationAccess": {
+      "enum": [
+        "included",
+        "not_saved",
+        "deleted",
+        "not_yours"
+      ],
+      "type": "string",
+      "x-labels": {
+        "deleted": "Deleted",
+        "included": "Included",
+        "not_saved": "Not stored for this team",
+        "not_yours": "Only its person and whoever continues the work can read it"
+      }
+    },
+    "ConversationAccessOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConversationAccess"
         },
         {
           "type": "string"
@@ -3502,6 +3623,18 @@
         "kind": {
           "$ref": "#/$defs/MessageKindOrUnknown"
         },
+        "shown_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When a hook first showed it to a session it was meant for (a receipt): \"the hook showed\nit\", not \"the agent understood it\". `None` until then."
+        },
         "to_item": {
           "anyOf": [
             {
@@ -3616,6 +3749,18 @@
         },
         "server_time": {
           "$ref": "#/$defs/Time"
+        },
+        "shown_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When a hook first showed it to a session it was meant for (a receipt): \"the hook showed\nit\", not \"the agent understood it\". `None` until then."
         },
         "to_item": {
           "anyOf": [
@@ -4548,6 +4693,12 @@
     "SettingsSave": {
       "description": "`PUT /settings`: an admin in the browser, with the version seen.",
       "properties": {
+        "checkpoint_keep_ms": {
+          "default": 2592000000,
+          "description": "How long checkpoints are kept after their session's last event, 1 to 30 days. Left out:\n30 days.",
+          "format": "int64",
+          "type": "integer"
+        },
         "checkpoints": {
           "$ref": "#/$defs/CheckpointSetting"
         },
@@ -4612,6 +4763,12 @@
             }
           ],
           "description": "Who saved the current version, and when: a 409 shows \"Bob changed this at 14:20\".\n`None` until someone saves."
+        },
+        "checkpoint_keep_ms": {
+          "default": 2592000000,
+          "description": "How long checkpoints are kept after their session's last event\n(`rules::repository::Settings::keep`). Missing from older servers: 30 days.",
+          "format": "int64",
+          "type": "integer"
         },
         "checkpoints": {
           "$ref": "#/$defs/CheckpointSettingOrUnknown"
@@ -4683,6 +4840,12 @@
             }
           ],
           "description": "Who saved the current version, and when: a 409 shows \"Bob changed this at 14:20\".\n`None` until someone saves."
+        },
+        "checkpoint_keep_ms": {
+          "default": 2592000000,
+          "description": "How long checkpoints are kept after their session's last event\n(`rules::repository::Settings::keep`). Missing from older servers: 30 days.",
+          "format": "int64",
+          "type": "integer"
         },
         "checkpoints": {
           "$ref": "#/$defs/CheckpointSettingOrUnknown"
@@ -6312,6 +6475,28 @@
       ]
     },
     {
+      "list": "conversation_access",
+      "type": "ConversationAccess",
+      "words": [
+        {
+          "label": "Included",
+          "word": "included"
+        },
+        {
+          "label": "Not stored for this team",
+          "word": "not_saved"
+        },
+        {
+          "label": "Deleted",
+          "word": "deleted"
+        },
+        {
+          "label": "Only its person and whoever continues the work can read it",
+          "word": "not_yours"
+        }
+      ]
+    },
+    {
       "list": "takeover_state",
       "type": "TakeoverState",
       "words": [
@@ -6939,6 +7124,22 @@
       "method": "GET",
       "name": "item_checkpoint",
       "path": "/v0/teams/{team}/repositories/{repository}/items/{item}/checkpoint",
+      "request": null
+    },
+    {
+      "answer": "CheckpointsAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "session_checkpoints",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints",
+      "request": null
+    },
+    {
+      "answer": "CheckpointReadAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "checkpoint_read",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}",
       "request": null
     },
     {

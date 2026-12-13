@@ -254,6 +254,7 @@ fn message(word: MessageWord) -> MessageView {
         answered_at: answered.then(|| at(-1)),
         due_at: due,
         created_at: at(-10),
+        shown_at: Some(at(-9)),
         actions: action_views(actions::message_actions(kind, state, true, &reader())),
     }
 }
@@ -453,6 +454,7 @@ fn settings() -> SettingsView {
         checkpoints: CheckpointSetting::Code.into(),
         lease_ms: defaults.lease.0,
         idle_lease_ms: defaults.idle_lease.0,
+        checkpoint_keep_ms: defaults.keep.0,
         version: 4,
         changed_by: Some(bob()),
         changed_at: Some(at(-100)),

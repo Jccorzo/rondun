@@ -35,6 +35,8 @@ pub fn document() -> Value {
         CheckpointBeginAnswer,
         CheckpointCommit,
         ItemCheckpointAnswer,
+        CheckpointsAnswer,
+        CheckpointReadAnswer,
         TakeoverOffer,
         TakeoverAccept,
         TakeoverAcceptAnswer,
