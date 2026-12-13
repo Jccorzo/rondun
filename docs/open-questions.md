@@ -116,6 +116,11 @@ C11. **Accepted rows keep no answer.** The store keeps the server's answer only 
 C12. **A second copy on one Mac shares the Keychain.** `AGENT_SYNC_HOME` moves every folder, but
     `platform::secrets::system` on macOS is always the login Keychain, so two copies share the
     machine token's name. The core reads the token only once a server address is set.
+    Settled (2026-12-13, checkpoint area): `AGENT_SYNC_SECRETS=file` keeps secrets in `0600`
+    files in the data folder's `secrets/` instead of the system's store
+    (`platform::secrets::SECRETS_VARIABLE`). It is an explicit opt-in for tests and a second
+    copy; any other value is an error, never a fallback. Two copies on one Mac set both
+    `AGENT_SYNC_HOME` and `AGENT_SYNC_SECRETS=file`.
 C13. **The machine's name at sign-in** is `--name`, else the `HOSTNAME` or `COMPUTERNAME`
     variable, else "this machine". `platform` could read the system's name.
 C14. **Signing in again after a removal.** The server answers `409 wrong_state` to a sign-in
