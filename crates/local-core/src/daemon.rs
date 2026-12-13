@@ -68,6 +68,9 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
             now: system_now,
         };
         let core = Core::serving(local.clone(), find, system_now, Some(Arc::new(routes)));
+        let _ = core
+            .shelf
+            .set(checkpoint::Shelf::new(folders.checkpoints()));
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let stopped = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
             let _ = rx.wait_for(|s| *s).await;

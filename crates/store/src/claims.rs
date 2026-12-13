@@ -130,6 +130,27 @@ pub(crate) fn take(
     claim_id: Option<&str>,
     now: Millis,
 ) -> Result<Taken> {
+    take_as(tx, item, session, claim_id, now, Sent::AsClaim)
+}
+
+/// How a new claim of a team repository reaches the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sent {
+    /// A `claim` row in the outbox.
+    AsClaim,
+    /// Inside the `takeover_accept` row the caller queues: no row of its own.
+    ByTakeover,
+}
+
+/// [`take`], saying how the claim reaches the server.
+pub(crate) fn take_as(
+    tx: &Transaction<'_>,
+    item: &str,
+    session: &str,
+    claim_id: Option<&str>,
+    now: Millis,
+    sent: Sent,
+) -> Result<Taken> {
     let (tracker, repository): (String, String) = tx
         .query_row(
             "SELECT tracker_state, repository_id FROM items WHERE id = ?1",
@@ -201,7 +222,7 @@ pub(crate) fn take(
             if n != 1 {
                 return Err(Refusal::new(Code::ItemTaken).into());
             }
-            if repo.home != Home::Machine {
+            if repo.home != Home::Machine && sent == Sent::AsClaim {
                 let body = serde_json::json!({
                     "item": item,
                     "session": session,
