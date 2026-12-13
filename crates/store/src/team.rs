@@ -450,7 +450,8 @@ mod tests {
             .unwrap()
             .session
             .unwrap();
-        s.claim(&item, &sess.id, None, T0).unwrap();
+        s.claim(&item, &sess.id, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
         let rows = s.pending(&r.id, 10, T0).unwrap();
         let claim = rows.iter().find(|r| r.kind == OutboxKind::Request).unwrap();
         assert_eq!(claim.body["route"], "claim");
@@ -570,7 +571,8 @@ mod tests {
             .unwrap()
             .session
             .unwrap();
-        s.claim(&item.id, &sess.id, None, T0).unwrap();
+        s.claim(&item.id, &sess.id, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
         let rows = s.pending(&r.id, 10, T0).unwrap();
         let claim = rows.iter().find(|r| r.body["route"] == "claim").unwrap();
         assert_eq!(claim.body["body"]["item"], "shared-42");

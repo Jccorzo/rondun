@@ -7,6 +7,7 @@
 use crate::error::word;
 use crate::{Result, Store, new_id};
 use api::requests::{Change, ChangeBody};
+use rules::actions::Surface;
 use rules::repository::{UploadState, upload_step};
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -123,6 +124,7 @@ pub(crate) fn enqueue_change(
 }
 
 /// Adds a request for another machine route of `api::ROUTES`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn enqueue_request(
     tx: &Transaction<'_>,
     repository: &str,
@@ -130,10 +132,18 @@ pub(crate) fn enqueue_request(
     params: &[&str],
     body: &serde_json::Value,
     entity: &str,
+    surface: Surface,
     at: Millis,
 ) -> Result<i64> {
     debug_assert!(api::ROUTES.iter().any(|r| r.name == route), "{route}");
-    let value = serde_json::json!({ "route": route, "params": params, "body": body });
+    // Who asked: the core sends the request with it (`agent-sync-surface`), so the server
+    // decides what an agent may do by who asked, not by who sends.
+    let value = serde_json::json!({
+        "route": route,
+        "params": params,
+        "body": body,
+        "surface": surface.as_str(),
+    });
     enqueue(
         tx,
         repository,
@@ -275,7 +285,9 @@ impl Store {
     }
 
     /// Adds a request for a machine route of `api::ROUTES` (claims, paths, messages…) to a team
-    /// repository's outbox, for callers outside the store (takeovers, messages).
+    /// repository's outbox, for callers outside the store (takeovers, messages), asked by
+    /// `surface`.
+    #[allow(clippy::too_many_arguments)]
     pub fn enqueue_request(
         &mut self,
         repository: &str,
@@ -283,10 +295,11 @@ impl Store {
         params: &[&str],
         body: &serde_json::Value,
         entity: &str,
+        surface: Surface,
         now: Millis,
     ) -> Result<i64> {
         self.write(now, |tx| {
-            enqueue_request(tx, repository, route, params, body, entity, now)
+            enqueue_request(tx, repository, route, params, body, entity, surface, now)
         })
     }
 }

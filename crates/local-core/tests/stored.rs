@@ -191,7 +191,15 @@ async fn two_stores_share_one_42_and_two_hours_offline_undo_nothing() {
     // Meanwhile her lease ran out on the server, and Bob took #42.
     let bob_session = bob.event("conv-bob", HookEvent::Start, 1).session.unwrap();
     bob.local
-        .with(|s, now| s.claim(&bob.issue, &bob_session.id, None, now))
+        .with(|s, now| {
+            s.claim(
+                &bob.issue,
+                &bob_session.id,
+                None,
+                rules::actions::Surface::Agent,
+                now,
+            )
+        })
         .unwrap();
     bob.core().round().await.unwrap();
     assert_eq!(
@@ -218,4 +226,46 @@ async fn two_stores_share_one_42_and_two_hours_offline_undo_nothing() {
     );
     let _ = ana.local.machine().unwrap();
     let _ = ana.local.item_by_ref(&ana.repo, "#42").unwrap();
+}
+
+/// What an agent asked for goes to the server as the agent's (`agent-sync-surface: agent`),
+/// what the person typed as the command's (no header). Before, every outbox row went without
+/// the header, so the server took an agent's writes for the person's.
+#[tokio::test]
+async fn each_queued_write_is_sent_for_whoever_asked() {
+    let fake = FakeServer::start().await;
+    CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+    let ana_person = fake.add_person("Ana");
+    let team = fake.add_team(&ana_person);
+    let ana = Machine::new(&fake, &ana_person, &team, "ana-mac");
+    ana.core().round().await.unwrap();
+    let session = ana.event("conv-ana", HookEvent::Start, 1).session.unwrap();
+    // The agent takes #42 through MCP.
+    let mcp = Mcp {
+        api: ana.local.as_ref(),
+        now,
+        new_id: testkit::server::new_id,
+    };
+    let (status, answer) = mcp
+        .call(
+            "sync_claim",
+            serde_json::json!({"session": session.handle, "item": "#42"}),
+        )
+        .unwrap();
+    assert!((200..300).contains(&status), "{status} {answer}");
+    ana.core().round().await.unwrap();
+    // The person lets it go with `agent-sync release`.
+    ana.local
+        .with(|s, now| s.release(&session.id, rules::actions::Surface::Command, now))
+        .unwrap();
+    ana.core().round().await.unwrap();
+    assert_eq!(ana.pending(), 0);
+    assert_eq!(fake.surfaces("claim"), vec![Some("agent".to_owned())]);
+    assert_eq!(fake.surfaces("claim_release"), vec![None]);
+    let batches = fake.surfaces("batch");
+    assert!(!batches.is_empty());
+    assert!(
+        batches.iter().all(|s| s.as_deref() == Some("agent")),
+        "{batches:?}"
+    );
 }

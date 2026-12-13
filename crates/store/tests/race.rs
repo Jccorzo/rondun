@@ -89,8 +89,17 @@ fn race_child() {
     let Ok(item) = s.item_by_ref(&repo.id, &number.to_string(), now()) else {
         return;
     };
-    if s.claim(&item.id, &session, None, now()).is_ok() && pick(n + 1, 2) == 0 {
-        let _ = s.release(&session, now());
+    if s.claim(
+        &item.id,
+        &session,
+        None,
+        rules::actions::Surface::Agent,
+        now(),
+    )
+    .is_ok()
+        && pick(n + 1, 2) == 0
+    {
+        let _ = s.release(&session, rules::actions::Surface::Agent, now());
     }
     let _ = store::spool::record(&dir, &event(n, HookEvent::End), now());
 }

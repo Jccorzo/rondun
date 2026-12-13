@@ -5,7 +5,7 @@
 
 use crate::local::{
     ApiAnswer, ApiCall, HandleRef, Local, LocalError, LocalResult, OUTBOX_ROUTES, Outgoing,
-    Pending, Repo, Settled, waiting,
+    Pending, Repo, Settled, Surface, waiting,
 };
 use api::error::Current;
 use api::requests::{
@@ -136,8 +136,15 @@ impl StoreLocal {
         else {
             return bad_input("The body is a ClaimRequest.");
         };
-        let taken =
-            self.with(|s, now| s.claim(req.item.as_str(), req.session.as_str(), Some(claim), now));
+        let taken = self.with(|s, now| {
+            s.claim(
+                req.item.as_str(),
+                req.session.as_str(),
+                Some(claim),
+                call.surface,
+                now,
+            )
+        });
         match taken {
             Ok(t) => {
                 let status = match t {
@@ -171,7 +178,7 @@ impl StoreLocal {
         else {
             return bad_input("The body is a ReleaseRequest.");
         };
-        match self.with(|s, now| s.release(req.session.as_str(), now)) {
+        match self.with(|s, now| s.release(req.session.as_str(), call.surface, now)) {
             Ok(Some(c)) => json(
                 200,
                 &One {
@@ -203,8 +210,15 @@ impl StoreLocal {
             .map(|p| (p.path.clone(), p.mode.0))
             .collect();
         // In a team repository the store queues `claim_paths` in the same write.
-        let set =
-            self.with(|s, now| s.set_paths(req.session.as_str(), &paths, req.seen_version, now));
+        let set = self.with(|s, now| {
+            s.set_paths(
+                req.session.as_str(),
+                &paths,
+                req.seen_version,
+                call.surface,
+                now,
+            )
+        });
         match set {
             Ok(c) => json(
                 200,
@@ -278,10 +292,16 @@ impl Local for StoreLocal {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    // Rows queued before the surface was kept: an agent's, the narrowest.
+                    let surface = row.body["surface"]
+                        .as_str()
+                        .and_then(|w| w.parse().ok())
+                        .unwrap_or(Surface::Agent);
                     Ok(Outgoing::Request {
                         route: route.name,
                         params,
                         body: row.body["body"].clone(),
+                        surface,
                     })
                 }
             };
@@ -371,7 +391,7 @@ impl crate::local::LocalApi for StoreLocal {
                 let body = call.body.cloned().unwrap_or(serde_json::Value::Null);
                 Some(
                     match self.with(|s, now| {
-                        s.enqueue_request(&repo.id, name, &params, &body, entity, now)
+                        s.enqueue_request(&repo.id, name, &params, &body, entity, call.surface, now)
                     }) {
                         Ok(seq) => waiting(seq),
                         Err(e) => error_answer(e, None),

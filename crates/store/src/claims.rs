@@ -8,6 +8,7 @@ use crate::outbox;
 use crate::repositories::RepositoryRow;
 use crate::{Result, Store, new_id, sessions};
 use api::requests::{PathRequest, PathsRequest};
+use rules::actions::Surface;
 use rules::claim::{
     ClaimMove, ClaimState, ClaimStatus, EditVerdict, Holder, PathMode, TakeFacts, TakeOutcome,
     claim_step, edit_verdict, lease_length, renewed_until,
@@ -128,6 +129,7 @@ pub(crate) fn take(
     item: &str,
     session: &str,
     claim_id: Option<&str>,
+    surface: Surface,
     now: Millis,
 ) -> Result<Taken> {
     let (tracker, repository): (String, String) = tx
@@ -207,7 +209,16 @@ pub(crate) fn take(
                     "session": session,
                 });
                 // About the item, so the item reads "waiting" until the team answers.
-                outbox::enqueue_request(tx, &repository, "claim", &[&id], &body, item, now)?;
+                outbox::enqueue_request(
+                    tx,
+                    &repository,
+                    "claim",
+                    &[&id],
+                    &body,
+                    item,
+                    surface,
+                    now,
+                )?;
             }
             Ok(Taken::Created(get(tx, &id)?))
         }
@@ -255,6 +266,7 @@ fn explain_taken(tx: &Transaction<'_>, item: &str, r: Refusal) -> Refusal {
 pub(crate) fn release(
     tx: &Transaction<'_>,
     session: &str,
+    surface: Surface,
     now: Millis,
 ) -> Result<Option<ClaimRow>> {
     let held: Option<String> = tx
@@ -293,7 +305,16 @@ pub(crate) fn release(
     )?;
     if word::<Home>(&home)? != Home::Machine {
         let body = serde_json::json!({ "session": session });
-        outbox::enqueue_request(tx, &repo, "claim_release", &[&id], &body, &row.item_id, now)?;
+        outbox::enqueue_request(
+            tx,
+            &repo,
+            "claim_release",
+            &[&id],
+            &body,
+            &row.item_id,
+            surface,
+            now,
+        )?;
     }
     Ok(Some(row))
 }
@@ -413,26 +434,33 @@ fn rank(v: EditVerdict) -> u8 {
 }
 
 impl Store {
-    /// Takes an item (by id) for a session (by id or handle). Refusals come from
-    /// `rules::claim::take`: `item_taken` names the holder.
+    /// Takes an item (by id) for a session (by id or handle), asked by `surface`. Refusals
+    /// come from `rules::claim::take`: `item_taken` names the holder.
     pub fn claim(
         &mut self,
         item: &str,
         session: &str,
         claim_id: Option<&str>,
+        surface: Surface,
         now: Millis,
     ) -> Result<Taken> {
         self.write(now, |tx| {
             let s = sessions::find(tx, session)?;
-            take(tx, item, &s.id, claim_id, now)
+            take(tx, item, &s.id, claim_id, surface, now)
         })
     }
 
-    /// Lets go of the item the session (by id or handle) holds. `None`: it held nothing.
-    pub fn release(&mut self, session: &str, now: Millis) -> Result<Option<ClaimRow>> {
+    /// Lets go of the item the session (by id or handle) holds, asked by `surface`. `None`: it
+    /// held nothing.
+    pub fn release(
+        &mut self,
+        session: &str,
+        surface: Surface,
+        now: Millis,
+    ) -> Result<Option<ClaimRow>> {
         self.write(now, |tx| {
             let s = sessions::find(tx, session)?;
-            release(tx, &s.id, now)
+            release(tx, &s.id, surface, now)
         })
     }
 
@@ -464,6 +492,7 @@ impl Store {
         session: &str,
         paths: &[(String, PathMode)],
         seen_version: i64,
+        surface: Surface,
         now: Millis,
     ) -> Result<ClaimRow> {
         self.write(now, |tx| {
@@ -536,6 +565,7 @@ impl Store {
                     &[&claim],
                     &serde_json::to_value(&body)?,
                     &claim,
+                    surface,
                     now,
                 )?;
             }
@@ -587,14 +617,18 @@ mod tests {
         let mut s = store();
         let (a, b, item) = two_sessions(&mut s);
         assert!(matches!(
-            s.claim(&item, &a, None, T0).unwrap(),
+            s.claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+                .unwrap(),
             Taken::Created(_)
         ));
         assert!(matches!(
-            s.claim(&item, &a, None, T0).unwrap(),
+            s.claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+                .unwrap(),
             Taken::AlreadyYours(_)
         ));
-        let err = s.claim(&item, &b, None, T0).unwrap_err();
+        let err = s
+            .claim(&item, &b, None, rules::actions::Surface::Agent, T0)
+            .unwrap_err();
         assert_eq!(err.code(), Some(Code::ItemTaken));
         assert!(err.to_string().contains("Claude Code"), "{err}");
     }
@@ -603,13 +637,17 @@ mod tests {
     fn an_expired_lease_lets_another_take_the_item() {
         let mut s = store();
         let (a, b, item) = two_sessions(&mut s);
-        s.claim(&item, &a, None, T0).unwrap();
+        s.claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
         let later = T0 + rules::repository::LEASE_DEFAULT + Millis::SECOND;
         assert_eq!(
             s.held_claim(&a, later).unwrap().unwrap().status,
             ClaimStatus::Expired
         );
-        let Taken::Created(c) = s.claim(&item, &b, None, later).unwrap() else {
+        let Taken::Created(c) = s
+            .claim(&item, &b, None, rules::actions::Surface::Agent, later)
+            .unwrap()
+        else {
             panic!()
         };
         assert_eq!(c.status, ClaimStatus::Live);
@@ -630,7 +668,8 @@ mod tests {
     fn a_late_renewal_works_if_nobody_took_the_item() {
         let mut s = store();
         let (a, _b, item) = two_sessions(&mut s);
-        s.claim(&item, &a, None, T0).unwrap();
+        s.claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
         let later = T0 + Millis::hours(1);
         let mut e = event(HookEvent::Prompt, 10);
         e.at = later.0;
@@ -646,14 +685,25 @@ mod tests {
         let (a, _b, item) = two_sessions(&mut s);
         let repo = s.session(&a, T0).unwrap().repository_id;
         let other = s.add_issue(&repo, 43, "Other", T0).unwrap();
-        s.claim(&item, &a, None, T0).unwrap();
+        s.claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
         assert_eq!(
-            s.claim(&other, &a, None, T0).unwrap_err().code(),
+            s.claim(&other, &a, None, rules::actions::Surface::Agent, T0)
+                .unwrap_err()
+                .code(),
             Some(Code::SessionBusy)
         );
-        s.release(&a, T0).unwrap().unwrap();
-        assert_eq!(s.release(&a, T0).unwrap(), None);
-        assert!(s.claim(&other, &a, None, T0).is_ok());
+        s.release(&a, rules::actions::Surface::Agent, T0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            s.release(&a, rules::actions::Surface::Agent, T0).unwrap(),
+            None
+        );
+        assert!(
+            s.claim(&other, &a, None, rules::actions::Surface::Agent, T0)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -662,12 +712,16 @@ mod tests {
         let (a, b, item) = two_sessions(&mut s);
         let repo = s.session(&a, T0).unwrap().repository_id;
         let other = s.add_issue(&repo, 43, "Other", T0).unwrap();
-        let ca = s.claim(&item, &a, None, T0).unwrap();
-        s.claim(&other, &b, None, T0).unwrap();
+        let ca = s
+            .claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
+        s.claim(&other, &b, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
         s.set_paths(
             &a,
             &[("src/".into(), PathMode::Exclusive)],
             ca.claim().paths_version,
+            rules::actions::Surface::Agent,
             T0,
         )
         .unwrap();
@@ -677,6 +731,7 @@ mod tests {
                 &b,
                 &[("src/a.rs".into(), PathMode::Exclusive)],
                 cb.paths_version,
+                rules::actions::Surface::Agent,
                 T0,
             )
             .unwrap_err();
@@ -686,6 +741,7 @@ mod tests {
             &b,
             &[("src/a.rs".into(), PathMode::Shared)],
             cb.paths_version,
+            rules::actions::Surface::Agent,
             T0,
         )
         .unwrap();
@@ -694,6 +750,7 @@ mod tests {
                 &b,
                 &[("src/a.rs".into(), PathMode::Shared)],
                 cb.paths_version,
+                rules::actions::Surface::Agent,
                 T0,
             )
             .unwrap_err();
@@ -706,7 +763,13 @@ mod tests {
         assert_eq!(answer.verdict, Some(EditVerdict::Warn));
         // A bad path is refused before anything is written.
         let err = s
-            .set_paths(&a, &[("../x".into(), PathMode::Shared)], 2, T0)
+            .set_paths(
+                &a,
+                &[("../x".into(), PathMode::Shared)],
+                2,
+                rules::actions::Surface::Agent,
+                T0,
+            )
             .unwrap_err();
         assert_eq!(err.code(), Some(Code::BadInput));
     }
@@ -728,7 +791,8 @@ mod tests {
             T0,
         )
         .unwrap();
-        s.claim(&item, &a, None, T0).unwrap();
+        s.claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
         assert_eq!(s.item(&item, T0).unwrap().share, ShareStatus::Waiting);
         let row = s.pending(&repo, 10, T0).unwrap().pop().unwrap();
         s.settle(row.seq, UploadState::Accepted, None, T0).unwrap();
@@ -759,12 +823,15 @@ mod tests {
         let (a, _b, item) = two_sessions(&mut s);
         let repo = s.session(&a, T0).unwrap().repository_id;
         make_team(&mut s, &repo);
-        let c = s.claim(&item, &a, None, T0).unwrap();
+        let c = s
+            .claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
         let claim = c.claim().id.clone();
         s.set_paths(
             &a,
             &[("src/".into(), PathMode::Exclusive)],
             c.claim().paths_version,
+            rules::actions::Surface::Agent,
             T0,
         )
         .unwrap();
@@ -790,7 +857,9 @@ mod tests {
         let (a, _b, item) = two_sessions(&mut s);
         let repo = s.session(&a, T0).unwrap().repository_id;
         make_team(&mut s, &repo);
-        let c = s.claim(&item, &a, None, T0).unwrap();
+        let c = s
+            .claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
         s.conn()
             .execute_batch(
                 "CREATE TEMP TRIGGER no_outbox BEFORE INSERT ON main.outbox
@@ -802,6 +871,7 @@ mod tests {
                 &a,
                 &[("src/".into(), PathMode::Exclusive)],
                 c.claim().paths_version,
+                rules::actions::Surface::Agent,
                 T0,
             )
             .is_err()
@@ -822,7 +892,8 @@ mod tests {
     fn the_sweep_only_tidies() {
         let mut s = store();
         let (a, _b, item) = two_sessions(&mut s);
-        s.claim(&item, &a, None, T0).unwrap();
+        s.claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
         assert_eq!(s.sweep_claims(T0).unwrap(), 0);
         let later = T0 + Millis::hours(3);
         assert_eq!(s.sweep_claims(later).unwrap(), 1);

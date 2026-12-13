@@ -219,7 +219,7 @@ impl Store {
                 )?;
                 old_claim = Some(claim);
             }
-            let taken = claims::take(tx, &t.item_id, session, None, now)?;
+            let taken = claims::take(tx, &t.item_id, session, None, Surface::Agent, now)?;
             if let Some(old) = old_claim {
                 tx.execute(
                     "INSERT INTO claim_paths (claim_id, path, mode)

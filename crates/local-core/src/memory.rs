@@ -192,14 +192,26 @@ impl MemoryLocal {
         })
     }
 
-    /// A request for a route, as the store writes one for a claim or a message. Returns the
-    /// row's number.
+    /// A request for a route, as the store writes one for a claim or a message, asked by an
+    /// agent. Returns the row's number.
     pub fn request(
         &self,
         repo: &RepositoryId,
         route: &'static str,
         params: Vec<String>,
         body: serde_json::Value,
+    ) -> i64 {
+        self.request_for(repo, route, params, body, Surface::Agent)
+    }
+
+    /// [`MemoryLocal::request`], asked by `surface`.
+    pub fn request_for(
+        &self,
+        repo: &RepositoryId,
+        route: &'static str,
+        params: Vec<String>,
+        body: serde_json::Value,
+        surface: Surface,
     ) -> i64 {
         self.with(|m| {
             let seq = m.outbox.keys().next_back().map_or(1, |s| s + 1);
@@ -211,6 +223,7 @@ impl MemoryLocal {
                         route,
                         params,
                         body,
+                        surface,
                     },
                     upload: UploadState::Pending,
                     answer: None,
@@ -314,6 +327,7 @@ impl Local for MemoryLocal {
                             route,
                             params,
                             body,
+                            surface,
                         } => {
                             let mut body = body.clone();
                             map_ids(&mut body, &m.mappings);
@@ -329,6 +343,7 @@ impl Local for MemoryLocal {
                                 route,
                                 params,
                                 body,
+                                surface: *surface,
                             }
                         }
                     };

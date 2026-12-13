@@ -58,6 +58,8 @@ pub enum Outgoing {
         route: &'static str,
         params: Vec<String>,
         body: serde_json::Value,
+        /// Who asked for it: the request is sent for them (`agent-sync-surface`).
+        surface: Surface,
     },
 }
 

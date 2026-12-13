@@ -10,6 +10,7 @@ use crate::outbox;
 use crate::repositories::{self, RepositorySpec};
 use crate::{Result, Store, new_id};
 use api::Word;
+use rules::actions::Surface;
 use rules::claim::{ClaimMove, ClaimState, EditVerdict, claim_step, lease_length};
 use rules::repository::{Home, ShareStatus, Watching};
 use rules::session::{
@@ -497,7 +498,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
                 };
                 outbox::enqueue_change(tx, &repo.id, &new_item, body, e.seq, Millis(e.at))?;
             }
-            claims::take(tx, &new_item, &id, None, now)?;
+            claims::take(tx, &new_item, &id, None, Surface::Agent, now)?;
             item = Some(new_item);
         }
     }
