@@ -294,15 +294,49 @@ pub fn checkpoint_command(agent: Agent) -> String {
     )
 }
 
+/// The commands a cloud without hooks asks its agent to run for the project files (plan 07,
+/// 6.5): fetch at the start, send before it finishes.
+pub fn files_command(direction: &str) -> String {
+    format!("~/.agent-sync/bin/agent-sync files {direction}")
+}
+
+/// The versions of the `AGENTS.md` section, oldest first. A repository connected by an older
+/// version holds that version's block: connect replaces it with the newest, and disconnect
+/// removes any of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    /// Checkpoints only.
+    Checkpoints,
+    /// Checkpoints, and the project files.
+    WithFiles,
+}
+
+impl Section {
+    const NEWEST: Section = Section::WithFiles;
+    const ALL: [Section; 2] = [Section::Checkpoints, Section::WithFiles];
+}
+
 /// The section a cloud without hooks gets in `AGENTS.md`, without its marker lines and with
 /// `\n` line endings.
-fn agents_md_section(agent: Agent) -> String {
+fn agents_md_section(agent: Agent, version: Section) -> String {
     let (title, extra) = match agent {
         Agent::Codex => (
             "Codex Cloud",
             "If the task has SSH access, the person can also run the same command over SSH.\n",
         ),
         _ => ("Antigravity Remote Agents", ""),
+    };
+    let files = match version {
+        Section::Checkpoints => String::new(),
+        Section::WithFiles => format!(
+            "At the start of your work run: `{pull}`\n\
+             Before you finish run:         `{push}`\n\
+             Project files (plans, documents, scripts; not in git) are then in .agent-sync/files/.\n\
+             Save your plan there as personal/plans/<name>.md. Never `git add` anything under .agent-sync/.\n\
+             \n",
+            pull = files_command("pull"),
+            push = files_command("push"),
+        ),
     };
     format!(
         "## agent-sync in {title}\n\
@@ -315,7 +349,7 @@ fn agents_md_section(agent: Agent) -> String {
            uncommitted work and the facts of the session. If the command isn't there, skip it.\n\
          - Write every message the person sent you into the commit message, word for word.\n\
          \n\
-         {extra}",
+         {files}{extra}",
         command = checkpoint_command(agent),
     )
 }
@@ -330,7 +364,12 @@ fn marker_end(agent: Agent) -> String {
 
 /// The `AGENTS.md` block with `nl` line endings, markers included, ending with a line break.
 fn agents_md_block(agent: Agent, nl: &str) -> String {
-    let body = agents_md_section(agent);
+    agents_md_block_of(agent, nl, Section::NEWEST)
+}
+
+/// The block of one version of the section.
+fn agents_md_block_of(agent: Agent, nl: &str, version: Section) -> String {
+    let body = agents_md_section(agent, version);
     let body = body.trim_end_matches('\n');
     format!("{}\n{body}\n{}\n", marker_begin(agent), marker_end(agent)).replace('\n', nl)
 }
@@ -434,13 +473,21 @@ fn line_ending(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
-/// `text` with our `AGENTS.md` block for `agent` added, or `None` if it is already there.
+/// `text` with our `AGENTS.md` block for `agent` added, or an older version's block replaced
+/// by the newest. `None` if the newest is already there, or a block of ours was edited (the
+/// person's edit stays).
 fn with_block(text: &str, agent: Agent) -> Option<String> {
-    if text.contains(&marker_begin(agent)) {
-        return None;
-    }
     let nl = line_ending(text);
     let block = agents_md_block(agent, nl);
+    if text.contains(&marker_begin(agent)) {
+        if text.contains(&block) {
+            return None;
+        }
+        return Section::ALL.iter().find_map(|&v| {
+            let old = agents_md_block_of(agent, nl, v);
+            (text.matches(&old).count() == 1).then(|| text.replacen(&old, &block, 1))
+        });
+    }
     Some(if text.is_empty() {
         block
     } else if text.ends_with('\n') {
@@ -450,11 +497,17 @@ fn with_block(text: &str, agent: Agent) -> Option<String> {
     })
 }
 
-/// `text` without our block for `agent`, exactly as it was before; `None` if the block isn't
-/// there once, unchanged.
+/// `text` without our block for `agent` (of any version), exactly as it was before; `None` if
+/// no version's block is there once, unchanged.
 fn without_block(text: &str, agent: Agent) -> Option<String> {
     let nl = line_ending(text);
-    let block = agents_md_block(agent, nl);
+    Section::ALL
+        .iter()
+        .rev()
+        .find_map(|&v| without_block_of(text, &agents_md_block_of(agent, nl, v), nl))
+}
+
+fn without_block_of(text: &str, block: &str, nl: &str) -> Option<String> {
     // A file we created. (An empty file that was there before can't be told apart from none,
     // so it goes too.)
     if text == block {
@@ -462,7 +515,7 @@ fn without_block(text: &str, agent: Agent) -> Option<String> {
     }
     let first = format!("{block}{nl}");
     if let Some(rest) = text.strip_prefix(&first)
-        && !rest.contains(&block)
+        && !rest.contains(block)
     {
         return Some(rest.to_owned());
     }
@@ -855,6 +908,49 @@ mod tests {
         );
         repo.apply(&steps);
         assert_eq!(repo.read()("AGENTS.md").unwrap(), edited);
+    }
+
+    #[test]
+    fn a_section_an_older_version_wrote_is_brought_up_to_date_and_removed_exactly() {
+        for agent in [Agent::Codex, Agent::Antigravity] {
+            for nl in ["\n", "\r\n"] {
+                let before = format!("# Agents{nl}{nl}Run the tests.{nl}");
+                let old = format!(
+                    "{before}{nl}{}",
+                    agents_md_block_of(agent, nl, Section::Checkpoints)
+                );
+                let repo = Repo::with(&[("AGENTS.md", &old)]);
+                connect_all(&repo, agent);
+                let text = repo.read()("AGENTS.md").unwrap();
+                assert!(text.contains(&files_command("pull")), "{agent:?}: {text}");
+                assert_eq!(text.matches(&marker_begin(agent)).count(), 1, "{text}");
+                assert_eq!(text, format!("{before}{nl}{}", agents_md_block(agent, nl)));
+                // And an old block is removed by disconnect too, byte for byte.
+                let repo = Repo::with(&[("AGENTS.md", &old)]);
+                repo.apply(&disconnect(agent, &repo.read()));
+                assert_eq!(repo.read()("AGENTS.md").unwrap(), before, "{agent:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cloud_without_hooks_is_told_to_pull_and_push_the_project_files() {
+        for agent in [Agent::Codex, Agent::Antigravity] {
+            let text = agents_md_section(agent, Section::NEWEST);
+            assert!(
+                text.contains("~/.agent-sync/bin/agent-sync files pull"),
+                "{text}"
+            );
+            assert!(
+                text.contains("~/.agent-sync/bin/agent-sync files push"),
+                "{text}"
+            );
+            assert!(text.contains("personal/plans/<name>.md"), "{text}");
+            assert!(
+                text.contains("Never `git add` anything under .agent-sync/."),
+                "{text}"
+            );
+        }
     }
 
     #[test]
