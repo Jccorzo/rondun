@@ -109,11 +109,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another process may have migrated while this one waited for the lock.
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version < 1 {
-            tx.execute_batch(&schema::version_1())?;
-        }
-        if version < 2 {
-            tx.execute_batch(&schema::version_2())?;
+        for (step, sql) in schema::MIGRATIONS {
+            if version < *step {
+                tx.execute_batch(&sql())?;
+            }
         }
         tx.execute_batch(&format!("PRAGMA user_version = {}", schema::VERSION))?;
         tx.commit()?;
