@@ -6,6 +6,12 @@ name: Release
 # publish job runs in the `release` environment, which needs the owner's approval and alone holds
 # the signing keys. Builds don't go through hushrun: their result is a file people trust, not a
 # check. The desktop app's packages are added by the desktop work (desktop/experience.md, 6).
+#
+# Each version goes to two places with the same bytes and the same SHA256SUMS: the downloads
+# bucket behind the product's domain (https://<domain>/download/<version>/, with /download/latest
+# naming the newest) and GitHub Releases (the `latest` asset names the newest there). The install
+# scripts read their download places from crates/settings-writer/src/release.conf, the one file
+# that names them.
 
 on:
   push:
@@ -73,17 +79,89 @@ jobs:
           pattern: build-*
           path: target/distrib/
           merge-multiple: true
+      - name: Check the tag names the workspace's version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          workspace=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [ "$version" = "$workspace" ] || { echo "tag $GITHUB_REF_NAME, but Cargo.toml says $workspace"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      # dist names archives after the package, `cli`; people download `agent-sync-<target>`.
+      # Only the archives are published: dist's own .sha256 files and manifest are left out.
+      - name: Name the files
+        working-directory: target/distrib
+        run: |
+          mkdir ../publish
+          for f in cli-*.tar.gz cli-*.zip; do mv "$f" "../publish/agent-sync-${f#cli-}"; done
+          ls -l ../publish
       # Signing and notarizing the Mac files and signing the Windows .exe come here, with keys
       # from this environment only (open question 14 of the plan; docs/open-questions.md).
+      # The install scripts get the download places from the one file that names them.
+      - name: Install scripts and the version pointer
+        run: |
+          conf=crates/settings-writer/src/release.conf
+          base=$(sed -n 's/^DOWNLOAD_BASE=//p' "$conf")
+          repo=$(sed -n 's/^GITHUB_REPOSITORY=//p' "$conf")
+          [ -n "$base" ] && [ -n "$repo" ] || { echo "$conf names no DOWNLOAD_BASE or GITHUB_REPOSITORY"; exit 1; }
+          for f in install.sh install.ps1; do
+            sed -e "s|@DOWNLOAD_BASE@|$base|g" -e "s|@GITHUB_REPOSITORY@|$repo|g" "scripts/$f" > "target/publish/$f"
+          done
+          if grep -n '@DOWNLOAD_BASE@\|@GITHUB_REPOSITORY@' target/publish/install.*; then exit 1; fi
+          printf '%s\n' "$VERSION" > target/publish/latest
       - name: Checksums
-        working-directory: target/distrib
-        run: sha256sum ./*.tar.* ./*.zip > SHA256SUMS
-      # The upload to the product's domain (https://<domain>/download/<version>/) comes here once
-      # there is a domain, through workload identity for this environment on a `v*` tag. Until
-      # then GitHub Releases is the only source.
+        working-directory: target/publish
+        run: sha256sum agent-sync-*.tar.gz agent-sync-*.zip install.sh install.ps1 > SHA256SUMS
+      # The x86_64 Linux build runs on this runner: install it the way people will, from a server
+      # on this machine, before anything is published.
+      - name: Test the installer
+        run: scripts/test-install.sh target/publish "$VERSION"
+      # GitHub Releases, the second copy. A draft until every file is there, so `latest` never
+      # names a release with missing files. A version once published never changes: a run again
+      # only goes on when its SHA256SUMS is the same.
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
-            target/distrib/*.tar.* target/distrib/*.zip target/distrib/SHA256SUMS
+          cd target/publish
+          files="agent-sync-*.tar.gz agent-sync-*.zip install.sh install.ps1 SHA256SUMS latest"
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" = false ]; then
+              gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --output /tmp/published-SHA256SUMS
+              cmp -s /tmp/published-SHA256SUMS SHA256SUMS || { echo "$GITHUB_REF_NAME is published with other files"; exit 1; }
+              exit 0
+            fi
+            # shellcheck disable=SC2086
+            gh release upload "$GITHUB_REF_NAME" --clobber $files
+          else
+            # shellcheck disable=SC2086
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes $files
+          fi
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+      # The product's domain serves the downloads bucket (the private repository's deploy/). Until
+      # the environment has DOWNLOADS_BUCKET, GitHub Releases is the only source. Order is the
+      # state: a version's files, then its SHA256SUMS, then the install scripts, then `latest`, so
+      # nothing points at a file that isn't there yet.
+      - name: Sign in to Google Cloud
+        if: vars.DOWNLOADS_BUCKET != ''
+        uses: google-github-actions/auth@v3 # pin to a commit SHA before the first release
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_RELEASER }}
+      - name: Set up gcloud
+        if: vars.DOWNLOADS_BUCKET != ''
+        uses: google-github-actions/setup-gcloud@v3 # pin to a commit SHA before the first release
+      - name: Upload to the downloads bucket
+        if: vars.DOWNLOADS_BUCKET != ''
+        env:
+          BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
+        run: |
+          cd target/publish
+          dest="gs://$BUCKET/download/$VERSION"
+          if gcloud storage cp "$dest/SHA256SUMS" /tmp/bucket-SHA256SUMS 2>/dev/null; then
+            cmp -s /tmp/bucket-SHA256SUMS SHA256SUMS || { echo "$VERSION is in the bucket with other files"; exit 1; }
+          else
+            gcloud storage cp --cache-control='public, max-age=31536000, immutable' \
+              agent-sync-*.tar.gz agent-sync-*.zip install.sh install.ps1 "$dest/"
+            gcloud storage cp --cache-control='public, max-age=31536000, immutable' SHA256SUMS "$dest/SHA256SUMS"
+          fi
+          gcloud storage cp --cache-control='public, max-age=60' install.sh install.ps1 "gs://$BUCKET/"
+          gcloud storage cp --cache-control='public, max-age=60' latest "gs://$BUCKET/download/latest"

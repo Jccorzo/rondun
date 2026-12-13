@@ -64,6 +64,13 @@ fn ana() -> PersonRef {
     }
 }
 
+fn bob() -> PersonRef {
+    PersonRef {
+        id: UserId::new("b0b00000-0000-4000-8000-000000000002"),
+        name: "Bob".into(),
+    }
+}
+
 fn repository() -> RepositoryRef {
     RepositoryRef {
         id: RepositoryId::new(REPO),
@@ -272,7 +279,11 @@ fn note(word: NoteWord) -> NoteView {
         path: Some("src/checkout/".into()),
         word: word.into(),
         suggested_by: Some(SessionId::new(SESSION)),
-        version: 1,
+        suggested_person: Some(ana()),
+        suggested_at: at(-60 * 24),
+        decided_by: (state != NoteState::Suggested).then(bob),
+        decided_at: (state != NoteState::Suggested).then(|| at(-60 * 20)),
+        version: if state == NoteState::Suggested { 1 } else { 2 },
         review_after,
         actions: action_views(actions::note_actions(state, &reader())),
     }
@@ -385,6 +396,7 @@ fn invitation(status: InvitationStatus) -> InvitationView {
             at(60 * 24 * 7)
         },
         secret: None,
+        actions: action_views(actions::invitation_actions(status, &reader())),
     }
 }
 
@@ -394,6 +406,110 @@ fn machine(state: MachineState) -> MachineView {
         name: "Ana's MacBook".into(),
         person: ana(),
         state: state.into(),
+        actions: action_views(actions::machine_actions(state, true, &reader())),
+    }
+}
+
+/// The reader in the browser, where people and settings are managed. `Owner`, like
+/// [`reader`].
+fn browser_reader() -> Actor {
+    Actor {
+        surface: Surface::Browser,
+        ..reader()
+    }
+}
+
+fn settings() -> SettingsView {
+    use rules::repository::{CheckpointSetting, Overlap, Settings};
+    let defaults = Settings::default();
+    SettingsView {
+        repository: repository(),
+        overlap: Overlap::Warn.into(),
+        checkpoints: CheckpointSetting::Code.into(),
+        lease_ms: defaults.lease.0,
+        idle_lease_ms: defaults.idle_lease.0,
+        version: 4,
+        changed_by: Some(bob()),
+        changed_at: Some(at(-100)),
+        admins: vec![ana(), bob()],
+        actions: action_views(actions::settings_actions(&browser_reader())),
+    }
+}
+
+fn members() -> MembersAnswer {
+    use rules::people::MembershipFacts;
+    let member = |person: PersonRef, role: Role, is_self: bool| MemberView {
+        person,
+        role: role.into(),
+        actions: action_views(actions::member_actions(
+            MembershipFacts {
+                actor_role: Some(Role::Owner),
+                actor_is_target: is_self,
+                target_role: role,
+                owners: 1,
+            },
+            Surface::Browser,
+        )),
+    };
+    let mut open = invitation(InvitationStatus::Open);
+    open.actions = action_views(actions::invitation_actions(
+        InvitationStatus::Open,
+        &browser_reader(),
+    ));
+    let mut laptop = machine(MachineState::Active);
+    laptop.actions = action_views(actions::machine_actions(
+        MachineState::Active,
+        true,
+        &browser_reader(),
+    ));
+    MembersAnswer {
+        server_time: NOW,
+        members: vec![
+            member(ana(), Role::Owner, true),
+            member(bob(), Role::Member, false),
+        ],
+        machines: vec![laptop],
+        invitations: vec![open],
+        actions: action_views(actions::team_actions(&browser_reader())),
+    }
+}
+
+fn me() -> MeAnswer {
+    MeAnswer {
+        server_time: NOW,
+        person: ana(),
+        teams: vec![TeamView {
+            id: TeamId::new("7ea40000-0000-4000-8000-000000000001"),
+            name: "Acme".into(),
+            role: Role::Owner.into(),
+            repositories: vec![repository()],
+        }],
+    }
+}
+
+fn notes() -> NotesAnswer {
+    let mut suggested = note(NoteWord::Suggested);
+    suggested.actions = action_views(actions::note_actions(
+        NoteState::Suggested,
+        &browser_reader(),
+    ));
+    let mut accepted = note(NoteWord::Accepted);
+    accepted.id = NoteId::new("7e7e0000-0000-4000-8000-000000000002");
+    accepted.body = "The staging database is reset every night.".into();
+    accepted.path = None;
+    accepted.actions = action_views(actions::note_actions(
+        NoteState::Accepted,
+        &browser_reader(),
+    ));
+    NotesAnswer {
+        server_time: NOW,
+        repository: repository(),
+        notes: vec![suggested, accepted],
+        counts: NoteCounts {
+            suggested: 1,
+            accepted: 1,
+        },
+        warning: rules::note::briefing_warning(1),
     }
 }
 
@@ -420,10 +536,8 @@ fn error(code: rules::Code) -> ErrorBody {
         }
         rules::Code::AlreadyAnswered => Some(Current::Message(message(MessageWord::Answered))),
         rules::Code::PathHeld => Some(Current::Claim(claim(ClaimStatus::Live))),
+        rules::Code::Stale => Some(Current::Settings(settings())),
         rules::Code::UpdateRequired => Some(Current::Version(version_view())),
-        rules::Code::Stale => Some(Current::Preview(preview(
-            rules::setup::SetupChange::Connect,
-        ))),
         _ => None,
     };
     let refusal = match code {
@@ -529,9 +643,18 @@ pub fn all() -> Vec<Example> {
         push(&mut out, format!("error.{c}"), &error(*c));
     }
     push(&mut out, "board".into(), &board());
+    push(&mut out, "settings".into(), &one(settings()));
+    push(&mut out, "members".into(), &members());
+    push(&mut out, "me".into(), &me());
+    push(&mut out, "notes".into(), &notes());
     push(&mut out, "feed".into(), &feed());
     push(&mut out, "version".into(), &version_view());
     push(&mut out, "local.repositories".into(), &local_repositories());
+    let mut stale_preview = error(rules::Code::Stale);
+    stale_preview.current = Some(Current::Preview(preview(
+        rules::setup::SetupChange::Connect,
+    )));
+    push(&mut out, "error.stale_preview".into(), &stale_preview);
     for c in rules::setup::SetupChange::ALL {
         push(&mut out, format!("preview.{c}"), &one(preview(*c)));
     }

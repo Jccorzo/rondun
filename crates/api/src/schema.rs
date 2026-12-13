@@ -54,6 +54,8 @@ pub fn document() -> Value {
         InvitationAccept,
         MemberChange,
         MembersAnswer,
+        MeAnswer,
+        NotesAnswer,
         ToolsAnswer,
         RepositoriesAnswer,
         SetupPreviewRequest,

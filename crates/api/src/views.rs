@@ -180,6 +180,12 @@ pub struct NoteView {
     pub path: Option<String>,
     pub word: OpenWord<NoteWord>,
     pub suggested_by: Option<SessionId>,
+    /// The person of the session that suggested it.
+    pub suggested_person: Option<PersonRef>,
+    pub suggested_at: Time,
+    /// Who accepted, declined or retired it, and when: a 409 shows "Ana accepted this at 14:41".
+    pub decided_by: Option<PersonRef>,
+    pub decided_at: Option<Time>,
     pub version: i64,
     pub review_after: Option<Time>,
     pub actions: Vec<ActionView>,
@@ -208,6 +214,13 @@ pub struct SettingsView {
     pub lease_ms: i64,
     pub idle_lease_ms: i64,
     pub version: i64,
+    /// Who saved the current version, and when: a 409 shows "Bob changed this at 14:20".
+    /// `None` until someone saves.
+    pub changed_by: Option<PersonRef>,
+    pub changed_at: Option<Time>,
+    /// The people who may change them: "Ana and Bob can change this".
+    pub admins: Vec<PersonRef>,
+    pub actions: Vec<ActionView>,
 }
 
 /// A team member.
@@ -215,6 +228,7 @@ pub struct SettingsView {
 pub struct MemberView {
     pub person: PersonRef,
     pub role: OpenWord<Role>,
+    pub actions: Vec<ActionView>,
 }
 
 /// A machine of a person.
@@ -224,6 +238,7 @@ pub struct MachineView {
     pub name: String,
     pub person: PersonRef,
     pub state: OpenWord<MachineState>,
+    pub actions: Vec<ActionView>,
 }
 
 /// An invitation. `secret` is sent once, in the answer that creates it.
@@ -235,6 +250,25 @@ pub struct InvitationView {
     pub expires_at: Time,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
+    pub actions: Vec<ActionView>,
+}
+
+/// A team the reader belongs to, with the reader's role and the team's repositories.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamView {
+    pub id: TeamId,
+    pub name: String,
+    pub role: OpenWord<Role>,
+    pub repositories: Vec<RepositoryRef>,
+}
+
+/// The counts of the notes screen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteCounts {
+    /// Suggested notes waiting for a person.
+    pub suggested: u32,
+    /// Accepted notes: each goes into every briefing.
+    pub accepted: u32,
 }
 
 /// A coding tool on this machine and whether it is connected (local core only).

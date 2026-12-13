@@ -210,7 +210,7 @@ fn a_refused_apply_shows_the_new_preview() {
     m.update(Msg::Answer {
         id: ask_for(&out, "/apply").id,
         status: 409,
-        body: testkit::example("error.stale"),
+        body: testkit::example("error.stale_preview"),
         now: T0,
     });
     assert!(matches!(&m.screen, Screen::Review(Review::Dropped { .. })));

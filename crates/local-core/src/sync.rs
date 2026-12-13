@@ -1,0 +1,352 @@
+//! Sending the outbox and reading the feed (plan 01, 2 "Joining a team without duplicates", 4.1,
+//! 4.4 and 4.5).
+//!
+//! Each round, for every repository whose home is a team (or is joining one):
+//!
+//! 1. send its `pending` outbox rows in order: join rows to `POST /join`, neighbouring changes
+//!    in one `POST /batch` of at most 200, every other row to its own route. Each answer
+//!    settles its row in the store. The first row without an answer stops the round, so rows
+//!    never overtake each other; the next round sends it again with the same ids, and the server
+//!    gives the same answer;
+//! 2. read `GET /feed?after=<n>`; when something changed (or on the first read), read the board
+//!    and save it as the copy, with the feed number.
+//!
+//! 401 stops every repository until the machine signs in again. 403 `not_member` moves the
+//! repository to `leaving`, then back to `machine` with its own records. 426 stops until an
+//! update. A crash at any point loses nothing: the rows are still `pending`.
+
+use crate::local::{Local, LocalError, Outgoing, Pending, Repo, Settled};
+use crate::net::{Reply, Server};
+use api::feed::FeedAnswer;
+use api::requests::{BATCH_MAX, BatchAnswer, BatchRequest, Board, JoinAnswer};
+use api::{ErrorBody, RepositoryId};
+use rules::repository::Home;
+use std::sync::Arc;
+
+/// Why a round stopped before it was done.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stop {
+    /// 5xx or no answer: try again later.
+    NoAnswer(String),
+    /// 401: sign in again.
+    SignedOut,
+    /// 426: update agent-sync.
+    UpdateRequired(Box<ErrorBody>),
+    /// The store failed.
+    Local(LocalError),
+}
+
+impl From<LocalError> for Stop {
+    fn from(e: LocalError) -> Stop {
+        Stop::Local(e)
+    }
+}
+
+/// What one round did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Round {
+    pub accepted: usize,
+    pub refused: usize,
+    /// Repositories whose copy was read again.
+    pub copies: usize,
+    /// Repositories the server said this person is no longer in.
+    pub left: Vec<RepositoryId>,
+}
+
+/// The sender and reader of one machine.
+pub struct Sync<L: Local> {
+    local: Arc<L>,
+    server: Server,
+    /// For tests that stop a machine half way: at most this many rows are sent per round.
+    pub row_limit: Option<usize>,
+}
+
+impl<L: Local> Sync<L> {
+    pub fn new(local: Arc<L>, server: Server) -> Sync<L> {
+        Sync {
+            local,
+            server,
+            row_limit: None,
+        }
+    }
+
+    pub fn local(&self) -> &Arc<L> {
+        &self.local
+    }
+
+    /// One round over every team repository: send, then read the feed.
+    pub async fn round(&self) -> Result<Round, Stop> {
+        let mut round = Round::default();
+        for repo in self.local.team_repositories()? {
+            match self.send(&repo, &mut round).await? {
+                Sent::All | Sent::Limit => {}
+                Sent::Left => {
+                    round.left.push(repo.id.clone());
+                    continue;
+                }
+            }
+            // The join may have changed the repository's server id and home.
+            let Some(repo) = self
+                .local
+                .team_repositories()?
+                .into_iter()
+                .find(|r| r.id == repo.id)
+            else {
+                continue;
+            };
+            if repo.home == Home::Team && self.pull(&repo, &mut round).await? == Pulled::Left {
+                round.left.push(repo.id.clone());
+            }
+        }
+        Ok(round)
+    }
+
+    async fn send(&self, repo: &Repo, round: &mut Round) -> Result<Sent, Stop> {
+        let mut budget = self.row_limit.unwrap_or(usize::MAX);
+        let mut repo = repo.clone();
+        while budget > 0 {
+            let rows = self.local.pending(&repo.id, BATCH_MAX.min(budget))?;
+            let Some(first) = rows.first() else {
+                return Ok(Sent::All);
+            };
+            let (step, used) = match &first.send {
+                Outgoing::Join(_) => (self.send_join(&repo, first, round).await?, 1),
+                Outgoing::Change(_) => {
+                    let n = rows
+                        .iter()
+                        .take_while(|r| matches!(r.send, Outgoing::Change(_)))
+                        .count();
+                    (self.send_batch(&repo, &rows[..n], round).await?, n)
+                }
+                Outgoing::Request { .. } => (self.send_request(&repo, first, round).await?, 1),
+            };
+            if step == Step::Left {
+                return Ok(Sent::Left);
+            }
+            budget = budget.saturating_sub(used);
+            if matches!(first.send, Outgoing::Join(_)) {
+                // Later rows need the server's repository id and the home the join gave.
+                match self
+                    .local
+                    .team_repositories()?
+                    .into_iter()
+                    .find(|r| r.id == repo.id)
+                {
+                    Some(r) => repo = r,
+                    None => return Ok(Sent::Left),
+                }
+            }
+        }
+        Ok(Sent::Limit)
+    }
+
+    async fn send_join(&self, repo: &Repo, row: &Pending, round: &mut Round) -> Result<Step, Stop> {
+        let Outgoing::Join(req) = &row.send else {
+            unreachable!("a join row")
+        };
+        let Some(team) = &repo.team else {
+            return Ok(Step::Left);
+        };
+        // The join is sent under the id this machine made; the answer names the server's.
+        let reply: Reply<JoinAnswer> = self
+            .server
+            .route("join", &[team.as_str(), repo.id.as_str()], None, Some(req))
+            .await;
+        match reply {
+            Reply::Done { answer, .. } => {
+                self.local.join_answered(row.seq, &answer)?;
+                round.accepted += 1;
+                Ok(Step::Next)
+            }
+            other => self.react(repo, Some(row.seq), other, round),
+        }
+    }
+
+    async fn send_batch(
+        &self,
+        repo: &Repo,
+        rows: &[Pending],
+        round: &mut Round,
+    ) -> Result<Step, Stop> {
+        let Some((team, repo_seg)) = repo.server_segments() else {
+            return Ok(Step::Left);
+        };
+        let changes: Vec<_> = rows
+            .iter()
+            .filter_map(|r| match &r.send {
+                Outgoing::Change(c) => Some(c.clone()),
+                _ => None,
+            })
+            .collect();
+        let req = BatchRequest {
+            machine: self.local.machine()?,
+            changes,
+        };
+        let reply: Reply<BatchAnswer> = self
+            .server
+            .route("batch", &[team, repo_seg], None, Some(&req))
+            .await;
+        match reply {
+            Reply::Done { answer, .. } => {
+                for row in rows {
+                    let Outgoing::Change(change) = &row.send else {
+                        continue;
+                    };
+                    let Some(result) = answer.results.iter().find(|r| r.id == change.id) else {
+                        // No answer for this change: it and every later row wait.
+                        return Err(Stop::NoAnswer(format!(
+                            "the batch had no answer for change {}",
+                            change.id
+                        )));
+                    };
+                    if (200..300).contains(&result.status) {
+                        self.local
+                            .settle(row.seq, Settled::Accepted(serde_json::Value::Null))?;
+                        round.accepted += 1;
+                    } else {
+                        let body = ErrorBody {
+                            error: result.error.clone().unwrap_or_else(|| api::ErrorDetail {
+                                code: api::OpenWord::Unknown(format!("http_{}", result.status)),
+                                message: String::new(),
+                            }),
+                            current: None,
+                        };
+                        self.local.settle(row.seq, Settled::Refused(body))?;
+                        round.refused += 1;
+                    }
+                }
+                Ok(Step::Next)
+            }
+            other => self.react(repo, Some(rows[0].seq), other, round),
+        }
+    }
+
+    async fn send_request(
+        &self,
+        repo: &Repo,
+        row: &Pending,
+        round: &mut Round,
+    ) -> Result<Step, Stop> {
+        let Outgoing::Request {
+            route,
+            params,
+            body,
+        } = &row.send
+        else {
+            unreachable!("a request row")
+        };
+        let Some((team, repo_seg)) = repo.server_segments() else {
+            return Ok(Step::Left);
+        };
+        let mut all = vec![team, repo_seg];
+        all.extend(params.iter().map(String::as_str));
+        let reply: Reply<serde_json::Value> =
+            self.server.route(route, &all, None, Some(body)).await;
+        match reply {
+            Reply::Done { answer, .. } => {
+                self.local.settle(row.seq, Settled::Accepted(answer))?;
+                round.accepted += 1;
+                Ok(Step::Next)
+            }
+            other => self.react(repo, Some(row.seq), other, round),
+        }
+    }
+
+    /// Every answer but success, the same way for every kind of row.
+    /// `seq`: the outbox row the request sent, if it sent one.
+    fn react<T>(
+        &self,
+        repo: &Repo,
+        seq: Option<i64>,
+        reply: Reply<T>,
+        round: &mut Round,
+    ) -> Result<Step, Stop> {
+        match reply {
+            Reply::Done { .. } => Ok(Step::Next),
+            Reply::Refused { body, .. } => match seq {
+                Some(seq) => {
+                    self.local.settle(seq, Settled::Refused(body))?;
+                    round.refused += 1;
+                    Ok(Step::Next)
+                }
+                // A refused read: nothing to settle; read again next round.
+                None => Err(Stop::NoAnswer(body.error.message)),
+            },
+            Reply::SignedOut => {
+                self.local.signed_out()?;
+                Err(Stop::SignedOut)
+            }
+            Reply::NotMember(_) => {
+                self.local.not_a_member(&repo.id)?;
+                Ok(Step::Left)
+            }
+            Reply::UpdateRequired(body) => Err(Stop::UpdateRequired(Box::new(body))),
+            Reply::NoAnswer(why) => Err(Stop::NoAnswer(why)),
+        }
+    }
+
+    async fn pull(&self, repo: &Repo, round: &mut Round) -> Result<Pulled, Stop> {
+        let Some((team, repo_seg)) = repo.server_segments() else {
+            return Ok(Pulled::Same);
+        };
+        let after = self.local.feed_position(&repo.id)?;
+        let query = format!("after={after}");
+        let feed: Reply<FeedAnswer> = self
+            .server
+            .route::<(), _>("feed", &[team, repo_seg], Some(&query), None)
+            .await;
+        let feed = match feed {
+            Reply::Done { answer, .. } => answer,
+            other => {
+                return match self.react(repo, None, other, round)? {
+                    Step::Left => Ok(Pulled::Left),
+                    Step::Next => Ok(Pulled::Same),
+                };
+            }
+        };
+        if feed.events.is_empty() && !feed.reset && after != 0 {
+            return Ok(Pulled::Same);
+        }
+        let board: Reply<Board> = self
+            .server
+            .route::<(), _>("board", &[team, repo_seg], None, None)
+            .await;
+        match board {
+            Reply::Done { answer, .. } => {
+                self.local.save_copy(
+                    &repo.id,
+                    &answer,
+                    feed.last_seq,
+                    answer.server_time.into(),
+                )?;
+                self.local.heard(&repo.id, &feed.events);
+                round.copies += 1;
+                Ok(Pulled::Changed)
+            }
+            other => match self.react(repo, None, other, round)? {
+                Step::Left => Ok(Pulled::Left),
+                Step::Next => Ok(Pulled::Same),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Next,
+    Left,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    All,
+    Limit,
+    Left,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pulled {
+    Same,
+    Changed,
+    Left,
+}
