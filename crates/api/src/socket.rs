@@ -1,0 +1,91 @@
+//! The local core's socket (`~/.agent-sync/run/core.sock`, a named pipe on Windows): the same
+//! paths and JSON as the server, one JSON object per line.
+//!
+//! The client sends a [`Hello`] first, then requests. The core answers each request with its
+//! `id`, and pushes live feed events as they happen. A client drops an answer whose `id` is older
+//! than its newest request for the same screen (the generation guard lives in the client).
+
+use crate::common::Time;
+use crate::feed::FeedEvent;
+use crate::routes::Method;
+use crate::version::{Compat, Version};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The first line a client sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Hello {
+    pub client_version: Version,
+    /// `app`, `ide` or `command`.
+    pub client: String,
+}
+
+/// The core's answer to [`Hello`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HelloAnswer {
+    pub core_version: Version,
+    /// `false`: the client is too old for this core, and must update.
+    pub compatible: bool,
+    pub server_time: Time,
+}
+
+impl HelloAnswer {
+    pub fn new(core_version: Version, compat: Compat, server_time: Time) -> HelloAnswer {
+        HelloAnswer {
+            core_version,
+            compatible: compat == Compat::Compatible,
+            server_time,
+        }
+    }
+}
+
+/// A request over the socket: a path of [`crate::routes::ROUTES`] and its JSON body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SocketRequest {
+    /// Grows with each request of this connection.
+    pub id: u64,
+    pub method: Method,
+    /// The filled path, with its query string, such as `/v0/teams/local/repositories/r1/board`.
+    pub path: String,
+    pub body: Option<serde_json::Value>,
+}
+
+/// What the core sends: an answer to a request, or a live feed event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SocketMessage {
+    Answer(SocketAnswer),
+    Event(SocketEvent),
+}
+
+/// The answer to one request: its HTTP status and the same JSON the server would send.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SocketAnswer {
+    pub id: u64,
+    pub status: u16,
+    pub body: serde_json::Value,
+}
+
+/// A live feed event of one repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SocketEvent {
+    pub repository: crate::common::RepositoryId,
+    pub event: FeedEvent,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_are_tagged_by_type() {
+        let m = SocketMessage::Answer(SocketAnswer {
+            id: 3,
+            status: 200,
+            body: serde_json::json!({}),
+        });
+        let line = serde_json::to_string(&m).unwrap();
+        assert_eq!(line, r#"{"type":"answer","id":3,"status":200,"body":{}}"#);
+        assert_eq!(serde_json::from_str::<SocketMessage>(&line).unwrap(), m);
+    }
+}

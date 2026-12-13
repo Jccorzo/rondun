@@ -1,0 +1,210 @@
+//! The MCP tools of `agent-sync mcp` (plan 01, 4.2): their names, inputs and answers.
+//!
+//! A local stdio server that reads and writes the local store. Each tool takes the `session`
+//! handle the briefing gave the agent, because an MCP server isn't told which conversation
+//! started it. No tool approves, overrides or takes work from a live session.
+
+use crate::common::*;
+use crate::requests::PathRequest;
+use crate::word::Word;
+use rules::message::MessageKind;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The MCP specification version the server speaks.
+pub const PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// One tool: its name, what it does, and the schema names of its input and answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input: &'static str,
+    pub answer: &'static str,
+}
+
+/// Every tool.
+pub const TOOLS: &[Tool] = &[
+    Tool {
+        name: "sync_board",
+        description: "Ready items, live claims and your open questions.",
+        input: "BoardInput",
+        answer: "Board",
+    },
+    Tool {
+        name: "sync_claim",
+        description: "Take an item, with the paths you will change.",
+        input: "ClaimInput",
+        answer: "ClaimAnswer",
+    },
+    Tool {
+        name: "sync_release",
+        description: "Let go of the item you hold.",
+        input: "ReleaseInput",
+        answer: "ClaimViewAnswer",
+    },
+    Tool {
+        name: "sync_message",
+        description: "Tell or ask whoever holds an item, one session, or everyone.",
+        input: "MessageInput",
+        answer: "MessageViewAnswer",
+    },
+    Tool {
+        name: "sync_answer",
+        description: "Answer a question sent to you.",
+        input: "AnswerInput",
+        answer: "MessageViewAnswer",
+    },
+    Tool {
+        name: "sync_lookup",
+        description: "Search the checkpoint you are continuing.",
+        input: "LookupInput",
+        answer: "LookupAnswer",
+    },
+    Tool {
+        name: "sync_confirm",
+        description: "After a takeover: the goal, what is done, what failed, what is next, and the test result.",
+        input: "ConfirmInput",
+        answer: "TakeoverViewAnswer",
+    },
+    Tool {
+        name: "sync_handoff",
+        description: "Write what the next session needs to know.",
+        input: "HandoffInput",
+        answer: "HandoffViewAnswer",
+    },
+    Tool {
+        name: "sync_suggest_note",
+        description: "Suggest a note for the repository; a person accepts or declines it.",
+        input: "SuggestNoteInput",
+        answer: "NoteViewAnswer",
+    },
+];
+
+/// `sync_board`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BoardInput {
+    pub session: SessionHandle,
+}
+
+/// `sync_claim`. `item` is an item id or an issue number such as `#42`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClaimInput {
+    pub session: SessionHandle,
+    pub item: String,
+    #[serde(default)]
+    pub paths: Vec<PathRequest>,
+}
+
+/// `sync_release`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReleaseInput {
+    pub session: SessionHandle,
+}
+
+/// `sync_message`. At most one of `to_item` and `to_session`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageInput {
+    pub session: SessionHandle,
+    pub kind: Word<MessageKind>,
+    pub to_item: Option<String>,
+    pub to_session: Option<SessionHandle>,
+    pub body: String,
+    /// For a question: how long the answer may take.
+    pub due_in_minutes: Option<u32>,
+}
+
+/// `sync_answer`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AnswerInput {
+    pub session: SessionHandle,
+    pub message: MessageId,
+    pub answer: String,
+}
+
+/// `sync_lookup`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LookupInput {
+    pub session: SessionHandle,
+    pub query: String,
+}
+
+/// What `sync_lookup` found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LookupAnswer {
+    pub matches: Vec<LookupMatch>,
+    /// More matches than were sent.
+    pub more: bool,
+}
+
+/// One match in the checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LookupMatch {
+    /// `code` or `conversation`.
+    pub source: String,
+    pub path: Option<String>,
+    pub text: String,
+}
+
+/// `sync_confirm`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConfirmInput {
+    pub session: SessionHandle,
+    pub goal: String,
+    pub done: String,
+    pub failed: String,
+    pub next: String,
+    pub test_result: String,
+}
+
+/// `sync_handoff`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HandoffInput {
+    pub session: SessionHandle,
+    pub goal: String,
+    pub done: String,
+    pub failed: String,
+    pub next: String,
+}
+
+/// `sync_suggest_note`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SuggestNoteInput {
+    pub session: SessionHandle,
+    pub body: String,
+    pub path: Option<String>,
+}
+
+/// The input schema of a tool, for MCP's `tools/list`.
+pub fn input_schema(tool: &str) -> Option<serde_json::Value> {
+    fn s<T: JsonSchema>() -> serde_json::Value {
+        serde_json::to_value(schemars::schema_for!(T)).expect("schema to JSON")
+    }
+    Some(match tool {
+        "sync_board" => s::<BoardInput>(),
+        "sync_claim" => s::<ClaimInput>(),
+        "sync_release" => s::<ReleaseInput>(),
+        "sync_message" => s::<MessageInput>(),
+        "sync_answer" => s::<AnswerInput>(),
+        "sync_lookup" => s::<LookupInput>(),
+        "sync_confirm" => s::<ConfirmInput>(),
+        "sync_handoff" => s::<HandoffInput>(),
+        "sync_suggest_note" => s::<SuggestNoteInput>(),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_has_an_input_schema_with_a_session() {
+        for tool in TOOLS {
+            let schema = input_schema(tool.name).unwrap_or_else(|| panic!("{}", tool.name));
+            let required = schema["required"].as_array().expect("required");
+            assert!(required.iter().any(|r| r == "session"), "{}", tool.name);
+            assert!(tool.name.starts_with("sync_"));
+        }
+    }
+}

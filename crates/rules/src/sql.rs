@@ -1,0 +1,417 @@
+//! The rules of plan 01, section 2, as SQL text that reads the same in SQLite and Postgres.
+//!
+//! Each rule is one expression over named parameters, in `src/sql/<name>.sql`. Nobody writes it
+//! twice: `server-db` turns each into a Postgres function ([`postgres_function`]) in its
+//! migrations, and `store` inlines it into SQLite views ([`inline`]). The Rust function of the
+//! same name gives the same answer for every combination of inputs; [`combinations`] lists them
+//! and the tests run them in both databases.
+
+use crate::ClosedList;
+use crate::claim::{ClaimState, ClaimStatus, claim_status, paths_overlap};
+use crate::item::{Intake, TrackerState, item_status};
+use crate::repository::{Home, UploadState, share_status};
+use crate::session::{SessionState, SessionStatus, session_status, session_word};
+
+/// The type of a rule's parameter or result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqlType {
+    Text,
+    Bool,
+}
+
+impl SqlType {
+    fn postgres(self) -> &'static str {
+        match self {
+            SqlType::Text => "text",
+            SqlType::Bool => "boolean",
+        }
+    }
+}
+
+/// One rule: its name, its parameters in order, its result type and its expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub name: &'static str,
+    pub params: &'static [(&'static str, SqlType)],
+    pub returns: SqlType,
+    pub body: &'static str,
+}
+
+pub const SESSION_STATUS: Rule = Rule {
+    name: "session_status",
+    params: &[("state", SqlType::Text), ("allowed", SqlType::Bool)],
+    returns: SqlType::Text,
+    body: include_str!("sql/session_status.sql"),
+};
+
+pub const CLAIM_STATUS: Rule = Rule {
+    name: "claim_status",
+    params: &[
+        ("claim", SqlType::Text),
+        ("lease_left", SqlType::Bool),
+        ("session", SqlType::Text),
+    ],
+    returns: SqlType::Text,
+    body: include_str!("sql/claim_status.sql"),
+};
+
+pub const ITEM_STATUS: Rule = Rule {
+    name: "item_status",
+    params: &[
+        ("tracker", SqlType::Text),
+        ("in_review", SqlType::Bool),
+        ("claim", SqlType::Text),
+        ("intake", SqlType::Text),
+    ],
+    returns: SqlType::Text,
+    body: include_str!("sql/item_status.sql"),
+};
+
+pub const SESSION_WORD: Rule = Rule {
+    name: "session_word",
+    params: &[("session", SqlType::Text), ("fresh", SqlType::Bool)],
+    returns: SqlType::Text,
+    body: include_str!("sql/session_word.sql"),
+};
+
+pub const SHARE_STATUS: Rule = Rule {
+    name: "share_status",
+    params: &[("home", SqlType::Text), ("upload", SqlType::Text)],
+    returns: SqlType::Text,
+    body: include_str!("sql/share_status.sql"),
+};
+
+pub const PATHS_OVERLAP: Rule = Rule {
+    name: "paths_overlap",
+    params: &[("a", SqlType::Text), ("b", SqlType::Text)],
+    returns: SqlType::Bool,
+    body: include_str!("sql/paths_overlap.sql"),
+};
+
+/// Every rule, in the order migrations create them.
+pub const RULES: &[Rule] = &[
+    SESSION_STATUS,
+    CLAIM_STATUS,
+    ITEM_STATUS,
+    SESSION_WORD,
+    SHARE_STATUS,
+    PATHS_OVERLAP,
+];
+
+/// The Postgres function for a rule, named `<schema>.r_<name>` (plan 01, 3.1).
+pub fn postgres_function(rule: &Rule, schema: &str) -> String {
+    let params: Vec<String> = rule
+        .params
+        .iter()
+        .map(|(name, ty)| format!("{name} {}", ty.postgres()))
+        .collect();
+    format!(
+        "CREATE OR REPLACE FUNCTION {schema}.r_{}({}) RETURNS {} LANGUAGE sql IMMUTABLE AS $rule$\n  SELECT {}\n$rule$;\n",
+        rule.name,
+        params.join(", "),
+        rule.returns.postgres(),
+        rule.body.trim_end()
+    )
+}
+
+/// The rule's expression with each parameter replaced by the given SQL expression, for a view
+/// or a query. Text inside single quotes is left alone, so `'in_review'` stays a literal while
+/// the parameter `in_review` is replaced.
+pub fn inline(rule: &Rule, args: &[&str]) -> String {
+    assert_eq!(
+        rule.params.len(),
+        args.len(),
+        "{} takes {} arguments",
+        rule.name,
+        rule.params.len()
+    );
+    let body = rule.body.trim_end();
+    let mut out = String::with_capacity(body.len() + 32);
+    let mut chars = body.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
+        if c == '\'' {
+            out.push(c);
+            for (_, q) in chars.by_ref() {
+                out.push(q);
+                if q == '\'' {
+                    break;
+                }
+            }
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let mut end = start + c.len_utf8();
+            while let Some(&(i, n)) = chars.peek() {
+                if n.is_ascii_alphanumeric() || n == '_' {
+                    end = i + n.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let word = &body[start..end];
+            match rule.params.iter().position(|(p, _)| *p == word) {
+                Some(i) => {
+                    out.push('(');
+                    out.push_str(args[i]);
+                    out.push(')');
+                }
+                None => out.push_str(word),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `CHECK (<column> IN ('a','b',…))` for a closed list, so a table's CHECK and the Rust enum
+/// can't disagree.
+pub fn check_in<T: ClosedList>(column: &str) -> String {
+    let words: Vec<String> = T::ALL.iter().map(|w| format!("'{}'", w.as_str())).collect();
+    format!("CHECK ({column} IN ({}))", words.join(","))
+}
+
+/// A value in a combination: a word, a boolean or NULL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value {
+    Text(&'static str),
+    Bool(bool),
+    Null,
+}
+
+impl Value {
+    /// The literal, the same in SQLite (3.23 or newer) and Postgres.
+    pub fn literal(self) -> String {
+        match self {
+            Value::Text(t) => format!("'{}'", t.replace('\'', "''")),
+            Value::Bool(true) => "TRUE".to_owned(),
+            Value::Bool(false) => "FALSE".to_owned(),
+            Value::Null => "NULL".to_owned(),
+        }
+    }
+
+    /// How a database prints the value in the test queries: the word, `1` or `0` for a boolean
+    /// (each query turns booleans into integers), or an empty string for NULL.
+    pub fn printed(self) -> String {
+        match self {
+            Value::Text(t) => t.to_owned(),
+            Value::Bool(b) => if b { "1" } else { "0" }.to_owned(),
+            Value::Null => String::new(),
+        }
+    }
+}
+
+/// One input combination of one rule, with the answer the Rust function gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Case {
+    pub rule: Rule,
+    pub args: Vec<Value>,
+    pub expected: Value,
+}
+
+fn word<T: ClosedList>(w: T) -> Value {
+    Value::Text(w.as_str())
+}
+
+fn opt_word<T: ClosedList>(w: Option<T>) -> Value {
+    w.map_or(Value::Null, word)
+}
+
+/// Sample paths for `paths_overlap`: files, folders, a prefix that is not a folder.
+pub const SAMPLE_PATHS: &[&str] = &["a", "a/", "a/b", "a/b/", "a/bc", "ab", "b/", "b/a"];
+
+/// Every input combination of every word rule, and every pair of [`SAMPLE_PATHS`], each with the
+/// Rust function's answer.
+///
+/// Inputs that are words run over the whole list of the input's type, plus NULL where the input
+/// may be missing (`item_status`'s claim when the item has no held claim, `share_status`'s
+/// upload when the record has no outbox row). That is 12 + 56 + 72 + 14 + 16 = 170 combinations.
+/// Plan 01 reports 138; it doesn't list its inputs. One reading that gives exactly 138 limits
+/// `item_status`'s claim to what a held claim can read as (`live`, `paused`, `expired`, none)
+/// and `share_status`'s home to `machine` and `team`: 12 + 56 + 48 + 14 + 8. This list is a
+/// superset of that reading.
+pub fn combinations() -> Vec<Case> {
+    let bools = [false, true];
+    let mut out = Vec::new();
+    for &state in SessionState::ALL {
+        for allowed in bools {
+            out.push(Case {
+                rule: SESSION_STATUS,
+                args: vec![word(state), Value::Bool(allowed)],
+                expected: word(session_status(state, allowed)),
+            });
+        }
+    }
+    for &claim in ClaimState::ALL {
+        for lease_left in bools {
+            for &session in SessionStatus::ALL {
+                out.push(Case {
+                    rule: CLAIM_STATUS,
+                    args: vec![word(claim), Value::Bool(lease_left), word(session)],
+                    expected: word(claim_status(claim, lease_left, session)),
+                });
+            }
+        }
+    }
+    let claims: Vec<Option<ClaimStatus>> = ClaimStatus::ALL
+        .iter()
+        .copied()
+        .map(Some)
+        .chain([None])
+        .collect();
+    for &tracker in TrackerState::ALL {
+        for in_review in bools {
+            for &claim in &claims {
+                for &intake in Intake::ALL {
+                    out.push(Case {
+                        rule: ITEM_STATUS,
+                        args: vec![
+                            word(tracker),
+                            Value::Bool(in_review),
+                            opt_word(claim),
+                            word(intake),
+                        ],
+                        expected: word(item_status(tracker, in_review, claim, intake)),
+                    });
+                }
+            }
+        }
+    }
+    for &session in SessionStatus::ALL {
+        for fresh in bools {
+            out.push(Case {
+                rule: SESSION_WORD,
+                args: vec![word(session), Value::Bool(fresh)],
+                expected: word(session_word(session, fresh)),
+            });
+        }
+    }
+    let uploads: Vec<Option<UploadState>> = UploadState::ALL
+        .iter()
+        .copied()
+        .map(Some)
+        .chain([None])
+        .collect();
+    for &home in Home::ALL {
+        for &upload in &uploads {
+            out.push(Case {
+                rule: SHARE_STATUS,
+                args: vec![word(home), opt_word(upload)],
+                expected: word(share_status(home, upload)),
+            });
+        }
+    }
+    for &a in SAMPLE_PATHS {
+        for &b in SAMPLE_PATHS {
+            out.push(Case {
+                rule: PATHS_OVERLAP,
+                args: vec![Value::Text(a), Value::Text(b)],
+                expected: Value::Bool(paths_overlap(a, b)),
+            });
+        }
+    }
+    out
+}
+
+/// One query that evaluates `rule` for every case given, in either database. It returns two
+/// columns, the case's index and the result as text (booleans as `1` or `0`), ordered by index.
+/// With `call`, the rule is called as that function (such as `pg_temp.r_session_status`);
+/// without, its expression is inlined.
+pub fn query(rule: &Rule, cases: &[(usize, &Case)], call: Option<&str>) -> String {
+    let columns: Vec<&str> = rule.params.iter().map(|(p, _)| *p).collect();
+    let rows: Vec<String> = cases
+        .iter()
+        .map(|(i, case)| {
+            let values: Vec<String> = case.args.iter().map(|v| v.literal()).collect();
+            format!("({i}, {})", values.join(", "))
+        })
+        .collect();
+    let refs: Vec<String> = columns.iter().map(|c| format!("t.{c}")).collect();
+    let expr = match call {
+        Some(function) => format!("{function}({})", refs.join(", ")),
+        None => inline(rule, &refs.iter().map(String::as_str).collect::<Vec<_>>()),
+    };
+    let result = match rule.returns {
+        SqlType::Text => expr,
+        SqlType::Bool => format!("CASE WHEN {expr} THEN '1' ELSE '0' END"),
+    };
+    format!(
+        "WITH t(i, {}) AS (VALUES\n  {}\n)\nSELECT t.i, {} FROM t ORDER BY t.i;\n",
+        columns.join(", "),
+        rows.join(",\n  "),
+        result
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_replaces_parameters_and_leaves_literals() {
+        let sql = inline(
+            &ITEM_STATUS,
+            &["i.tracker_state", "r.open", "c.status", "i.intake"],
+        );
+        assert!(sql.contains("WHEN (r.open) THEN 'in_review'"), "{sql}");
+        assert!(sql.contains("(i.tracker_state) <> 'open'"), "{sql}");
+        assert!(!sql.contains(" claim "), "{sql}");
+    }
+
+    #[test]
+    fn every_rule_names_only_its_parameters() {
+        let keywords = [
+            "CASE", "WHEN", "THEN", "ELSE", "END", "IN", "NOT", "AND", "OR", "substr", "length",
+        ];
+        for rule in RULES {
+            let args: Vec<String> = rule.params.iter().map(|(p, _)| format!("x_{p}")).collect();
+            let sql = inline(rule, &args.iter().map(String::as_str).collect::<Vec<_>>());
+            let mut rest = String::new();
+            let mut in_quote = false;
+            for c in sql.chars() {
+                if c == '\'' {
+                    in_quote = !in_quote;
+                } else if !in_quote {
+                    rest.push(c);
+                }
+            }
+            for word in rest.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                if word.is_empty()
+                    || word.starts_with("x_")
+                    || word.chars().all(|c| c.is_ascii_digit())
+                {
+                    continue;
+                }
+                assert!(
+                    keywords.contains(&word),
+                    "{}: unknown name `{word}`",
+                    rule.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn there_is_one_case_per_combination() {
+        let cases = combinations();
+        let count = |r: Rule| cases.iter().filter(|c| c.rule == r).count();
+        assert_eq!(count(SESSION_STATUS), 12);
+        assert_eq!(count(CLAIM_STATUS), 56);
+        assert_eq!(count(ITEM_STATUS), 72);
+        assert_eq!(count(SESSION_WORD), 14);
+        assert_eq!(count(SHARE_STATUS), 16);
+        assert_eq!(
+            count(PATHS_OVERLAP),
+            SAMPLE_PATHS.len() * SAMPLE_PATHS.len()
+        );
+    }
+
+    #[test]
+    fn check_lists_come_from_the_enum() {
+        assert_eq!(
+            check_in::<crate::claim::ClaimState>("state"),
+            "CHECK (state IN ('held','released','expired','taken_over'))"
+        );
+        let f = postgres_function(&SESSION_STATUS, "sync");
+        assert!(f.starts_with("CREATE OR REPLACE FUNCTION sync.r_session_status(state text, allowed boolean) RETURNS text"));
+    }
+}

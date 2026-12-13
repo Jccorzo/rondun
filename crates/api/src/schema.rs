@@ -1,0 +1,156 @@
+//! The contract as one JSON document: every closed list with its words and labels, every route,
+//! every MCP tool, and the JSON Schema of every type they name. `cargo xtask gen` writes it to
+//! `contract/schema.json`; the private repository generates the web app's TypeScript from it.
+
+use crate::error::ErrorBody;
+use crate::feed::{FeedAnswer, FeedEvent};
+use crate::mcp::*;
+use crate::requests::*;
+use crate::socket::{Hello, HelloAnswer, SocketMessage, SocketRequest};
+use crate::views::*;
+use crate::word::type_name;
+use serde_json::{Value, json};
+
+/// The whole contract, deterministic: the same code gives the same bytes.
+pub fn document() -> Value {
+    let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+    macro_rules! roots {
+        ($($t:ty),+ $(,)?) => { $( generator.subschema_for::<$t>(); )+ };
+    }
+    roots!(
+        VersionView,
+        JoinRequest,
+        JoinAnswer,
+        BatchRequest,
+        BatchAnswer,
+        Board,
+        Briefing,
+        ClaimRequest,
+        ClaimAnswer,
+        ReleaseRequest,
+        PathsRequest,
+        IntakeRequest,
+        CheckpointBegin,
+        CheckpointBeginAnswer,
+        CheckpointCommit,
+        ItemCheckpointAnswer,
+        TakeoverOffer,
+        TakeoverAccept,
+        TakeoverAcceptAnswer,
+        TakeoverConfirm,
+        MessagePut,
+        AnswerRequest,
+        NotePut,
+        NoteDecision,
+        HandoffPut,
+        SettingsSave,
+        SignInStart,
+        SignInAnswer,
+        SignInStatusAnswer,
+        SignInUse,
+        MachineToken,
+        InvitationCreate,
+        InvitationAccept,
+        MemberChange,
+        MembersAnswer,
+        ToolsAnswer,
+        FeedAnswer,
+        FeedEvent,
+        ErrorBody,
+        Hello,
+        HelloAnswer,
+        SocketRequest,
+        SocketMessage,
+        One<SessionView>,
+        One<ItemView>,
+        One<ClaimView>,
+        One<CheckpointView>,
+        One<TakeoverView>,
+        One<MessageView>,
+        One<NoteView>,
+        One<HandoffView>,
+        One<SettingsView>,
+        One<MemberView>,
+        One<MachineView>,
+        One<InvitationView>,
+        BoardInput,
+        ClaimInput,
+        ReleaseInput,
+        MessageInput,
+        AnswerInput,
+        LookupInput,
+        LookupAnswer,
+        ConfirmInput,
+        HandoffInput,
+        SuggestNoteInput,
+    );
+    let definitions = generator.take_definitions(true);
+    let mut lists = rules::every_list();
+    lists.push(rules::ListInfo {
+        list: <crate::feed::FeedKind as rules::ClosedList>::LIST,
+        words: <crate::feed::FeedKind as rules::ClosedList>::ALL
+            .iter()
+            .map(|w| (rules::ClosedList::as_str(*w), rules::ClosedList::label(*w)))
+            .collect(),
+    });
+    let lists: Vec<Value> = lists
+        .iter()
+        .map(|l| {
+            json!({
+                "list": l.list,
+                "type": type_name(l.list),
+                "words": l.words.iter().map(|(w, label)| json!({"word": w, "label": label})).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "contract": "agent-sync",
+        "version": crate::THIS_VERSION,
+        "lists": lists,
+        "screen_lists": rules::words::screen_words().iter().map(|l| l.list).collect::<Vec<_>>(),
+        "routes": crate::routes::ROUTES,
+        "tools": TOOLS,
+        "definitions": definitions,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_named_type_is_defined() {
+        let doc = document();
+        let defs = doc["definitions"].as_object().expect("definitions");
+        for r in crate::routes::ROUTES {
+            assert!(
+                defs.contains_key(r.answer),
+                "route {}: no {}",
+                r.name,
+                r.answer
+            );
+            if let Some(req) = r.request {
+                assert!(defs.contains_key(req), "route {}: no {}", r.name, req);
+            }
+        }
+        for t in TOOLS {
+            assert!(
+                defs.contains_key(t.input),
+                "tool {}: no {}",
+                t.name,
+                t.input
+            );
+            assert!(
+                defs.contains_key(t.answer),
+                "tool {}: no {}",
+                t.name,
+                t.answer
+            );
+        }
+    }
+
+    #[test]
+    fn the_document_is_deterministic() {
+        assert_eq!(document(), document());
+    }
+}

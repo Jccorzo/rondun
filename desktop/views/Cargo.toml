@@ -1,0 +1,21 @@
+[package]
+name = "desktop-views"
+description = "Every screen of the desktop app, its compiled widgets, brand.rs and the theme files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Stub for now: the desktop agent adds gpui-kit and hot-ui (pinned in [workspace.dependencies]).
+[dependencies]
+desktop-model.workspace = true
+
+[features]
+# GPUI's test context, for the headless view tests.
+test-support = []
+# hot-ui's interpreter, for reloading a screen without a rebuild.
+hot-ui = []
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "testkit"
+description = "Fakes for tests: a clock, tool events, temporary git repositories and the example answers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rules.workspace = true
+api.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

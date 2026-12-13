@@ -1,0 +1,88 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "desktop/*", "xtask"]
+# The desktop crates build GPUI, which needs system libraries on Linux and about 15 CPU-minutes
+# cold. A bare `cargo build` or `cargo test` leaves them out; build them with `-p` or the
+# aliases in .cargo/config.toml.
+default-members = [
+  "crates/rules",
+  "crates/api",
+  "crates/platform",
+  "crates/adapters",
+  "crates/settings-writer",
+  "crates/checkpoint",
+  "crates/store",
+  "crates/local-core",
+  "crates/cli",
+  "crates/testkit",
+  "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+# `platform` and `desktop-native` call the operating system; they allow it per module.
+unsafe_code = "deny"
+unreachable_pub = "allow"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+# Every crate takes its dependencies from here, so the whole workspace builds each one with one
+# version and one feature set. Warnings become errors only on clippy's command line, never in
+# RUSTFLAGS (06, section 4.2).
+[workspace.dependencies]
+rules = { path = "crates/rules" }
+api = { path = "crates/api" }
+platform = { path = "crates/platform" }
+adapters = { path = "crates/adapters" }
+settings-writer = { path = "crates/settings-writer" }
+checkpoint = { path = "crates/checkpoint" }
+store = { path = "crates/store" }
+local-core = { path = "crates/local-core" }
+testkit = { path = "crates/testkit" }
+desktop-model = { path = "desktop/model" }
+desktop-link = { path = "desktop/link" }
+desktop-views = { path = "desktop/views" }
+desktop-native = { path = "desktop/native" }
+
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# Always on in `api`, never behind a feature: a feature only one tool turns on gives `api` a
+# second compiled form (06, section 4.2).
+schemars = "1.2.3"
+# Bundled SQLite, so every system has the same version. `rules` uses it in its tests.
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+clap = { version = "4.6.10", features = ["derive"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs", "process", "signal"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+
+# The GPUI stack, pinned exactly (the owner's decision, 2026-12-13). No desktop crate uses them
+# yet: the desktop agent adds them, with the Cargo.lock change, in its own commit.
+gpui-kit = "=0.13.0"
+hot-ui = { version = "=0.2.0", default-features = false }
+
+# One profile for every crate: own crates at opt-level 1, dependencies at 2 without debug info
+# (desktop/experience.md, 12.5). Profiles are arguments, so they are part of every compiled
+# crate's key; change them rarely and alone.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# The profile cargo-dist builds release files with.
+[profile.dist]
+inherits = "release"

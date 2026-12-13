@@ -1,0 +1,21 @@
+//! The background process, `agent-sync core` (plan 01, section 2 and 4): it sends the outbox to
+//! the team server, reads the live feed, uploads checkpoints, cleans up, and serves the desktop
+//! app and the IDE on a private socket with `api`'s JSON. One core per person, held by a file
+//! lock.
+
+// Dependency edges of the crate map, used by the code to come.
+use checkpoint as _;
+use platform as _;
+use store as _;
+use tokio as _;
+
+/// How long the core waits before it sends the outbox again, at most (plan 01, 4.4).
+pub const MAX_RETRY: rules::Millis = rules::Millis::minutes(5);
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn retries_stop_growing_at_five_minutes() {
+        assert_eq!(super::MAX_RETRY, rules::Millis(300_000));
+    }
+}

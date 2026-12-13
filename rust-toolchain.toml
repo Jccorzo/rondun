@@ -1,0 +1,8 @@
+[toolchain]
+# One compiler for the whole repository and for agent-sync-server: gpui-pre 0.3.16 needs 1.100.0
+# (06, section 4.5). The compiler is in every compiled crate's key, so bump it rarely, alone,
+# in both repositories at once.
+channel = "1.100.0"
+# rust-analyzer: hushrun's `unit: test` reuse reads its index.
+components = ["rustfmt", "clippy", "rust-analyzer"]
+profile = "minimal"

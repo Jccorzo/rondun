@@ -1,0 +1,43 @@
+//! `cargo xtask`: the generators and checks of this repository.
+//!
+//! - `cargo xtask gen` writes `contract/schema.json` and `contract/examples/*.json` from `api`.
+//! - `cargo xtask gen --check` fails when a generated file is missing, stale or extra.
+//! - `cargo xtask scopes` writes the `scopes:` block of `hushrun.yaml` from `cargo metadata`.
+//! - `cargo xtask scopes --check` fails when that block is stale, and on the other rules of
+//!   06, section 3.4 (see `scopes.rs`).
+
+mod files;
+mod generate;
+mod scopes;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let check = args.iter().any(|a| a == "--check");
+    let result = match args.first().map(String::as_str) {
+        Some("gen") => generate::run(&root(), check),
+        Some("scopes") => scopes::run(&root(), check),
+        _ => {
+            eprintln!("usage: cargo xtask gen [--check] | cargo xtask scopes [--check]");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problems) => {
+            for p in &problems {
+                eprintln!("xtask: {p}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "api"
+description = "The JSON of every request and answer, the same on the local socket and the team server, with the live feed's events and the MCP tools' shapes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rules.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+
+[lints]
+workspace = true

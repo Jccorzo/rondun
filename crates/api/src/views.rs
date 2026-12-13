@@ -1,0 +1,266 @@
+//! What answers show: one view per kind of thing, each with its one word and the allowed actions
+//! (plan 02, 2.2 rules 1 and 2). The local socket and the server send the same views.
+
+use crate::common::*;
+use crate::version::Version;
+use crate::word::OpenWord;
+use rules::actions::Action;
+use rules::checkpoint::{CheckpointMode, CheckpointState};
+use rules::claim::{ClaimStatus, PathMode};
+use rules::handoff::HandoffState;
+use rules::item::{ItemStatus, Source};
+use rules::message::{MessageKind, MessageWord};
+use rules::note::NoteWord;
+use rules::people::{InvitationStatus, MachineState, Role};
+use rules::repository::{CheckpointSetting, Home, Overlap, ShareStatus};
+use rules::session::{Agent, PauseReason, SessionWord};
+use rules::setup::ConnectionWord;
+use rules::takeover::{TakeoverReason, TakeoverState};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// One action, and whether this reader may do it. A refused action says why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ActionView {
+    pub action: OpenWord<Action>,
+    pub allowed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl From<rules::actions::Allowed> for ActionView {
+    fn from(a: rules::actions::Allowed) -> ActionView {
+        ActionView {
+            action: a.action.into(),
+            allowed: a.allowed,
+            reason: a.reason.map(str::to_owned),
+        }
+    }
+}
+
+/// Turns `rules`' verdicts into views.
+pub fn action_views(list: Vec<rules::actions::Allowed>) -> Vec<ActionView> {
+    list.into_iter().map(ActionView::from).collect()
+}
+
+/// A repository, as answers name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepositoryRef {
+    pub id: RepositoryId,
+    pub name: String,
+    pub home: OpenWord<Home>,
+}
+
+/// An agent session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionView {
+    pub id: SessionId,
+    pub handle: SessionHandle,
+    pub agent: OpenWord<Agent>,
+    /// `None` for an unattended session (release 3).
+    pub person: Option<PersonRef>,
+    pub machine: MachineRef,
+    pub word: OpenWord<SessionWord>,
+    /// Set when the word is `stopped`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<OpenWord<PauseReason>>,
+    /// The item it holds, if any.
+    pub item: Option<ItemId>,
+    pub last_event_at: Time,
+    pub ended_at: Option<Time>,
+    pub share: OpenWord<ShareStatus>,
+    pub actions: Vec<ActionView>,
+}
+
+/// Who holds an item now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HolderView {
+    pub session: SessionId,
+    pub handle: SessionHandle,
+    pub agent: OpenWord<Agent>,
+    pub person: Option<PersonRef>,
+    pub claim: OpenWord<ClaimStatus>,
+    pub lease_until: Time,
+}
+
+/// A work item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ItemView {
+    pub id: ItemId,
+    pub source: OpenWord<Source>,
+    /// The issue number, for GitHub items.
+    pub number: Option<i64>,
+    pub title: String,
+    pub status: OpenWord<ItemStatus>,
+    pub holder: Option<HolderView>,
+    /// When the newest readable checkpoint was saved: "Ready, with saved work from 14:02".
+    pub saved_work_at: Option<Time>,
+    /// For writes that send what the person saw (`hold_back`, `reopen`).
+    pub version: i64,
+    pub share: OpenWord<ShareStatus>,
+    pub actions: Vec<ActionView>,
+}
+
+/// One claimed path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PathView {
+    /// A repository path with `/`; one that ends in `/` is a folder.
+    pub path: String,
+    pub mode: OpenWord<PathMode>,
+}
+
+/// A claim.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClaimView {
+    pub id: ClaimId,
+    pub item: ItemId,
+    pub session: SessionId,
+    pub status: OpenWord<ClaimStatus>,
+    pub lease_until: Time,
+    pub paths: Vec<PathView>,
+    /// The version of the path list, which `PUT …/paths` sends back.
+    pub paths_version: i64,
+}
+
+/// A checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckpointView {
+    pub session: SessionId,
+    pub seq: i64,
+    pub item: Option<ItemId>,
+    pub state: OpenWord<CheckpointState>,
+    pub mode: OpenWord<CheckpointMode>,
+    pub base_sha: String,
+    pub created_at: Time,
+    pub stored_at: Option<Time>,
+    /// Past this, every reader treats it as gone.
+    pub delete_after: Time,
+    pub actions: Vec<ActionView>,
+}
+
+/// A takeover.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TakeoverView {
+    pub id: TakeoverId,
+    pub item: ItemId,
+    pub from_session: SessionId,
+    pub to_session: Option<SessionId>,
+    pub reason: OpenWord<TakeoverReason>,
+    pub state: OpenWord<TakeoverState>,
+    pub offered_until: Time,
+    /// The checkpoint it continues from, fixed when accepted.
+    pub from_seq: Option<i64>,
+}
+
+/// A notice or a question.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageView {
+    pub id: MessageId,
+    pub kind: OpenWord<MessageKind>,
+    pub word: OpenWord<MessageWord>,
+    pub to_item: Option<ItemId>,
+    pub to_session: Option<SessionId>,
+    pub from_session: Option<SessionId>,
+    pub from_person: Option<PersonRef>,
+    pub about_item: Option<ItemId>,
+    /// Text from others: screens and briefings mark it as such.
+    pub body: String,
+    pub answer: Option<String>,
+    pub answered_at: Option<Time>,
+    pub due_at: Option<Time>,
+    pub created_at: Time,
+    pub actions: Vec<ActionView>,
+}
+
+/// A note.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteView {
+    pub id: NoteId,
+    pub body: String,
+    pub path: Option<String>,
+    pub word: OpenWord<NoteWord>,
+    pub suggested_by: Option<SessionId>,
+    pub version: i64,
+    pub review_after: Option<Time>,
+    pub actions: Vec<ActionView>,
+}
+
+/// A handoff.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HandoffView {
+    pub id: HandoffId,
+    pub item: ItemId,
+    pub session: SessionId,
+    pub state: OpenWord<HandoffState>,
+    pub goal: String,
+    pub done: String,
+    pub failed: String,
+    pub next: String,
+    pub created_at: Time,
+}
+
+/// A repository's settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsView {
+    pub repository: RepositoryRef,
+    pub overlap: OpenWord<Overlap>,
+    pub checkpoints: OpenWord<CheckpointSetting>,
+    pub lease_ms: i64,
+    pub idle_lease_ms: i64,
+    pub version: i64,
+}
+
+/// A team member.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemberView {
+    pub person: PersonRef,
+    pub role: OpenWord<Role>,
+}
+
+/// A machine of a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MachineView {
+    pub id: MachineId,
+    pub name: String,
+    pub person: PersonRef,
+    pub state: OpenWord<MachineState>,
+}
+
+/// An invitation. `secret` is sent once, in the answer that creates it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InvitationView {
+    pub id: InvitationId,
+    pub role: OpenWord<Role>,
+    pub status: OpenWord<InvitationStatus>,
+    pub expires_at: Time,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+}
+
+/// A coding tool on this machine and whether it is connected (local core only).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolView {
+    pub tool: OpenWord<Agent>,
+    pub connection: OpenWord<ConnectionWord>,
+    /// The settings file our entry goes in.
+    pub file: String,
+}
+
+/// The server's version and the oldest client it accepts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VersionView {
+    pub server_version: Version,
+    pub minimum_client_version: Version,
+}
+
+/// The counts a screen shows. Clients never count a list they have only part of (plan 02,
+/// 2.2 rule 3).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Counts {
+    /// Things that wait for this person: stopped sessions, open questions to them, notes to
+    /// decide.
+    pub needs_you: u32,
+    pub ready: u32,
+    pub in_progress: u32,
+    pub open_questions: u32,
+}

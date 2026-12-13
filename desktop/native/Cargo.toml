@@ -1,0 +1,16 @@
+[package]
+name = "desktop-native"
+description = "The menu bar item or tray icon and other system pieces of the desktop app, one module per system. No GPUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+desktop-model.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

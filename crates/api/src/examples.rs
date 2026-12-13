@@ -1,0 +1,525 @@
+//! One example answer per state, built from `rules`, for `contract/examples/`.
+//!
+//! `cargo xtask gen` writes each to `contract/examples/<name>.json`. The desktop, web and server
+//! tests read the same files, at the same commit, and must show the same word, the same actions
+//! and the same counts (plan 02, 2.2). Every example is deterministic: fixed ids and times, and
+//! actions computed by `rules::actions` for one reader, the holder's own person in the desktop
+//! app.
+
+use crate::common::*;
+use crate::error::{Current, ErrorBody};
+use crate::feed::{FeedAnswer, FeedEvent, FeedKind};
+use crate::requests::*;
+use crate::version::Version;
+use crate::views::*;
+use crate::word::OpenWord;
+use rules::ClosedList;
+use rules::actions::{self, Actor, Surface};
+use rules::checkpoint::{CheckpointMode, CheckpointState};
+use rules::claim::{ClaimStatus, PathMode};
+use rules::item::{Intake, ItemStatus, Source};
+use rules::message::{MessageKind, MessageState, MessageWord};
+use rules::note::{NoteState, NoteWord};
+use rules::people::{InvitationStatus, MachineState, Role};
+use rules::repository::{Home, ShareStatus};
+use rules::session::{Agent, PauseReason, SessionStatus, SessionWord};
+use rules::setup::ConnectionWord;
+use rules::takeover::{TakeoverReason, TakeoverState};
+use serde::Serialize;
+
+/// One example: its file name without `.json`, and its JSON.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Example {
+    pub name: String,
+    pub json: serde_json::Value,
+}
+
+/// The fixed "now" of every example: 2026-12-13T12:00:00Z.
+pub const NOW: Time = Time(1_797_163_200_000);
+const MIN: i64 = 60_000;
+
+fn at(minutes_from_now: i64) -> Time {
+    Time(NOW.0 + minutes_from_now * MIN)
+}
+
+const REPO: &str = "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60";
+const SESSION: &str = "5e55a1c0-0000-4000-8000-000000000001";
+const OTHER_SESSION: &str = "5e55a1c0-0000-4000-8000-000000000002";
+const ITEM: &str = "17e40000-0000-4000-8000-000000000042";
+const CLAIM: &str = "c1a10000-0000-4000-8000-000000000001";
+
+fn reader() -> Actor {
+    Actor {
+        surface: Surface::App,
+        role: Some(Role::Owner),
+        is_holders_person: true,
+        is_sender: true,
+    }
+}
+
+fn ana() -> PersonRef {
+    PersonRef {
+        id: UserId::new("a0a00000-0000-4000-8000-000000000001"),
+        name: "Ana".into(),
+    }
+}
+
+fn repository() -> RepositoryRef {
+    RepositoryRef {
+        id: RepositoryId::new(REPO),
+        name: "shop".into(),
+        home: Home::Team.into(),
+    }
+}
+
+fn status_for_word(word: SessionWord) -> (SessionStatus, bool) {
+    match word {
+        SessionWord::Working => (SessionStatus::Working, true),
+        SessionWord::Waiting => (SessionStatus::Idle, true),
+        SessionWord::Stopped => (SessionStatus::Paused, true),
+        SessionWord::Quiet => (SessionStatus::Working, false),
+        SessionWord::TakenOver => (SessionStatus::TakenOver, true),
+        SessionWord::Ended => (SessionStatus::Ended, true),
+    }
+}
+
+/// A session showing `word`. The word is computed by `rules::session::session_word`.
+pub fn session(word: SessionWord) -> SessionView {
+    let (status, fresh) = status_for_word(word);
+    let computed = rules::session::session_word(status, fresh);
+    assert_eq!(computed, word, "the example's facts give its word");
+    let closed = matches!(status, SessionStatus::TakenOver | SessionStatus::Ended);
+    SessionView {
+        id: SessionId::new(SESSION),
+        handle: SessionHandle::new("s_7f3k"),
+        agent: Agent::ClaudeCode.into(),
+        person: Some(ana()),
+        machine: MachineRef {
+            id: MachineId::new("3ac40000-0000-4000-8000-000000000001"),
+            name: "Ana's MacBook".into(),
+        },
+        word: computed.into(),
+        pause_reason: (status == SessionStatus::Paused).then(|| PauseReason::RateLimit.into()),
+        item: (!closed).then(|| ItemId::new(ITEM)),
+        last_event_at: if fresh { at(-2) } else { at(-31) },
+        ended_at: closed.then(|| at(-1)),
+        share: ShareStatus::Shared.into(),
+        actions: action_views(actions::session_actions(status, &reader())),
+    }
+}
+
+fn claim_for_item(status: ItemStatus) -> Option<ClaimStatus> {
+    match status {
+        ItemStatus::InProgress => Some(ClaimStatus::Live),
+        ItemStatus::Paused => Some(ClaimStatus::Paused),
+        _ => None,
+    }
+}
+
+/// An item showing `status`, computed by `rules::item::item_status`.
+pub fn item(status: ItemStatus) -> ItemView {
+    use rules::item::TrackerState;
+    let claim = claim_for_item(status);
+    let tracker = if status == ItemStatus::Done {
+        TrackerState::Closed
+    } else {
+        TrackerState::Open
+    };
+    let intake = if status == ItemStatus::Held {
+        Intake::Held
+    } else {
+        Intake::Open
+    };
+    let computed = rules::item::item_status(tracker, status == ItemStatus::InReview, claim, intake);
+    assert_eq!(computed, status, "the example's facts give its status");
+    let facts = actions::ItemFacts {
+        status,
+        source: Source::Github,
+        intake,
+        claim,
+        open_offer: false,
+    };
+    ItemView {
+        id: ItemId::new(ITEM),
+        source: Source::Github.into(),
+        number: Some(42),
+        title: "Checkout fails when the cart is empty".into(),
+        status: status.into(),
+        holder: claim.map(|c| HolderView {
+            session: SessionId::new(SESSION),
+            handle: SessionHandle::new("s_7f3k"),
+            agent: Agent::ClaudeCode.into(),
+            person: Some(ana()),
+            claim: c.into(),
+            lease_until: at(11),
+        }),
+        saved_work_at: (status == ItemStatus::Ready).then(|| at(-58)),
+        version: 3,
+        share: ShareStatus::Shared.into(),
+        actions: action_views(actions::item_actions(&facts, &reader())),
+    }
+}
+
+/// A claim showing `status`.
+pub fn claim(status: ClaimStatus) -> ClaimView {
+    ClaimView {
+        id: ClaimId::new(CLAIM),
+        item: ItemId::new(ITEM),
+        session: SessionId::new(SESSION),
+        status: status.into(),
+        lease_until: if status == ClaimStatus::Expired {
+            at(-3)
+        } else {
+            at(11)
+        },
+        paths: vec![
+            PathView {
+                path: "src/checkout/".into(),
+                mode: PathMode::Exclusive.into(),
+            },
+            PathView {
+                path: "src/cart.rs".into(),
+                mode: PathMode::Shared.into(),
+            },
+        ],
+        paths_version: 2,
+    }
+}
+
+fn message(word: MessageWord) -> MessageView {
+    let (kind, state, recipient_closed, due) = match word {
+        MessageWord::Sent => (MessageKind::Notice, MessageState::Sent, false, None),
+        MessageWord::Waiting => (
+            MessageKind::Question,
+            MessageState::Open,
+            false,
+            Some(at(30)),
+        ),
+        MessageWord::Overdue => (
+            MessageKind::Question,
+            MessageState::Open,
+            false,
+            Some(at(-5)),
+        ),
+        MessageWord::Answered => (
+            MessageKind::Question,
+            MessageState::Answered,
+            false,
+            Some(at(30)),
+        ),
+        MessageWord::Undeliverable => (
+            MessageKind::Question,
+            MessageState::Open,
+            true,
+            Some(at(30)),
+        ),
+        MessageWord::Withdrawn => (
+            MessageKind::Question,
+            MessageState::Withdrawn,
+            false,
+            Some(at(30)),
+        ),
+    };
+    let computed = rules::message::message_word(
+        kind,
+        state,
+        due.map(Into::into),
+        recipient_closed,
+        NOW.into(),
+    );
+    assert_eq!(computed, word);
+    let answered = state == MessageState::Answered;
+    MessageView {
+        id: MessageId::new("3e550000-0000-4000-8000-000000000001"),
+        kind: kind.into(),
+        word: word.into(),
+        to_item: Some(ItemId::new(ITEM)),
+        to_session: None,
+        from_session: Some(SessionId::new(OTHER_SESSION)),
+        from_person: Some(PersonRef {
+            id: UserId::new("b0b00000-0000-4000-8000-000000000002"),
+            name: "Bob".into(),
+        }),
+        about_item: None,
+        body: "Are you changing the cart's total? I need it for #43.".into(),
+        answer: answered.then(|| "Yes, until about 15:00.".into()),
+        answered_at: answered.then(|| at(-1)),
+        due_at: due,
+        created_at: at(-10),
+        actions: action_views(actions::message_actions(kind, state, true, &reader())),
+    }
+}
+
+fn note(word: NoteWord) -> NoteView {
+    let state = match word {
+        NoteWord::Suggested => NoteState::Suggested,
+        NoteWord::Accepted | NoteWord::MayBeOld => NoteState::Accepted,
+        NoteWord::Rejected => NoteState::Rejected,
+        NoteWord::Retired => NoteState::Retired,
+    };
+    let review_after = if word == NoteWord::MayBeOld {
+        Some(at(-1))
+    } else {
+        Some(at(60 * 24 * 30))
+    };
+    assert_eq!(
+        rules::note::note_word(state, review_after.map(Into::into), NOW.into()),
+        word
+    );
+    NoteView {
+        id: NoteId::new("7e7e0000-0000-4000-8000-000000000001"),
+        body: "Run the checkout tests with --test-threads=1: they share a port.".into(),
+        path: Some("src/checkout/".into()),
+        word: word.into(),
+        suggested_by: Some(SessionId::new(SESSION)),
+        version: 1,
+        review_after,
+        actions: action_views(actions::note_actions(state, &reader())),
+    }
+}
+
+fn checkpoint(state: CheckpointState) -> CheckpointView {
+    let stored = matches!(
+        state,
+        CheckpointState::Stored | CheckpointState::Deleting | CheckpointState::Deleted
+    );
+    CheckpointView {
+        session: SessionId::new(SESSION),
+        seq: 7,
+        item: Some(ItemId::new(ITEM)),
+        state: state.into(),
+        mode: CheckpointMode::Code.into(),
+        base_sha: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into(),
+        created_at: at(-20),
+        stored_at: stored.then(|| at(-19)),
+        delete_after: at(60 * 24 * 14),
+        actions: action_views(actions::checkpoint_actions(state, &reader())),
+    }
+}
+
+fn takeover(state: TakeoverState) -> TakeoverView {
+    let accepted = matches!(state, TakeoverState::Accepted | TakeoverState::Confirmed);
+    TakeoverView {
+        id: TakeoverId::new("7a4e0000-0000-4000-8000-000000000001"),
+        item: ItemId::new(ITEM),
+        from_session: SessionId::new(SESSION),
+        to_session: accepted.then(|| SessionId::new(OTHER_SESSION)),
+        reason: TakeoverReason::Limit.into(),
+        state: state.into(),
+        offered_until: at(30),
+        from_seq: accepted.then_some(7),
+    }
+}
+
+fn tool(word: ConnectionWord) -> ToolView {
+    ToolView {
+        tool: Agent::ClaudeCode.into(),
+        connection: word.into(),
+        file: "~/.claude/settings.json".into(),
+    }
+}
+
+fn invitation(status: InvitationStatus) -> InvitationView {
+    InvitationView {
+        id: InvitationId::new("1a710000-0000-4000-8000-000000000001"),
+        role: Role::Member.into(),
+        status: status.into(),
+        expires_at: if status == InvitationStatus::Expired {
+            at(-60)
+        } else {
+            at(60 * 24 * 7)
+        },
+        secret: None,
+    }
+}
+
+fn machine(state: MachineState) -> MachineView {
+    MachineView {
+        id: MachineId::new("3ac40000-0000-4000-8000-000000000001"),
+        name: "Ana's MacBook".into(),
+        person: ana(),
+        state: state.into(),
+    }
+}
+
+fn one<T>(view: T) -> One<T> {
+    One {
+        server_time: NOW,
+        view,
+    }
+}
+
+fn version_view() -> VersionView {
+    VersionView {
+        server_version: Version::new(0, 3, 0),
+        minimum_client_version: Version::new(0, 2, 0),
+    }
+}
+
+fn error(code: rules::Code) -> ErrorBody {
+    let current = match code {
+        rules::Code::ItemTaken => Some(Current::Item(item(ItemStatus::InProgress))),
+        rules::Code::SessionOver => Some(Current::Session(session(SessionWord::TakenOver))),
+        rules::Code::TakeoverGone | rules::Code::TakeoverOpen => {
+            Some(Current::Takeover(takeover(TakeoverState::Accepted)))
+        }
+        rules::Code::AlreadyAnswered => Some(Current::Message(message(MessageWord::Answered))),
+        rules::Code::PathHeld => Some(Current::Claim(claim(ClaimStatus::Live))),
+        rules::Code::UpdateRequired => Some(Current::Version(version_view())),
+        _ => None,
+    };
+    let refusal = match code {
+        rules::Code::ItemTaken => rules::Refusal::with_message(
+            code,
+            "#42 is held by Ana's agent (claude-code), 11 minutes left",
+        ),
+        _ => rules::Refusal::new(code),
+    };
+    ErrorBody::from_refusal(&refusal, current)
+}
+
+fn board() -> Board {
+    Board {
+        server_time: NOW,
+        repository: repository(),
+        items: vec![item(ItemStatus::InProgress), item(ItemStatus::Ready)],
+        sessions: vec![session(SessionWord::Working), session(SessionWord::Stopped)],
+        questions: vec![message(MessageWord::Waiting)],
+        notes: vec![note(NoteWord::Suggested)],
+        counts: Counts {
+            needs_you: 2,
+            ready: 1,
+            in_progress: 1,
+            open_questions: 1,
+        },
+        as_of: None,
+    }
+}
+
+fn feed() -> FeedAnswer {
+    FeedAnswer {
+        server_time: NOW,
+        events: vec![
+            FeedEvent {
+                seq: 41,
+                kind: FeedKind::Claim.into(),
+                entity: CLAIM.into(),
+                at: at(-1),
+            },
+            FeedEvent {
+                seq: 42,
+                kind: FeedKind::Session.into(),
+                entity: SESSION.into(),
+                at: at(0),
+            },
+        ],
+        last_seq: 42,
+        reset: false,
+    }
+}
+
+fn push<T: Serialize>(out: &mut Vec<Example>, name: String, value: &T) {
+    out.push(Example {
+        name,
+        json: serde_json::to_value(value).expect("example to JSON"),
+    });
+}
+
+/// Every example, in a fixed order.
+pub fn all() -> Vec<Example> {
+    let mut out = Vec::new();
+    for w in SessionWord::ALL {
+        push(&mut out, format!("session.{w}"), &one(session(*w)));
+    }
+    for s in ItemStatus::ALL {
+        push(&mut out, format!("item.{s}"), &one(item(*s)));
+    }
+    for s in ClaimStatus::ALL {
+        push(&mut out, format!("claim.{s}"), &one(claim(*s)));
+    }
+    for s in ShareStatus::ALL {
+        let mut v = item(ItemStatus::Ready);
+        v.share = (*s).into();
+        push(&mut out, format!("share.{s}"), &one(v));
+    }
+    for w in MessageWord::ALL {
+        push(&mut out, format!("message.{w}"), &one(message(*w)));
+    }
+    for w in NoteWord::ALL {
+        push(&mut out, format!("note.{w}"), &one(note(*w)));
+    }
+    for s in CheckpointState::ALL {
+        push(&mut out, format!("checkpoint.{s}"), &one(checkpoint(*s)));
+    }
+    for s in TakeoverState::ALL {
+        push(&mut out, format!("takeover.{s}"), &one(takeover(*s)));
+    }
+    for w in ConnectionWord::ALL {
+        let tools = ToolsAnswer {
+            server_time: NOW,
+            tools: vec![tool(*w)],
+        };
+        push(&mut out, format!("tool.{w}"), &tools);
+    }
+    for s in InvitationStatus::ALL {
+        push(&mut out, format!("invitation.{s}"), &one(invitation(*s)));
+    }
+    for s in MachineState::ALL {
+        push(&mut out, format!("machine.{s}"), &one(machine(*s)));
+    }
+    for c in rules::Code::ALL {
+        push(&mut out, format!("error.{c}"), &error(*c));
+    }
+    push(&mut out, "board".into(), &board());
+    push(&mut out, "feed".into(), &feed());
+    push(&mut out, "version".into(), &version_view());
+    let unknown = {
+        let mut v = session(SessionWord::Working);
+        v.word = OpenWord::Unknown("dreaming".into());
+        v
+    };
+    push(&mut out, "session.unknown_word".into(), &one(unknown));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn names_are_unique_and_every_example_reads_back() {
+        let all = all();
+        let mut names = BTreeSet::new();
+        for e in &all {
+            assert!(names.insert(e.name.clone()), "{} twice", e.name);
+        }
+        for e in all.iter().filter(|e| e.name.starts_with("session.")) {
+            let back: One<SessionView> = serde_json::from_value(e.json.clone()).expect(&e.name);
+            assert_eq!(back.server_time, NOW);
+        }
+        for e in all.iter().filter(|e| e.name.starts_with("error.")) {
+            let back: ErrorBody = serde_json::from_value(e.json.clone()).expect(&e.name);
+            assert!(back.error.code.known().is_some());
+        }
+        let unknown: One<SessionView> = serde_json::from_value(
+            all.iter()
+                .find(|e| e.name == "session.unknown_word")
+                .unwrap()
+                .json
+                .clone(),
+        )
+        .unwrap();
+        assert_eq!(unknown.view.word.as_str(), "dreaming");
+    }
+
+    #[test]
+    fn the_item_taken_answer_matches_plan_01() {
+        let e = error(rules::Code::ItemTaken);
+        let json = serde_json::to_value(&e).unwrap();
+        assert_eq!(json["error"]["code"], "item_taken");
+        assert_eq!(json["current"]["about"], "item");
+        assert_eq!(json["current"]["status"], "in_progress");
+        assert_eq!(e.http_status(), 409);
+    }
+}

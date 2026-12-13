@@ -1,0 +1,22 @@
+[package]
+name = "local-core"
+description = "The background process: outbox, live feed, uploads, cleanup and the socket for the app and the IDE."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rules.workspace = true
+api.workspace = true
+store.workspace = true
+checkpoint.workspace = true
+platform.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+testkit.workspace = true
+
+[lints]
+workspace = true

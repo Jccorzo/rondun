@@ -1,0 +1,156 @@
+//! Why a move was refused: one closed list of codes, each with its HTTP status, the command's
+//! exit code and a default sentence (plan 01, 4.1 and 4.3).
+
+use crate::closed_list;
+use core::fmt;
+
+closed_list! {
+    /// The `error.code` of an answer that refuses a request.
+    pub enum Code("refusal_code") {
+        /// Someone else holds the item.
+        ItemTaken = "item_taken", "Someone else holds this item.",
+        /// The item is closed or gone in its tracker.
+        ItemClosed = "item_closed", "This item is closed.",
+        /// The session was taken over, ended or revoked: stop writing, don't start a new one.
+        SessionOver = "session_over", "This session is over. Stop writing; don't start a new session by itself.",
+        /// The session already holds another item.
+        SessionBusy = "session_busy", "This session already holds another item. Release it first.",
+        /// An exclusive path of another claim.
+        PathHeld = "path_held", "Another claim holds this path.",
+        /// The takeover was accepted by another, cancelled or is too old.
+        TakeoverGone = "takeover_gone", "This takeover was accepted by another session, cancelled or is too old.",
+        /// A takeover of this item is already offered.
+        TakeoverOpen = "takeover_open", "A takeover of this item is already offered.",
+        /// The caller saved an old version.
+        Stale = "stale", "This changed since you read it. Nothing was saved.",
+        /// The same id was sent before with other content: a bug in the caller.
+        IdReused = "id_reused", "This id was used before with other content.",
+        /// A question was already answered; the answer carries the first answer.
+        AlreadyAnswered = "already_answered", "This question was already answered.",
+        /// The move isn't allowed from the current state.
+        WrongState = "wrong_state", "This can't be done in its current state.",
+        /// The invitation, sign-in code or offer ran out.
+        Expired = "expired", "This ran out.",
+        /// The team would have no owner left.
+        LastOwner = "last_owner", "A team needs an owner. Make someone else owner first.",
+        /// The caller may not do this.
+        NotAllowed = "not_allowed", "You can't do this.",
+        /// The caller is not a member of the team any more.
+        NotMember = "not_member", "You are not in this team any more.",
+        /// This machine must sign in again.
+        SignedOut = "signed_out", "Sign in again.",
+        /// Nothing has this id.
+        NotFound = "not_found", "Not found.",
+        /// The request is malformed or a value is out of range.
+        BadInput = "bad_input", "This request isn't valid.",
+        /// The client is older than the server accepts (plan 01, decision 19).
+        UpdateRequired = "update_required", "update agent-sync",
+    }
+}
+
+impl Code {
+    /// The HTTP status the server and the local socket answer with.
+    pub fn http_status(self) -> u16 {
+        match self {
+            Code::ItemTaken
+            | Code::ItemClosed
+            | Code::SessionOver
+            | Code::SessionBusy
+            | Code::PathHeld
+            | Code::TakeoverGone
+            | Code::TakeoverOpen
+            | Code::Stale
+            | Code::IdReused
+            | Code::AlreadyAnswered
+            | Code::WrongState
+            | Code::Expired
+            | Code::LastOwner => 409,
+            Code::NotAllowed | Code::NotMember => 403,
+            Code::SignedOut => 401,
+            Code::NotFound => 404,
+            Code::BadInput => 400,
+            Code::UpdateRequired => 426,
+        }
+    }
+
+    /// The `agent-sync` command's exit code: 2 wrong use, 3 conflict (plan 01, 4.3).
+    pub fn exit_code(self) -> i32 {
+        if self.http_status() == 409 { 3 } else { 2 }
+    }
+}
+
+/// A refused move: its code and a sentence for the person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: Code,
+    pub message: String,
+}
+
+impl Refusal {
+    /// A refusal with the code's default sentence.
+    pub fn new(code: Code) -> Refusal {
+        Refusal {
+            code,
+            message: crate::ClosedList::label(code).to_owned(),
+        }
+    }
+
+    /// A refusal with a sentence that names who or what, such as
+    /// "#42 is held by Ana's agent (claude-code), 11 minutes left".
+    pub fn with_message(code: Code, message: impl Into<String>) -> Refusal {
+        Refusal {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: {}",
+            crate::ClosedList::as_str(self.code),
+            self.message
+        )
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Shorthand for a refusal with the default sentence.
+pub fn refuse<T>(code: Code) -> Result<T, Refusal> {
+    Err(Refusal::new(code))
+}
+
+/// The guard for "every write sends what the person saw": `WHERE version = $seen`, else 409
+/// `stale` (plan 01, 3.3; plan 02, 2.2 rule 8).
+pub fn check_version(seen: i64, current: i64) -> Result<(), Refusal> {
+    if seen == current {
+        Ok(())
+    } else {
+        refuse(Code::Stale)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ClosedList;
+
+    #[test]
+    fn conflicts_exit_3_and_the_rest_2() {
+        for code in Code::ALL {
+            let exit = code.exit_code();
+            assert!(exit == 2 || exit == 3);
+            assert_eq!(exit == 3, code.http_status() == 409, "{code}");
+        }
+        assert_eq!(Code::UpdateRequired.label(), "update agent-sync");
+    }
+
+    #[test]
+    fn a_stale_version_is_refused() {
+        assert!(check_version(3, 3).is_ok());
+        assert_eq!(check_version(2, 3).unwrap_err().code, Code::Stale);
+    }
+}

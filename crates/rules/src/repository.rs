@@ -1,0 +1,291 @@
+//! A repository: where its truth lives (its home), its settings, and the outbox that carries a
+//! team repository's changes to the server (plan 01, 2 "Where the truth is" and 3.3).
+
+use crate::refusal::{Code, Refusal, refuse};
+use crate::{Millis, closed_list};
+
+closed_list! {
+    /// Where a repository's truth lives. Moving to a team is a step with its own state.
+    pub enum Home("home") {
+        /// This machine only.
+        Machine = "machine", "This machine",
+        /// The person confirmed the list; the uploads are under way.
+        Joining = "joining", "Joining a team",
+        /// The team server.
+        Team = "team", "Team",
+        /// Leaving the team; copies of other people's data are being deleted.
+        Leaving = "leaving", "Leaving the team",
+    }
+}
+
+/// A move of a repository's home.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeMove {
+    /// The person confirmed the list of what will be sent. `machine → joining`.
+    ConfirmJoin,
+    /// Every row of the join has an answer. `joining → team`, only when none is still pending.
+    JoinAnswered { pending_from_join: u32 },
+    /// The person cancels; records already sent are withdrawn. `joining → machine`.
+    CancelJoin,
+    /// The person leaves, or the server says "not a member". `team → leaving`.
+    Leave,
+    /// Copies of other people's data are deleted; own records stay. `leaving → machine`.
+    LeftCleared,
+}
+
+/// The one function that moves a repository's home. Each move is guarded in the write by
+/// `WHERE home = <from>`.
+pub fn home_step(from: Home, mv: HomeMove) -> Result<Home, Refusal> {
+    match (from, mv) {
+        (Home::Machine, HomeMove::ConfirmJoin) => Ok(Home::Joining),
+        (
+            Home::Joining,
+            HomeMove::JoinAnswered {
+                pending_from_join: 0,
+            },
+        ) => Ok(Home::Team),
+        (Home::Joining, HomeMove::JoinAnswered { .. }) => Err(Refusal::with_message(
+            Code::WrongState,
+            "Some records of the join have no answer yet.",
+        )),
+        (Home::Joining, HomeMove::CancelJoin) => Ok(Home::Machine),
+        (Home::Team, HomeMove::Leave) => Ok(Home::Leaving),
+        (Home::Leaving, HomeMove::LeftCleared) => Ok(Home::Machine),
+        _ => refuse(Code::WrongState),
+    }
+}
+
+/// Which clock decides leases for this home: the machine's own for `machine`, else the server's
+/// (plan 01, "One clock per home").
+pub fn server_clock_decides(home: Home) -> bool {
+    !matches!(home, Home::Machine)
+}
+
+closed_list! {
+    /// Whether agent-sync records this repository.
+    pub enum Watching("watching") {
+        On = "on", "On",
+        Off = "off", "Off",
+    }
+}
+
+closed_list! {
+    /// What happens when two sessions touch one path.
+    pub enum Overlap("overlap") {
+        Warn = "warn", "Warn",
+        Block = "block", "Block",
+    }
+}
+
+closed_list! {
+    /// What a repository's checkpoints save.
+    pub enum CheckpointSetting("checkpoint_setting") {
+        Off = "off", "Off",
+        Code = "code", "Code",
+        Conversation = "conversation", "Code and conversation",
+    }
+}
+
+/// The default lease while an agent works (plan 01, decision 3).
+pub const LEASE_DEFAULT: Millis = Millis::minutes(15);
+/// The default lease while an attended agent waits for its person.
+pub const IDLE_LEASE_DEFAULT: Millis = Millis::hours(2);
+/// The bounds of `lease` (`CHECK (lease BETWEEN '5 minutes' AND '2 hours')`).
+pub const LEASE_BOUNDS: (Millis, Millis) = (Millis::minutes(5), Millis::hours(2));
+/// The bounds of `idle_lease` (`CHECK (idle_lease BETWEEN '5 minutes' AND '24 hours')`).
+pub const IDLE_LEASE_BOUNDS: (Millis, Millis) = (Millis::minutes(5), Millis::hours(24));
+
+/// A repository's settings, as an admin saves them in the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub overlap: Overlap,
+    pub checkpoints: CheckpointSetting,
+    pub lease: Millis,
+    pub idle_lease: Millis,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            overlap: Overlap::Warn,
+            checkpoints: CheckpointSetting::Code,
+            lease: LEASE_DEFAULT,
+            idle_lease: IDLE_LEASE_DEFAULT,
+        }
+    }
+}
+
+/// The guard for saving settings: values in range, and `WHERE version = $seen`, else 409 `stale`.
+pub fn save_settings(
+    new: &Settings,
+    seen_version: i64,
+    current_version: i64,
+) -> Result<(), Refusal> {
+    let within = |v: Millis, (lo, hi): (Millis, Millis)| lo <= v && v <= hi;
+    if !within(new.lease, LEASE_BOUNDS) {
+        return Err(Refusal::with_message(
+            Code::BadInput,
+            "The lease must be between 5 minutes and 2 hours.",
+        ));
+    }
+    if !within(new.idle_lease, IDLE_LEASE_BOUNDS) {
+        return Err(Refusal::with_message(
+            Code::BadInput,
+            "The waiting lease must be between 5 minutes and 24 hours.",
+        ));
+    }
+    crate::refusal::check_version(seen_version, current_version)
+}
+
+closed_list! {
+    /// An outbox row's upload state.
+    pub enum UploadState("upload_state") {
+        Pending = "pending", "Waiting to send",
+        Accepted = "accepted", "Accepted",
+        Refused = "refused", "Refused",
+    }
+}
+
+/// The one function that moves an outbox row: `pending → accepted | refused`. A refused row keeps
+/// the server's answer (`CHECK ((upload = 'refused') = (answer IS NOT NULL))`). Repeats of the
+/// same answer are no-ops, so a resend after a crash converges.
+pub fn upload_step(from: UploadState, answer: UploadState) -> Result<UploadState, Refusal> {
+    match (from, answer) {
+        (UploadState::Pending, UploadState::Accepted | UploadState::Refused) => Ok(answer),
+        (a, b) if a == b && a != UploadState::Pending => Ok(a),
+        _ => refuse(Code::WrongState),
+    }
+}
+
+closed_list! {
+    /// Whether work is on the team server yet (plan 01, 3.10). Derived by `share_status`.
+    pub enum ShareStatus("share_status") {
+        OnlyHere = "only_here", "Only on this machine",
+        Waiting = "waiting", "Waiting to share",
+        Shared = "shared", "Shared",
+        Refused = "refused", "Not shared: the team refused it",
+    }
+}
+
+/// The rule `share_status(home, upload)` of plan 01, section 2. The same text is
+/// `sql/share_status.sql`. `upload` is `None` when the record has no outbox row.
+pub fn share_status(home: Home, upload: Option<UploadState>) -> ShareStatus {
+    match (home, upload) {
+        (Home::Machine, _) => ShareStatus::OnlyHere,
+        (_, Some(UploadState::Accepted)) => ShareStatus::Shared,
+        (_, Some(UploadState::Refused)) => ShareStatus::Refused,
+        _ => ShareStatus::Waiting,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ClosedList;
+
+    #[test]
+    fn joining_is_a_state_of_its_own() {
+        assert_eq!(
+            home_step(Home::Machine, HomeMove::ConfirmJoin),
+            Ok(Home::Joining)
+        );
+        assert_eq!(
+            home_step(
+                Home::Joining,
+                HomeMove::JoinAnswered {
+                    pending_from_join: 2
+                }
+            )
+            .unwrap_err()
+            .code,
+            Code::WrongState
+        );
+        assert_eq!(
+            home_step(
+                Home::Joining,
+                HomeMove::JoinAnswered {
+                    pending_from_join: 0
+                }
+            ),
+            Ok(Home::Team)
+        );
+        assert_eq!(
+            home_step(Home::Joining, HomeMove::CancelJoin),
+            Ok(Home::Machine)
+        );
+        assert_eq!(home_step(Home::Team, HomeMove::Leave), Ok(Home::Leaving));
+        assert_eq!(
+            home_step(Home::Leaving, HomeMove::LeftCleared),
+            Ok(Home::Machine)
+        );
+        // A second confirm while joining changes nothing: the write's guard refuses it.
+        assert_eq!(
+            home_step(Home::Joining, HomeMove::ConfirmJoin)
+                .unwrap_err()
+                .code,
+            Code::WrongState
+        );
+        assert!(!server_clock_decides(Home::Machine));
+        assert!(server_clock_decides(Home::Team));
+    }
+
+    #[test]
+    fn settings_are_bounded_and_versioned() {
+        let ok = Settings::default();
+        assert!(save_settings(&ok, 1, 1).is_ok());
+        assert_eq!(save_settings(&ok, 1, 2).unwrap_err().code, Code::Stale);
+        let short = Settings {
+            lease: Millis::minutes(4),
+            ..ok
+        };
+        assert_eq!(
+            save_settings(&short, 1, 1).unwrap_err().code,
+            Code::BadInput
+        );
+        let long = Settings {
+            idle_lease: Millis::hours(25),
+            ..ok
+        };
+        assert_eq!(save_settings(&long, 1, 1).unwrap_err().code, Code::BadInput);
+    }
+
+    #[test]
+    fn an_outbox_row_settles_once() {
+        assert_eq!(
+            upload_step(UploadState::Pending, UploadState::Accepted),
+            Ok(UploadState::Accepted)
+        );
+        assert_eq!(
+            upload_step(UploadState::Accepted, UploadState::Accepted),
+            Ok(UploadState::Accepted)
+        );
+        assert_eq!(
+            upload_step(UploadState::Accepted, UploadState::Refused)
+                .unwrap_err()
+                .code,
+            Code::WrongState
+        );
+        assert_eq!(
+            upload_step(UploadState::Pending, UploadState::Pending)
+                .unwrap_err()
+                .code,
+            Code::WrongState
+        );
+    }
+
+    #[test]
+    fn share_status_covers_every_home() {
+        for upload in UploadState::ALL.iter().copied().map(Some).chain([None]) {
+            assert_eq!(share_status(Home::Machine, upload), ShareStatus::OnlyHere);
+        }
+        assert_eq!(share_status(Home::Team, None), ShareStatus::Waiting);
+        assert_eq!(
+            share_status(Home::Joining, Some(UploadState::Accepted)),
+            ShareStatus::Shared
+        );
+        assert_eq!(
+            share_status(Home::Leaving, Some(UploadState::Refused)),
+            ShareStatus::Refused
+        );
+    }
+}

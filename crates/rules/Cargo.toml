@@ -1,0 +1,20 @@
+[package]
+name = "rules"
+description = "Every state of agent-sync, its words, its allowed moves, its guards and the SQL text of its rules. The one definition the local app and the server share."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No dependencies: everything depends on this crate, so it must compile fast and change rarely.
+[dependencies]
+
+[dev-dependencies]
+# The rule test runs every combination in SQLite (here) and Postgres (tests/pg_rules.rs, through
+# psql) and compares each with the Rust function.
+rusqlite = { workspace = true }
+
+
+[lints]
+workspace = true

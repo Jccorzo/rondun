@@ -1,0 +1,19 @@
+[package]
+name = "checkpoint"
+description = "Checkpoints: git bundle capture, facts, redaction and encryption. Runs the git command, not a git library."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rules.workspace = true
+api.workspace = true
+chacha20poly1305.workspace = true
+
+[dev-dependencies]
+testkit.workspace = true
+
+[lints]
+workspace = true

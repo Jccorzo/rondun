@@ -1,0 +1,15 @@
+[package]
+name = "platform"
+description = "Everything that differs by operating system: secrets, login item, file locks, folders, the core's socket or named pipe, replacing a file, detached processes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+
+[lints]
+workspace = true

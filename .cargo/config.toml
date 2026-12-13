@@ -1,0 +1,10 @@
+# Only aliases here: no rustflags, no [build] settings, no target dir. Every setting in this file
+# is part of every Rust check's scope, so it changes rarely.
+[alias]
+xtask = "run --locked --package xtask --"
+# The desktop app's three fixed feature sets (desktop/experience.md, 12.5): run with hot-ui,
+# test with test-support and hot-ui, release with none. Never --all-features: each other set
+# compiles GPUI again.
+desktop-run = "run -p desktop --features hot-ui"
+desktop-test = "nextest run -p desktop-views --features test-support,hot-ui --locked"
+desktop-release = "build -p desktop --release --locked"
