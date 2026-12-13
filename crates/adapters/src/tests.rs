@@ -1,0 +1,412 @@
+use super::*;
+use rules::ClosedList;
+use rules::claim::EditVerdict;
+use serde_json::{Value, json};
+use testkit::hooks::{Sample, sample, samples};
+
+fn parse_sample(s: &Sample) -> Parsed {
+    let flag = Agent::parse(&s.agent_flag).expect("a known agent flag");
+    parse(flag, &s.event_arg, &s.input, Env(&s.env))
+}
+
+/// Every saved event gives what its file expects.
+#[test]
+fn every_sample_parses_as_it_expects() {
+    let all = samples();
+    for s in &all {
+        let parsed = parse_sample(s);
+        let want = &s.expect;
+        if want["ignored"] == json!(true) {
+            assert!(
+                matches!(parsed, Parsed::Ignored(_)),
+                "{}: {parsed:?}",
+                s.name
+            );
+            continue;
+        }
+        let Parsed::Event(ev) = parsed else {
+            panic!("{}: {parsed:?}", s.name)
+        };
+        let name = &s.name;
+        assert_eq!(ev.agent.as_str(), want["agent"], "{name}");
+        assert_eq!(ev.event.as_str(), want["event"], "{name}");
+        assert_eq!(ev.session, want["session"].as_str().unwrap(), "{name}");
+        let root = ToolPath::new(want["root"].as_str().unwrap());
+        assert_eq!(ev.workspace.as_ref(), Some(&root), "{name}: workspace");
+        if let Some(paths) = want.get("paths") {
+            assert_eq!(json!(ev.repo_paths(&root)), *paths, "{name}: paths");
+        } else {
+            assert!(ev.paths.is_empty(), "{name}: {:?}", ev.paths);
+        }
+        let opt = |key: &str, got: Option<&str>| {
+            assert_eq!(
+                got.map(Value::from).unwrap_or(Value::Null),
+                want.get(key).cloned().unwrap_or(Value::Null),
+                "{name}: {key}"
+            );
+        };
+        opt(
+            "tool_call",
+            ev.tool_call
+                .as_deref()
+                .filter(|_| want.get("tool_call").is_some()),
+        );
+        opt("title", ev.title.as_deref());
+        opt(
+            "turn",
+            ev.turn.as_deref().filter(|_| want.get("turn").is_some()),
+        );
+        opt("pause", ev.pause.map(|p| p.as_str()));
+        if let Some(a) = want.get("attended") {
+            assert_eq!(
+                ev.attended.map(Value::from).unwrap_or(Value::Null),
+                *a,
+                "{name}: attended"
+            );
+        }
+        assert_eq!(
+            ev.ran_shell,
+            want.get("shell") == Some(&json!(true)),
+            "{name}: shell"
+        );
+    }
+}
+
+/// Every tool has recorded or documented samples of each event it sends.
+#[test]
+fn each_tool_has_samples_of_every_common_event_it_sends() {
+    use rules::session::HookEvent as E;
+    let all = samples();
+    for (dir, events) in [
+        (
+            "claude-code",
+            &[
+                E::Start,
+                E::Prompt,
+                E::BeforeEdit,
+                E::AfterTools,
+                E::TurnDone,
+                E::TurnFailed,
+                E::End,
+            ][..],
+        ),
+        (
+            "antigravity",
+            &[
+                E::Start,
+                E::Prompt,
+                E::BeforeEdit,
+                E::AfterTools,
+                E::TurnDone,
+                E::TurnFailed,
+            ][..],
+        ),
+        (
+            "codex",
+            &[
+                E::Start,
+                E::Prompt,
+                E::BeforeEdit,
+                E::AfterTools,
+                E::TurnDone,
+                E::TurnFailed,
+                E::End,
+            ][..],
+        ),
+        (
+            "cursor",
+            &[
+                E::Start,
+                E::Prompt,
+                E::BeforeEdit,
+                E::AfterTools,
+                E::TurnDone,
+                E::TurnFailed,
+                E::End,
+            ][..],
+        ),
+        (
+            "grok",
+            &[
+                E::Start,
+                E::Prompt,
+                E::BeforeEdit,
+                E::AfterTools,
+                E::TurnDone,
+                E::TurnFailed,
+                E::End,
+            ][..],
+        ),
+    ] {
+        for e in events {
+            assert!(
+                all.iter()
+                    .any(|s| s.name.starts_with(&format!("{dir}/"))
+                        && s.expect["event"] == e.as_str()),
+                "{dir} has no sample of {e}"
+            );
+        }
+    }
+    // Antigravity has no session end event (plan 01, section 5).
+    assert!(
+        !all.iter()
+            .any(|s| s.name.starts_with("antigravity/") && s.expect["event"] == "end")
+    );
+}
+
+/// Grok Build's terminal runs our hook from its own file, Claude Code's and Cursor's for one
+/// edit: all three are one event, so the store can drop the repeats.
+#[test]
+fn grok_runs_one_edit_three_ways_and_they_are_one_event() {
+    let keys: Vec<Option<String>> = [
+        "grok/pre-tool-use-search-replace",
+        "grok/pre-tool-use-via-claude-settings",
+        "grok/pre-tool-use-via-cursor-hooks",
+    ]
+    .iter()
+    .map(|n| match parse_sample(&sample(n)) {
+        Parsed::Event(ev) => {
+            assert_eq!(ev.agent, Agent::Cursor, "{n}");
+            ev.repeat_key()
+        }
+        other => panic!("{n}: {other:?}"),
+    })
+    .collect();
+    assert!(keys[0].is_some());
+    assert!(keys.iter().all(|k| *k == keys[0]), "{keys:?}");
+    // A later event of the same call is another event.
+    let Parsed::Event(post) = parse_sample(&sample("grok/post-tool-use-search-replace")) else {
+        panic!()
+    };
+    assert_ne!(post.repeat_key(), keys[0]);
+}
+
+/// `CLAUDECODE` leaks from a Claude Code session into every program it starts: an agy started
+/// from one is still agy.
+#[test]
+fn a_leaked_variable_doesnt_change_the_agent() {
+    let s = sample("antigravity/pre-tool-use-edit-file");
+    assert_eq!(s.var("CLAUDECODE").as_deref(), Some("1"));
+    let Parsed::Event(ev) = parse_sample(&s) else {
+        panic!()
+    };
+    assert_eq!(ev.agent, Agent::Antigravity);
+    assert_eq!(ev.dialect, Dialect::Antigravity);
+}
+
+#[test]
+fn inputs_that_dont_read_are_ignored() {
+    let env = Env(&[]);
+    for bad in [
+        &b""[..],
+        b"[]",
+        b"not json",
+        b"{}",
+        br#"{"hook_event_name":"Stop"}"#,
+    ] {
+        assert!(
+            matches!(
+                parse(Agent::ClaudeCode, "Stop", bad, env),
+                Parsed::Ignored(_)
+            ),
+            "{bad:?}"
+        );
+    }
+    let unknown = br#"{"session_id":"s","hook_event_name":"Notification","cwd":"/r"}"#;
+    assert!(matches!(
+        parse(Agent::ClaudeCode, "Notification", unknown, env),
+        Parsed::Ignored(_)
+    ));
+}
+
+#[test]
+fn a_prompt_keeps_only_its_title_with_secrets_hidden() {
+    let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+    let password = "correct-horse-battery";
+    let input = json!({
+        "session_id": "s", "cwd": "/r", "hook_event_name": "UserPromptSubmit",
+        "prompt": format!("Deploy with {token} and {password}\nsecond line"),
+    });
+    let env = [("DB_PASSWORD".to_string(), password.to_string())];
+    let Parsed::Event(ev) = parse(
+        Agent::ClaudeCode,
+        "UserPromptSubmit",
+        input.to_string().as_bytes(),
+        Env(&env),
+    ) else {
+        panic!()
+    };
+    assert_eq!(
+        ev.title.as_deref(),
+        Some("Deploy with [redacted] and [redacted]")
+    );
+    let debug = format!("{ev:?}");
+    assert!(!debug.contains(&token) && !debug.contains(password) && !debug.contains("second line"));
+}
+
+#[test]
+fn codex_patches_name_every_file_they_touch() {
+    let patch = "*** Begin Patch\r\n*** Add File: a.rs\r\n+x\r\n*** Update File: b.rs\r\n*** Move to: c.rs\r\n*** Delete File: a.rs\r\n*** End Patch";
+    assert_eq!(parse::patch_paths(patch), ["a.rs", "b.rs", "c.rs"]);
+    assert!(parse::patch_paths("no patch here").is_empty());
+}
+
+#[test]
+fn limits_and_billing_are_told_apart_from_other_errors() {
+    use rules::session::PauseReason as P;
+    assert_eq!(parse::classify("429 Too Many Requests"), P::RateLimit);
+    assert_eq!(parse::classify("RESOURCE_EXHAUSTED: quota"), P::RateLimit);
+    assert_eq!(parse::classify("Credit balance is too low"), P::Billing);
+    assert_eq!(parse::classify("insufficient_quota"), P::Billing);
+    assert_eq!(parse::classify("stream closed"), P::Error);
+    assert_eq!(parse::classify(""), P::Error);
+}
+
+fn out(agent: Agent, dialect: Dialect, event: &str, reply: &Reply) -> Value {
+    let o = answer(agent, dialect, event, reply);
+    assert_eq!(o.exit, 0);
+    if o.stdout.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&o.stdout).expect("answers are JSON")
+    }
+}
+
+fn verdict(v: EditVerdict, reason: &str) -> Reply {
+    Reply {
+        verdict: v,
+        reason: Some(reason.into()),
+        context: None,
+    }
+}
+
+#[test]
+fn a_refused_edit_is_denied_with_its_reason_in_each_format() {
+    let r = verdict(EditVerdict::Refuse, "Bob's agent holds src/a.rs");
+    let claude = out(Agent::ClaudeCode, Dialect::Claude, "PreToolUse", &r);
+    assert_eq!(claude["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(
+        claude["hookSpecificOutput"]["permissionDecisionReason"],
+        "Bob's agent holds src/a.rs"
+    );
+    assert_eq!(out(Agent::Codex, Dialect::Codex, "PreToolUse", &r), claude);
+    assert_eq!(
+        out(Agent::Cursor, Dialect::Claude, "PreToolUse", &r),
+        claude
+    );
+    let agy = out(Agent::Antigravity, Dialect::Antigravity, "PreToolUse", &r);
+    assert_eq!(
+        agy,
+        json!({"decision": "deny", "reason": "Bob's agent holds src/a.rs"})
+    );
+    let app = out(Agent::Cursor, Dialect::Cursor, "preToolUse", &r);
+    assert_eq!(app["permission"], "deny");
+    assert_eq!(app["agent_message"], "Bob's agent holds src/a.rs");
+}
+
+#[test]
+fn a_warning_lets_the_edit_go_ahead() {
+    let r = verdict(EditVerdict::Warn, "Another session edits src/a.rs");
+    let claude = out(Agent::ClaudeCode, Dialect::Claude, "PreToolUse", &r);
+    assert!(
+        claude["hookSpecificOutput"]
+            .get("permissionDecision")
+            .is_none()
+    );
+    assert_eq!(
+        claude["hookSpecificOutput"]["additionalContext"],
+        "Another session edits src/a.rs"
+    );
+    assert_eq!(
+        out(Agent::Antigravity, Dialect::Antigravity, "PreToolUse", &r)["decision"],
+        "allow"
+    );
+    assert_eq!(
+        out(Agent::Cursor, Dialect::Cursor, "preToolUse", &r)["permission"],
+        "allow"
+    );
+}
+
+/// With nothing to say, or after a failure, each tool goes on as if no hook ran. Grok Build's
+/// desktop app needs valid JSON from a `preToolUse`, even then.
+#[test]
+fn the_quiet_answer_lets_every_tool_go_on() {
+    for s in samples() {
+        let flag = Agent::parse(&s.agent_flag).unwrap();
+        let dialect = Dialect::of(flag, &s.event_arg);
+        let o = quiet(dialect, &s.event_arg);
+        assert_eq!(o.exit, 0, "{}", s.name);
+        match (dialect, s.event_arg.as_str()) {
+            (Dialect::Claude | Dialect::Codex, _) => assert_eq!(o.stdout, "", "{}", s.name),
+            (Dialect::Cursor, "preToolUse") => assert_eq!(o.stdout, r#"{"permission":"allow"}"#),
+            (Dialect::Antigravity, "PreToolUse") => assert_eq!(o.stdout, r#"{"decision":"allow"}"#),
+            (_, ev) => {
+                let v: Value = serde_json::from_str(&o.stdout).unwrap();
+                assert!(
+                    v.get("permission").is_none() && v.get("decision").is_none(),
+                    "{ev}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn context_goes_only_where_it_reaches_the_model() {
+    let r = Reply {
+        context: Some("Briefing".into()),
+        ..Reply::default()
+    };
+    let start = out(Agent::ClaudeCode, Dialect::Claude, "SessionStart", &r);
+    assert_eq!(start["hookSpecificOutput"]["additionalContext"], "Briefing");
+    assert_eq!(start["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    // Stop must print nothing Claude Code or Codex would read as a decision.
+    assert_eq!(
+        out(Agent::ClaudeCode, Dialect::Claude, "Stop", &r),
+        Value::Null
+    );
+    assert_eq!(out(Agent::Codex, Dialect::Codex, "Stop", &r), Value::Null);
+    // Grok Build's terminal ignores a session start's output.
+    assert!(!carries_context(
+        Agent::Cursor,
+        Dialect::Claude,
+        "SessionStart"
+    ));
+    let agy = out(
+        Agent::Antigravity,
+        Dialect::Antigravity,
+        "PreInvocation",
+        &r,
+    );
+    assert_eq!(
+        agy["injectSteps"][0]["systemMessage"]["systemMessage"],
+        "Briefing"
+    );
+    assert_eq!(
+        out(Agent::Antigravity, Dialect::Antigravity, "Stop", &r),
+        json!({})
+    );
+    assert_eq!(
+        out(Agent::Cursor, Dialect::Cursor, "sessionStart", &r),
+        json!({"additional_context": "Briefing"})
+    );
+    // The longest context is 10,000 characters.
+    let long = Reply {
+        context: Some("é".repeat(20_000)),
+        ..Reply::default()
+    };
+    let v = out(
+        Agent::ClaudeCode,
+        Dialect::Claude,
+        "UserPromptSubmit",
+        &long,
+    );
+    assert_eq!(
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        10_000
+    );
+}

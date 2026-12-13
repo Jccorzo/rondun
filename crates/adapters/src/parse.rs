@@ -1,0 +1,459 @@
+//! Each tool's events to the common event. The samples under `crates/testkit/hooks/` show every
+//! shape read here, and say which were recorded and which were written from the tool's docs.
+
+use crate::detect::{Dialect, real_agent};
+use crate::path::ToolPath;
+use crate::{Env, Event, redact};
+use rules::session::{Agent, HookEvent, PauseReason};
+use serde_json::Value;
+
+/// What a hook's input is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Parsed {
+    /// An event agent-sync records or answers.
+    Event(Box<Event>),
+    /// Nothing to do: an event or a tool agent-sync doesn't use, or an input it can't read. The
+    /// hook answers as if it weren't there.
+    Ignored(&'static str),
+}
+
+/// Tools that change files, by every name the four tools use. The names don't collide with tools
+/// that only read.
+const EDIT_TOOLS: &[&str] = &[
+    // Claude Code; Grok Build's aliases.
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    // Grok Build: the desktop app's and the terminal's own names.
+    "StrReplace",
+    "EditNotebook",
+    "Delete",
+    "search_replace",
+    "hashline_edit",
+    "write",
+    "delete_file",
+    // Codex, and Grok Build's terminal.
+    "apply_patch",
+    // Antigravity, with the names older versions used.
+    "write_file",
+    "edit_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+];
+
+/// Tools that run a shell command, which may change files without an edit event.
+const SHELL_TOOLS: &[&str] = &[
+    "Bash",
+    "Shell",
+    "run_command",
+    "run_terminal_cmd",
+    "run_terminal_command",
+    "shell",
+    "exec_command",
+    "local_shell",
+];
+
+/// Keys a file tool's input names its file in, in the order they are tried.
+const PATH_KEYS: &[&str] = &[
+    "file_path",
+    "filePath",
+    "path",
+    "Path",
+    "target_file",
+    "TargetFile",
+    "notebook_path",
+    "target_notebook",
+    "AbsolutePath",
+];
+
+/// The common event for a hook's input. `flag` and `tool_event` are what the hook line passed
+/// (`hook <tool_event> --agent <flag>`); `input` is stdin; `env` the hook's variables.
+pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parsed {
+    let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(input) else {
+        return Parsed::Ignored("the input isn't a JSON object");
+    };
+    let dialect = Dialect::read(flag, tool_event, &v);
+    let agent = real_agent(flag, dialect, &v, env);
+    // The event's own name wins over the hook line's: a line copied to the wrong event still
+    // reads right.
+    let name = match dialect {
+        Dialect::Antigravity => text(&v, &["hookEventName"]),
+        Dialect::Cursor => text(&v, &["hook_event_name"]),
+        Dialect::Claude | Dialect::Codex => text(&v, &["hook_event_name"]),
+    }
+    .unwrap_or(tool_event)
+    .to_string();
+    let session = match (agent, dialect) {
+        // Grok Build's terminal: one id for every file's hooks, so repeats match.
+        (Agent::Cursor, _) if env.get("GROK_HOOK_EVENT").is_some() => env
+            .get("GROK_SESSION_ID")
+            .or_else(|| text(&v, &["sessionId", "session_id", "conversation_id"])),
+        (_, Dialect::Antigravity) => text(&v, &["conversationId"]),
+        (_, Dialect::Cursor) => text(&v, &["conversation_id", "session_id"]),
+        _ => text(&v, &["session_id", "sessionId"]),
+    };
+    let Some(session) = session.map(str::to_string) else {
+        return Parsed::Ignored("the event names no session");
+    };
+    let mut ev = Event {
+        agent,
+        dialect,
+        event: HookEvent::Start,
+        tool_event: name.clone(),
+        session,
+        parent: None,
+        workspace: None,
+        cwd: text(&v, &["cwd"]).map(ToolPath::new),
+        paths: Vec::new(),
+        tool_call: None,
+        turn: None,
+        title: None,
+        pause: None,
+        ran_shell: false,
+        attended: None,
+        source: text(&v, &["source"]).map(str::to_string),
+        transcript: text(&v, &["transcript_path", "transcriptPath"]).map(ToolPath::new),
+    };
+    ev.workspace = text(&v, &["workspaceRoot"])
+        .or_else(|| first(&v, "workspacePaths"))
+        .or_else(|| first(&v, "workspace_roots"))
+        .map(ToolPath::new)
+        .or_else(|| ev.cwd.clone());
+    if ev.cwd.is_none() {
+        ev.cwd = ev.workspace.clone();
+    }
+    let event = match dialect {
+        Dialect::Claude | Dialect::Codex => claude_like(&name, &v, env, &mut ev),
+        Dialect::Antigravity => antigravity(&name, &v, env, &mut ev),
+        Dialect::Cursor => cursor(&name, &v, env, &mut ev),
+    };
+    match event {
+        Ok(e) => {
+            ev.event = e;
+            Parsed::Event(Box::new(ev))
+        }
+        Err(why) => Parsed::Ignored(why),
+    }
+}
+
+/// Claude Code, Codex and Grok Build's terminal.
+fn claude_like(
+    name: &str,
+    v: &Value,
+    env: Env<'_>,
+    ev: &mut Event,
+) -> Result<HookEvent, &'static str> {
+    if ev.agent == Agent::ClaudeCode {
+        // Claude Code sets it for its own hooks; `0` in `claude -p`.
+        ev.attended = env.get("CLAUDE_CODE_SESSION_ATTENDED").map(|a| a != "0");
+    }
+    ev.turn = text(v, &["prompt_id", "promptId", "turn_id"]).map(str::to_string);
+    match name {
+        "SessionStart" => Ok(HookEvent::Start),
+        "UserPromptSubmit" => {
+            ev.title = text(v, &["prompt"]).and_then(|p| redact::title(p, env.pairs()));
+            Ok(HookEvent::Prompt)
+        }
+        "PreToolUse" => {
+            let tool = tool_name(v);
+            if !is_edit(tool) {
+                return Err("not a file edit");
+            }
+            ev.tool_call = tool_call_id(v);
+            ev.paths = edit_paths(tool, tool_input(v), v.get("resolvedPath"));
+            Ok(HookEvent::BeforeEdit)
+        }
+        "PostToolUse" => {
+            let tool = tool_name(v);
+            ev.tool_call = tool_call_id(v);
+            ev.ran_shell = is_shell(tool);
+            if is_edit(tool) {
+                ev.paths = edit_paths(tool, tool_input(v), v.get("resolvedPath"));
+            }
+            Ok(HookEvent::AfterTools)
+        }
+        "PostToolBatch" => {
+            let calls = v
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let ids: Vec<&str> = calls
+                .iter()
+                .filter_map(|c| text(c, &["tool_use_id"]))
+                .collect();
+            if !ids.is_empty() {
+                ev.tool_call = Some(ids.join(","));
+            }
+            for call in &calls {
+                let tool = tool_name(call);
+                ev.ran_shell |= is_shell(tool);
+                if is_edit(tool) {
+                    for p in edit_paths(tool, tool_input(call), None) {
+                        if !ev.paths.contains(&p) {
+                            ev.paths.push(p);
+                        }
+                    }
+                }
+            }
+            Ok(HookEvent::AfterTools)
+        }
+        "Stop" => Ok(HookEvent::TurnDone),
+        "StopFailure" => {
+            let error = text(v, &["error"]).unwrap_or_default();
+            ev.pause = Some(match error {
+                "rate_limit" => PauseReason::RateLimit,
+                "billing_error" => PauseReason::Billing,
+                _ => PauseReason::Error,
+            });
+            Ok(HookEvent::TurnFailed)
+        }
+        // Codex: a model request that failed for a limit or billing ends the turn. Other
+        // failures may be retried; the lease covers them.
+        "PostModelRequest" => {
+            if text(v, &["status"]) != Some("failed") {
+                return Err("a model request that didn't fail");
+            }
+            match classify(text(v, &["error"]).unwrap_or_default()) {
+                PauseReason::Error => Err("a failed model request that may be retried"),
+                reason => {
+                    ev.pause = Some(reason);
+                    Ok(HookEvent::TurnFailed)
+                }
+            }
+        }
+        "SessionEnd" => Ok(HookEvent::End),
+        _ => Err("an event agent-sync doesn't use"),
+    }
+}
+
+/// Antigravity.
+fn antigravity(
+    name: &str,
+    v: &Value,
+    env: Env<'_>,
+    ev: &mut Event,
+) -> Result<HookEvent, &'static str> {
+    ev.parent = text(v, &["rootConversationId"])
+        .filter(|root| *root != ev.session)
+        .map(str::to_string);
+    let call = v.get("toolCall").unwrap_or(&Value::Null);
+    match name {
+        "SessionStart" => Ok(HookEvent::Start),
+        // The first model call of a turn is the prompt; later ones show the turn runs, and are
+        // where steps can be injected.
+        "PreInvocation" => {
+            if v.get("invocationNum").and_then(Value::as_i64) == Some(0) {
+                ev.title = text(v, &["lastUserInput"]).and_then(|p| redact::title(p, env.pairs()));
+                ev.turn = v
+                    .get("initialNumSteps")
+                    .and_then(Value::as_i64)
+                    .map(|n| n.to_string());
+                Ok(HookEvent::Prompt)
+            } else {
+                Ok(HookEvent::AfterTools)
+            }
+        }
+        "PreToolUse" => {
+            let tool = text(call, &["name"]).unwrap_or_default();
+            if !is_edit(tool) {
+                return Err("not a file edit");
+            }
+            ev.tool_call = text(call, &["id"]).map(str::to_string);
+            ev.paths = edit_paths(tool, call.get("args"), None);
+            Ok(HookEvent::BeforeEdit)
+        }
+        "PostToolUse" => {
+            let tool = text(call, &["name"]).unwrap_or_default();
+            ev.tool_call = text(call, &["id"]).map(str::to_string);
+            ev.ran_shell = is_shell(tool);
+            if is_edit(tool) {
+                ev.paths = edit_paths(tool, call.get("args"), None);
+            }
+            Ok(HookEvent::AfterTools)
+        }
+        "Stop" => {
+            // A turn of the loop ended, not the loop: the agent still works.
+            if v.get("fullyIdle").and_then(Value::as_bool) == Some(false) {
+                return Ok(HookEvent::AfterTools);
+            }
+            match text(v, &["terminationReason"]).unwrap_or_default() {
+                // No documented value means "out of quota": the error's text decides.
+                "ERROR" | "MAX_TOKEN_BUDGET_EXCEEDED" => {
+                    ev.pause = Some(classify(text(v, &["error"]).unwrap_or_default()));
+                    Ok(HookEvent::TurnFailed)
+                }
+                _ => Ok(HookEvent::TurnDone),
+            }
+        }
+        _ => Err("an event agent-sync doesn't use"),
+    }
+}
+
+/// Grok Build's desktop app, and the Cursor-format hooks Grok Build's terminal runs.
+fn cursor(name: &str, v: &Value, env: Env<'_>, ev: &mut Event) -> Result<HookEvent, &'static str> {
+    ev.turn = text(v, &["generation_id"]).map(str::to_string);
+    if let Some(background) = v.get("is_background_agent").and_then(Value::as_bool) {
+        ev.attended = Some(!background);
+    }
+    match name {
+        "sessionStart" => Ok(HookEvent::Start),
+        "beforeSubmitPrompt" => {
+            ev.title = text(v, &["prompt"]).and_then(|p| redact::title(p, env.pairs()));
+            Ok(HookEvent::Prompt)
+        }
+        "preToolUse" => {
+            let tool = tool_name(v);
+            if !is_edit(tool) {
+                return Err("not a file edit");
+            }
+            ev.tool_call = tool_call_id(v);
+            ev.paths = edit_paths(tool, tool_input(v), None);
+            Ok(HookEvent::BeforeEdit)
+        }
+        "postToolUse" => {
+            let tool = tool_name(v);
+            ev.tool_call = tool_call_id(v);
+            ev.ran_shell = is_shell(tool);
+            if is_edit(tool) {
+                ev.paths = edit_paths(tool, tool_input(v), None);
+            }
+            Ok(HookEvent::AfterTools)
+        }
+        "afterFileEdit" => {
+            ev.paths = text(v, &["file_path"])
+                .map(ToolPath::new)
+                .into_iter()
+                .collect();
+            Ok(HookEvent::AfterTools)
+        }
+        "stop" => match text(v, &["status"]) {
+            Some("error") => {
+                ev.pause = Some(PauseReason::Error);
+                Ok(HookEvent::TurnFailed)
+            }
+            _ => Ok(HookEvent::TurnDone),
+        },
+        "sessionEnd" => Ok(HookEvent::End),
+        _ => Err("an event agent-sync doesn't use"),
+    }
+}
+
+/// Why a turn stopped, from an error's text: a usage limit, billing, or anything else.
+pub(crate) fn classify(error: &str) -> PauseReason {
+    let e = error.to_ascii_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    if any(&[
+        "billing",
+        "credit balance",
+        "payment",
+        "insufficient_quota",
+        "insufficient quota",
+    ]) {
+        PauseReason::Billing
+    } else if any(&[
+        "rate limit",
+        "rate_limit",
+        "ratelimit",
+        "429",
+        "quota",
+        "resource_exhausted",
+        "usage limit",
+        "too many requests",
+        "exhausted your capacity",
+    ]) {
+        PauseReason::RateLimit
+    } else {
+        PauseReason::Error
+    }
+}
+
+fn is_edit(tool: &str) -> bool {
+    EDIT_TOOLS.contains(&tool)
+}
+
+fn is_shell(tool: &str) -> bool {
+    SHELL_TOOLS.contains(&tool)
+}
+
+fn tool_name(v: &Value) -> &str {
+    text(v, &["tool_name", "toolName"]).unwrap_or_default()
+}
+
+fn tool_input(v: &Value) -> Option<&Value> {
+    v.get("tool_input").or_else(|| v.get("toolInput"))
+}
+
+fn tool_call_id(v: &Value) -> Option<String> {
+    text(v, &["tool_use_id", "toolUseId"]).map(str::to_string)
+}
+
+/// The files a file tool's input names: Grok's resolved path first, then the usual keys, then
+/// the file names in a patch.
+fn edit_paths(tool: &str, input: Option<&Value>, resolved: Option<&Value>) -> Vec<ToolPath> {
+    if let Some(p) = resolved.and_then(Value::as_str).filter(|p| !p.is_empty()) {
+        return vec![ToolPath::new(p)];
+    }
+    let Some(input) = input else {
+        return Vec::new();
+    };
+    if let Some(p) = text(input, PATH_KEYS) {
+        return vec![ToolPath::new(p)];
+    }
+    if tool == "apply_patch" || input.is_object() {
+        // Codex puts the patch in `command`; look in any text field that holds one.
+        let patch = input
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .chain(std::iter::once(input))
+            .filter_map(Value::as_str)
+            .find(|s| s.trim_start().starts_with("*** Begin Patch"));
+        if let Some(patch) = patch {
+            return patch_paths(patch)
+                .into_iter()
+                .map(|p| ToolPath::new(&p))
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// The files a patch in `apply_patch`'s format adds, changes, deletes or moves to.
+pub(crate) fn patch_paths(patch: &str) -> Vec<String> {
+    const HEADS: &[&str] = &[
+        "*** Add File: ",
+        "*** Update File: ",
+        "*** Delete File: ",
+        "*** Move to: ",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for line in patch.lines() {
+        let line = line.trim_end_matches('\r');
+        if let Some(p) = HEADS.iter().find_map(|h| line.strip_prefix(h)) {
+            let p = p.trim().to_string();
+            if !p.is_empty() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// The first of `keys` that holds a text that isn't empty.
+fn text<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .filter_map(|k| v.get(*k).and_then(Value::as_str))
+        .find(|s| !s.is_empty())
+}
+
+/// The first text of an array.
+fn first<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key)?
+        .as_array()?
+        .first()?
+        .as_str()
+        .filter(|s| !s.is_empty())
+}
