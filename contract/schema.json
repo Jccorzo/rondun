@@ -15,21 +15,33 @@
         "accept_note",
         "reject_note",
         "retire_note",
-        "delete_checkpoint"
+        "delete_checkpoint",
+        "change_settings",
+        "invite",
+        "change_role",
+        "remove_member",
+        "remove_machine",
+        "revoke_invitation"
       ],
       "type": "string",
       "x-labels": {
         "accept_note": "Accept",
         "answer": "Answer",
+        "change_role": "Change role",
+        "change_settings": "Change settings",
         "claim": "Take",
         "close": "Close",
         "delete_checkpoint": "Delete saved work",
         "hold_back": "Hold back",
+        "invite": "Invite someone",
         "reject_note": "Decline",
         "release": "Let go",
+        "remove_machine": "Remove this machine",
+        "remove_member": "Remove from the team",
         "reopen": "Allow taking again",
         "retire_note": "Retire",
         "revoke": "Stop this session",
+        "revoke_invitation": "Revoke",
         "take_over": "Take over",
         "withdraw": "Withdraw"
       }
@@ -1717,6 +1729,12 @@
     "InvitationView": {
       "description": "An invitation. `secret` is sent once, in the answer that creates it.",
       "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
         "expires_at": {
           "$ref": "#/$defs/Time"
         },
@@ -1740,13 +1758,20 @@
         "id",
         "role",
         "status",
-        "expires_at"
+        "expires_at",
+        "actions"
       ],
       "type": "object"
     },
     "InvitationViewAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
         "expires_at": {
           "$ref": "#/$defs/Time"
         },
@@ -1774,7 +1799,8 @@
         "id",
         "role",
         "status",
-        "expires_at"
+        "expires_at",
+        "actions"
       ],
       "type": "object"
     },
@@ -2248,6 +2274,12 @@
     "MachineView": {
       "description": "A machine of a person.",
       "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
         "id": {
           "$ref": "#/$defs/MachineId"
         },
@@ -2265,13 +2297,20 @@
         "id",
         "name",
         "person",
-        "state"
+        "state",
+        "actions"
       ],
       "type": "object"
     },
     "MachineViewAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
         "id": {
           "$ref": "#/$defs/MachineId"
         },
@@ -2293,7 +2332,31 @@
         "id",
         "name",
         "person",
-        "state"
+        "state",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "MeAnswer": {
+      "description": "`GET /v0/me`, in the browser: who is signed in and their teams. 401 when signed out.",
+      "properties": {
+        "person": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "teams": {
+          "items": {
+            "$ref": "#/$defs/TeamView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "person",
+        "teams"
       ],
       "type": "object"
     },
@@ -2312,6 +2375,12 @@
     "MemberView": {
       "description": "A team member.",
       "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
         "person": {
           "$ref": "#/$defs/PersonRef"
         },
@@ -2321,13 +2390,20 @@
       },
       "required": [
         "person",
-        "role"
+        "role",
+        "actions"
       ],
       "type": "object"
     },
     "MemberViewAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
         "person": {
           "$ref": "#/$defs/PersonRef"
         },
@@ -2341,13 +2417,21 @@
       "required": [
         "server_time",
         "person",
-        "role"
+        "role",
+        "actions"
       ],
       "type": "object"
     },
     "MembersAnswer": {
       "description": "`GET /v0/teams/{team}/members`.",
       "properties": {
+        "actions": {
+          "description": "The team's own actions for this reader: `invite`.",
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
         "invitations": {
           "items": {
             "$ref": "#/$defs/InvitationView"
@@ -2374,7 +2458,8 @@
         "server_time",
         "members",
         "machines",
-        "invitations"
+        "invitations",
+        "actions"
       ],
       "type": "object"
     },
@@ -2783,6 +2868,28 @@
       ],
       "type": "string"
     },
+    "NoteCounts": {
+      "description": "The counts of the notes screen.",
+      "properties": {
+        "accepted": {
+          "description": "Accepted notes: each goes into every briefing.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "suggested": {
+          "description": "Suggested notes waiting for a person.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "suggested",
+        "accepted"
+      ],
+      "type": "object"
+    },
     "NoteDecision": {
       "description": "`POST /notes/{note}:accept` and `:reject`, in the browser, with the version seen.",
       "properties": {
@@ -2834,6 +2941,27 @@
         "body": {
           "type": "string"
         },
+        "decided_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decided_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who accepted, declined or retired it, and when: a 409 shows \"Ana accepted this at 14:41\"."
+        },
         "id": {
           "$ref": "#/$defs/NoteId"
         },
@@ -2853,6 +2981,9 @@
             }
           ]
         },
+        "suggested_at": {
+          "$ref": "#/$defs/Time"
+        },
         "suggested_by": {
           "anyOf": [
             {
@@ -2862,6 +2993,17 @@
               "type": "null"
             }
           ]
+        },
+        "suggested_person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person of the session that suggested it."
         },
         "version": {
           "format": "int64",
@@ -2875,6 +3017,7 @@
         "id",
         "body",
         "word",
+        "suggested_at",
         "version",
         "actions"
       ],
@@ -2891,6 +3034,27 @@
         },
         "body": {
           "type": "string"
+        },
+        "decided_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decided_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who accepted, declined or retired it, and when: a 409 shows \"Ana accepted this at 14:41\"."
         },
         "id": {
           "$ref": "#/$defs/NoteId"
@@ -2914,6 +3078,9 @@
         "server_time": {
           "$ref": "#/$defs/Time"
         },
+        "suggested_at": {
+          "$ref": "#/$defs/Time"
+        },
         "suggested_by": {
           "anyOf": [
             {
@@ -2923,6 +3090,17 @@
               "type": "null"
             }
           ]
+        },
+        "suggested_person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person of the session that suggested it."
         },
         "version": {
           "format": "int64",
@@ -2937,6 +3115,7 @@
         "id",
         "body",
         "word",
+        "suggested_at",
         "version",
         "actions"
       ],
@@ -2969,6 +3148,40 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "NotesAnswer": {
+      "description": "`GET /notes`: suggested notes first, then accepted ones, with the counts.",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/NoteCounts"
+        },
+        "notes": {
+          "items": {
+            "$ref": "#/$defs/NoteView"
+          },
+          "type": "array"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryRef"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "warning": {
+          "description": "Set when the accepted notes make every briefing long (`rules::note::briefing_warning`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "server_time",
+        "repository",
+        "notes",
+        "counts"
+      ],
+      "type": "object"
     },
     "Overlap": {
       "enum": [
@@ -3487,6 +3700,40 @@
     "SettingsView": {
       "description": "A repository's settings.",
       "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "admins": {
+          "description": "The people who may change them: \"Ana and Bob can change this\".",
+          "items": {
+            "$ref": "#/$defs/PersonRef"
+          },
+          "type": "array"
+        },
+        "changed_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changed_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who saved the current version, and when: a 409 shows \"Bob changed this at 14:20\".\n`None` until someone saves."
+        },
         "checkpoints": {
           "$ref": "#/$defs/CheckpointSettingOrUnknown"
         },
@@ -3515,13 +3762,49 @@
         "checkpoints",
         "lease_ms",
         "idle_lease_ms",
-        "version"
+        "version",
+        "admins",
+        "actions"
       ],
       "type": "object"
     },
     "SettingsViewAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "admins": {
+          "description": "The people who may change them: \"Ana and Bob can change this\".",
+          "items": {
+            "$ref": "#/$defs/PersonRef"
+          },
+          "type": "array"
+        },
+        "changed_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changed_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who saved the current version, and when: a 409 shows \"Bob changed this at 14:20\".\n`None` until someone saves."
+        },
         "checkpoints": {
           "$ref": "#/$defs/CheckpointSettingOrUnknown"
         },
@@ -3554,7 +3837,9 @@
         "checkpoints",
         "lease_ms",
         "idle_lease_ms",
-        "version"
+        "version",
+        "admins",
+        "actions"
       ],
       "type": "object"
     },
@@ -4048,6 +4333,37 @@
         "reason",
         "state",
         "offered_until"
+      ],
+      "type": "object"
+    },
+    "TeamId": {
+      "description": "A team's id (a UUID). A repository whose home is this machine uses [`LOCAL_TEAM`].",
+      "type": "string"
+    },
+    "TeamView": {
+      "description": "A team the reader belongs to, with the reader's role and the team's repositories.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TeamId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "repositories": {
+          "items": {
+            "$ref": "#/$defs/RepositoryRef"
+          },
+          "type": "array"
+        },
+        "role": {
+          "$ref": "#/$defs/RoleOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "role",
+        "repositories"
       ],
       "type": "object"
     },
@@ -5055,6 +5371,30 @@
         {
           "label": "Delete saved work",
           "word": "delete_checkpoint"
+        },
+        {
+          "label": "Change settings",
+          "word": "change_settings"
+        },
+        {
+          "label": "Invite someone",
+          "word": "invite"
+        },
+        {
+          "label": "Change role",
+          "word": "change_role"
+        },
+        {
+          "label": "Remove from the team",
+          "word": "remove_member"
+        },
+        {
+          "label": "Remove this machine",
+          "word": "remove_machine"
+        },
+        {
+          "label": "Revoke",
+          "word": "revoke_invitation"
         }
       ]
     },
@@ -5435,6 +5775,14 @@
       "request": null
     },
     {
+      "answer": "NotesAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "notes",
+      "path": "/v0/teams/{team}/repositories/{repository}/notes",
+      "request": null
+    },
+    {
       "answer": "SettingsViewAnswer",
       "caller": "both",
       "method": "GET",
@@ -5473,6 +5821,14 @@
       "name": "sign_in_use",
       "path": "/v0/sign-ins/{code}/use",
       "request": "SignInUse"
+    },
+    {
+      "answer": "MeAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "me",
+      "path": "/v0/me",
+      "request": null
     },
     {
       "answer": "MembersAnswer",
