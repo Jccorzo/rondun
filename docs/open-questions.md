@@ -78,6 +78,14 @@ decides. Add new ones at the end; when one is decided, write the decision and th
     *Contract part settled 2026-12-13 (commit f9ef72b):* `api::views::HolderView.paths` (default
     empty, so saved copies still parse) carries the held claim's paths; the server fills it on
     `GET /board`. The store's edit check reads it.
+    **Settled 2026-12-13 (23b3e5c):** the edit check reads teammates' claimed paths
+    (`HolderView.paths`) and the files their open sessions edited (`SessionView.touched`) from
+    the copy, in the same read, and each line says how old the copy is ("the team's copy is
+    from 3 min ago"; minutes rather than a clock time, since the store knows no time zone). A
+    claim whose lease ran out, judged from the copy, is not counted. A teammate's edit counts
+    while the copy shows the session open, with no time window, as this machine's own edits
+    do; the line says how long ago it was. A window (an hour-old edit not warning) would be a
+    new rules constant, for the owner.
 21. **Outbox rows.** Kinds are `join` (a `JoinRequest`), `change` (one `Change` for `/batch`) and
     `request` (`{"route", "params", "body"}` for any other machine route). Item ids are mapped to
     the team's when read, by replacing every string equal to a mapped local id.
