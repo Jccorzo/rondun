@@ -109,10 +109,12 @@ impl Home {
         }
     }
 
+    /// The program folder's files, without the update lock (`.update.lock`), which stays.
     fn bin_files(&self) -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(self.0.join("bin"))
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != ".update.lock")
             .collect();
         v.sort();
         v
