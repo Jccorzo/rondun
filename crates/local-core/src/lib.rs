@@ -7,6 +7,7 @@
 //! - [`backoff`]: when to ask the server again;
 //! - [`local`]: what the core needs from the local store, as a trait;
 //! - [`sync`]: sending the outbox and reading the feed into the store's copy;
+//! - [`run`]: the core's loops: sending and reading, and serving the socket's clients;
 //! - [`socket`]: the private socket's protocol, on any byte stream;
 //! - [`mcp`]: the MCP server's protocol and tools;
 //! - [`signin`]: connecting this machine with a code approved in the browser;
@@ -18,13 +19,13 @@ pub mod local;
 pub mod mcp;
 pub mod memory;
 pub mod net;
+pub mod run;
 pub mod signin;
 pub mod socket;
 pub mod sync;
 pub mod upload;
 
 // Dependency edges of the crate map, used by the code to come.
-use platform as _;
 use store as _;
 use tokio as _;
 

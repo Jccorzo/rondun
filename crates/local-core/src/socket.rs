@@ -16,7 +16,7 @@ use api::{ErrorBody, Version};
 use rules::{Code, Millis, Refusal};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 
 /// The oldest desktop app or IDE panel this core talks to.
 pub const MINIMUM_CLIENT: Version = Version::new(0, 1, 0);
@@ -32,6 +32,8 @@ pub struct Connection<A: LocalApi> {
     pub server: Option<Server>,
     pub events: broadcast::Receiver<SocketEvent>,
     pub now: fn() -> Millis,
+    /// Told after each write, so the core sends it at once.
+    pub poke: Option<Arc<Notify>>,
 }
 
 /// Serves one connection until the client closes it or sends something unreadable.
@@ -76,6 +78,11 @@ where
                 };
                 let answer = respond(&c, &req).await;
                 send(&mut write, &SocketMessage::Answer(answer)).await?;
+                if req.method != api::routes::Method::Get
+                    && let Some(poke) = &c.poke
+                {
+                    poke.notify_one();
+                }
             }
             event = c.events.recv() => match event {
                 Ok(e) => send(&mut write, &SocketMessage::Event(e)).await?,

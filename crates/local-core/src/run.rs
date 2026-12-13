@@ -1,0 +1,148 @@
+//! The core's two loops: sending and reading for the team, and serving the socket's clients.
+//!
+//! The sending loop's state is one [`Backoff`] value: a round runs at once when it is due, then
+//! every [`api::feed::POLL_EVERY_MS`], later after failures (1 s doubling to 5 minutes), and at
+//! once when poked (a client wrote something, or the network came back). After 401 or 426 it
+//! waits for a poke only: nothing would change until the person signs in or updates.
+
+use crate::backoff::Backoff;
+use crate::local::{Local, LocalApi};
+use crate::net::Server;
+use crate::socket::{Connection, serve};
+use crate::sync::{Stop, Sync};
+use api::socket::SocketEvent;
+use rules::Millis;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Notify, broadcast};
+
+/// Something that hands out client connections: the core's socket or named pipe.
+pub trait Accept {
+    type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+    fn accept(&mut self) -> impl Future<Output = std::io::Result<Self::Stream>> + Send;
+}
+
+impl Accept for platform::socket::CoreListener {
+    type Stream = platform::socket::CoreStream;
+    fn accept(&mut self) -> impl Future<Output = std::io::Result<Self::Stream>> + Send {
+        platform::socket::CoreListener::accept(self)
+    }
+}
+
+/// How the last round ended, for `doctor` and the app.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Health {
+    /// When the server last answered (this machine's clock).
+    pub last_answer: Option<Millis>,
+    /// Why the last round stopped, if it did.
+    pub stopped: Option<Stop>,
+}
+
+/// A running core.
+pub struct Core<L: Local + LocalApi + 'static> {
+    pub local: Arc<L>,
+    /// `None` until the machine signs in.
+    pub server: Option<Server>,
+    pub poke: Arc<Notify>,
+    pub events: broadcast::Sender<SocketEvent>,
+    pub now: fn() -> Millis,
+    pub health: Mutex<Health>,
+}
+
+impl<L: Local + LocalApi + 'static> Core<L> {
+    pub fn new(local: Arc<L>, server: Option<Server>, now: fn() -> Millis) -> Arc<Core<L>> {
+        Arc::new(Core {
+            local,
+            server,
+            poke: Arc::new(Notify::new()),
+            events: broadcast::channel(256).0,
+            now,
+            health: Mutex::new(Health::default()),
+        })
+    }
+
+    /// One round, with its effect on the wait and the health.
+    pub async fn round(&self, backoff: &mut Backoff) -> Option<Stop> {
+        let Some(server) = &self.server else {
+            return Some(Stop::SignedOut);
+        };
+        let now = (self.now)();
+        let result = Sync::new(self.local.clone(), server.clone()).round().await;
+        let mut health = self.health.lock().expect("health lock");
+        match result {
+            Ok(round) => {
+                backoff.reached();
+                health.last_answer = Some(now);
+                health.stopped = None;
+                for e in round.events {
+                    // Nobody listening is fine.
+                    let _ = self.events.send(e);
+                }
+                None
+            }
+            Err(stop) => {
+                if !matches!(stop, Stop::NoAnswer(_)) {
+                    health.last_answer = Some(now);
+                }
+                backoff.failed(now);
+                health.stopped = Some(stop.clone());
+                Some(stop)
+            }
+        }
+    }
+
+    /// Sends and reads until `stop` resolves.
+    pub async fn sync_loop(self: Arc<Self>, stop: impl Future<Output = ()>) {
+        tokio::pin!(stop);
+        let mut backoff = Backoff::default();
+        loop {
+            let now = (self.now)();
+            let mut only_poke = false;
+            if backoff.due(now)
+                && let Some(Stop::SignedOut | Stop::UpdateRequired(_)) =
+                    self.round(&mut backoff).await
+            {
+                only_poke = true;
+            }
+            let poll = Duration::from_millis(api::feed::POLL_EVERY_MS as u64);
+            let wait = backoff
+                .next_at()
+                .map(|at| Duration::from_millis((at - (self.now)()).0.max(0) as u64))
+                .map_or(poll, |w| w.max(poll));
+            tokio::select! {
+                () = &mut stop => return,
+                () = self.poke.notified() => backoff.reached(),
+                () = tokio::time::sleep(wait), if !only_poke => {}
+            }
+        }
+    }
+
+    /// Serves clients until `stop` resolves; each connection runs on its own.
+    pub async fn serve_loop<A: Accept>(
+        self: Arc<Self>,
+        mut listener: A,
+        stop: impl Future<Output = ()>,
+    ) {
+        tokio::pin!(stop);
+        loop {
+            tokio::select! {
+                () = &mut stop => return,
+                conn = listener.accept() => {
+                    let Ok(stream) = conn else { continue };
+                    let c = Connection {
+                        api: self.local.clone(),
+                        server: self.server.clone(),
+                        events: self.events.subscribe(),
+                        now: self.now,
+                        poke: Some(self.poke.clone()),
+                    };
+                    tokio::spawn(async move {
+                        let _ = serve(stream, c).await;
+                    });
+                }
+            }
+        }
+    }
+}
