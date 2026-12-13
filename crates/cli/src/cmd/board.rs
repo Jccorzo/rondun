@@ -213,7 +213,8 @@ fn run_inner(cmd: Command) -> Result<(), Stop> {
             session: given,
         } => {
             let s = session(&mut store, &repo, given)?;
-            let item = store.item_by_ref(&repo.id, &item, now).map_err(fail)?;
+            // In a team repository, an item known only from the team's copy is made here first.
+            let item = store.team_item(&repo.id, &item, now).map_err(fail)?;
             let taken = store.claim(&item.id, &s.id, None, now).map_err(fail)?;
             let verb = match taken {
                 store::Taken::Created(_) => "took",
