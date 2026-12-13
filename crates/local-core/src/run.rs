@@ -16,7 +16,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, watch};
 
 /// Something that hands out client connections: the core's socket or named pipe.
 pub trait Accept {
@@ -31,9 +31,13 @@ impl Accept for platform::socket::CoreListener {
     }
 }
 
-/// How the last round ended, for `doctor` and the app.
+/// How the last round ended, for `doctor` and the app. It changes only when a round ends, and
+/// each change is sent to [`Core::health`]'s receivers, so a reader waits for a round's end
+/// instead of asking again until it sees one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Health {
+    /// How many rounds have ended since the core started.
+    pub rounds: u64,
     /// When the server last answered (this machine's clock).
     pub last_answer: Option<Millis>,
     /// Why the last round stopped, if it did.
@@ -56,7 +60,9 @@ pub struct Core<L: Local + LocalApi + 'static> {
     pub poke: Arc<Notify>,
     pub events: broadcast::Sender<SocketEvent>,
     pub now: fn() -> Millis,
-    pub health: Mutex<Health>,
+    /// Set once per round, when it ends: `core.health.borrow()` reads it, `subscribe()` waits
+    /// for the next round's end.
+    pub health: watch::Sender<Health>,
     /// The socket's own routes, given to each connection.
     pub routes: Option<Arc<crate::local_routes::LocalRoutes>>,
     /// This machine's checkpoints: each round uploads those due (`crate::transfer`). Unset in
@@ -85,7 +91,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             poke: Arc::new(Notify::new()),
             events: broadcast::channel(256).0,
             now,
-            health: Mutex::new(Health::default()),
+            health: watch::Sender::new(Health::default()),
             shelf: std::sync::OnceLock::new(),
         })
     }
@@ -105,8 +111,10 @@ impl<L: Local + LocalApi + 'static> Core<L> {
     /// One round, with its effect on the wait and the health.
     pub async fn round(&self, backoff: &mut Backoff) -> Option<Stop> {
         let Some(server) = self.server() else {
-            let mut health = self.health.lock().expect("health lock");
-            health.stopped = Some(Stop::SignedOut);
+            self.health.send_modify(|h| {
+                h.rounds += 1;
+                h.stopped = Some(Stop::SignedOut);
+            });
             return Some(Stop::SignedOut);
         };
         let now = (self.now)();
@@ -124,27 +132,32 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             *self.refused_token.lock().expect("token lock") = server.token().map(str::to_owned);
             *self.server.lock().expect("server lock") = None;
         }
-        let mut health = self.health.lock().expect("health lock");
         match result {
             Ok(round) => {
                 backoff.reached();
-                health.last_answer = Some(now);
-                health.stopped = None;
                 for e in round.events {
                     // Nobody listening is fine.
                     let _ = self.events.send(e);
                 }
+                self.health.send_modify(|h| {
+                    h.rounds += 1;
+                    h.last_answer = Some(now);
+                    h.stopped = None;
+                });
                 None
             }
             Err(stop) => {
-                if !matches!(stop, Stop::NoAnswer(_)) {
-                    health.last_answer = Some(now);
-                }
                 // Signed out, asking again changes nothing until a new token: no wait grows.
                 if !matches!(stop, Stop::SignedOut) {
                     backoff.failed(now);
                 }
-                health.stopped = Some(stop.clone());
+                self.health.send_modify(|h| {
+                    h.rounds += 1;
+                    if !matches!(stop, Stop::NoAnswer(_)) {
+                        h.last_answer = Some(now);
+                    }
+                    h.stopped = Some(stop.clone());
+                });
                 Some(stop)
             }
         }

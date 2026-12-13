@@ -5,14 +5,13 @@ use api::requests::ClaimRequest;
 use api::routes::Method;
 use api::socket::{Hello, SocketMessage, SocketRequest};
 use api::{MachineId, Version};
-use local_core::local::LocalApi;
+use local_core::local::{Local, LocalApi};
 use local_core::memory::MemoryLocal;
 use local_core::net::{NetConfig, Server, http_client};
-use local_core::run::{Accept, Core};
+use local_core::run::{Accept, Core, Health};
 use local_core::sync::Stop;
 use rules::claim::ClaimStatus;
 use std::sync::Arc;
-use std::time::Duration;
 use testkit::server::{FakeServer, new_id};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::sync::mpsc;
@@ -30,14 +29,37 @@ impl Accept for Pipes {
     }
 }
 
-async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
-    for _ in 0..400 {
-        if check() {
+/// Waits until `check` holds when a round ends, giving up after `rounds` more rounds. The core
+/// sets its health once per round, when the round ends, and sends it to its receivers; this
+/// waits on that event, so it never reads the state half way through a round and needs no
+/// clock. Rounds keep coming on their own (every [`api::feed::POLL_EVERY_MS`] at most), so a
+/// wait that fails ends.
+async fn at_round_end<L: Local + LocalApi + 'static>(
+    core: &Core<L>,
+    rounds: u64,
+    what: &str,
+    mut check: impl FnMut(&Health) -> bool,
+) {
+    let mut ends = core.health.subscribe();
+    let first = ends.borrow().rounds;
+    loop {
+        let health = ends.borrow_and_update().clone();
+        if check(&health) {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(
+            health.rounds < first + rounds,
+            "{what} didn't happen in {rounds} rounds: {health:?}"
+        );
+        ends.changed().await.expect("the core is running");
     }
-    panic!("{what} didn't happen");
+}
+
+/// Pokes the core and waits for the next round to end.
+async fn poke_and_wait<L: Local + LocalApi + 'static>(core: &Core<L>) {
+    let mut ends = core.health.subscribe();
+    core.poke.notify_one();
+    ends.changed().await.expect("the core is running");
 }
 
 fn now() -> rules::Millis {
@@ -73,8 +95,8 @@ async fn a_write_through_the_socket_is_sent_at_once_and_the_core_waits_while_the
     }));
 
     // The first round joins.
-    eventually("the join", || {
-        local.home(&repo) == rules::repository::Home::Team
+    at_round_end(&core, 2, "the join", |h| {
+        h.stopped.is_none() && local.home(&repo) == rules::repository::Home::Team
     })
     .await;
 
@@ -131,8 +153,8 @@ async fn a_write_through_the_socket_is_sent_at_once_and_the_core_waits_while_the
     let shared = local
         .shared_id(&local.item_by_ref(&repo, "#42").unwrap().unwrap())
         .unwrap();
-    eventually("the claim reaching the team", || {
-        fake.holder(&shared) == Some((session.clone(), ClaimStatus::Live))
+    at_round_end(&core, 3, "the claim reaching the team", |h| {
+        h.stopped.is_none() && fake.holder(&shared) == Some((session.clone(), ClaimStatus::Live))
     })
     .await;
 
@@ -140,8 +162,8 @@ async fn a_write_through_the_socket_is_sent_at_once_and_the_core_waits_while_the
     fake.set_reachable(false);
     local.start_session(&repo, now());
     core.poke.notify_one();
-    eventually("the core noticing", || {
-        matches!(core.health.lock().unwrap().stopped, Some(Stop::NoAnswer(_)))
+    at_round_end(&core, 3, "the core noticing", |h| {
+        matches!(h.stopped, Some(Stop::NoAnswer(_)))
     })
     .await;
     assert_eq!(local.pending_count(), 1);
@@ -150,8 +172,8 @@ async fn a_write_through_the_socket_is_sent_at_once_and_the_core_waits_while_the
     fake.set_reachable(true);
     core.poke.notify_one();
     // The row goes out before the round ends; the health is set when it ends.
-    eventually("the row going out and its round ending", || {
-        local.pending_count() == 0 && core.health.lock().unwrap().stopped.is_none()
+    at_round_end(&core, 3, "the row going out and its round ending", |h| {
+        h.stopped.is_none() && local.pending_count() == 0
     })
     .await;
 
@@ -188,8 +210,8 @@ async fn a_refused_token_is_not_sent_again_and_a_new_sign_in_is_picked_up() {
     }));
 
     // Not signed in: nothing is sent.
-    eventually("the core saying it is signed out", || {
-        matches!(core.health.lock().unwrap().stopped, Some(Stop::SignedOut))
+    at_round_end(&core, 1, "the core saying it is signed out", |h| {
+        matches!(h.stopped, Some(Stop::SignedOut))
     })
     .await;
     assert_eq!(fake.count("join"), 0);
@@ -197,14 +219,10 @@ async fn a_refused_token_is_not_sent_again_and_a_new_sign_in_is_picked_up() {
     // Signed in: it joins.
     *token.lock().unwrap() = Some(first);
     core.poke.notify_one();
-    eventually("the join", || {
-        local.home(&repo) == rules::repository::Home::Team
-    })
-    .await;
-    // The round that joined has ended: until then the health still says "signed out" from
-    // before, and the wait for the 401 below would end at once.
-    eventually("the round that joined to end", || {
-        core.health.lock().unwrap().stopped.is_none()
+    // Until the round that joined ends, the health still says "signed out" from before, and
+    // the wait for the 401 below would end at once.
+    at_round_end(&core, 2, "the join", |h| {
+        h.stopped.is_none() && local.home(&repo) == rules::repository::Home::Team
     })
     .await;
 
@@ -212,14 +230,13 @@ async fn a_refused_token_is_not_sent_again_and_a_new_sign_in_is_picked_up() {
     fake.remove_machine(&machine);
     local.start_session(&repo, now());
     core.poke.notify_one();
-    eventually("the 401", || {
-        matches!(core.health.lock().unwrap().stopped, Some(Stop::SignedOut))
+    at_round_end(&core, 3, "the 401", |h| {
+        matches!(h.stopped, Some(Stop::SignedOut))
     })
     .await;
     let asked = fake.count("batch") + fake.count("feed");
     for _ in 0..3 {
-        core.poke.notify_one();
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        poke_and_wait(&core).await;
     }
     assert_eq!(fake.count("batch") + fake.count("feed"), asked);
 
@@ -227,7 +244,10 @@ async fn a_refused_token_is_not_sent_again_and_a_new_sign_in_is_picked_up() {
     let second = fake.add_machine(&ana, &MachineId::new(new_id()), "mac again");
     *token.lock().unwrap() = Some(second);
     core.poke.notify_one();
-    eventually("the row going out", || local.pending_count() == 0).await;
+    at_round_end(&core, 3, "the row going out", |h| {
+        h.stopped.is_none() && local.pending_count() == 0
+    })
+    .await;
 
     stop_tx.send(()).unwrap();
     sync.await.unwrap();
