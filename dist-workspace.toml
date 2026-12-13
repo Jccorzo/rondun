@@ -1,7 +1,7 @@
 # Release configuration for `dist` (cargo-dist). Copied from hushrun's dist-workspace.toml at
 # commit 827d2ba0897d02274ecc5004fbd7d00774c2e1d8 (MIT, see THIRD-PARTY-NOTICES.md), changed: the
 # release workflow is written by hand (it runs only on a `v*` tag, in the `release` environment),
-# and the archives hold this repository's files.
+# the archives hold this repository's files, and the installers are our own.
 #
 # Only `crates/cli` is distributed (`[package.metadata.dist] dist = true`); the desktop app is
 # packaged by its own steps (desktop/experience.md, section 6).
@@ -21,9 +21,12 @@ targets = [
   "aarch64-pc-windows-msvc",
   "x86_64-pc-windows-msvc",
 ]
-installers = ["shell", "powershell"]
-install-path = "CARGO_HOME"
-install-updater = false
+# Our own installers, scripts/install.sh and scripts/install.ps1, install from the product's
+# domain into ~/.agent-sync/bin (plan 01, section 2), so dist makes none.
+installers = []
+# gzip, not xz: every cloud sandbox and Linux machine has gzip; xz-utils isn't promised.
+unix-archive = ".tar.gz"
+windows-archive = ".zip"
 checksum = "sha256"
 pr-run-mode = "skip"
 auto-includes = false
