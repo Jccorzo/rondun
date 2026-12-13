@@ -560,7 +560,7 @@ mod tests {
         replace_program(&download, &target, "2.0.0").unwrap();
         assert_eq!(
             files(&bin),
-            ["rondun-desktop.old-1.exe", "rondun.exe", "notes.txt"]
+            ["notes.txt", "rondun-desktop.old-1.exe", "rondun.exe"]
         );
     }
 
