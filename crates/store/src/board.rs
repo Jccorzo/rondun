@@ -150,6 +150,34 @@ impl Store {
                 let item = crate::claims::held_item(tx, &s.id)?;
                 session_views.push(session_view(s, &machine_name, item, &actor));
             }
+            // Two sessions on one board never print the same handle.
+            let mut ids: Vec<String> = session_views
+                .iter()
+                .map(|v| v.id.as_str().to_owned())
+                .chain(
+                    item_views
+                        .iter()
+                        .filter_map(|i| i.holder.as_ref().map(|h| h.session.as_str().to_owned())),
+                )
+                .collect();
+            ids.sort();
+            ids.dedup();
+            let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            let handles: std::collections::HashMap<&str, String> = id_refs
+                .iter()
+                .copied()
+                .zip(rules::session::distinct_handles(&id_refs))
+                .collect();
+            for v in &mut session_views {
+                if let Some(h) = handles.get(v.id.as_str()) {
+                    v.handle = SessionHandle::new(h);
+                }
+            }
+            for h in item_views.iter_mut().filter_map(|i| i.holder.as_mut()) {
+                if let Some(handle) = handles.get(h.session.as_str()) {
+                    h.handle = SessionHandle::new(handle);
+                }
+            }
             Ok(Board {
                 server_time: now.into(),
                 repository: RepositoryRef {
@@ -196,5 +224,68 @@ mod tests {
         // The JSON is the API's.
         let json = serde_json::to_value(&board).unwrap();
         assert!(json["items"][0]["actions"].is_array());
+    }
+
+    /// One session has one handle everywhere: the store derives it from the id, as the server
+    /// does, and a typed handle finds the session. Before, the store made a random handle the
+    /// server never knew.
+    #[test]
+    fn a_session_has_one_handle_everywhere() {
+        let mut s = store();
+        let a = s
+            .apply_event(&event(HookEvent::Start, 1), T0)
+            .unwrap()
+            .session
+            .unwrap();
+        assert_eq!(a.handle, rules::session::handle(&a.id));
+        let board = s.board(&a.repository_id, Surface::Command, T0).unwrap();
+        assert_eq!(
+            board.sessions[0].handle.as_str(),
+            rules::session::handle(&a.id)
+        );
+        assert_eq!(s.session(&a.handle, T0).unwrap().id, a.id);
+        assert_eq!(
+            s.session(&a.handle.to_uppercase().replace("S_", "s_"), T0)
+                .unwrap()
+                .id,
+            a.id
+        );
+        assert_eq!(
+            s.session("s_zzzzzz", T0).unwrap_err().code(),
+            Some(rules::Code::NotFound)
+        );
+    }
+
+    /// Two sessions whose ids start alike: the board prints longer handles, and the short one
+    /// typed is refused, naming them, instead of picking one.
+    #[test]
+    fn two_sessions_with_one_short_handle_are_told_apart() {
+        let mut s = store();
+        let r = s
+            .apply_event(&event(HookEvent::Start, 1), T0)
+            .unwrap()
+            .session
+            .unwrap()
+            .repository_id;
+        for (id, conv) in [("abcdef12-0000", "c-1"), ("abcdef34-0000", "c-2")] {
+            s.conn()
+                .execute(
+                    "INSERT INTO sessions (id, repository_id, agent, external_id, machine_id,
+                       state, started_at, last_event_at, last_event_seq, fresh_until)
+                     VALUES (?1, ?2, 'codex', ?3, 'm', 'working', 1, 1, 1, ?4)",
+                    params![id, r, conv, T0.0 + 60_000],
+                )
+                .unwrap();
+        }
+        let board = s.board(&r, Surface::Command, T0).unwrap();
+        let mut shown: Vec<&str> = board.sessions.iter().map(|v| v.handle.as_str()).collect();
+        shown.sort();
+        shown.dedup();
+        assert_eq!(shown.len(), board.sessions.len(), "{shown:?}");
+        assert!(shown.contains(&"s_abcdef1"), "{shown:?}");
+        let err = s.session("s_abcdef", T0).unwrap_err();
+        assert_eq!(err.code(), Some(rules::Code::BadInput));
+        assert!(err.to_string().contains("s_abcdef1"), "{err}");
+        assert_eq!(s.session("s_abcdef3", T0).unwrap().id, "abcdef34-0000");
     }
 }

@@ -20,7 +20,20 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
+
+/// Each version's step from the one before, in order: version `n` is the `n`th. A new version
+/// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
+/// another branch's new version takes the next number (the test refuses two of one number).
+pub const MIGRATIONS: &[(i64, Step)] = &[
+    (1, version_1),
+    (2, version_2),
+    (3, version_3),
+    (4, version_4),
+];
+
+/// The SQL of one version's step.
+pub type Step = fn() -> String;
 
 /// `CHECK (<col> IN (…))`, or NULL.
 fn check_in_or_null<T: ClosedList>(column: &str) -> String {
@@ -335,6 +348,117 @@ CREATE INDEX takeovers_to ON takeovers (to_session);
     )
 }
 
+/// The SQL that makes version 4 from version 3: settings changes (plan 01, 2 "Changing a tool's
+/// settings"), kept before in the settings writer's own file.
+pub fn version_4() -> String {
+    use rules::setup::SetupState;
+    let live = quoted(&[SetupState::Planned, SetupState::Applied]);
+    let kept = quoted(&[SetupState::Applied, SetupState::Undone]);
+    format!(
+        r#"
+-- The checkout folders a repository was seen in, from hook events: one repository can have
+-- several (worktrees). The app opens the one seen last.
+CREATE TABLE checkouts (
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  folder TEXT NOT NULL CHECK (length(folder) > 0),
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL CHECK (last_seen_at >= first_seen_at),
+  PRIMARY KEY (repository_id, folder)
+) STRICT;
+
+-- One change of one tool's settings file. At most one planned or applied change per tool and
+-- file. A file we created had nothing to copy; a copy is named only once the change is applied.
+CREATE TABLE setup_changes (
+  id TEXT PRIMARY KEY,
+  tool TEXT NOT NULL {tool},
+  file TEXT NOT NULL CHECK (length(file) > 0),
+  sha_before TEXT NOT NULL CHECK (length(sha_before) = 64),
+  -- The exact texts inserted, and the members created as paths of keys: JSON lists.
+  pieces TEXT NOT NULL CHECK (json_valid(pieces) AND json_type(pieces) = 'array'),
+  created TEXT NOT NULL CHECK (json_valid(created) AND json_type(created) = 'array'),
+  created_file INTEGER NOT NULL CHECK (created_file IN (0, 1)),
+  backup TEXT,
+  state TEXT NOT NULL {state},
+  changed_ms INTEGER NOT NULL,
+  CHECK (created_file = 0 OR (backup IS NULL AND sha_before = '{nothing}')),
+  CHECK (backup IS NULL OR state IN ({kept}))
+) STRICT;
+CREATE UNIQUE INDEX setup_one_live ON setup_changes (tool, file) WHERE state IN ({live});
+"#,
+        tool = check_in::<Agent>("tool"),
+        state = check_in::<SetupState>("state"),
+        nothing = crate::setup::SHA_OF_NOTHING,
+    ) + &sessions_without_handle()
+}
+
+/// `sessions` made again without its `handle` column: a session's handle is derived from its
+/// id (`rules::session::handle`) wherever it is shown, as the server derives it, so the store
+/// and the team never show two handles for one session. SQLite can't drop a UNIQUE column in
+/// place, so the table is made again and its rows copied; [`crate::Store`] turns foreign keys
+/// off around the migration, or dropping the old table would delete every row that refers to
+/// it.
+fn sessions_without_handle() -> String {
+    let state_list = |open: bool| {
+        quoted(
+            &SessionState::ALL
+                .iter()
+                .copied()
+                .filter(|s| s.is_open() == open)
+                .collect::<Vec<_>>(),
+        )
+    };
+    format!(
+        r#"
+CREATE TABLE sessions_4 (
+  id TEXT PRIMARY KEY,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  attended INTEGER NOT NULL DEFAULT 1 CHECK (attended IN (0, 1)),
+  agent TEXT NOT NULL {agent},
+  external_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL,
+  generation INTEGER NOT NULL DEFAULT 1 CHECK (generation >= 1),
+  state TEXT NOT NULL DEFAULT 'working' {session_state},
+  pause_reason TEXT {pause_reason},
+  started_at INTEGER NOT NULL,
+  last_event_at INTEGER NOT NULL,
+  -- The machine's number of the last event applied: a late event never undoes a newer one.
+  last_event_seq INTEGER NOT NULL,
+  -- last_event_at plus the lease that applied then; "fresh" is `fresh_until > now`, on read.
+  fresh_until INTEGER NOT NULL,
+  ended_at INTEGER,
+  -- The conversation this one belongs to, when the tool says.
+  parent_external_id TEXT,
+  -- The first prompt's title: the title of work without a ticket.
+  title TEXT,
+  -- A warning that waits for an event whose answer the tool shows.
+  pending_warning TEXT,
+  -- The tool's own transcript file, from the start hook, for checkpoints.
+  transcript_path TEXT,
+  CHECK ((state = '{paused}') = (pause_reason IS NOT NULL)),
+  CHECK ((state IN ({closed})) = (ended_at IS NOT NULL))
+) STRICT;
+INSERT INTO sessions_4 (id, repository_id, attended, agent, external_id, machine_id, generation,
+    state, pause_reason, started_at, last_event_at, last_event_seq, fresh_until, ended_at,
+    parent_external_id, title, pending_warning, transcript_path)
+  SELECT id, repository_id, attended, agent, external_id, machine_id, generation, state,
+    pause_reason, started_at, last_event_at, last_event_seq, fresh_until, ended_at,
+    parent_external_id, title, pending_warning, transcript_path FROM sessions;
+DROP TABLE sessions;
+ALTER TABLE sessions_4 RENAME TO sessions;
+CREATE UNIQUE INDEX sessions_one_open ON sessions (repository_id, agent, machine_id, external_id)
+  WHERE state IN ({open});
+CREATE UNIQUE INDEX sessions_generation
+  ON sessions (repository_id, agent, machine_id, external_id, generation);
+"#,
+        agent = check_in::<Agent>("agent"),
+        session_state = check_in::<SessionState>("state"),
+        pause_reason = check_in_or_null::<PauseReason>("pause_reason"),
+        paused = SessionState::Paused.as_str(),
+        closed = state_list(false),
+        open = state_list(true),
+    )
+}
+
 /// The TEMP clock and views, made on every connection.
 pub fn views() -> String {
     let now = "(SELECT now FROM temp.clock)";
@@ -404,9 +528,9 @@ mod tests {
         let closed = !state.is_open();
         s.conn()
             .execute(
-                "INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id,
+                "INSERT INTO sessions (id, repository_id, agent, external_id, machine_id,
                    state, pause_reason, started_at, last_event_at, last_event_seq, fresh_until, ended_at)
-                 VALUES (?1, 'r', ?1, 'claude-code', ?1, 'm', ?2, ?3, 0, 0, 0, ?4, ?5)",
+                 VALUES (?1, 'r', 'claude-code', ?1, 'm', ?2, ?3, 0, 0, 0, ?4, ?5)",
                 params![
                     id,
                     state.as_str(),
@@ -612,17 +736,17 @@ mod tests {
         let s = store();
         let bad = [
             // A paused session without its reason.
-            "INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+            "INSERT INTO sessions (id, repository_id, agent, external_id, machine_id, state,
                started_at, last_event_at, last_event_seq, fresh_until) VALUES
-               ('x', 'r', 'x', 'claude-code', 'x', 'm', 'paused', 0, 0, 0, 0)",
+               ('x', 'r', 'claude-code', 'x', 'm', 'paused', 0, 0, 0, 0)",
             // An ended session without its end time.
-            "INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+            "INSERT INTO sessions (id, repository_id, agent, external_id, machine_id, state,
                started_at, last_event_at, last_event_seq, fresh_until) VALUES
-               ('x', 'r', 'x', 'claude-code', 'x', 'm', 'ended', 0, 0, 0, 0)",
+               ('x', 'r', 'claude-code', 'x', 'm', 'ended', 0, 0, 0, 0)",
             // A word the rules don't know.
-            "INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+            "INSERT INTO sessions (id, repository_id, agent, external_id, machine_id, state,
                started_at, last_event_at, last_event_seq, fresh_until) VALUES
-               ('x', 'r', 'x', 'claude-code', 'x', 'm', 'sleeping', 0, 0, 0, 0)",
+               ('x', 'r', 'claude-code', 'x', 'm', 'sleeping', 0, 0, 0, 0)",
             // A team home without a team.
             "INSERT INTO repositories (id, root_key, name, home) VALUES ('r2', 'k2', 'n', 'team')",
             // A GitHub item without its number.
@@ -669,6 +793,198 @@ mod tests {
                     .is_err(),
                 "{path}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use crate::Store;
+    use rusqlite::Connection;
+
+    /// Realistic rows added at each version, in the schema of that version: what a person's
+    /// store holds by then. A new version adds its own.
+    const ROWS_ADDED_AT: &[(i64, &str)] = &[
+        (
+            1,
+            r#"
+INSERT INTO machine (one, id, hardware_id, name) VALUES (1, 'mach-1', 'hw-1', 'ana-mac');
+INSERT INTO repositories (id, root_key, name) VALUES ('repo-here', 'path:/work/notes', 'notes');
+INSERT INTO repositories (id, root_key, name, home, team_id, team_repository_id, version)
+  VALUES ('repo-team', 'github:1001', 'shop', 'team', 'team-1', 'srv-repo-1', 3);
+INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+    started_at, last_event_at, last_event_seq, fresh_until, title, transcript_path)
+  VALUES ('sess-working', 'repo-team', 's_aaaaaa', 'claude-code', 'conv-1', 'mach-1', 'working',
+    1000, 2000, 7, 900000, 'Fix the login page', '/home/ana/.claude/x.jsonl');
+INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+    pause_reason, started_at, last_event_at, last_event_seq, fresh_until)
+  VALUES ('sess-paused', 'repo-team', 's_bbbbbb', 'codex', 'conv-2', 'mach-1', 'paused',
+    'rate_limit', 1000, 3000, 4, 900000);
+INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+    started_at, last_event_at, last_event_seq, fresh_until, ended_at)
+  VALUES ('sess-ended', 'repo-here', 's_cccccc', 'claude-code', 'conv-3', 'mach-1', 'ended',
+    500, 600, 3, 900, 600);
+INSERT INTO items (id, repository_id, source, number, title, tracker_updated_at, created_at)
+  VALUES ('item-42', 'repo-team', 'github', 42, 'Fix the login page', 100, 100);
+INSERT INTO items (id, repository_id, source, title, created_at, started_by)
+  VALUES ('item-note', 'repo-here', 'local', 'Tidy the notes', 600, 'sess-ended');
+INSERT INTO pull_requests (repository_id, number, item_id, state, head_sha, github_updated_at)
+  VALUES ('repo-team', 7, 'item-42', 'open', 'abc123', 2000);
+INSERT INTO claims (id, item_id, session_id, lease_until, created_at, paths_version)
+  VALUES ('claim-1', 'item-42', 'sess-working', 900000, 1500, 2);
+INSERT INTO claims (id, item_id, session_id, state, lease_until, created_at, ended_at)
+  VALUES ('claim-old', 'item-note', 'sess-ended', 'released', 600, 550, 600);
+INSERT INTO claim_paths (claim_id, path, mode) VALUES ('claim-1', 'src/login/', 'exclusive');
+INSERT INTO touches (session_id, path, first_at, last_at)
+  VALUES ('sess-working', 'src/login/form.rs', 1800, 1900);
+INSERT INTO prompts (session_id, seq, at, text) VALUES ('sess-working', 1, 1000, 'Fix the login');
+INSERT INTO applied_keys (key, at) VALUES ('conv-1:7', 2000);
+INSERT INTO outbox (repository_id, change_id, kind, entity, body, at)
+  VALUES ('repo-team', 'chg-1', 'request', 'claim-1',
+    '{"route":"claim","params":["claim-1"],"body":{"item":"item-42","session":"sess-working"}}', 1500);
+INSERT INTO outbox (repository_id, change_id, kind, entity, body, at, upload, answer)
+  VALUES ('repo-team', 'chg-2', 'request', 'claim-1',
+    '{"route":"claim_release","params":["claim-1"],"body":{"session":"sess-working"}}', 1600,
+    'refused', '{"error":{"code":"stale","message":"Stale."}}');
+INSERT INTO join_mappings (repository_id, local_id, shared_id)
+  VALUES ('repo-team', 'item-42', 'srv-item-42');
+INSERT INTO team_copies (repository_id, last_seq, as_of, board)
+  VALUES ('repo-team', 12, 2500, '{BOARD}');
+"#,
+        ),
+        (
+            2,
+            r#"
+INSERT INTO takeovers (id, item_id, from_session, reason, state, offered_at, offered_until)
+  VALUES ('take-1', 'item-42', 'sess-paused', 'limit', 'offered', 3000, 3600000);
+"#,
+        ),
+        (
+            3,
+            r#"
+INSERT INTO items (id, repository_id, source, number, title, tracker_updated_at, created_at)
+  VALUES ('item-43', 'repo-team', 'github', 43, 'Speed up the search', 100, 3000);
+INSERT INTO takeovers (id, item_id, from_session, on_server, reason, state, offered_at,
+    offered_until)
+  VALUES ('take-team', 'item-43', 'sess-of-a-teammate', 1, 'limit', 'offered', 3100, 3600000);
+"#,
+        ),
+        (
+            4,
+            r#"
+INSERT INTO checkouts (repository_id, folder, first_seen_at, last_seen_at)
+  VALUES ('repo-team', '/home/ana/work/shop', 1000, 2000);
+INSERT INTO checkouts (repository_id, folder, first_seen_at, last_seen_at)
+  VALUES ('repo-team', '/home/ana/work/shop-fix-login', 1500, 1500);
+INSERT INTO setup_changes (id, tool, file, sha_before, pieces, created, created_file, backup,
+    state, changed_ms)
+  VALUES ('chg-claude', 'claude-code', '/home/ana/.claude/settings.json',
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    '["\"hooks\": {}"]', '[["hooks"]]', 0, '/home/ana/.agent-sync/backups/settings.json.1',
+    'applied', 900);
+"#,
+        ),
+    ];
+
+    #[test]
+    fn versions_are_numbered_one_by_one_up_to_the_newest() {
+        let steps: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
+        let expected: Vec<i64> = (1..=VERSION).collect();
+        assert_eq!(
+            steps, expected,
+            "MIGRATIONS must be 1, 2, … VERSION, once each"
+        );
+        let rows: Vec<i64> = ROWS_ADDED_AT.iter().map(|(v, _)| *v).collect();
+        assert_eq!(rows, expected, "each version adds rows to ROWS_ADDED_AT");
+    }
+
+    fn counts(conn: &Connection) -> Vec<(String, i64)> {
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        tables
+            .into_iter()
+            .map(|t| {
+                let n = conn
+                    .query_row(&format!("SELECT count(*) FROM \"{t}\""), [], |r| r.get(0))
+                    .unwrap();
+                (t, n)
+            })
+            .collect()
+    }
+
+    /// A store made at each version, with the rows written in it and in the versions before,
+    /// opens at the newest and keeps every row.
+    #[test]
+    fn a_store_of_each_earlier_version_moves_to_the_newest_and_keeps_its_rows() {
+        for at in 1..=VERSION {
+            let dir = std::env::temp_dir().join(format!("as-migrate-{}-{at}", crate::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("store.db");
+            let before = {
+                let conn = Connection::open(&file).unwrap();
+                // The contract's example board, as the core saves a copy.
+                let board = api::examples::all()
+                    .into_iter()
+                    .find(|e| e.name == "board")
+                    .expect("an example board")
+                    .json
+                    .to_string()
+                    .replace('\'', "''");
+                // As the store lived: each version's step, then the rows written in it. Foreign
+                // keys are off around the steps, as the store turns them off.
+                for (step, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= at) {
+                    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+                    conn.execute_batch(&sql())
+                        .unwrap_or_else(|e| panic!("version {step}: {e}"));
+                    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+                    for (_, rows) in ROWS_ADDED_AT.iter().filter(|(v, _)| v == step) {
+                        conn.execute_batch(&rows.replace("{BOARD}", &board))
+                            .unwrap_or_else(|e| panic!("rows of version {step}: {e}"));
+                    }
+                }
+                conn.execute_batch(&format!("PRAGMA user_version = {at}"))
+                    .unwrap();
+                counts(&conn)
+            };
+            let mut store = Store::open(&file).unwrap_or_else(|e| panic!("from {at}: {e}"));
+            let version: i64 = store
+                .conn()
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, VERSION, "from {at}");
+            let after = counts(store.conn());
+            for (table, n) in &before {
+                let kept = after.iter().find(|(t, _)| t == table).map(|(_, n)| *n);
+                assert_eq!(kept, Some(*n), "from {at}: rows of {table}");
+            }
+            let problems: Vec<String> = store
+                .conn()
+                .prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            assert!(problems.is_empty(), "from {at}: {problems:?}");
+            // The store reads them.
+            let now = rules::Millis(2500);
+            let s = store
+                .session(&rules::session::handle("sess-working"), now)
+                .unwrap();
+            assert_eq!(s.repository_id, "repo-team");
+            assert!(store.held_claim("sess-working", now).unwrap().is_some());
+            store
+                .board("repo-team", rules::actions::Surface::Command, now)
+                .unwrap();
+            assert!(!store.pending("repo-team", 10, now).unwrap().is_empty());
+            drop(store);
+            std::fs::remove_dir_all(&dir).unwrap();
         }
     }
 }

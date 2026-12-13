@@ -14,6 +14,7 @@
 //! change would write. Applying it moves the next one to the front.
 
 use crate::local::{ApiAnswer, ApiCall};
+use crate::setup_journal::{StoreJournal, import_old_journal};
 use crate::stored::StoreLocal;
 use api::local::{
     DiffLine, LocalRepository, RepositoriesAnswer, SetupApply, SetupPreviewRequest,
@@ -26,8 +27,8 @@ use rules::session::Agent;
 use rules::setup::{ConnectionWord, DiffSide, SetupChange};
 use rules::{ClosedList, Code, Millis, Refusal};
 use settings_writer::{
-    AGENTS, Error, FileJournal, FilePreview, Journal, Machine, RealDisk, Target, UndoPreview,
-    Writer, diff, hash_of,
+    AGENTS, Error, FilePreview, Journal, Machine, RealDisk, Target, UndoPreview, Writer, diff,
+    hash_of,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,20 +43,22 @@ pub trait MachineFacts: Send + Sync {
 
 impl MachineFacts for StoreLocal {
     fn repositories(&self) -> Result<Vec<LocalRepository>, String> {
-        let rows = self
-            .with(|s, now| s.repositories(now))
-            .map_err(|e| e.to_string())?;
-        Ok(rows
-            .into_iter()
-            .map(|r| LocalRepository {
-                folder: folder_of(&r.root_key),
-                repository: RepositoryRef {
-                    id: RepositoryId::new(r.id),
-                    name: r.name,
-                    home: r.home.into(),
-                },
-            })
-            .collect())
+        self.with(|s, now| {
+            let mut out = Vec::new();
+            for r in s.repositories(now)? {
+                let seen = s.checkouts(&r.id, now)?.into_iter().next();
+                out.push(LocalRepository {
+                    folder: seen.unwrap_or_else(|| folder_of(&r.root_key)),
+                    repository: RepositoryRef {
+                        id: RepositoryId::new(r.id),
+                        name: r.name,
+                        home: r.home.into(),
+                    },
+                });
+            }
+            Ok::<_, store::StoreError>(out)
+        })
+        .map_err(|e| e.to_string())
     }
 
     fn last_event_of(&self, agent: Agent) -> Result<Option<Millis>, String> {
@@ -64,9 +67,9 @@ impl MachineFacts for StoreLocal {
     }
 }
 
-/// The checkout's folder, when the store knows it: a repository without a remote is keyed by
-/// its folder (`path:<root>`). The store doesn't record the folder of one with a remote yet,
-/// so that one gets `""`, which the app reads as "not known".
+/// The folder a repository's key names, for one whose store has no checkout yet: a repository
+/// without a remote is keyed by its folder (`path:<root>`). Any other gets `""`, which the app
+/// reads as "not known".
 pub fn folder_of(root_key: &str) -> String {
     root_key
         .strip_prefix("path:")
@@ -74,7 +77,8 @@ pub fn folder_of(root_key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The writer's parts for this machine: the same files and journal `agent-sync connect` uses.
+/// The writer's parts for this machine: the same files and journal (the store's
+/// `setup_changes`) `agent-sync connect` uses.
 pub struct Setup {
     pub machine: Machine,
     pub disk: RealDisk,
@@ -94,6 +98,9 @@ impl Setup {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
+        let store_path = folders.data().join(store::FILE_NAME);
+        // The rows of the old journal file move into the store first, once, as connect does.
+        import_old_journal(folders, &store_path, &|from, to| std::fs::rename(from, to))?;
         Ok(Setup {
             machine: Machine {
                 home,
@@ -105,10 +112,7 @@ impl Setup {
             disk: RealDisk {
                 locks: folders.locks(),
             },
-            journal: Box::new(FileJournal {
-                path: folders.data().join("setup-changes.json"),
-                lock: folders.locks().join("setup-changes.lock"),
-            }),
+            journal: Box::new(StoreJournal { path: store_path }),
             backups: Some(folders.backups()),
         })
     }

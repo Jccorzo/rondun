@@ -239,7 +239,8 @@ async fn connect_as_previewed_then_an_event_makes_it_connected_and_disconnect_re
 
     // A hook event after the change: connected.
     let mut event = store::Event {
-        root_key: "path:/work/shop".into(),
+        // Keyed by its remote: the folder comes from the checkout the event names.
+        root_key: "github.com/acme/shop".into(),
         repository_name: "shop".into(),
         agent: api::Word(Agent::ClaudeCode),
         external_id: "conv-1".into(),
@@ -256,6 +257,7 @@ async fn connect_as_previewed_then_an_event_makes_it_connected_and_disconnect_re
         carries_context: true,
         transcript_path: None,
         prompt: None,
+        folder: Some("/work/shop".into()),
     };
     event.at = T0.0 + 1;
     s.local.with(|st, _| st.apply_event(&event, T0)).unwrap();

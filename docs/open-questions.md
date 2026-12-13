@@ -78,6 +78,14 @@ decides. Add new ones at the end; when one is decided, write the decision and th
     *Contract part settled 2026-12-13 (commit f9ef72b):* `api::views::HolderView.paths` (default
     empty, so saved copies still parse) carries the held claim's paths; the server fills it on
     `GET /board`. The store's edit check reads it.
+    **Settled 2026-12-13 (23b3e5c):** the edit check reads teammates' claimed paths
+    (`HolderView.paths`) and the files their open sessions edited (`SessionView.touched`) from
+    the copy, in the same read, and each line says how old the copy is ("the team's copy is
+    from 3 min ago"; minutes rather than a clock time, since the store knows no time zone). A
+    claim whose lease ran out, judged from the copy, is not counted. A teammate's edit counts
+    while the copy shows the session open, with no time window, as this machine's own edits
+    do; the line says how long ago it was. A window (an hour-old edit not warning) would be a
+    new rules constant, for the owner.
 21. **Outbox rows.** Kinds are `join` (a `JoinRequest`), `change` (one `Change` for `/batch`) and
     `request` (`{"route", "params", "body"}` for any other machine route). Item ids are mapped to
     the team's when read, by replacing every string equal to a mapped local id.
@@ -144,6 +152,12 @@ C14. **Signing in again after a removal.** The server answers `409 wrong_state` 
     with the id of a removed or signed-out machine; the client then needs a new machine id. The
     store makes a new id only for a cloned disk (`check_machine`); it needs a call to make a new
     one on purpose.
+    **Settled 2026-12-13 (d7a0e51, b897481, f194f82, cb6072d):** `store::Store::replace_machine_id`
+    makes a new id under the store's lock, only while the id is still the refused one.
+    `local_core::signin::sign_in_here` calls it on `409 wrong_state` and signs in again, once,
+    with a new code; `sign-in` says why a second code is shown. Tested against the test server
+    and, with `AGENT_SYNC_TEST_SERVER_BIN` and `AGENT_SYNC_TEST_DATABASE_URL`, against the real
+    one (`local-core/tests/real_sign_in.rs`; the machine removes itself, which the server allows).
 
 ## Hooks and adapters
 
@@ -280,15 +294,21 @@ D1. **Local routes the app reads.** The contract got `GET /v0/local/repositories
     `bad_input`. The local-core owner implements them; until then testkit's `FakeCore` does.
     Settled: the real core answers all four (`local_core::local_routes`, round 2, desktop
     branch), with the same writer and journal `agent-sync connect` uses, and apply checks the
-    seen hash again under the file's lock. Still open:
-    - Until the store's checkout folders land (`Store::checkouts`, surface branch), the core
-      sends `""` as the folder of a repository keyed by its remote, and the app shows no "Only
-      this folder" choice for it. Then `local_routes` serves the first checkout.
-    - A project's own settings file (`folder` set) is refused with 400 and the reason
-      (`local_routes::project_file_refused`), which the review shows.
-    - `Setup::for_machine` uses the journal file `connect` uses on main. When settings changes
-      move into the store (`StoreJournal`, on the local-core branch), the core must use that
-      journal too: move `StoreJournal` where both cli and local-core can reach it.
+    seen hash again under the file's lock. `LocalRepository.folder` is the repository's checkout
+    seen last (`Store::checkouts`), or its `path:` key, or `""` when neither is known, which the
+    app reads as "not known". A project file's preview is 400 with the reason
+    (`local_routes::project_file_refused`), which the review shows.
+    **Folders (2026-12-13, eadaea8):** the store keeps each repository's checkout folders from
+    its hook events (`checkouts`; `Store::checkouts(repository, now)`, the one seen last first),
+    so `LocalRepository.folder` can be served for a repository keyed by its remote too: the
+    first of the list. **Project files:** settings-writer has no project-level targets
+    (`.claude/settings.json` inside a repository), and none are added: `connect` writes the
+    tool's user settings, which hold for every repository on the machine, and a file inside a
+    repository is shared with everyone who clones it, people without agent-sync too, whose
+    tools would then call a command they don't have. A preview of a project file stays 400.
+    The owner may decide otherwise.
+    Still open: `Setup::for_machine` uses the journal file `connect` uses on main; when
+    settings changes move into the store (`StoreJournal`), the core must use that journal too.
 D2. **The core's socket.** The app connects to `~/.agent-sync/run/core.sock`, or to
     `AGENT_SYNC_CORE_SOCKET` when set (tests and the demo core use it). When `platform` offers
     the path, the app takes it from there.
@@ -370,6 +390,14 @@ S1. **Where settings changes are recorded.** Plan 01, 2 puts the `setup_changes`
     writer reaches them only through the `settings_writer::Journal` trait, whose one method
     loads, changes and saves under one lock. When the store adds the table, implement `Journal`
     over it and import the file once.
+    **Settled 2026-12-13 (0ac8dd0, efd05bf):** the store has `setup_changes` (schema version 4, states
+    from `rules::setup`, CHECKs and one live change per tool and file). The command's
+    `StoreJournal` implements `Journal` over it, one write per call. At each start of a
+    settings command, `<data>/setup-changes.json` is imported in one write, then renamed to
+    `setup-changes.imported-<ms>.json`; a row already in the store is kept as it is. An older
+    agent-sync that still writes the file after the import would start a new file, imported at
+    the next run; a live row in it that clashes with a live row of the store stops the import
+    with an error.
 S2. **A piece someone else removed.** Plan 01's table has no move for an applied change whose
     piece is no longer in the file (the person deleted it, or the file). Without one, that row
     would block every later connect. `rules::setup::SetupMove::Gone` (`applied → undone`, nothing
@@ -436,6 +464,10 @@ R5. **A committed hook on Windows without Git Bash.** Claude Code runs the cloud
 R6. **`agent-sync checkpoint --agent <tool>`** is what the `AGENTS.md` sections for Codex Cloud
     and Remote Agents ask the agent to run. The checkpoint area owns that command; today it has
     only `show` and `delete`.
+    **Settled 2026-12-13 (b10e097):** the section now asks for `agent-sync checkpoint save --agent
+    <tool> --session "$(git branch --show-current)"`, the command the local hooks start; the
+    branch names the session, since these clouds run no start hook that would give one. A cli
+    test parses the command the section names.
 R7. **Updating the command on Windows.** `install.ps1` does the rename steps with a stamp file
     per version (`update-<version>.stamp`). `agent-sync update` and the command's own start
     should run the same steps (finish a crashed update, delete `agent-sync.old-*.exe` nothing
