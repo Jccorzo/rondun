@@ -18,3 +18,6 @@ mod tests {
         );
     }
 }
+
+/// How many tools have adapters.
+pub const TOOL_COUNT: usize = 4;
