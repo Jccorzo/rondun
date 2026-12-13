@@ -126,9 +126,6 @@ impl Store {
                 tx.execute_batch(&sql())?;
             }
         }
-        if version < 3 {
-            tx.execute_batch(&schema::version_3())?;
-        }
         // Checked before the commit: a step that left a row referring to nothing is undone.
         let broken: Option<String> = tx
             .query_row("PRAGMA foreign_key_check", [], |r| r.get(0))

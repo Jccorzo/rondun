@@ -25,7 +25,7 @@ pub const VERSION: i64 = 3;
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
 /// another branch's new version takes the next number (the test refuses two of one number).
-pub const MIGRATIONS: &[(i64, Step)] = &[(1, version_1), (2, version_2)];
+pub const MIGRATIONS: &[(i64, Step)] = &[(1, version_1), (2, version_2), (3, version_3)];
 
 /// The SQL of one version's step.
 pub type Step = fn() -> String;
@@ -808,6 +808,21 @@ INSERT INTO takeovers (id, item_id, from_session, reason, state, offered_at, off
   VALUES ('take-1', 'item-42', 'sess-paused', 'limit', 'offered', 3000, 3600000);
 "#,
         ),
+        (
+            3,
+            r#"
+INSERT INTO checkouts (repository_id, folder, first_seen_at, last_seen_at)
+  VALUES ('repo-team', '/home/ana/work/shop', 1000, 2000);
+INSERT INTO checkouts (repository_id, folder, first_seen_at, last_seen_at)
+  VALUES ('repo-team', '/home/ana/work/shop-fix-login', 1500, 1500);
+INSERT INTO setup_changes (id, tool, file, sha_before, pieces, created, created_file, backup,
+    state, changed_ms)
+  VALUES ('chg-claude', 'claude-code', '/home/ana/.claude/settings.json',
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    '["\"hooks\": {}"]', '[["hooks"]]', 0, '/home/ana/.agent-sync/backups/settings.json.1',
+    'applied', 900);
+"#,
+        ),
     ];
 
     #[test]
@@ -841,23 +856,16 @@ INSERT INTO takeovers (id, item_id, from_session, reason, state, offered_at, off
             .collect()
     }
 
-    /// A store made at each earlier version, with that version's rows, opens at the newest and
-    /// keeps every row.
+    /// A store made at each version, with the rows written in it and in the versions before,
+    /// opens at the newest and keeps every row.
     #[test]
     fn a_store_of_each_earlier_version_moves_to_the_newest_and_keeps_its_rows() {
-        for at in 1..VERSION {
+        for at in 1..=VERSION {
             let dir = std::env::temp_dir().join(format!("as-migrate-{}-{at}", crate::new_id()));
             std::fs::create_dir_all(&dir).unwrap();
             let file = dir.join("store.db");
             let before = {
                 let conn = Connection::open(&file).unwrap();
-                conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-                for (step, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= at) {
-                    conn.execute_batch(&sql())
-                        .unwrap_or_else(|e| panic!("version {step}: {e}"));
-                }
-                conn.execute_batch(&format!("PRAGMA user_version = {at}"))
-                    .unwrap();
                 // The contract's example board, as the core saves a copy.
                 let board = api::examples::all()
                     .into_iter()
@@ -866,10 +874,20 @@ INSERT INTO takeovers (id, item_id, from_session, reason, state, offered_at, off
                     .json
                     .to_string()
                     .replace('\'', "''");
-                for (step, rows) in ROWS_ADDED_AT.iter().filter(|(v, _)| *v <= at) {
-                    conn.execute_batch(&rows.replace("{BOARD}", &board))
-                        .unwrap_or_else(|e| panic!("rows of version {step} at {at}: {e}"));
+                // As the store lived: each version's step, then the rows written in it. Foreign
+                // keys are off around the steps, as the store turns them off.
+                for (step, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= at) {
+                    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+                    conn.execute_batch(&sql())
+                        .unwrap_or_else(|e| panic!("version {step}: {e}"));
+                    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+                    for (_, rows) in ROWS_ADDED_AT.iter().filter(|(v, _)| v == step) {
+                        conn.execute_batch(&rows.replace("{BOARD}", &board))
+                            .unwrap_or_else(|e| panic!("rows of version {step}: {e}"));
+                    }
                 }
+                conn.execute_batch(&format!("PRAGMA user_version = {at}"))
+                    .unwrap();
                 counts(&conn)
             };
             let mut store = Store::open(&file).unwrap_or_else(|e| panic!("from {at}: {e}"));
@@ -894,7 +912,9 @@ INSERT INTO takeovers (id, item_id, from_session, reason, state, offered_at, off
             assert!(problems.is_empty(), "from {at}: {problems:?}");
             // The store reads them.
             let now = rules::Millis(2500);
-            let s = store.session("s_aaaaaa", now).unwrap();
+            let s = store
+                .session(&rules::session::handle("sess-working"), now)
+                .unwrap();
             assert_eq!(s.repository_id, "repo-team");
             assert!(store.held_claim("sess-working", now).unwrap().is_some());
             store
