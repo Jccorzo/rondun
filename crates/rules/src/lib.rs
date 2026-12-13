@@ -22,6 +22,7 @@
 pub mod actions;
 pub mod checkpoint;
 pub mod claim;
+pub mod github;
 pub mod handoff;
 pub mod item;
 pub mod job;
@@ -178,6 +179,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<claim::EditVerdict>(),
         info::<checkpoint::CheckpointState>(),
         info::<checkpoint::CheckpointMode>(),
+        info::<checkpoint::ConversationAccess>(),
         info::<takeover::TakeoverState>(),
         info::<takeover::TakeoverStatus>(),
         info::<takeover::TakeoverReason>(),
@@ -188,6 +190,9 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<note::NoteWord>(),
         info::<handoff::HandoffState>(),
         info::<job::JobState>(),
+        info::<github::GateVerdict>(),
+        info::<github::InstallationState>(),
+        info::<github::GateSetup>(),
         info::<actions::Action>(),
         info::<actions::Surface>(),
         info::<refusal::Code>(),

@@ -22,7 +22,9 @@
         "remove_member",
         "remove_machine",
         "revoke_invitation",
-        "revoke_cloud_key"
+        "revoke_cloud_key",
+        "override_gate",
+        "tie_installation"
       ],
       "type": "string",
       "x-labels": {
@@ -35,6 +37,7 @@
         "delete_checkpoint": "Delete saved work",
         "hold_back": "Hold back",
         "invite": "Invite someone",
+        "override_gate": "Let it merge",
         "reject_note": "Decline",
         "release": "Let go",
         "remove_machine": "Remove this machine",
@@ -45,6 +48,7 @@
         "revoke_cloud_key": "Revoke this key",
         "revoke_invitation": "Revoke",
         "take_over": "Take over",
+        "tie_installation": "Connect to this team",
         "withdraw": "Withdraw"
       }
     },
@@ -284,6 +288,14 @@
         "messages": {
           "items": {
             "$ref": "#/$defs/MessageView"
+          },
+          "type": "array"
+        },
+        "new_messages": {
+          "default": [],
+          "description": "The messages of `messages` this session gets for the first time: the hook shows these\nas new (\"new messages\" at a prompt). Each one now has a receipt for this session.",
+          "items": {
+            "$ref": "#/$defs/MessageId"
           },
           "type": "array"
         },
@@ -619,6 +631,74 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "CheckpointReadAnswer": {
+      "description": "`GET /sessions/{session}/checkpoints/{seq}`, in the browser: one checkpoint's facts, its\ndownload links and key. Any member reads the code; the conversation only its own person and\nwhoever continues the work (`conversation` says which, and why not). Every read is audited,\nand its own person sees the reads.",
+      "properties": {
+        "checkpoint": {
+          "$ref": "#/$defs/CheckpointView"
+        },
+        "conversation": {
+          "$ref": "#/$defs/ConversationAccessOrUnknown"
+        },
+        "data_key": {
+          "description": "The data key, base64.",
+          "type": "string"
+        },
+        "downloads": {
+          "items": {
+            "$ref": "#/$defs/FileLink"
+          },
+          "type": "array"
+        },
+        "facts": true,
+        "reads": {
+          "description": "Who read it, newest first: only for its own person, else empty.",
+          "items": {
+            "$ref": "#/$defs/CheckpointReadView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "checkpoint",
+        "facts",
+        "downloads",
+        "data_key",
+        "conversation",
+        "reads"
+      ],
+      "type": "object"
+    },
+    "CheckpointReadView": {
+      "description": "One read of a checkpoint's files: who, when, and whether it included the conversation. Its\nown person sees \"Bob read this at 14:06\".",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "mode": {
+          "$ref": "#/$defs/CheckpointModeOrUnknown"
+        },
+        "person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "at"
+      ],
+      "type": "object"
+    },
     "CheckpointSetting": {
       "enum": [
         "off",
@@ -688,7 +768,7 @@
         },
         "delete_after": {
           "$ref": "#/$defs/Time",
-          "description": "Past this, every reader treats it as gone."
+          "description": "Past this, every reader treats it as gone. Read now (`rules::checkpoint::kept`), so it\nmoves with the session's events, the item and the repository's settings."
         },
         "item": {
           "anyOf": [
@@ -753,7 +833,7 @@
         },
         "delete_after": {
           "$ref": "#/$defs/Time",
-          "description": "Past this, every reader treats it as gone."
+          "description": "Past this, every reader treats it as gone. Read now (`rules::checkpoint::kept`), so it\nmoves with the session's events, the item and the repository's settings."
         },
         "item": {
           "anyOf": [
@@ -802,6 +882,25 @@
         "created_at",
         "delete_after",
         "actions"
+      ],
+      "type": "object"
+    },
+    "CheckpointsAnswer": {
+      "description": "`GET /sessions/{session}/checkpoints`, in the browser: the session's checkpoints that can\nstill be read, newest first.",
+      "properties": {
+        "checkpoints": {
+          "items": {
+            "$ref": "#/$defs/CheckpointView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "checkpoints"
       ],
       "type": "object"
     },
@@ -1234,6 +1333,32 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "ConversationAccess": {
+      "enum": [
+        "included",
+        "not_saved",
+        "deleted",
+        "not_yours"
+      ],
+      "type": "string",
+      "x-labels": {
+        "deleted": "Deleted",
+        "included": "Included",
+        "not_saved": "Not stored for this team",
+        "not_yours": "Only its person and whoever continues the work can read it"
+      }
+    },
+    "ConversationAccessOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConversationAccess"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "Counts": {
       "description": "The counts a screen shows. Clients never count a list they have only part of (plan 02,\n2.2 rule 3).",
       "properties": {
@@ -1354,6 +1479,20 @@
           "properties": {
             "about": {
               "const": "settings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/GateCheckView",
+          "description": "For an override refused as `stale`: the pull request's check now.",
+          "properties": {
+            "about": {
+              "const": "gate_check",
               "type": "string"
             }
           },
@@ -1584,6 +1723,420 @@
         "expires_at"
       ],
       "type": "object"
+    },
+    "GateCheckView": {
+      "description": "A pull request's merge gate check at its head commit (plan 01, 7). The verdict is the one\nGitHub shows; `held` and `actions` are read now.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "checked_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the verdict was last written to GitHub."
+        },
+        "head_sha": {
+          "type": "string"
+        },
+        "held": {
+          "items": {
+            "$ref": "#/$defs/GateHeldView"
+          },
+          "type": "array"
+        },
+        "number": {
+          "description": "The pull request's number on GitHub.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "overridden_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overridden_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who let it merge at this commit, and when; `None` when nobody did or it lapsed (a new\ncommit, or another claim)."
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session the head commit names in its `Agent-Sync-Session` trailer, when it is one of\nthis repository's, and that session's stored state."
+        },
+        "session_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionStateOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateVerdictOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None` until the first check is written to GitHub."
+        }
+      },
+      "required": [
+        "repository",
+        "number",
+        "head_sha",
+        "held",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "GateCheckViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "checked_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the verdict was last written to GitHub."
+        },
+        "head_sha": {
+          "type": "string"
+        },
+        "held": {
+          "items": {
+            "$ref": "#/$defs/GateHeldView"
+          },
+          "type": "array"
+        },
+        "number": {
+          "description": "The pull request's number on GitHub.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "overridden_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overridden_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who let it merge at this commit, and when; `None` when nobody did or it lapsed (a new\ncommit, or another claim)."
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session the head commit names in its `Agent-Sync-Session` trailer, when it is one of\nthis repository's, and that session's stored state."
+        },
+        "session_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionStateOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateVerdictOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None` until the first check is written to GitHub."
+        }
+      },
+      "required": [
+        "server_time",
+        "repository",
+        "number",
+        "head_sha",
+        "held",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "GateChecksAnswer": {
+      "description": "`GET …/pulls`: the merge gate's checks of the repository's open pull requests, newest first.",
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/GateCheckView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "checks"
+      ],
+      "type": "object"
+    },
+    "GateHeldView": {
+      "description": "A live claim whose exclusive paths a pull request changes.",
+      "properties": {
+        "claim": {
+          "$ref": "#/$defs/ClaimId"
+        },
+        "holder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person of the session that holds it; `None` for an unattended session."
+        },
+        "item": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "item_name": {
+          "description": "`#42`, or the item's title when it isn't an issue.",
+          "type": "string"
+        },
+        "paths": {
+          "description": "The claim's exclusive paths that the pull request changes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "claim",
+        "item",
+        "item_name",
+        "paths"
+      ],
+      "type": "object"
+    },
+    "GateOverride": {
+      "description": "`POST …/pulls/{pull}/override`: a person lets a pull request merge, with the head commit and\nthe claims they saw. When either changed, the answer is 409 with the check as it is now;\nthe override lapses by itself when a new commit or another claim comes.",
+      "properties": {
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/ClaimId"
+          },
+          "type": "array"
+        },
+        "head_sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "head_sha",
+        "claims"
+      ],
+      "type": "object"
+    },
+    "GateSetup": {
+      "enum": [
+        "required",
+        "any_source",
+        "not_required",
+        "not_mirrored",
+        "unknown"
+      ],
+      "type": "string",
+      "x-labels": {
+        "any_source": "Required, but from any source",
+        "not_mirrored": "The GitHub App can't read this repository",
+        "not_required": "Not required",
+        "required": "Required",
+        "unknown": "GitHub didn't answer"
+      }
+    },
+    "GateSetupOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GateSetup"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "GateSetupViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "app_id": {
+          "description": "The App's id, to choose as the check's source; `None` when the server has no App.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "check_name": {
+          "description": "The check's name a rule must require: `rules::github::CHECK_NAME`.",
+          "type": "string"
+        },
+        "default_branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "github_repository": {
+          "description": "`owner/name` on GitHub, when the App may read it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overlap": {
+          "$ref": "#/$defs/OverlapOrUnknown"
+        },
+        "rulesets": {
+          "description": "The rulesets whose active rules require the check on the default branch.",
+          "items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "setup": {
+          "$ref": "#/$defs/GateSetupOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "setup",
+        "check_name",
+        "rulesets",
+        "overlap"
+      ],
+      "type": "object"
+    },
+    "GateVerdict": {
+      "enum": [
+        "pass",
+        "needs_person",
+        "overridden",
+        "refuse"
+      ],
+      "type": "string",
+      "x-labels": {
+        "needs_person": "A person decides",
+        "overridden": "A person let it merge",
+        "pass": "Passed",
+        "refuse": "Refused"
+      }
+    },
+    "GateVerdictOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GateVerdict"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "GithubInstallationState": {
+      "enum": [
+        "active",
+        "suspended",
+        "removed"
+      ],
+      "type": "string",
+      "x-labels": {
+        "active": "Active",
+        "removed": "Removed",
+        "suspended": "Suspended"
+      }
+    },
+    "GithubInstallationStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GithubInstallationState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "HandoffId": {
       "description": "A handoff's id (a UUID).",
@@ -1893,6 +2446,134 @@
         "turn_done": "Turn done",
         "turn_failed": "Turn failed"
       }
+    },
+    "InstallationView": {
+      "description": "A GitHub App installation on an account, as a team admin sees it when tying it to a team.",
+      "properties": {
+        "account": {
+          "description": "The account's login on GitHub.",
+          "type": "string"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "GitHub's installation id.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "repositories": {
+          "description": "The repositories it may read (`owner/name`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/GithubInstallationStateOrUnknown"
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team it is tied to, if any."
+        }
+      },
+      "required": [
+        "id",
+        "account",
+        "state",
+        "repositories",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "InstallationViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "account": {
+          "description": "The account's login on GitHub.",
+          "type": "string"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "GitHub's installation id.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "repositories": {
+          "description": "The repositories it may read (`owner/name`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/GithubInstallationStateOrUnknown"
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team it is tied to, if any."
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "account",
+        "state",
+        "repositories",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "InstallationsAnswer": {
+      "description": "`GET /v0/teams/{team}/github/installations`: the installations the person installed on\nGitHub, and those tied to this team.",
+      "properties": {
+        "install_url": {
+          "description": "Where to install the App on GitHub; `None` when the server has no App.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installations": {
+          "items": {
+            "$ref": "#/$defs/InstallationView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "installations"
+      ],
+      "type": "object"
     },
     "Intake": {
       "enum": [
@@ -2950,6 +3631,18 @@
         "kind": {
           "$ref": "#/$defs/MessageKindOrUnknown"
         },
+        "shown_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When a hook first showed it to a session it was meant for (a receipt): \"the hook showed\nit\", not \"the agent understood it\". `None` until then."
+        },
         "to_item": {
           "anyOf": [
             {
@@ -3065,6 +3758,18 @@
         "server_time": {
           "$ref": "#/$defs/Time"
         },
+        "shown_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When a hook first showed it to a session it was meant for (a receipt): \"the hook showed\nit\", not \"the agent understood it\". `None` until then."
+        },
         "to_item": {
           "anyOf": [
             {
@@ -3164,6 +3869,13 @@
     "NoteDecision": {
       "description": "`POST /notes/{note}:accept` and `:reject`, in the browser, with the version seen.",
       "properties": {
+        "body": {
+          "description": "\"Edit, then accept\" (plan 02, 3.3): the text as the person edited it, 1 to 2048 bytes\n(`rules::note::check_body`). Only with `:accept`. A repeat with the same text answers\nthe same; another text on a note already accepted is 409.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "seen_version": {
           "format": "int64",
           "type": "integer"
@@ -3758,6 +4470,36 @@
       "description": "A session's id (a UUID, made by the machine).",
       "type": "string"
     },
+    "SessionState": {
+      "enum": [
+        "working",
+        "idle",
+        "paused",
+        "ended",
+        "taken_over",
+        "revoked"
+      ],
+      "type": "string",
+      "x-labels": {
+        "ended": "Ended",
+        "idle": "Idle",
+        "paused": "Paused",
+        "revoked": "Revoked",
+        "taken_over": "Taken over",
+        "working": "Working"
+      }
+    },
+    "SessionStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "SessionView": {
       "description": "An agent session.",
       "properties": {
@@ -3983,6 +4725,12 @@
     "SettingsSave": {
       "description": "`PUT /settings`: an admin in the browser, with the version seen.",
       "properties": {
+        "checkpoint_keep_ms": {
+          "default": 2592000000,
+          "description": "How long checkpoints are kept after their session's last event, 1 to 30 days. Left out:\n30 days.",
+          "format": "int64",
+          "type": "integer"
+        },
         "checkpoints": {
           "$ref": "#/$defs/CheckpointSetting"
         },
@@ -4047,6 +4795,12 @@
             }
           ],
           "description": "Who saved the current version, and when: a 409 shows \"Bob changed this at 14:20\".\n`None` until someone saves."
+        },
+        "checkpoint_keep_ms": {
+          "default": 2592000000,
+          "description": "How long checkpoints are kept after their session's last event\n(`rules::repository::Settings::keep`). Missing from older servers: 30 days.",
+          "format": "int64",
+          "type": "integer"
         },
         "checkpoints": {
           "$ref": "#/$defs/CheckpointSettingOrUnknown"
@@ -4118,6 +4872,12 @@
             }
           ],
           "description": "Who saved the current version, and when: a 409 shows \"Bob changed this at 14:20\".\n`None` until someone saves."
+        },
+        "checkpoint_keep_ms": {
+          "default": 2592000000,
+          "description": "How long checkpoints are kept after their session's last event\n(`rules::repository::Settings::keep`). Missing from older servers: 30 days.",
+          "format": "int64",
+          "type": "integer"
         },
         "checkpoints": {
           "$ref": "#/$defs/CheckpointSettingOrUnknown"
@@ -5787,6 +6547,28 @@
       ]
     },
     {
+      "list": "conversation_access",
+      "type": "ConversationAccess",
+      "words": [
+        {
+          "label": "Included",
+          "word": "included"
+        },
+        {
+          "label": "Not stored for this team",
+          "word": "not_saved"
+        },
+        {
+          "label": "Deleted",
+          "word": "deleted"
+        },
+        {
+          "label": "Only its person and whoever continues the work can read it",
+          "word": "not_yours"
+        }
+      ]
+    },
+    {
       "list": "takeover_state",
       "type": "TakeoverState",
       "words": [
@@ -6011,6 +6793,72 @@
       ]
     },
     {
+      "list": "gate_verdict",
+      "type": "GateVerdict",
+      "words": [
+        {
+          "label": "Passed",
+          "word": "pass"
+        },
+        {
+          "label": "A person decides",
+          "word": "needs_person"
+        },
+        {
+          "label": "A person let it merge",
+          "word": "overridden"
+        },
+        {
+          "label": "Refused",
+          "word": "refuse"
+        }
+      ]
+    },
+    {
+      "list": "github_installation_state",
+      "type": "GithubInstallationState",
+      "words": [
+        {
+          "label": "Active",
+          "word": "active"
+        },
+        {
+          "label": "Suspended",
+          "word": "suspended"
+        },
+        {
+          "label": "Removed",
+          "word": "removed"
+        }
+      ]
+    },
+    {
+      "list": "gate_setup",
+      "type": "GateSetup",
+      "words": [
+        {
+          "label": "Required",
+          "word": "required"
+        },
+        {
+          "label": "Required, but from any source",
+          "word": "any_source"
+        },
+        {
+          "label": "Not required",
+          "word": "not_required"
+        },
+        {
+          "label": "The GitHub App can't read this repository",
+          "word": "not_mirrored"
+        },
+        {
+          "label": "GitHub didn't answer",
+          "word": "unknown"
+        }
+      ]
+    },
+    {
       "list": "action",
       "type": "Action",
       "words": [
@@ -6093,6 +6941,14 @@
         {
           "label": "Revoke this key",
           "word": "revoke_cloud_key"
+        },
+        {
+          "label": "Let it merge",
+          "word": "override_gate"
+        },
+        {
+          "label": "Connect to this team",
+          "word": "tie_installation"
         }
       ]
     },
@@ -6385,6 +7241,22 @@
       "request": null
     },
     {
+      "answer": "CheckpointsAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "session_checkpoints",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints",
+      "request": null
+    },
+    {
+      "answer": "CheckpointReadAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "checkpoint_read",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}",
+      "request": null
+    },
+    {
       "answer": "TakeoverViewAnswer",
       "caller": "both",
       "method": "PUT",
@@ -6545,6 +7417,30 @@
       "request": "SettingsSave"
     },
     {
+      "answer": "GateChecksAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "pulls",
+      "path": "/v0/teams/{team}/repositories/{repository}/pulls",
+      "request": null
+    },
+    {
+      "answer": "GateCheckViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "pull_override",
+      "path": "/v0/teams/{team}/repositories/{repository}/pulls/{pull}/override",
+      "request": "GateOverride"
+    },
+    {
+      "answer": "GateSetupViewAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "gate_setup",
+      "path": "/v0/teams/{team}/repositories/{repository}/gate-setup",
+      "request": null
+    },
+    {
       "answer": "SignInAnswer",
       "caller": "machine",
       "method": "POST",
@@ -6623,6 +7519,22 @@
       "name": "invitation_create",
       "path": "/v0/teams/{team}/invitations",
       "request": "InvitationCreate"
+    },
+    {
+      "answer": "InstallationsAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "installations",
+      "path": "/v0/teams/{team}/github/installations",
+      "request": null
+    },
+    {
+      "answer": "InstallationViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "installation_tie",
+      "path": "/v0/teams/{team}/github/installations/{installation}/tie",
+      "request": null
     },
     {
       "answer": "MemberViewAnswer",

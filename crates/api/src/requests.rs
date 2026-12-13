@@ -149,6 +149,10 @@ pub struct Briefing {
     pub takeover: Option<TakeoverView>,
     pub handoff: Option<HandoffView>,
     pub messages: Vec<MessageView>,
+    /// The messages of `messages` this session gets for the first time: the hook shows these
+    /// as new ("new messages" at a prompt). Each one now has a receipt for this session.
+    #[serde(default)]
+    pub new_messages: Vec<MessageId>,
     pub notes: Vec<NoteView>,
     /// The text the hook gives the agent, newest first, marked where it comes from others.
     /// At most [`BRIEFING_MAX_CHARS`] characters.
@@ -263,6 +267,31 @@ pub struct ItemCheckpointAnswer {
     pub data_key: Option<String>,
 }
 
+/// `GET /sessions/{session}/checkpoints`, in the browser: the session's checkpoints that can
+/// still be read, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckpointsAnswer {
+    pub server_time: Time,
+    pub checkpoints: Vec<CheckpointView>,
+}
+
+/// `GET /sessions/{session}/checkpoints/{seq}`, in the browser: one checkpoint's facts, its
+/// download links and key. Any member reads the code; the conversation only its own person and
+/// whoever continues the work (`conversation` says which, and why not). Every read is audited,
+/// and its own person sees the reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckpointReadAnswer {
+    pub server_time: Time,
+    pub checkpoint: CheckpointView,
+    pub facts: serde_json::Value,
+    pub downloads: Vec<FileLink>,
+    /// The data key, base64.
+    pub data_key: String,
+    pub conversation: crate::word::OpenWord<rules::checkpoint::ConversationAccess>,
+    /// Who read it, newest first: only for its own person, else empty.
+    pub reads: Vec<CheckpointReadView>,
+}
+
 // ---- Takeovers ----
 
 /// `PUT /takeovers/{takeover}`: offer.
@@ -336,6 +365,11 @@ pub struct NotePut {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoteDecision {
     pub seen_version: i64,
+    /// "Edit, then accept" (plan 02, 3.3): the text as the person edited it, 1 to 2048 bytes
+    /// (`rules::note::check_body`). Only with `:accept`. A repeat with the same text answers
+    /// the same; another text on a note already accepted is 409.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 /// `PUT /handoffs/{handoff}`: written by the holder; supersedes the item's current one.
@@ -358,6 +392,10 @@ pub struct SettingsSave {
     pub checkpoints: Word<CheckpointSetting>,
     pub lease_ms: i64,
     pub idle_lease_ms: i64,
+    /// How long checkpoints are kept after their session's last event, 1 to 30 days. Left out:
+    /// 30 days.
+    #[serde(default = "keep_default")]
+    pub checkpoint_keep_ms: i64,
     pub seen_version: i64,
 }
 
@@ -490,6 +528,32 @@ pub struct NotesAnswer {
 pub struct ToolsAnswer {
     pub server_time: Time,
     pub tools: Vec<ToolView>,
+}
+
+/// `GET …/pulls`: the merge gate's checks of the repository's open pull requests, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GateChecksAnswer {
+    pub server_time: Time,
+    pub checks: Vec<GateCheckView>,
+}
+
+/// `POST …/pulls/{pull}/override`: a person lets a pull request merge, with the head commit and
+/// the claims they saw. When either changed, the answer is 409 with the check as it is now;
+/// the override lapses by itself when a new commit or another claim comes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GateOverride {
+    pub head_sha: String,
+    pub claims: Vec<ClaimId>,
+}
+
+/// `GET /v0/teams/{team}/github/installations`: the installations the person installed on
+/// GitHub, and those tied to this team.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InstallationsAnswer {
+    pub server_time: Time,
+    pub installations: Vec<InstallationView>,
+    /// Where to install the App on GitHub; `None` when the server has no App.
+    pub install_url: Option<String>,
 }
 
 /// An answer that is one view with the answering side's time. Its schema is named after the

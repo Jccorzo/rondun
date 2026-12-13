@@ -190,7 +190,7 @@ impl StoreLocal {
         }
     }
 
-    fn paths(&self, repo: &RepositoryRow, claim: &str, call: &ApiCall<'_>) -> ApiAnswer {
+    fn paths(&self, call: &ApiCall<'_>) -> ApiAnswer {
         let Some(Ok(req)) = call
             .body
             .map(|b| serde_json::from_value::<PathsRequest>(b.clone()))
@@ -202,21 +202,9 @@ impl StoreLocal {
             .iter()
             .map(|p| (p.path.clone(), p.mode.0))
             .collect();
-        let set = self.with(|s, now| {
-            let row = s.set_paths(req.session.as_str(), &paths, req.seen_version, now)?;
-            if repo.home != Home::Machine {
-                // The team decides too: the request goes in the outbox, with the same body.
-                s.enqueue_request(
-                    &repo.id,
-                    "claim_paths",
-                    &[claim],
-                    call.body.unwrap_or(&serde_json::Value::Null),
-                    claim,
-                    now,
-                )?;
-            }
-            Ok::<_, StoreError>(row)
-        });
+        // In a team repository the store queues `claim_paths` in the same write.
+        let set =
+            self.with(|s, now| s.set_paths(req.session.as_str(), &paths, req.seen_version, now));
         match set {
             Ok(c) => json(
                 200,
@@ -376,7 +364,7 @@ impl crate::local::LocalApi for StoreLocal {
             }),
             "claim" => Some(self.claim(&repo, matched.param("claim")?, call)),
             "claim_release" => Some(self.release(call)),
-            "claim_paths" => Some(self.paths(&repo, matched.param("claim")?, call)),
+            "claim_paths" => Some(self.paths(call)),
             _ if repo.home != Home::Machine && OUTBOX_ROUTES.contains(&name) => {
                 let params: Vec<&str> = matched.params[2..].to_vec();
                 let entity = params.first().copied().unwrap_or(repo.id.as_str());

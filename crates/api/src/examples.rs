@@ -17,12 +17,13 @@ use rules::ClosedList;
 use rules::actions::{self, Actor, Surface};
 use rules::checkpoint::{CheckpointMode, CheckpointState};
 use rules::claim::{ClaimStatus, PathMode};
+use rules::github::{GateSetup, GateVerdict, InstallationState};
 use rules::item::{Intake, ItemStatus, Source};
 use rules::message::{MessageKind, MessageState, MessageWord};
 use rules::note::{NoteState, NoteWord};
 use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role};
 use rules::repository::{Home, ShareStatus};
-use rules::session::{Agent, PauseReason, SessionStatus, SessionWord};
+use rules::session::{Agent, PauseReason, SessionState, SessionStatus, SessionWord};
 use rules::setup::ConnectionWord;
 use rules::takeover::{TakeoverReason, TakeoverStatus};
 use serde::Serialize;
@@ -265,6 +266,7 @@ fn message(word: MessageWord) -> MessageView {
         answered_at: answered.then(|| at(-1)),
         due_at: due,
         created_at: at(-10),
+        shown_at: Some(at(-9)),
         actions: action_views(actions::message_actions(kind, state, true, &reader())),
     }
 }
@@ -468,6 +470,7 @@ fn settings() -> SettingsView {
         checkpoints: CheckpointSetting::Code.into(),
         lease_ms: defaults.lease.0,
         idle_lease_ms: defaults.idle_lease.0,
+        checkpoint_keep_ms: defaults.keep.0,
         version: 4,
         changed_by: Some(bob()),
         changed_at: Some(at(-100)),
@@ -545,6 +548,83 @@ fn notes() -> NotesAnswer {
             accepted: 1,
         },
         warning: rules::note::briefing_warning(1),
+    }
+}
+
+/// A pull request's check with each verdict, as the person whose claim it changes sees it in the
+/// browser.
+fn gate_check(verdict: GateVerdict) -> GateCheckView {
+    let browser = Actor {
+        surface: Surface::Browser,
+        ..reader()
+    };
+    let held = verdict != GateVerdict::Pass;
+    let overridden = verdict == GateVerdict::Overridden;
+    GateCheckView {
+        repository: RepositoryId::new(REPO),
+        number: 57,
+        head_sha: "9fceb02d0ae598e95dc970b74767f19372d61af8".into(),
+        verdict: Some(verdict.into()),
+        session: Some(SessionId::new(OTHER_SESSION)),
+        session_state: Some(
+            if verdict == GateVerdict::Refuse {
+                SessionState::TakenOver
+            } else {
+                SessionState::Working
+            }
+            .into(),
+        ),
+        held: if held {
+            vec![GateHeldView {
+                claim: ClaimId::new(CLAIM),
+                item: ItemId::new(ITEM),
+                item_name: "#42".into(),
+                paths: vec!["src/retry.ts".into()],
+                holder: Some(ana()),
+            }]
+        } else {
+            vec![]
+        },
+        overridden_by: overridden.then(ana),
+        overridden_at: overridden.then(|| at(-2)),
+        checked_at: Some(at(-1)),
+        actions: action_views(actions::gate_actions(Some(verdict), &browser)),
+    }
+}
+
+fn installations() -> InstallationsAnswer {
+    let browser = Actor {
+        surface: Surface::Browser,
+        ..reader()
+    };
+    InstallationsAnswer {
+        server_time: NOW,
+        installations: vec![InstallationView {
+            id: 41,
+            account: "octo".into(),
+            state: InstallationState::Active.into(),
+            team: None,
+            repositories: vec!["octo/shop".into()],
+            actions: action_views(actions::installation_actions(
+                InstallationState::Active,
+                rules::github::Tied::No,
+                true,
+                &browser,
+            )),
+        }],
+        install_url: Some("https://github.com/apps/agent-sync/installations/new".into()),
+    }
+}
+
+fn gate_setup() -> GateSetupView {
+    GateSetupView {
+        setup: GateSetup::Required.into(),
+        github_repository: Some("octo/shop".into()),
+        default_branch: Some("main".into()),
+        check_name: rules::github::CHECK_NAME.into(),
+        app_id: Some("123456".into()),
+        rulesets: vec![7],
+        overlap: rules::repository::Overlap::Warn.into(),
     }
 }
 
@@ -680,6 +760,18 @@ pub fn all() -> Vec<Example> {
     for c in rules::Code::ALL {
         push(&mut out, format!("error.{c}"), &error(*c));
     }
+    for v in GateVerdict::ALL {
+        let checks = GateChecksAnswer {
+            server_time: NOW,
+            checks: vec![gate_check(*v)],
+        };
+        push(&mut out, format!("gate.{v}"), &checks);
+    }
+    let mut stale_gate = error(rules::Code::Stale);
+    stale_gate.current = Some(Current::GateCheck(gate_check(GateVerdict::NeedsPerson)));
+    push(&mut out, "error.stale_gate".into(), &stale_gate);
+    push(&mut out, "installations".into(), &installations());
+    push(&mut out, "gate_setup".into(), &one(gate_setup()));
     push(&mut out, "board".into(), &board());
     push(&mut out, "settings".into(), &one(settings()));
     push(&mut out, "members".into(), &members());

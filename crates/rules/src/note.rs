@@ -133,13 +133,20 @@ pub fn note_step(from: NoteState, mv: NoteMove) -> Result<NoteState, Refusal> {
 
 /// The guard for suggesting: 1 to 2048 bytes. The first state is `suggested`.
 pub fn suggest(body: &str) -> Result<NoteState, Refusal> {
+    check_body(body)?;
+    Ok(NoteState::Suggested)
+}
+
+/// A note's text: 1 to 2048 bytes. Checked when a session suggests it, and when a person edits it
+/// as they accept it ("Edit, then accept", plan 02, 3.3).
+pub fn check_body(body: &str) -> Result<(), Refusal> {
     if body.is_empty() || body.len() > BODY_MAX_BYTES {
         return Err(Refusal::with_message(
             Code::BadInput,
             "A note has 1 to 2048 bytes.",
         ));
     }
-    Ok(NoteState::Suggested)
+    Ok(())
 }
 
 #[cfg(test)]

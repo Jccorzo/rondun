@@ -5,6 +5,7 @@
 use crate::checkpoint::CheckpointState;
 use crate::claim::ClaimStatus;
 use crate::closed_list;
+use crate::github::{GateVerdict, InstallationState, Tied};
 use crate::item::{Intake, ItemStatus, Source};
 use crate::message::{MessageKind, MessageState};
 use crate::note::NoteState;
@@ -57,6 +58,8 @@ closed_list! {
         RemoveMachine = "remove_machine", "Remove this machine",
         RevokeInvitation = "revoke_invitation", "Revoke",
         RevokeCloudKey = "revoke_cloud_key", "Revoke this key",
+        OverrideGate = "override_gate", "Let it merge",
+        TieInstallation = "tie_installation", "Connect to this team",
     }
 }
 
@@ -438,6 +441,74 @@ pub fn cloud_key_actions(status: CloudKeyStatus, is_maker: bool, actor: &Actor) 
     vec![verdict]
 }
 
+/// The actions on a pull request's merge gate check, for this actor (plan 01, 7). Letting a pull
+/// request merge over another session's live claim is a person's decision in the browser, like
+/// taking over work that is still running (plan 02, 5): the person whose claim it changes, or an
+/// admin. `actor.is_holders_person` means the actor is the person of every claim the pull request
+/// changes. Only "a person decides" can be let through; a refusal can't.
+pub fn gate_actions(verdict: Option<GateVerdict>, actor: &Actor) -> Vec<Allowed> {
+    let a = Action::OverrideGate;
+    let verdict = if actor.role.is_none() {
+        no(a, NOT_MEMBER)
+    } else {
+        match verdict {
+            None => no(a, "It hasn't been checked yet."),
+            Some(GateVerdict::Pass) => no(a, "It can merge already."),
+            Some(GateVerdict::Overridden) => no(a, "A person let it merge already."),
+            Some(GateVerdict::Refuse) => no(
+                a,
+                "This repository blocks overlaps, or its session was taken over: it can't be let through.",
+            ),
+            Some(GateVerdict::NeedsPerson) if actor.surface != Surface::Browser => {
+                no(a, IN_BROWSER)
+            }
+            Some(GateVerdict::NeedsPerson)
+                if actor.is_holders_person || actor.role.is_some_and(Role::is_admin) =>
+            {
+                yes(a)
+            }
+            Some(GateVerdict::NeedsPerson) => no(
+                a,
+                "Only the person whose claim it changes, or an admin, lets it merge.",
+            ),
+        }
+    };
+    vec![verdict]
+}
+
+/// The actions on a GitHub App installation, for this actor in this team (plan 01, 7: tied "by a
+/// person who is an admin on both sides"). `is_installer`: the actor's GitHub account installed
+/// the App on that account, which GitHub allows only its admins. `tied`: which team it is tied to.
+pub fn installation_actions(
+    state: InstallationState,
+    tied: Tied,
+    is_installer: bool,
+    actor: &Actor,
+) -> Vec<Allowed> {
+    let a = Action::TieInstallation;
+    let verdict = if actor.role.is_none() {
+        no(a, NOT_MEMBER)
+    } else if state != InstallationState::Active {
+        no(a, "Only an active installation connects.")
+    } else if tied == Tied::Here {
+        no(a, "It is connected to this team.")
+    } else if tied == Tied::Elsewhere {
+        no(a, "It is connected to another team.")
+    } else if actor.surface != Surface::Browser {
+        no(a, IN_BROWSER)
+    } else if !actor.role.is_some_and(Role::is_admin) {
+        no(a, "Only an admin of this team connects it.")
+    } else if !is_installer {
+        no(
+            a,
+            "Only the person who installed the App on GitHub connects it.",
+        )
+    } else {
+        yes(a)
+    };
+    vec![verdict]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,5 +719,78 @@ mod tests {
         );
         assert!(find(&self_leave, Action::RemoveMember).allowed);
         assert!(!find(&self_leave, Action::ChangeRole).allowed);
+    }
+
+    #[test]
+    fn a_person_lets_a_pull_request_merge_in_the_browser() {
+        let member = Actor {
+            surface: Surface::Browser,
+            role: Some(Role::Member),
+            is_holders_person: false,
+            is_sender: false,
+        };
+        let holder = Actor {
+            is_holders_person: true,
+            ..member
+        };
+        let admin = Actor {
+            role: Some(Role::Admin),
+            ..member
+        };
+        let needs = Some(GateVerdict::NeedsPerson);
+        assert!(gate_actions(needs, &holder)[0].allowed);
+        assert!(gate_actions(needs, &admin)[0].allowed);
+        assert!(!gate_actions(needs, &member)[0].allowed);
+        let agent = Actor {
+            surface: Surface::Agent,
+            ..admin
+        };
+        assert!(!gate_actions(needs, &agent)[0].allowed);
+        let command = Actor {
+            surface: Surface::Command,
+            ..admin
+        };
+        assert!(!gate_actions(needs, &command)[0].allowed);
+        for v in [
+            None,
+            Some(GateVerdict::Pass),
+            Some(GateVerdict::Overridden),
+            Some(GateVerdict::Refuse),
+        ] {
+            assert!(!gate_actions(v, &admin)[0].allowed, "{v:?}");
+        }
+        let gone = Actor {
+            role: None,
+            ..admin
+        };
+        assert!(!gate_actions(needs, &gone)[0].allowed);
+    }
+
+    #[test]
+    fn an_admin_who_installed_the_app_connects_it() {
+        let admin = Actor {
+            surface: Surface::Browser,
+            role: Some(Role::Admin),
+            is_holders_person: false,
+            is_sender: false,
+        };
+        let active = InstallationState::Active;
+        assert!(installation_actions(active, Tied::No, true, &admin)[0].allowed);
+        assert!(!installation_actions(active, Tied::No, false, &admin)[0].allowed);
+        assert!(!installation_actions(active, Tied::Here, true, &admin)[0].allowed);
+        assert!(!installation_actions(active, Tied::Elsewhere, true, &admin)[0].allowed);
+        assert!(
+            !installation_actions(InstallationState::Suspended, Tied::No, true, &admin)[0].allowed
+        );
+        let member = Actor {
+            role: Some(Role::Member),
+            ..admin
+        };
+        assert!(!installation_actions(active, Tied::No, true, &member)[0].allowed);
+        let command = Actor {
+            surface: Surface::Command,
+            ..admin
+        };
+        assert!(!installation_actions(active, Tied::No, true, &command)[0].allowed);
     }
 }
