@@ -873,3 +873,44 @@ async fn two_names_that_differ_by_case_are_one_file() {
         assert_eq!(fake.project_files(&project).len(), 1);
     }
 }
+
+#[tokio::test]
+async fn a_shared_project_joins_its_team_and_then_sends_its_files() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("ana");
+    let team = fake.add_team(&ana);
+    let home = Temp::new();
+    let folders = folders(&home.0);
+    let mut store = open_store(&folders);
+    let token = fake.add_machine(&ana, &MachineId::new(new_id()), "anas-mac");
+    let server = Server::new(
+        http_client(&NetConfig::default()).unwrap(),
+        &fake.url,
+        Some(token),
+    );
+    let p = store.create_project(&new_id(), "notes", "notes").unwrap();
+    pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    let at = folder_of(&folders, &p).join("a.md");
+    std::fs::write(&at, b"made alone").unwrap();
+    settle(&at);
+    let r = pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    assert_eq!(r.sent, 0, "a project of this machine sends nothing");
+    local_core::files::views::share(
+        &mut store,
+        &folders,
+        &p.id,
+        &api::project::ProjectShare { team: team.clone() },
+        rules::actions::Surface::App,
+    )
+    .unwrap();
+    let r = pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    let now = store.project(&p.id).unwrap();
+    assert_eq!(now.home, Home::Team);
+    assert_eq!(r.sent, 1, "{r:?}");
+    let pid = ProjectId::new(&p.id);
+    assert_eq!(
+        on_server(&fake, &pid, "a.md").unwrap().content.as_deref(),
+        Some(&b"made alone"[..])
+    );
+}
