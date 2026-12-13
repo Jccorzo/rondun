@@ -221,33 +221,37 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// Two sessions of each tool in one repository, with no core and no network: both are in the
 /// store as soon as their hooks return, and the second hears about the first before it edits
-/// the same file.
+/// a file the first edited.
 #[test]
 fn the_second_session_hears_about_the_first_before_its_edit() {
-    for (tool, start, prompt, edit) in [
+    for (tool, start, prompt, edit, edited) in [
         (
             "claude-code",
             "session-start",
             "user-prompt-submit",
             "pre-tool-use-edit",
+            "post-tool-use-edit",
         ),
         (
             "codex",
             "session-start",
             "user-prompt-submit",
             "pre-tool-use-apply-patch",
+            "post-tool-use-apply-patch",
         ),
         (
             "cursor",
             "session-start",
             "before-submit-prompt",
             "pre-tool-use-write",
+            "post-tool-use-write",
         ),
         (
             "grok",
             "session-start",
             "user-prompt-submit",
             "pre-tool-use-search-replace",
+            "post-tool-use-search-replace",
         ),
     ] {
         let w = World::new(&format!("two-{tool}"));
@@ -256,12 +260,21 @@ fn the_second_session_hears_about_the_first_before_its_edit() {
         w.send(&format!("{tool}/{prompt}"), "one");
         let first = w.send(&format!("{tool}/{edit}"), "one");
         assert_eq!(told(&first), "", "{tool}: {first}");
+        w.send(&format!("{tool}/{edited}"), "one");
         w.send(&format!("{tool}/{start}"), "two");
         let sessions = w.sessions();
         assert_eq!(sessions.len(), 2, "{tool}: {sessions:?}");
         assert!(started.elapsed() < Duration::from_secs(4), "{tool}");
         let second = w.send(&format!("{tool}/{edit}"), "two");
-        assert!(!told(&second).is_empty(), "{tool}: {second}");
+        if tool == "cursor" {
+            // Grok Build's desktop app shows no text with an allowed edit: the warning comes
+            // with the next answer it shows.
+            assert_eq!(second, r#"{"permission":"allow"}"#);
+            let next = w.send(&format!("{tool}/{edited}"), "two");
+            assert!(!told(&next).is_empty(), "{tool}: {next}");
+        } else {
+            assert!(!told(&second).is_empty(), "{tool}: {second}");
+        }
     }
 }
 
@@ -274,6 +287,7 @@ fn antigravity_hears_at_its_next_step() {
         "session-start",
         "pre-invocation-first",
         "pre-tool-use-write-file",
+        "post-tool-use-write-file",
     ] {
         w.send(&format!("antigravity/{n}"), "one");
     }

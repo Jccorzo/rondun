@@ -20,9 +20,9 @@ use super::repo::Repo;
 use adapters::{Event, Reply};
 use api::Word;
 use platform::Folders;
-use rules::Millis;
 use rules::claim::EditVerdict;
 use rules::session::{Agent, HookEvent};
+use rules::{ClosedList, Millis};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -100,11 +100,11 @@ pub fn store_event(
     store::Event {
         root_key: repo.root_key.clone(),
         repository_name: repo.name.clone(),
-        agent: Word::new(ev.agent),
+        agent: Word(ev.agent),
         external_id: ev.session.clone(),
         parent_id: ev.parent.clone(),
-        event: Word::new(ev.event),
-        reason: ev.pause.map(Word::new),
+        event: Word(ev.event),
+        reason: ev.pause.map(Word),
         attended: ev.attended,
         at: now.0,
         seq,
@@ -368,6 +368,7 @@ mod tests {
             ("claude-code/session-start", "one"),
             ("claude-code/user-prompt-submit", "one"),
             ("claude-code/pre-tool-use-edit", "one"),
+            ("claude-code/post-tool-use-edit", "one"),
             ("claude-code/session-start", "two"),
         ] {
             let a = apply(&mut store, name, Some(session), &mut seq);
@@ -462,7 +463,8 @@ mod tests {
             let mut seq = T0;
             let mut sessions = std::collections::BTreeSet::new();
             for n in names {
-                let a = apply(&mut store, &format!("{tool}/{n}"), None, &mut seq);
+                // The saved events come from more than one run: give them one session.
+                let a = apply(&mut store, &format!("{tool}/{n}"), Some("one"), &mut seq);
                 assert_eq!(a.outcome, store::EventOutcome::Applied, "{tool}/{n}");
                 sessions.extend(a.session.map(|s| s.id));
             }
