@@ -1,0 +1,53 @@
+# Open questions
+
+Questions found while setting up the workspace, each with what the code does until someone
+decides. Add new ones at the end; when one is decided, write the decision and the date under it.
+
+1. **Time on the wire.** `api::Time` is milliseconds since the Unix epoch, as a JSON number, the
+   same as `rules::Millis`. Plan 01 doesn't say. RFC 3339 strings would be easier to read in logs;
+   numbers are what the rules compare. Kept as numbers.
+2. **The local team segment.** A repository whose home is this machine uses `local` as the
+   `{team}` segment of the routes (`api::LOCAL_TEAM`), so the local socket and the server share
+   paths. Plan 01, 4.1 doesn't name it.
+3. **Takeover offer lifetime.** Plan 01, 3.6 has no length for an open offer, so
+   `rules::takeover` has no expiry move. `api::views::TakeoverView` carries `offered_until`, 30
+   minutes in the examples. If offers should lapse, add the move and the constant to
+   `rules::takeover`, evaluated when read.
+4. **The 138 combinations.** Plan 01, 3.10 counts 138 rule combinations. `rules::sql::combinations`
+   checks 170 (every value of every input), plus 64 pairs of paths. The 138 reading is 12 + 56 +
+   48 + 14 + 8: item status only with a claim of live, paused, expired or none, and share status
+   only for the machine and team homes. Both pass in SQLite and Postgres 18.
+5. **Postgres tests outside `contract-test`.** 06, 3.5 gives `contract-test` as
+   `cargo nextest run -p rules -p api`. The Postgres test needs a server, so `contract-test` runs
+   with `-E 'not binary(pg_*)'` and `rules-pg` runs the `pg_*` binaries, in a job with a Postgres
+   service. Locally: `AGENT_SYNC_PG_URL='postgres:///postgres?host=/tmp' cargo nextest run -p rules --test 'pg_*'`.
+6. **settings-writer depends on platform.** 06, 2.2 lists `settings-writer` with no internal
+   dependency, but 2.1 says files are replaced only through `platform::replace_file`. The manifest
+   has the edge; the scopes follow it.
+7. **Clippy groups.** 06, 3.5 has one `local-clippy` over the local crates. Here each group's
+   `-p` list equals its test's, so a scope holds whole every crate its clippy lints:
+   `settings-writer-clippy`, `checkpoint-clippy` and `platform-clippy` are their own checks.
+8. **macOS deployment target.** desktop/experience.md, 12.5 mentions `MACOSX_DEPLOYMENT_TARGET`.
+   `.cargo/config.toml` holds only the aliases for now; the desktop work decides whether to set it
+   there (it changes every compiled crate's key) or only in the bundle step.
+9. **TLS stack.** hushrun uses rustls with ring. `deny.toml` bans OpenSSL and native-tls; which
+   provider the HTTP client uses is left to the `local-core` owner.
+10. **GPUI not compiled yet.** `gpui-kit = "=0.13.0"` and `hot-ui = "=0.2.0"` are pinned in
+    `[workspace.dependencies]`, but no desktop crate uses them, so Cargo warns that they are
+    unused. The desktop work adds them, with the Cargo.lock change, in its own commit.
+11. **Brand fonts.** Inter and IBM Plex Mono are not in `brand/fonts` yet: the Fontsource
+    packages named in the brand guidelines weren't found on this machine. Add the static files,
+    unmodified, with `OFL.txt` beside them.
+12. **The repository's URL.** `[workspace.package] repository` is left out until the repository
+    has its final name; cargo-dist's installers need it before the first release.
+13. **Release workflow.** `release.yml` is written by hand (06, 5.4 wants it to run only on a
+    `v*` tag in the `release` environment, and dist's generated file also runs on pull requests).
+    `actions/download-artifact` is pinned by tag, not commit; pin it before the first release.
+14. **`hushrun.yaml` without `repository` and `backend`.** Those are written by `hushrun init`,
+    the owner's step. Until then results stay on each machine and CI runs every check.
+15. **Example answers' reader.** Each file in `contract/examples/` shows the actions for one
+    reader: the holder's own person, an owner, in the desktop app. Other readers' actions are
+    computed by `rules::actions` and tested there, not written as files.
+16. **The answer to a question.** The request is `AnswerRequest` (route `message_answer`), so
+    that `MessageAnswer` isn't confused with the `One<MessageView>` answer, which is named
+    `MessageViewAnswer`.
