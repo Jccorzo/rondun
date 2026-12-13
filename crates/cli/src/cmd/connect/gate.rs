@@ -318,9 +318,13 @@ mod tests {
     }
 
     /// A fake `gh` in `dir`: `gh api <path>` prints `answers[path]`, or fails like gh.
-    #[cfg(unix)]
+    /// Whether a shell script can stand in for `gh` here; where not (Windows), the tests that
+    /// need one have nothing to check.
+    fn shell_scripts_run() -> bool {
+        Path::new("/bin/sh").exists()
+    }
+
     fn fake_gh(dir: &Path, answers: &[(&str, &str)], signed_in: bool) -> Gh {
-        use std::os::unix::fs::PermissionsExt;
         let mut script = String::from("#!/bin/sh\n");
         if !signed_in {
             script.push_str(
@@ -334,7 +338,7 @@ mod tests {
         script.push_str("  *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;;\nesac\n");
         let program = dir.join("gh");
         std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        platform::make_runnable(&program).unwrap();
         Gh { program }
     }
 
@@ -358,9 +362,11 @@ mod tests {
             .join("\n")
     }
 
-    #[cfg(unix)]
     #[test]
     fn an_admin_account_fails_the_check() {
+        if !shell_scripts_run() {
+            return;
+        }
         let dir = scratch("admin");
         let gh = fake_gh(
             &dir,
@@ -387,9 +393,11 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_ruleset_someone_may_bypass_fails() {
+        if !shell_scripts_run() {
+            return;
+        }
         let dir = scratch("bypass");
         let gh = fake_gh(
             &dir,
@@ -412,9 +420,11 @@ mod tests {
         assert!(texts(&f).contains("2 people or teams may bypass it"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_ruleset_hidden_from_a_member_asks_for_an_admin() {
+        if !shell_scripts_run() {
+            return;
+        }
         let dir = scratch("hidden");
         let gh = fake_gh(
             &dir,
@@ -432,7 +442,6 @@ mod tests {
         assert!(texts(&f).contains("an admin of the repository must run"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn without_gh_the_account_checks_are_skipped_not_failed() {
         let dir = scratch("no_gh");

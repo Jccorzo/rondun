@@ -387,9 +387,11 @@ async fn join_takes_the_teams_name() {
 
 /// `doctor`'s merge-gate section reads the gate setup of this repository from the team server,
 /// then asks `gh` (a fake one here) with the person's own login.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doctor_reads_the_gate_from_the_team_and_github() {
+    if !std::path::Path::new("/bin/sh").exists() {
+        return; // Windows: no shell to stand in for `gh`.
+    }
     use crate::cmd::connect::gate;
     let fake = FakeServer::start().await;
     let ana = fake.add_person("Ana");
@@ -433,8 +435,7 @@ async fn doctor_reads_the_gate_from_the_team_and_github() {
         "#!/bin/sh\n[ \"$2\" = repos/acme/shop ] && echo '{\"permissions\":{\"admin\":true}}' && exit 0\nexit 1\n",
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&gh_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    platform::make_runnable(&gh_path).unwrap();
     let h2 = h.clone();
     let findings = tokio::task::spawn_blocking(move || {
         gate::report(
