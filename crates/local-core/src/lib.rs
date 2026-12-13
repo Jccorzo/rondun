@@ -17,12 +17,14 @@
 //! - [`signin`]: connecting this machine with a code approved in the browser;
 //! - [`upload`]: sending a checkpoint encrypted, and opening a teammate's;
 //! - [`transfer`]: the checkpoint outbox: each checkpoint saved for a team, uploaded once;
+//! - [`files`]: project files: the folder, its history, and the pass that syncs it;
 //! - [`stored`]: [`local::Local`] and [`local::LocalApi`] on the real store;
 //! - [`memory`]: the same in memory, for tests that need no file.
 
 pub mod backoff;
 pub mod config;
 pub mod daemon;
+pub mod files;
 pub mod local;
 pub mod local_routes;
 pub mod mcp;
@@ -39,6 +41,8 @@ pub mod upload;
 
 // Dependency edges of the crate map, used by the code to come.
 use tokio as _;
+// Project file contents travel as base64 (`files::push`, `files::pull`).
+use base64 as _;
 
 /// How long the core waits before it sends the outbox again, at most (plan 01, 4.4).
 pub const MAX_RETRY: rules::Millis = rules::Millis::minutes(5);
