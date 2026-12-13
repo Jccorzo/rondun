@@ -34,6 +34,8 @@ pub struct Connection<A: LocalApi> {
     pub now: fn() -> Millis,
     /// Told after each write, so the core sends it at once.
     pub poke: Option<Arc<Notify>>,
+    /// The socket's own routes (`/v0/local/…`); `None` answers them `404 not_found`.
+    pub routes: Option<Arc<crate::local_routes::LocalRoutes>>,
 }
 
 /// Serves one connection until the client closes it or sends something unreadable.
@@ -123,7 +125,11 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
         body: req.body.as_ref(),
         surface: Surface::App,
     };
-    let local = c.api.answer(&call);
+    let local = match &c.routes {
+        Some(routes) => routes.answer(&call),
+        None => None,
+    }
+    .or_else(|| c.api.answer(&call));
     // `local` names this machine, and `/v0/local/…` routes are only the socket's: the server
     // knows nothing of them, so they are never forwarded and never "signed out".
     let here = api::routes::find(req.method, &req.path).is_some_and(|m| {

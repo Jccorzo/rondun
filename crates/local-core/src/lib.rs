@@ -11,6 +11,7 @@
 //! - [`sync`]: sending the outbox and reading the feed into the store's copy;
 //! - [`run`]: the core's loops: sending and reading, and serving the socket's clients;
 //! - [`socket`]: the private socket's protocol, on any byte stream;
+//! - [`local_routes`]: the socket's own routes: the tools' settings files and the repositories;
 //! - [`mcp`]: the MCP server's protocol and tools;
 //! - [`signin`]: connecting this machine with a code approved in the browser;
 //! - [`upload`]: sending a checkpoint encrypted, and opening a teammate's;
@@ -21,6 +22,7 @@ pub mod backoff;
 pub mod config;
 pub mod daemon;
 pub mod local;
+pub mod local_routes;
 pub mod mcp;
 pub mod memory;
 pub mod net;

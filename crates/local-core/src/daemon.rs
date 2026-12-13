@@ -2,6 +2,7 @@
 //! Each opens the store in the data folder and runs until it is told to stop.
 
 use crate::config;
+use crate::local_routes::{LocalRoutes, Setup};
 use crate::mcp::{Mcp, serve as serve_mcp};
 use crate::net::NetConfig;
 use crate::run::Core;
@@ -61,7 +62,12 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
     runtime.block_on(async move {
         let listener = platform::socket::CoreListener::bind(folders.core_address(), &lock)
             .map_err(|e| format!("the core's socket {}: {e}", folders.core_address()))?;
-        let core = Core::new(local.clone(), find, system_now);
+        let routes = LocalRoutes {
+            setup: Setup::for_machine(folders).map_err(|e| e.to_string()),
+            facts: local.clone(),
+            now: system_now,
+        };
+        let core = Core::serving(local.clone(), find, system_now, Some(Arc::new(routes)));
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let stopped = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
             let _ = rx.wait_for(|s| *s).await;

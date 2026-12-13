@@ -57,11 +57,24 @@ pub struct Core<L: Local + LocalApi + 'static> {
     pub events: broadcast::Sender<SocketEvent>,
     pub now: fn() -> Millis,
     pub health: Mutex<Health>,
+    /// The socket's own routes, given to each connection.
+    pub routes: Option<Arc<crate::local_routes::LocalRoutes>>,
 }
 
 impl<L: Local + LocalApi + 'static> Core<L> {
     pub fn new(local: Arc<L>, find_server: FindServer, now: fn() -> Millis) -> Arc<Core<L>> {
+        Core::serving(local, find_server, now, None)
+    }
+
+    /// A core whose socket also answers its own routes (`/v0/local/…`).
+    pub fn serving(
+        local: Arc<L>,
+        find_server: FindServer,
+        now: fn() -> Millis,
+        routes: Option<Arc<crate::local_routes::LocalRoutes>>,
+    ) -> Arc<Core<L>> {
         Arc::new(Core {
+            routes,
             local,
             server: Mutex::new(None),
             find_server,
@@ -169,6 +182,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                         events: self.events.subscribe(),
                         now: self.now,
                         poke: Some(self.poke.clone()),
+                        routes: self.routes.clone(),
                     };
                     tokio::spawn(async move {
                         let _ = serve(stream, c).await;

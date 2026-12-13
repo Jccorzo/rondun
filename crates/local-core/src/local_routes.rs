@@ -1,0 +1,479 @@
+//! The routes only the socket has (`/v0/local/…`, `Caller::Local` in `api::routes`): the
+//! tools' settings files and this machine's repositories, for the desktop app.
+//!
+//! - `local_tools`: each tool `connect` knows, whether it seems installed, and its connection
+//!   word, read from its file and from the store's events each time;
+//! - `local_repositories`: the repositories this machine's store knows;
+//! - `local_tool_preview`: the whole file as connecting or disconnecting would leave it, and
+//!   its hash as read. Nothing is written;
+//! - `local_tool_apply`: writes that change only if the file still has the hash the person saw
+//!   (`seen_sha256`). The writer checks it again under the file's lock, so a file changed in
+//!   between is never written over: the answer is `409 stale` with the new preview.
+//!
+//! A tool with more than one file (Grok Build) is shown one file at a time: the first one the
+//! change would write. Applying it moves the next one to the front.
+
+use crate::local::{ApiAnswer, ApiCall};
+use crate::stored::StoreLocal;
+use api::local::{
+    DiffLine, LocalRepository, RepositoriesAnswer, SetupApply, SetupPreviewRequest,
+    SetupPreviewView,
+};
+use api::requests::{One, ToolsAnswer};
+use api::views::{RepositoryRef, ToolView};
+use api::{Current, ErrorBody, RepositoryId};
+use rules::session::Agent;
+use rules::setup::{ConnectionWord, DiffSide, SetupChange};
+use rules::{ClosedList, Code, Millis, Refusal};
+use settings_writer::{
+    AGENTS, Error, FileJournal, FilePreview, Journal, Machine, RealDisk, Target, UndoPreview,
+    Writer, diff, hash_of,
+};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// What the routes read from this machine's store.
+pub trait MachineFacts: Send + Sync {
+    /// The repositories the store knows.
+    fn repositories(&self) -> Result<Vec<LocalRepository>, String>;
+    /// The newest hook event of a tool on this machine.
+    fn last_event_of(&self, agent: Agent) -> Result<Option<Millis>, String>;
+}
+
+impl MachineFacts for StoreLocal {
+    fn repositories(&self) -> Result<Vec<LocalRepository>, String> {
+        let rows = self
+            .with(|s, now| s.repositories(now))
+            .map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(|r| LocalRepository {
+                folder: folder_of(&r.root_key),
+                repository: RepositoryRef {
+                    id: RepositoryId::new(r.id),
+                    name: r.name,
+                    home: r.home.into(),
+                },
+            })
+            .collect())
+    }
+
+    fn last_event_of(&self, agent: Agent) -> Result<Option<Millis>, String> {
+        self.with(|s, now| s.last_event_of(agent, now))
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// The checkout's folder, when the store knows it: a repository without a remote is keyed by
+/// its folder (`path:<root>`). The store doesn't record the folder of one with a remote yet,
+/// so that one gets `""`, which the app reads as "not known".
+pub fn folder_of(root_key: &str) -> String {
+    root_key
+        .strip_prefix("path:")
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+/// The writer's parts for this machine: the same files and journal `agent-sync connect` uses.
+pub struct Setup {
+    pub machine: Machine,
+    pub disk: RealDisk,
+    pub journal: Box<dyn Journal + Send + Sync>,
+    pub backups: Option<PathBuf>,
+}
+
+impl Setup {
+    /// This person's machine, from the folders and the environment, as `connect` reads them.
+    pub fn for_machine(folders: &platform::Folders) -> std::io::Result<Setup> {
+        let vars = platform::Vars::from_process()?;
+        let home = vars.home.clone().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "no home folder is set")
+        })?;
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        Ok(Setup {
+            machine: Machine {
+                home,
+                windows: folders.os() == platform::Os::Windows,
+                command: folders.command().to_string_lossy().into_owned(),
+                codex_home: var("CODEX_HOME"),
+                claude_config_dir: var("CLAUDE_CONFIG_DIR"),
+            },
+            disk: RealDisk {
+                locks: folders.locks(),
+            },
+            journal: Box::new(FileJournal {
+                path: folders.data().join("setup-changes.json"),
+                lock: folders.locks().join("setup-changes.lock"),
+            }),
+            backups: Some(folders.backups()),
+        })
+    }
+
+    fn writer(&self) -> Writer<'_> {
+        Writer {
+            machine: self.machine.clone(),
+            disk: &self.disk,
+            journal: &*self.journal,
+            backups: self.backups.clone(),
+        }
+    }
+}
+
+/// The socket's own routes: the writer's parts, or why there are none, and the store's facts.
+pub struct LocalRoutes {
+    pub setup: Result<Setup, String>,
+    pub facts: Arc<dyn MachineFacts>,
+    pub now: fn() -> Millis,
+}
+
+impl LocalRoutes {
+    /// The answer to a `/v0/local/…` request, or `None` for any other.
+    pub fn answer(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        let matched = api::routes::find(call.method, call.path)?;
+        let name = matched.route.name;
+        let tool = || matched.param("tool").and_then(Agent::parse);
+        Some(match name {
+            "local_tools" => self.with_setup(|s| self.tools(s)),
+            "local_repositories" => match self.facts.repositories() {
+                Ok(repositories) => ok(&RepositoriesAnswer {
+                    server_time: (self.now)().into(),
+                    repositories,
+                }),
+                Err(e) => broken(&e),
+            },
+            "local_tool_preview" => {
+                let Some(agent) = tool() else {
+                    return Some(refuse(Code::NotFound, "No such tool.", None));
+                };
+                let Some(r) = body::<SetupPreviewRequest>(call) else {
+                    return Some(refuse(Code::BadInput, "Not a preview request.", None));
+                };
+                self.with_setup(|s| match only_home(r.folder.as_deref()) {
+                    Some(no) => no,
+                    None => match shown(s, agent, r.change.0) {
+                        Ok(p) => ok(&One {
+                            server_time: (self.now)().into(),
+                            view: p.view,
+                        }),
+                        Err(e) => refused(&e, None),
+                    },
+                })
+            }
+            "local_tool_apply" => {
+                let Some(agent) = tool() else {
+                    return Some(refuse(Code::NotFound, "No such tool.", None));
+                };
+                let Some(r) = body::<SetupApply>(call) else {
+                    return Some(refuse(Code::BadInput, "Not an apply request.", None));
+                };
+                self.with_setup(|s| match only_home(r.folder.as_deref()) {
+                    Some(no) => no,
+                    None => self.apply(s, agent, &r),
+                })
+            }
+            _ => return None,
+        })
+    }
+
+    fn with_setup(&self, f: impl FnOnce(&Setup) -> ApiAnswer) -> ApiAnswer {
+        match &self.setup {
+            Ok(s) => f(s),
+            Err(e) => broken(e),
+        }
+    }
+
+    fn tools(&self, s: &Setup) -> ApiAnswer {
+        let w = s.writer();
+        let mut tools = Vec::new();
+        for agent in AGENTS {
+            let last = match self.facts.last_event_of(agent) {
+                Ok(last) => last,
+                Err(e) => return broken(&e),
+            };
+            let words: Vec<(ConnectionWord, PathBuf)> = w
+                .status(agent)
+                .into_iter()
+                .map(|f| {
+                    let since = f.change.as_ref().map_or(Millis(i64::MIN), |c| c.changed_ms);
+                    let word = f.word(last.is_some_and(|at| at > since));
+                    (word, f.target.file)
+                })
+                .collect();
+            let Some((word, file)) = words.into_iter().max_by_key(|(w, _)| first_shown(*w)) else {
+                continue;
+            };
+            tools.push(ToolView {
+                tool: agent.into(),
+                connection: word.into(),
+                found: settings_writer::installed(agent, &s.machine),
+                file: file.to_string_lossy().into_owned(),
+            });
+        }
+        ok(&ToolsAnswer {
+            server_time: (self.now)().into(),
+            tools,
+        })
+    }
+
+    fn apply(&self, s: &Setup, agent: Agent, r: &SetupApply) -> ApiAnswer {
+        let change = r.change.0;
+        let now = shown(s, agent, change);
+        let p = match now {
+            Ok(p) => p,
+            Err(e) => return refused(&e, None),
+        };
+        if r.seen_sha256 != p.view.file_sha256 {
+            return stale(p.view);
+        }
+        let w = s.writer();
+        let written = match &p.file {
+            Shown::Connect(f) => w.apply_file(f, (self.now)()).map(|_| ()),
+            Shown::Disconnect(u) => w
+                .undo_seen(&u.target, &hash_of(u.before.as_deref()), (self.now)())
+                .map(|_| ()),
+        };
+        match written {
+            Ok(()) => {}
+            Err(Error::ChangedSincePreview { .. }) => {
+                return match shown(s, agent, change) {
+                    Ok(p) => stale(p.view),
+                    Err(e) => refused(&e, None),
+                };
+            }
+            Err(e) => return refused(&e, None),
+        }
+        let tools = self.tools(s);
+        if tools.status != 200 {
+            return tools;
+        }
+        let view = serde_json::from_value::<ToolsAnswer>(tools.body)
+            .ok()
+            .and_then(|t| t.tools.into_iter().find(|t| t.tool.known() == Some(agent)));
+        match view {
+            Some(view) => ok(&One {
+                server_time: (self.now)().into(),
+                view,
+            }),
+            None => refuse(Code::NotFound, "No such tool.", None),
+        }
+    }
+}
+
+/// Which word wins for a tool with more than one file: the one that needs the person first.
+fn first_shown(w: ConnectionWord) -> u8 {
+    match w {
+        ConnectionWord::Connected => 0,
+        ConnectionWord::WaitingFirstEvent => 1,
+        ConnectionWord::NeedsApproval => 2,
+        ConnectionWord::SwitchedOff => 3,
+        ConnectionWord::NotConnected => 4,
+        ConnectionWord::Changed => 5,
+    }
+}
+
+/// The file a change would write, as the writer read it.
+enum Shown {
+    Connect(FilePreview),
+    Disconnect(UndoPreview),
+}
+
+struct Previewed {
+    view: SetupPreviewView,
+    file: Shown,
+}
+
+/// The preview of `change` for `agent`: the first of its files the change writes, or its first
+/// file when there is nothing to write. A file that can't be read is the answer.
+fn shown(s: &Setup, agent: Agent, change: SetupChange) -> Result<Previewed, Error> {
+    let w = s.writer();
+    let file = match change {
+        SetupChange::Connect => {
+            let mut files = Vec::new();
+            for f in w.preview(agent).files {
+                files.push(f?);
+            }
+            let i = files.iter().position(|f| !f.already).unwrap_or(0);
+            if files.is_empty() {
+                return Err(no_file(agent));
+            }
+            Shown::Connect(files.swap_remove(i))
+        }
+        SetupChange::Disconnect => {
+            let mut files = Vec::new();
+            for f in w.undo_preview(agent) {
+                files.push(f?);
+            }
+            let i = files
+                .iter()
+                .position(|u| u.after.as_deref() != u.before.as_deref())
+                .unwrap_or(0);
+            if files.is_empty() {
+                return Err(no_file(agent));
+            }
+            Shown::Disconnect(files.swap_remove(i))
+        }
+    };
+    let (target, before, after, backup): (&Target, _, _, _) = match &file {
+        Shown::Connect(f) => (
+            &f.target,
+            f.before.as_deref(),
+            Some(f.after.as_slice()),
+            // The copy is made only when an existing file is written.
+            (f.before.is_some() && !f.already)
+                .then_some(s.backups.as_ref())
+                .flatten()
+                .map(|d| d.to_string_lossy().into_owned()),
+        ),
+        Shown::Disconnect(u) => (&u.target, u.before.as_deref(), u.after.as_deref(), None),
+    };
+    let view = SetupPreviewView {
+        tool: agent.into(),
+        change: change.into(),
+        folder: None,
+        file: target.file.to_string_lossy().into_owned(),
+        file_sha256: before.map(|b| hash_of(Some(b))),
+        lines: whole(before, after),
+        backup,
+    };
+    Ok(Previewed { view, file })
+}
+
+fn no_file(agent: Agent) -> Error {
+    Error::Refused {
+        file: PathBuf::new(),
+        refusal: Refusal::with_message(
+            Code::NotFound,
+            format!("{} has no settings file agent-sync writes.", agent.label()),
+        ),
+    }
+}
+
+/// The whole file as it would be, line by line: kept, added and removed lines.
+fn whole(before: Option<&[u8]>, after: Option<&[u8]>) -> Vec<DiffLine> {
+    let text = |b: Option<&[u8]>| String::from_utf8_lossy(b.unwrap_or_default()).into_owned();
+    let (before, after) = (text(before), text(after));
+    // Enough context that no line is left out.
+    let context = before.lines().count() + after.lines().count() + 1;
+    diff::diff(&before, &after, context)
+        .into_iter()
+        .filter_map(|l| {
+            let (side, text) = match l {
+                diff::Line::Same(_, t) => (DiffSide::Same, t),
+                diff::Line::Added(_, t) => (DiffSide::Added, t),
+                diff::Line::Removed(_, t) => (DiffSide::Removed, t),
+                diff::Line::Gap => return None,
+            };
+            Some(DiffLine {
+                side: side.into(),
+                text,
+            })
+        })
+        .collect()
+}
+
+/// Only the tool's own file is written for now; a project's file is refused.
+fn only_home(folder: Option<&str>) -> Option<ApiAnswer> {
+    folder.map(|f| {
+        refuse(
+            Code::BadInput,
+            &format!(
+                "Only the tool's own settings file can be changed here for now, not the one in {f}."
+            ),
+            None,
+        )
+    })
+}
+
+fn body<T: serde::de::DeserializeOwned>(call: &ApiCall<'_>) -> Option<T> {
+    serde_json::from_value(call.body.cloned().unwrap_or_default()).ok()
+}
+
+fn stale(current: SetupPreviewView) -> ApiAnswer {
+    refuse(
+        Code::Stale,
+        Code::Stale.label(),
+        Some(Current::Preview(current)),
+    )
+}
+
+/// A writer's error in the API's words.
+fn refused(e: &Error, current: Option<Current>) -> ApiAnswer {
+    let message = e.to_string();
+    match e {
+        Error::Unreadable { .. } => refuse(Code::BadInput, &message, current),
+        Error::Io { err, .. } if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            refuse(Code::NotAllowed, &message, current)
+        }
+        Error::Io { .. } => broken(&message),
+        Error::ChangedSincePreview { .. } => refuse(Code::Stale, &message, current),
+        Error::Edited { .. } | Error::Busy { .. } => refuse(Code::WrongState, &message, current),
+        Error::Refused { refusal, .. } => {
+            let mut r = refusal.clone();
+            if !e.file().as_os_str().is_empty() {
+                r.message = message;
+            }
+            let body = ErrorBody::from_refusal(&r, current);
+            json(body.http_status(), &body)
+        }
+    }
+}
+
+fn refuse(code: Code, message: &str, current: Option<Current>) -> ApiAnswer {
+    let body = ErrorBody::from_refusal(&Refusal::with_message(code, message), current);
+    json(body.http_status(), &body)
+}
+
+/// Something on this machine failed: a 500 the app shows with its reason.
+fn broken(why: &str) -> ApiAnswer {
+    json(
+        500,
+        &ErrorBody {
+            error: api::ErrorDetail {
+                code: api::OpenWord::Unknown("local_settings".into()),
+                message: why.to_owned(),
+            },
+            current: None,
+        },
+    )
+}
+
+fn ok<T: serde::Serialize>(v: &T) -> ApiAnswer {
+    json(200, v)
+}
+
+fn json<T: serde::Serialize>(status: u16, value: &T) -> ApiAnswer {
+    ApiAnswer {
+        status,
+        body: serde_json::to_value(value).unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repository_keyed_by_its_folder_has_that_folder() {
+        assert_eq!(folder_of("path:/work/shop"), "/work/shop");
+        assert_eq!(folder_of("github.com/acme/shop"), "");
+    }
+
+    #[test]
+    fn the_whole_file_is_shown_with_no_gap() {
+        let before = (1..=20).map(|i| format!("{i}\n")).collect::<String>();
+        let after = before.replace("10\n", "ten\n");
+        let lines = whole(Some(before.as_bytes()), Some(after.as_bytes()));
+        assert_eq!(lines.len(), 21);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.side.known() != Some(DiffSide::Same))
+                .count(),
+            2
+        );
+    }
+}
