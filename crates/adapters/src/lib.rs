@@ -6,6 +6,9 @@
 
 pub use rules::session::Agent;
 
+/// How many tools have adapters.
+pub const TOOL_COUNT: usize = 4;
+
 #[cfg(test)]
 mod tests {
     use rules::ClosedList;
@@ -18,6 +21,3 @@ mod tests {
         );
     }
 }
-
-/// How many tools have adapters.
-pub const TOOL_COUNT: usize = 4;
