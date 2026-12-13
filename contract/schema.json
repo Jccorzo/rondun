@@ -2126,6 +2126,38 @@
       ],
       "type": "object"
     },
+    "FileMatch": {
+      "description": "One line that holds the text.",
+      "properties": {
+        "line": {
+          "description": "The line's number, from 1.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "read_only": {
+          "description": "True for a file of another project, shown by a shortcut.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "The line, cut around the text to a short piece.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "path",
+        "line",
+        "text",
+        "read_only"
+      ],
+      "type": "object"
+    },
     "FileRead": {
       "description": "What `sync_file_read` answers.",
       "properties": {
@@ -2304,6 +2336,67 @@
       },
       "required": [
         "session"
+      ],
+      "type": "object"
+    },
+    "FilesSearch": {
+      "description": "What `sync_files_search` answers.",
+      "properties": {
+        "matches": {
+          "description": "Newest file first; in a file, by line.",
+          "items": {
+            "$ref": "#/$defs/FileMatch"
+          },
+          "type": "array"
+        },
+        "more": {
+          "description": "True when not every match was sent, or not every file was read: narrow the text, the\nprefix or the project.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "matches",
+        "more"
+      ],
+      "type": "object"
+    },
+    "FilesSearchInput": {
+      "additionalProperties": false,
+      "description": "`sync_files_search`: plain text, found in the files this session may read.\nAn agent's input is guessed: a key this tool doesn't know is refused, never dropped.",
+      "properties": {
+        "limit": {
+          "description": "At most this many matches. Default and most: 50.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "prefix": {
+          "description": "Only paths that start with this. Example: \"plans/\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "description": "Only this project: this repository's, or another one's name, for what a shortcut shows.\nDefault: this repository's project and every place its shortcuts show.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        },
+        "text": {
+          "description": "The text to find, as it is written: not a pattern. Letter case is ignored.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "text"
       ],
       "type": "object"
     },
@@ -10857,6 +10950,12 @@
       "description": "The saved versions of one project file, newest first, and the text of one of them.",
       "input": "FileHistoryInput",
       "name": "sync_file_history"
+    },
+    {
+      "answer": "FilesSearch",
+      "description": "Find text in the project files you may read: this repository's project and the places its shortcuts show. Letter case is ignored. Returns each match's path, line number and line.",
+      "input": "FilesSearchInput",
+      "name": "sync_files_search"
     }
   ],
   "version": "0.1.0"
