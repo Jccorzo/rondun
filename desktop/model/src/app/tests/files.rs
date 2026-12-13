@@ -447,6 +447,51 @@ fn many_files_gone_names_them_and_a_held_back_file_says_why() {
 }
 
 #[test]
+fn a_press_the_core_never_answered_doesnt_claim_nothing_changed() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "missing")]);
+    m.update(Msg::FolderDecision {
+        project: api::ProjectId::new("p1"),
+        choice: FolderChoice::PutBack,
+        now: T0,
+    });
+    m.update(Msg::Disconnected { now: T0 });
+    let n = &files_props(&m).needs[0];
+    assert!(!n.busy, "no button stays busy forever");
+    let said = n.said.clone().expect("it says what is known");
+    assert!(!said.contains("Nothing was changed"), "{said}");
+    assert!(said.contains("may have"), "{said}");
+}
+
+#[test]
+fn a_list_asked_while_the_core_was_away_is_read_again_when_it_is_back() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    m.update(Msg::Disconnected { now: T0 });
+    // Opened while the core is away: the request goes nowhere.
+    m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    let mut sent = out.clone();
+    sent.extend(answer(
+        &mut m,
+        &ask_for(&out, "/local/projects"),
+        projects(&[project("p1", "shop", &[], "ok")]),
+    ));
+    answer(
+        &mut m,
+        &ask_for(&sent, "/projects/p1/files"),
+        files_of("p1", &[("back.md", "synced")]),
+    );
+    let open = files_props(&m).open.unwrap();
+    assert_eq!(open.recent[0].path, "back.md");
+}
+
+#[test]
 fn a_shortcuts_read_only_file_needs_nobody() {
     let mut p = project("p1", "shop", &[], "ok");
     p["counts"]["held_back"] = 1.into();

@@ -41,12 +41,16 @@ pub enum Outcome {
     Refused(Failure),
     /// 409: what the person saw had moved on. The screen shows it as it is now.
     Moved(Failure),
+    /// No answer came: the core went away first. It may have done it.
+    Unknown(Failure),
 }
 
 impl Outcome {
     fn of(result: Result<(), Failure>) -> Outcome {
         match result {
             Ok(()) => Outcome::Done,
+            // Status 0: the request was sent, and the connection ended before an answer.
+            Err(f) if f.status == 0 => Outcome::Unknown(f),
             Err(f) if f.status == 409 => Outcome::Moved(f),
             Err(f) => Outcome::Refused(f),
         }
@@ -57,6 +61,10 @@ impl Outcome {
         match self {
             Outcome::Done => None,
             Outcome::Refused(f) => Some(format!("{} Nothing was changed.", f.message)),
+            Outcome::Unknown(f) => Some(format!(
+                "{} It may have happened; this shows what agent-sync says once it answers again.",
+                f.message
+            )),
             Outcome::Moved(_) => Some(
                 "This changed on this computer while you looked. It is shown as it is now; nothing was done."
                     .into(),

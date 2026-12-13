@@ -479,6 +479,14 @@ impl AppModel {
                 self.read_tools(&mut out, now);
                 self.read_repositories(&mut out, now);
                 self.read_projects(&mut out, now);
+                // A list or history asked while the core was away was never answered.
+                let lists: Vec<ProjectId> = self.files.lists.keys().cloned().collect();
+                for p in lists {
+                    self.read_files(&mut out, p, now);
+                }
+                if self.files.history.is_some() {
+                    self.read_versions(&mut out, now);
+                }
                 let repos: Vec<RepositoryId> = self.boards.keys().cloned().collect();
                 for r in repos {
                     self.read_board(&mut out, r, now);
