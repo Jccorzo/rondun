@@ -10,6 +10,7 @@ use crate::net::{Reply, Server};
 use api::requests::{MachineToken, SignInAnswer, SignInStart, SignInStatusAnswer, SignInUse};
 use api::{ErrorBody, MachineId};
 use rules::people::SignInStatus;
+use std::path::Path;
 use std::time::Duration;
 
 /// The secret's name for the machine token.
@@ -33,6 +34,8 @@ pub enum SignInError {
     UpdateRequired,
     /// No answer from the server.
     NoAnswer(String),
+    /// The local store couldn't give or replace this machine's id.
+    Local(String),
 }
 
 impl std::fmt::Display for SignInError {
@@ -44,6 +47,7 @@ impl std::fmt::Display for SignInError {
             SignInError::Server(b) => f.write_str(&b.error.message),
             SignInError::UpdateRequired => f.write_str("update agent-sync, then sign in again"),
             SignInError::NoAnswer(why) => write!(f, "the server didn't answer: {why}"),
+            SignInError::Local(why) => write!(f, "the local store: {why}"),
         }
     }
 }
@@ -115,5 +119,69 @@ pub async fn sign_in(
     {
         Reply::Done { answer, .. } => Ok(answer),
         other => Err(fail(other)),
+    }
+}
+
+/// What [`sign_in_here`] shows the person.
+#[derive(Debug)]
+pub enum Shown<'a> {
+    /// The code to approve, and where.
+    Code(&'a SignInAnswer),
+    /// The server refused this machine's id for good; it signs in again as a new machine.
+    NewMachine {
+        old: &'a MachineId,
+        new: &'a MachineId,
+    },
+}
+
+impl SignInError {
+    /// The server refused this machine's id for good: removed from the team, or another
+    /// person's (409 `wrong_state`).
+    pub fn machine_refused(&self) -> bool {
+        matches!(self, SignInError::Server(b) if b.error.code.known() == Some(rules::Code::WrongState))
+    }
+}
+
+/// Signs in with this machine's id, kept in the store at `store`. When the server refuses the
+/// id for good ([`SignInError::machine_refused`]), the store replaces it under its lock
+/// (`store::Store::replace_machine_id`) and the sign-in starts again, once, with a new code.
+/// Returns the id the token belongs to.
+pub async fn sign_in_here(
+    server: &Server,
+    store: &Path,
+    machine_name: &str,
+    poll_every: Duration,
+    mut show: impl FnMut(Shown<'_>),
+) -> Result<(MachineId, MachineToken), SignInError> {
+    let local = |e: store::StoreError| SignInError::Local(e.to_string());
+    let now = crate::daemon::system_now;
+    let mut machine = MachineId::new(
+        store::Store::open(store)
+            .and_then(|mut s| s.machine_id(now()))
+            .map_err(local)?,
+    );
+    let mut renewed = false;
+    loop {
+        match sign_in(server, &machine, machine_name, poll_every, |c| {
+            show(Shown::Code(c))
+        })
+        .await
+        {
+            Ok(token) => return Ok((machine, token)),
+            Err(e) if e.machine_refused() && !renewed => {
+                let new = MachineId::new(
+                    store::Store::open(store)
+                        .and_then(|mut s| s.replace_machine_id(machine.as_str(), now()))
+                        .map_err(local)?,
+                );
+                show(Shown::NewMachine {
+                    old: &machine,
+                    new: &new,
+                });
+                machine = new;
+                renewed = true;
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
