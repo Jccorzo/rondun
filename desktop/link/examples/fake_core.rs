@@ -30,9 +30,15 @@ fn main() {
     let story = core.clone();
     std::thread::spawn(move || {
         let mut ticks = 0u32;
+        let mut seen = 0;
         loop {
             std::thread::sleep(Duration::from_secs(5));
             ticks += 1;
+            let requests = story.requests();
+            for r in &requests[seen..] {
+                println!("{:?} {}", r.method, r.path);
+            }
+            seen = requests.len();
             for id in story.offered() {
                 story.accept_takeover(&id, Agent::Antigravity);
                 println!("takeover {id} accepted");

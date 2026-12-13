@@ -194,28 +194,39 @@ fn continue_panel(
                 )
             },
         );
-    panel
-        .child(parts::heading("Continue with", pal))
-        .child(tools)
-        .child(moves)
-        .when(!p.command.is_empty(), |el| {
-            el.child(
-                v_flex()
-                    .gap_1()
-                    .child(parts::quiet("Or run it yourself:", pal))
-                    .child(parts::copyable(
-                        "continue-command",
-                        &p.command,
-                        pal,
-                        on_action,
-                    )),
-            )
-        })
-        .when_some(tone.filter(|_| !p.message.is_empty()), |el, tone| {
-            el.child(parts::banner("continue-message", &p.message, tone, pal))
-        })
-        .child(buttons)
-        .into_any_element()
+    let command = (!p.command.is_empty()).then(|| {
+        v_flex()
+            .gap_1()
+            .child(parts::quiet("Or run it yourself:", pal))
+            .child(parts::copyable(
+                "continue-command",
+                &p.command,
+                pal,
+                on_action,
+            ))
+    });
+    let message = tone
+        .filter(|_| !p.message.is_empty())
+        .map(|tone| parts::banner("continue-message", &p.message, tone, pal));
+    if picking {
+        // Choosing: what moves and what doesn't come before the button.
+        panel
+            .child(parts::heading("Continue with", pal))
+            .child(tools)
+            .child(moves)
+            .children(command)
+            .child(buttons)
+    } else {
+        // After Continue: where it stands comes first.
+        panel
+            .child(parts::heading("Continue with", pal))
+            .children(message)
+            .child(buttons)
+            .children(command)
+            .child(tools)
+            .child(moves)
+    }
+    .into_any_element()
 }
 
 #[hot_ui::hot_ui]

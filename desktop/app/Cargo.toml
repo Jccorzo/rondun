@@ -19,6 +19,7 @@ desktop-link.workspace = true
 desktop-views.workspace = true
 desktop-native.workspace = true
 gpui-kit.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 testkit.workspace = true
