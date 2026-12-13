@@ -1,7 +1,9 @@
 # hushrun.yaml: which files each check reads, and where its result counts.
 version: 1
-# `repository` and `backend` are written by `hushrun init`, which only the owner runs. Until
-# then results stay on each machine, and CI runs every check.
+# A placeholder until the repository has its name and host (docs/open-questions.md). `backend` is
+# written by `hushrun init`, which only the owner runs. Until then results stay on each machine,
+# and CI runs every check.
+repository: localhost/agent-sync/agent-sync
 
 # Each Rust scope is: the crates its checks test, whole; of each crate they depend on, only what
 # a build reads (Cargo.toml, src/**, build.rs); and the root files. `cargo xtask scopes` writes
