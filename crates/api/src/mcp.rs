@@ -103,6 +103,12 @@ pub const TOOLS: &[Tool] = &[
         input: "FileHistoryInput",
         answer: "FileHistory",
     },
+    Tool {
+        name: "sync_files_search",
+        description: "Find text in the project files you may read: this repository's project and the places its shortcuts show. Letter case is ignored. Returns each match's path, line number and line.",
+        input: "FilesSearchInput",
+        answer: "FilesSearch",
+    },
 ];
 
 /// `sync_board`.
@@ -222,6 +228,7 @@ pub fn input_schema(tool: &str) -> Option<serde_json::Value> {
         "sync_file_read" => s::<crate::project::FileReadInput>(),
         "sync_file_write" => s::<crate::project::FileWriteInput>(),
         "sync_file_history" => s::<crate::project::FileHistoryInput>(),
+        "sync_files_search" => s::<crate::project::FilesSearchInput>(),
         _ => return None,
     })
 }

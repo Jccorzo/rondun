@@ -1123,6 +1123,20 @@ fn project_examples(out: &mut Vec<Example>) {
             text: None,
         },
     );
+    push(
+        out,
+        "files_search".into(),
+        &FilesSearch {
+            matches: vec![FileMatch {
+                project: "shop".into(),
+                path: "notes/rollout.md".into(),
+                line: 3,
+                text: "Export the orders to CSV before the rollout.".into(),
+                read_only: false,
+            }],
+            more: false,
+        },
+    );
 }
 
 fn board() -> Board {

@@ -144,6 +144,8 @@ pub fn document() -> Value {
         FileWritten,
         FileHistoryInput,
         FileHistory,
+        FilesSearchInput,
+        FilesSearch,
     );
     let definitions = generator.take_definitions(true);
     let mut lists = rules::every_list();

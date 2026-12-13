@@ -1,0 +1,12 @@
+{
+  "matches": [
+    {
+      "line": 3,
+      "path": "notes/rollout.md",
+      "project": "shop",
+      "read_only": false,
+      "text": "Export the orders to CSV before the rollout."
+    }
+  ],
+  "more": false
+}

@@ -566,6 +566,46 @@ pub struct FileHistory {
     pub text: Option<String>,
 }
 
+/// `sync_files_search`: plain text, found in the files this session may read.
+/// An agent's input is guessed: a key this tool doesn't know is refused, never dropped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FilesSearchInput {
+    pub session: SessionHandle,
+    /// The text to find, as it is written: not a pattern. Letter case is ignored.
+    pub text: String,
+    /// Only paths that start with this. Example: "plans/".
+    pub prefix: Option<String>,
+    /// Only this project: this repository's, or another one's name, for what a shortcut shows.
+    /// Default: this repository's project and every place its shortcuts show.
+    pub project: Option<String>,
+    /// At most this many matches. Default and most: 50.
+    pub limit: Option<i64>,
+}
+
+/// One line that holds the text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileMatch {
+    pub project: String,
+    pub path: String,
+    /// The line's number, from 1.
+    pub line: i64,
+    /// The line, cut around the text to a short piece.
+    pub text: String,
+    /// True for a file of another project, shown by a shortcut.
+    pub read_only: bool,
+}
+
+/// What `sync_files_search` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FilesSearch {
+    /// Newest file first; in a file, by line.
+    pub matches: Vec<FileMatch>,
+    /// True when not every match was sent, or not every file was read: narrow the text, the
+    /// prefix or the project.
+    pub more: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,5 +631,8 @@ mod tests {
         assert!(serde_json::from_value::<FileReadInput>(extra(read.clone())).is_err());
         assert!(serde_json::from_value::<FileHistoryInput>(extra(read)).is_err());
         assert!(serde_json::from_value::<FilesListInput>(extra(list)).is_err());
+        let search = serde_json::json!({"session": "s_aaaaaa", "text": "csv"});
+        assert!(serde_json::from_value::<FilesSearchInput>(search.clone()).is_ok());
+        assert!(serde_json::from_value::<FilesSearchInput>(extra(search)).is_err());
     }
 }
