@@ -644,6 +644,11 @@ pub enum SyncMove {
     /// file's pull: `held_back` (with `read_only`, which the store checks in its `WHERE`) to
     /// `synced`.
     Pulled,
+    /// The server answered a delete with `stale` and no conflict copy: someone changed the file
+    /// meanwhile, so the delete is dropped and the team's version comes back at the next fetch
+    /// (plan 07, 5.5). `disk_is_what_was_sent`: the file is still gone here; else a new file
+    /// was made at its path meanwhile, and it waits to be sent on its old base.
+    DeleteDropped { disk_is_what_was_sent: bool },
 }
 
 /// Every [`SyncMove`] with one sample reason, for tests that go over every pair.
@@ -665,6 +670,12 @@ pub const SYNC_MOVES: &[SyncMove] = &[
         disk_is_what_was_sent: false,
     },
     SyncMove::Pulled,
+    SyncMove::DeleteDropped {
+        disk_is_what_was_sent: true,
+    },
+    SyncMove::DeleteDropped {
+        disk_is_what_was_sent: false,
+    },
 ];
 
 /// The one function that moves a file's sync on a machine (plan 07, 3.6). The store puts `from`
@@ -703,6 +714,18 @@ pub fn file_sync_step(from: FileSync, mv: SyncMove) -> Result<FileSync, Refusal>
             },
         ) => Ok(S::Pending),
         (S::Synced | S::HeldBack, SyncMove::Pulled) => Ok(S::Synced),
+        (
+            S::Pending,
+            SyncMove::DeleteDropped {
+                disk_is_what_was_sent: true,
+            },
+        ) => Ok(S::Synced),
+        (
+            S::Pending,
+            SyncMove::DeleteDropped {
+                disk_is_what_was_sent: false,
+            },
+        ) => Ok(S::Pending),
         _ => refuse(Code::WrongState),
     }
 }
@@ -1153,6 +1176,18 @@ mod tests {
                     },
                 ) => S::Pending,
                 (S::Synced | S::HeldBack, SyncMove::Pulled) => S::Synced,
+                (
+                    S::Pending,
+                    SyncMove::DeleteDropped {
+                        disk_is_what_was_sent: true,
+                    },
+                ) => S::Synced,
+                (
+                    S::Pending,
+                    SyncMove::DeleteDropped {
+                        disk_is_what_was_sent: false,
+                    },
+                ) => S::Pending,
                 _ => return None,
             })
         };
@@ -1167,7 +1202,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(pairs, 45);
+        assert_eq!(pairs, 55);
         // A held file and a refused one get a new try with new content.
         assert_eq!(
             file_sync_step(S::HeldBack, SyncMove::Changed),

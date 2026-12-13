@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use desktop_link::{Link, LinkEvent};
 use desktop_model::app::Section;
 use desktop_model::clock::Offset;
-use desktop_model::menu::{MenuAction, menu};
+use desktop_model::menu::{MenuAction, menu_with_files};
 use desktop_model::{AppModel, Msg, Out};
 use desktop_native::StatusItem;
 use desktop_views::{Action, Root, UiCallback, brand};
@@ -247,6 +247,13 @@ fn pump(cx: &mut App) {
                     now: t,
                 });
             }
+            Some(MenuAction::OpenFiles) => {
+                show_window(cx);
+                msgs.push(Msg::Show {
+                    section: Section::Files,
+                    now: t,
+                });
+            }
             Some(MenuAction::OpenTools) => {
                 show_window(cx);
                 msgs.push(Msg::Show {
@@ -309,6 +316,8 @@ fn apply(cx: &mut App, msg: Msg) {
                 });
             }
             Out::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Out::OpenPath(path) => cx.open_with_system(std::path::Path::new(&path)),
+            Out::RevealPath(path) => cx.reveal_path(std::path::Path::new(&path)),
             Out::SetStartAtLogin(on) => {
                 let read = set_start_at_login(on);
                 cx.global_mut::<Desk>().model.update(read);
@@ -322,11 +331,12 @@ fn refresh(cx: &mut App) {
     let t = now();
     let (shell, screen, window, m) = {
         let desk = cx.global::<Desk>();
-        let m = menu(
+        let m = menu_with_files(
             &desk.model.rows(),
             desk.model.needs_you(),
             t,
             desk.model.offset,
+            desk.model.files_need().is_some(),
         );
         (
             desk.model.shell_props(),

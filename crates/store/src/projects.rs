@@ -1,0 +1,805 @@
+//! Projects on this machine (plan 07, 3.2, 3.3, 3.4, 3.8 and 3.9): their home, the project of
+//! each repository, shortcuts, the folder's state and whether the machine follows them.
+//!
+//! Every move is decided by `rules::project`; each write puts the old state in its `WHERE`.
+
+use crate::error::word;
+use crate::{Result, Store, StoreError};
+use rules::actions::{Actor, Surface};
+use rules::people::Role;
+use rules::project::{
+    FolderMove, FolderState, Follow, ProjectHomeMove, RepositoryProjectFacts, Scope, SetOutcome,
+    ShortcutMove, ShortcutState, ShortcutStatus, check_prefix, folder_step, follow_step, name_from,
+    next_name, project_home_step, set_repository_project, shortcut_status, shortcut_step,
+};
+use rules::repository::Home;
+use rules::{ClosedList, Code, Millis, Refusal};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
+
+/// A project this machine keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRow {
+    pub id: String,
+    pub name: String,
+    pub home: Home,
+    pub team_id: Option<String>,
+    pub follow: Follow,
+    /// This machine reaches it only through shortcuts: its files are pulled, never sent.
+    pub read_only: bool,
+    /// A name under the projects folder, or a full path (a cloud sandbox).
+    pub folder: String,
+    pub folder_state: FolderState,
+    /// The server's change number this machine is current to.
+    pub cursor: i64,
+    pub last_scan_at: Option<Millis>,
+    pub last_sync_at: Option<Millis>,
+    /// Why sending stopped for the whole project: the refusal, as `{"code","message"}`.
+    pub stopped: Option<serde_json::Value>,
+}
+
+/// A shortcut of a repository of this machine, with its status read now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutRow {
+    pub id: String,
+    pub repository_id: String,
+    pub source_project_id: String,
+    pub source_name: String,
+    pub prefix: String,
+    pub state: ShortcutState,
+    pub maker_is_member: bool,
+    pub source_live: bool,
+    /// From `rules::project::shortcut_status`.
+    pub status: ShortcutStatus,
+}
+
+pub(crate) const COLUMNS: &str = "id, name, home, team_id, follow, read_only, folder, folder_state, cursor, last_scan_at, last_sync_at, stopped";
+
+fn from_row(r: &Row<'_>) -> Result<ProjectRow> {
+    let stopped: Option<String> = r.get(11)?;
+    Ok(ProjectRow {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        home: word(&r.get::<_, String>(2)?)?,
+        team_id: r.get(3)?,
+        follow: word(&r.get::<_, String>(4)?)?,
+        read_only: r.get::<_, i64>(5)? == 1,
+        folder: r.get(6)?,
+        folder_state: word(&r.get::<_, String>(7)?)?,
+        cursor: r.get(8)?,
+        last_scan_at: r.get::<_, Option<i64>>(9)?.map(Millis),
+        last_sync_at: r.get::<_, Option<i64>>(10)?.map(Millis),
+        stopped: stopped.map(|s| serde_json::from_str(&s)).transpose()?,
+    })
+}
+
+const SHORTCUT_COLUMNS: &str = "id, repository_id, source_project_id, source_name, prefix, state, maker_is_member, source_live";
+
+fn shortcut_from_row(r: &Row<'_>) -> Result<ShortcutRow> {
+    let state: ShortcutState = word(&r.get::<_, String>(5)?)?;
+    let maker_is_member = r.get::<_, i64>(6)? == 1;
+    let source_live = r.get::<_, i64>(7)? == 1;
+    Ok(ShortcutRow {
+        id: r.get(0)?,
+        repository_id: r.get(1)?,
+        source_project_id: r.get(2)?,
+        source_name: r.get(3)?,
+        prefix: r.get(4)?,
+        state,
+        maker_is_member,
+        source_live,
+        status: shortcut_status(state, maker_is_member, source_live),
+    })
+}
+
+pub(crate) fn get(tx: &Transaction<'_>, id: &str) -> Result<ProjectRow> {
+    find(tx, id)?.ok_or_else(|| Refusal::new(Code::NotFound).into())
+}
+
+pub(crate) fn find(tx: &Transaction<'_>, id: &str) -> Result<Option<ProjectRow>> {
+    let mut stmt = tx.prepare_cached(&format!("SELECT {COLUMNS} FROM projects WHERE id = ?1"))?;
+    let mut rows = stmt.query([id])?;
+    rows.next()?.map(from_row).transpose()
+}
+
+fn of_repository(tx: &Transaction<'_>, repository: &str) -> Result<Option<ProjectRow>> {
+    let id: Option<String> = tx
+        .query_row(
+            "SELECT project_id FROM project_repositories WHERE repository_id = ?1",
+            [repository],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match id {
+        Some(id) => Ok(Some(get(tx, &id)?)),
+        None => Ok(None),
+    }
+}
+
+fn shortcut(tx: &Transaction<'_>, id: &str) -> Result<Option<ShortcutRow>> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT {SHORTCUT_COLUMNS} FROM project_shortcuts WHERE id = ?1"
+    ))?;
+    let mut rows = stmt.query([id])?;
+    rows.next()?.map(shortcut_from_row).transpose()
+}
+
+/// The person on this machine: the store's own decisions (a local repository's project, a
+/// shortcut, following) are a person's; the command and the app check that no agent asks.
+fn person() -> Actor {
+    Actor {
+        surface: Surface::Command,
+        role: Some(Role::Owner),
+        is_holders_person: true,
+        is_sender: false,
+    }
+}
+
+/// The first free folder for a project named `name`: the name, else `name-2`, `name-3`…
+fn free_folder(
+    tx: &Transaction<'_>,
+    name: &str,
+    folder: &dyn Fn(&str) -> String,
+) -> Result<String> {
+    for n in 1u32.. {
+        let candidate = if n == 1 {
+            folder(name)
+        } else {
+            folder(&next_name(name, n))
+        };
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM projects WHERE folder = ?1)",
+            [&candidate],
+            |r| r.get(0),
+        )?;
+        if !taken {
+            return Ok(candidate);
+        }
+    }
+    unreachable!("some folder is free")
+}
+
+/// Moves a project's id to `to`, and every row that names it, in one transaction. SQLite's
+/// foreign keys have no `ON UPDATE`, so they are deferred to the commit.
+fn rename_project(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
+    tx.execute(
+        "UPDATE projects SET id = ?2 WHERE id = ?1",
+        params![from, to],
+    )?;
+    tx.execute(
+        "UPDATE project_repositories SET project_id = ?2 WHERE project_id = ?1",
+        params![from, to],
+    )?;
+    tx.execute(
+        "UPDATE project_files SET project_id = ?2 WHERE project_id = ?1",
+        params![from, to],
+    )?;
+    Ok(())
+}
+
+/// Moves the files and repositories of `from` into the existing project `to`, then deletes
+/// `from`. The moved files keep their ids and history, and are new to `to`'s home: they are sent
+/// as new files. A path `to` already has is refused, before anything changes.
+fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    let clash: Option<String> = tx
+        .query_row(
+            "SELECT a.path FROM project_files a JOIN project_files b ON b.path_key = a.path_key
+             WHERE a.project_id = ?1 AND b.project_id = ?2
+               AND a.disk = 'present' AND b.disk = 'present'
+             LIMIT 1",
+            params![from, to],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(path) = clash {
+        return Err(Refusal::with_message(
+            Code::Stale,
+            format!("Both projects have a file at {path}. Move one of them first."),
+        )
+        .into());
+    }
+    crate::project_files::forget_server(tx, from)?;
+    tx.execute(
+        "UPDATE project_files SET project_id = ?2 WHERE project_id = ?1",
+        params![from, to],
+    )?;
+    tx.execute(
+        "UPDATE project_repositories SET project_id = ?2 WHERE project_id = ?1",
+        params![from, to],
+    )?;
+    tx.execute("DELETE FROM projects WHERE id = ?1", [from])?;
+    Ok(())
+}
+
+fn adopt(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    get(tx, from)?;
+    if find(tx, to)?.is_some() {
+        merge_into(tx, from, to)
+    } else {
+        rename_project(tx, from, to)
+    }
+}
+
+/// Runs a home move with the step of `rules`, `WHERE home = <from>`.
+fn home_move(
+    tx: &Transaction<'_>,
+    id: &str,
+    mv: ProjectHomeMove,
+    team: Option<&str>,
+) -> Result<ProjectRow> {
+    let p = get(tx, id)?;
+    let to = project_home_step(p.home, mv)?;
+    if to == p.home {
+        return Ok(p);
+    }
+    let team_id: Option<String> = match mv {
+        ProjectHomeMove::Share => Some(
+            team.ok_or_else(|| {
+                Refusal::with_message(Code::BadInput, "Say which team to share it with.")
+            })?
+            .to_owned(),
+        ),
+        ProjectHomeMove::JoinRefused | ProjectHomeMove::LeftCleared => None,
+        _ => p.team_id.clone(),
+    };
+    if mv == ProjectHomeMove::LeftCleared {
+        crate::project_files::left_cleared(tx, id)?;
+    }
+    let changed = tx.execute(
+        "UPDATE projects SET home = ?3, team_id = ?4,
+           cursor = CASE WHEN ?3 = 'machine' THEN 0 ELSE cursor END
+         WHERE id = ?1 AND home = ?2",
+        params![id, p.home.as_str(), to.as_str(), team_id],
+    )?;
+    if changed == 0 {
+        return Err(Refusal::new(Code::Stale).into());
+    }
+    get(tx, id)
+}
+
+impl Store {
+    /// Every project this machine keeps, by name.
+    pub fn projects(&mut self) -> Result<Vec<ProjectRow>> {
+        self.read(Millis::ZERO, |tx| {
+            let mut stmt =
+                tx.prepare_cached(&format!("SELECT {COLUMNS} FROM projects ORDER BY name, id"))?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(from_row(r)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// One project.
+    pub fn project(&mut self, id: &str) -> Result<ProjectRow> {
+        self.read(Millis::ZERO, |tx| get(tx, id))
+    }
+
+    /// The project of a repository, if it has one yet.
+    pub fn project_of(&mut self, repository: &str) -> Result<Option<ProjectRow>> {
+        self.read(Millis::ZERO, |tx| of_repository(tx, repository))
+    }
+
+    /// The repository's project, made now if it has none (plan 07, 3.3 on this machine): named
+    /// after the repository, home `machine` for a repository of this machine, `joining` (with
+    /// the team) for a team's, whose server then answers with the project it keeps
+    /// ([`Store::project_joined`]). `folder` gives the folder of a name; a folder another project
+    /// has gets the next name. Two calls at once make one project.
+    pub fn ensure_project(
+        &mut self,
+        repository: &str,
+        folder: &dyn Fn(&str) -> String,
+        new_id: &str,
+        now: Millis,
+    ) -> Result<ProjectRow> {
+        self.write(now, |tx| {
+            if let Some(p) = of_repository(tx, repository)? {
+                return Ok(p);
+            }
+            let repo = crate::repositories::get(tx, repository)?;
+            let (home, team) = match (repo.home, repo.team_id) {
+                (Home::Team, Some(team)) => (Home::Joining, Some(team)),
+                _ => (Home::Machine, None),
+            };
+            let name = name_from(&repo.name);
+            let folder = free_folder(tx, &name, folder)?;
+            tx.execute(
+                "INSERT INTO projects (id, name, home, team_id, folder) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![new_id, name, home.as_str(), team, folder],
+            )?;
+            tx.execute(
+                "INSERT INTO project_repositories (repository_id, project_id) VALUES (?1, ?2)",
+                params![repository, new_id],
+            )?;
+            get(tx, new_id)
+        })
+    }
+
+    /// The repositories of a project, by id. A `joining` project sends one
+    /// `repository_project_set` for each.
+    pub fn project_repositories(&mut self, project: &str) -> Result<Vec<String>> {
+        self.read(Millis::ZERO, |tx| {
+            get(tx, project)?;
+            let mut stmt = tx.prepare_cached(
+                "SELECT repository_id FROM project_repositories WHERE project_id = ?1
+                 ORDER BY repository_id",
+            )?;
+            let rows = stmt.query_map([project], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+    }
+
+    /// First sight of a project the team server already has (plan 07, 3.2, `none → team`): a
+    /// teammate's project this machine follows, or a shortcut's source. Home `team`, following,
+    /// named as the server names it, in the first free folder for that name. The same id
+    /// again: the project as this machine keeps it, unchanged.
+    pub fn seen_project(
+        &mut self,
+        view: &api::project::ProjectView,
+        folder: &dyn Fn(&str) -> String,
+    ) -> Result<ProjectRow> {
+        rules::project::check_name(&view.name)?;
+        let id = view.id.as_str();
+        self.write(Millis::ZERO, |tx| {
+            if let Some(p) = find(tx, id)? {
+                return Ok(p);
+            }
+            let folder = free_folder(tx, &view.name, folder)?;
+            tx.execute(
+                "INSERT INTO projects (id, name, home, team_id, follow, folder)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO NOTHING",
+                params![
+                    id,
+                    view.name,
+                    Home::Team.as_str(),
+                    view.team.as_str(),
+                    Follow::On.as_str(),
+                    folder
+                ],
+            )?;
+            get(tx, id)
+        })
+    }
+
+    /// Makes a project of this machine with no repository yet, such as one a person names in
+    /// `agent-sync files project <name>`. The same id again: the same project.
+    pub fn create_project(&mut self, id: &str, name: &str, folder: &str) -> Result<ProjectRow> {
+        rules::project::check_name(name)?;
+        self.write(Millis::ZERO, |tx| {
+            if let Some(p) = find(tx, id)? {
+                return if p.name == name {
+                    Ok(p)
+                } else {
+                    Err(Refusal::new(Code::IdReused).into())
+                };
+            }
+            tx.execute(
+                "INSERT INTO projects (id, name, folder) VALUES (?1, ?2, ?3)",
+                params![id, name, folder],
+            )?;
+            get(tx, id)
+        })
+    }
+
+    /// The server's answer to `repository_project_set` for a project still `joining`: it is now
+    /// the team's (`joining → team`). If the server answered with another project (a teammate
+    /// made it first), this machine's files move to that id in the same transaction
+    /// ([`Store::adopt_project`]). The shortcuts in the answer are kept as the server's copy.
+    pub fn project_joined(
+        &mut self,
+        proposed: &str,
+        answer: &api::project::RepositoryProject,
+    ) -> Result<ProjectRow> {
+        let id = answer.project.id.as_str();
+        let team = answer.project.team.as_str();
+        self.write(Millis::ZERO, |tx| {
+            let p = match find(tx, proposed)? {
+                Some(p) => p,
+                // Already adopted by an earlier answer.
+                None => get(tx, id)?,
+            };
+            if p.id == id && p.home == Home::Team {
+                return Ok(p);
+            }
+            if p.home != Home::Joining {
+                return Err(Refusal::new(Code::WrongState).into());
+            }
+            tx.execute(
+                "UPDATE projects SET home = ?2, team_id = ?3, name = ?4
+                 WHERE id = ?1 AND home = 'joining'",
+                params![
+                    p.id,
+                    project_home_step(Home::Joining, ProjectHomeMove::Joined)?.as_str(),
+                    team,
+                    answer.project.name
+                ],
+            )?;
+            adopt(tx, &p.id, id)?;
+            let repositories: Vec<String> = {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT repository_id FROM project_repositories WHERE project_id = ?1",
+                )?;
+                stmt.query_map([id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            for repository in repositories {
+                save_shortcuts(tx, &repository, &answer.shortcuts)?;
+            }
+            get(tx, id)
+        })
+    }
+
+    /// One move of a project's home (plan 07, 3.2): `share` (with `team`), `join_refused`,
+    /// `leave`, `left_cleared`. `left_cleared` is refused while a clean copy of a team file is
+    /// still on disk; it then deletes the rows of team files that are gone from disk, and makes
+    /// every other file a file of this machine again.
+    pub fn project_home(
+        &mut self,
+        id: &str,
+        mv: ProjectHomeMove,
+        team: Option<&str>,
+    ) -> Result<ProjectRow> {
+        self.write(Millis::ZERO, |tx| home_move(tx, id, mv, team))
+    }
+
+    /// Moves the files of project `from` into `to`, keeping their history, and deletes `from`.
+    /// When this machine doesn't keep `to` yet, `from` simply takes its id.
+    pub fn adopt_project(&mut self, from: &str, to: &str) -> Result<()> {
+        self.write(Millis::ZERO, |tx| adopt(tx, from, to))
+    }
+
+    /// A local repository's project, decided on this machine (plan 07, 3.3): attached when it
+    /// has none, the same when it has one and `seen` is `None`, moved when `seen` is the project
+    /// it is in, else `stale`. The project `to` must exist. A person's decision: callers check
+    /// that no agent asks.
+    pub fn set_repository_project(
+        &mut self,
+        repository: &str,
+        to: &str,
+        seen: Option<&str>,
+    ) -> Result<ProjectRow> {
+        self.write(Millis::ZERO, |tx| {
+            let current = of_repository(tx, repository)?;
+            let wanted = get(tx, to)?;
+            let facts = RepositoryProjectFacts {
+                actor: person(),
+                current: current.as_ref().map(|p| p.id.clone()),
+                wanted_exists: true,
+                wanted_same_team: true,
+                seen: seen.map(str::to_owned),
+            };
+            match set_repository_project(&facts, to)? {
+                SetOutcome::Same => Ok(current.unwrap_or(wanted)),
+                SetOutcome::Attached => {
+                    tx.execute(
+                        "INSERT INTO project_repositories (repository_id, project_id)
+                         VALUES (?1, ?2)",
+                        params![repository, to],
+                    )?;
+                    Ok(wanted)
+                }
+                SetOutcome::Moved => {
+                    let changed = tx.execute(
+                        "UPDATE project_repositories SET project_id = ?2
+                         WHERE repository_id = ?1 AND project_id = ?3",
+                        params![repository, to, seen],
+                    )?;
+                    if changed == 0 {
+                        return Err(Refusal::new(Code::Stale).into());
+                    }
+                    Ok(wanted)
+                }
+            }
+        })
+    }
+
+    /// Turns following a project on or off (plan 07, 3.9). A person's decision.
+    pub fn set_follow(&mut self, id: &str, to: Follow) -> Result<ProjectRow> {
+        self.write(Millis::ZERO, |tx| {
+            let p = get(tx, id)?;
+            let to = follow_step(p.follow, to, &person())?;
+            tx.execute(
+                "UPDATE projects SET follow = ?3 WHERE id = ?1 AND follow = ?2",
+                params![id, p.follow.as_str(), to.as_str()],
+            )?;
+            get(tx, id)
+        })
+    }
+
+    /// Moves the folder's state (plan 07, 3.8). `seen`: the state the scan or the person saw;
+    /// another state now is `stale`.
+    pub fn folder_move(
+        &mut self,
+        id: &str,
+        mv: FolderMove,
+        seen: FolderState,
+    ) -> Result<ProjectRow> {
+        self.write(Millis::ZERO, |tx| {
+            let to = folder_step(seen, mv)?;
+            let changed = tx.execute(
+                "UPDATE projects SET folder_state = ?3 WHERE id = ?1 AND folder_state = ?2",
+                params![id, seen.as_str(), to.as_str()],
+            )?;
+            if changed == 0 {
+                get(tx, id)?;
+                return Err(Refusal::new(Code::Stale).into());
+            }
+            get(tx, id)
+        })
+    }
+
+    /// Moves the cursor forward to `cursor`; an older one changes nothing.
+    pub fn set_cursor(&mut self, id: &str, cursor: i64) -> Result<()> {
+        self.write(Millis::ZERO, |tx| {
+            get(tx, id)?;
+            tx.execute(
+                "UPDATE projects SET cursor = ?2 WHERE id = ?1 AND cursor < ?2",
+                params![id, cursor],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Back to the start: the server said the cursor was beyond its newest change (`reset`).
+    pub fn reset_cursor(&mut self, id: &str) -> Result<()> {
+        self.write(Millis::ZERO, |tx| {
+            get(tx, id)?;
+            tx.execute("UPDATE projects SET cursor = 0 WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    /// When a scan or a pass with the team last ended.
+    pub fn set_project_times(
+        &mut self,
+        id: &str,
+        scan: Option<Millis>,
+        sync: Option<Millis>,
+    ) -> Result<()> {
+        self.write(Millis::ZERO, |tx| {
+            get(tx, id)?;
+            tx.execute(
+                "UPDATE projects SET last_scan_at = coalesce(?2, last_scan_at),
+                   last_sync_at = coalesce(?3, last_sync_at) WHERE id = ?1",
+                params![id, scan.map(|m| m.0), sync.map(|m| m.0)],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Why sending stopped for the whole project, or `None` when it runs again.
+    pub fn set_stopped(&mut self, id: &str, why: Option<&Refusal>) -> Result<()> {
+        let json = why.map(|r| {
+            serde_json::json!({"code": r.code.as_str(), "message": r.message}).to_string()
+        });
+        self.write(Millis::ZERO, |tx| {
+            get(tx, id)?;
+            tx.execute(
+                "UPDATE projects SET stopped = ?2 WHERE id = ?1",
+                params![id, json],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Keeps the server's list of a team repository's shortcuts: each one's state and what its
+    /// status says now. Shortcuts the list doesn't have are deleted here.
+    pub fn save_shortcuts(
+        &mut self,
+        repository: &str,
+        all: &[api::project::ShortcutView],
+    ) -> Result<()> {
+        self.write(Millis::ZERO, |tx| save_shortcuts(tx, repository, all))
+    }
+
+    /// A shortcut of a repository of this machine, decided here (plan 07, 3.4). The same id with
+    /// the same content again: the same shortcut; with other content: `id_reused`.
+    pub fn put_shortcut(
+        &mut self,
+        id: &str,
+        repository: &str,
+        source: &str,
+        prefix: &str,
+    ) -> Result<ShortcutRow> {
+        check_prefix(prefix)?;
+        self.write(Millis::ZERO, |tx| {
+            let existing = shortcut(tx, id)?;
+            if let Some(s) = &existing
+                && (s.repository_id != repository
+                    || s.source_project_id != source
+                    || s.prefix != prefix)
+            {
+                return Err(Refusal::new(Code::IdReused).into());
+            }
+            let state = shortcut_step(
+                existing.as_ref().map(|s| s.state),
+                ShortcutMove::Create,
+                &person(),
+                true,
+            )?;
+            if let Some(s) = existing {
+                return Ok(s);
+            }
+            crate::repositories::get(tx, repository)?;
+            let src = get(tx, source)?;
+            if of_repository(tx, repository)?.is_some_and(|p| p.id == source) {
+                return Err(Refusal::with_message(
+                    Code::BadInput,
+                    "A shortcut shows another project, not the repository's own.",
+                )
+                .into());
+            }
+            let taken: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM project_shortcuts WHERE repository_id = ?1
+                   AND source_project_id = ?2 AND prefix = ?3 AND state = 'active')",
+                params![repository, source, prefix],
+                |r| r.get(0),
+            )?;
+            if taken {
+                return Err(Refusal::with_message(
+                    Code::WrongState,
+                    "This repository already has that shortcut.",
+                )
+                .into());
+            }
+            tx.execute(
+                "INSERT INTO project_shortcuts (id, repository_id, source_project_id, source_name,
+                   prefix, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, repository, source, src.name, prefix, state.as_str()],
+            )?;
+            shortcut(tx, id)?.ok_or_else(|| Refusal::new(Code::NotFound).into())
+        })
+    }
+
+    /// Removes a shortcut of a repository of this machine. Again: the same answer.
+    pub fn remove_shortcut(&mut self, id: &str) -> Result<ShortcutRow> {
+        self.write(Millis::ZERO, |tx| {
+            let s = shortcut(tx, id)?;
+            let to = shortcut_step(
+                s.as_ref().map(|s| s.state),
+                ShortcutMove::Remove,
+                &person(),
+                true,
+            )?;
+            tx.execute(
+                "UPDATE project_shortcuts SET state = ?2 WHERE id = ?1 AND state = 'active'",
+                params![id, to.as_str()],
+            )?;
+            shortcut(tx, id)?.ok_or_else(|| Refusal::new(Code::NotFound).into())
+        })
+    }
+
+    /// The shortcuts of a repository, with their status now.
+    pub fn shortcuts(&mut self, repository: &str) -> Result<Vec<ShortcutRow>> {
+        self.read(Millis::ZERO, |tx| {
+            let mut stmt = tx.prepare_cached(&format!(
+                "SELECT {SHORTCUT_COLUMNS} FROM project_shortcuts WHERE repository_id = ?1
+                 ORDER BY source_name, prefix, id"
+            ))?;
+            let mut rows = stmt.query([repository])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(shortcut_from_row(r)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// What an agent of this repository reaches (`rules::project::agent_reach`'s scope): its
+    /// project, and each shortcut whose status is `active`.
+    pub fn scope_of(&mut self, repository: &str) -> Result<Scope> {
+        let own = self.project_of(repository)?.map(|p| p.id);
+        let shortcuts = self
+            .shortcuts(repository)?
+            .into_iter()
+            .filter(|s| s.status == ShortcutStatus::Active)
+            .map(|s| (s.source_project_id, s.prefix))
+            .collect();
+        Ok(Scope { own, shortcuts })
+    }
+}
+
+fn save_shortcuts(
+    tx: &Transaction<'_>,
+    repository: &str,
+    all: &[api::project::ShortcutView],
+) -> Result<()> {
+    let mut keep = Vec::new();
+    for s in all {
+        let status = s.status.known().ok_or_else(|| {
+            StoreError::Refused(Refusal::with_message(
+                Code::BadInput,
+                format!(
+                    "A shortcut status this version doesn't know: {}",
+                    s.status.as_str()
+                ),
+            ))
+        })?;
+        let state = if status == ShortcutStatus::Removed {
+            ShortcutState::Removed
+        } else {
+            ShortcutState::Active
+        };
+        tx.execute(
+            "INSERT INTO project_shortcuts (id, repository_id, source_project_id, source_name,
+               prefix, state, maker_is_member, source_live)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (id) DO UPDATE SET source_name = excluded.source_name,
+               state = excluded.state, maker_is_member = excluded.maker_is_member,
+               source_live = excluded.source_live",
+            params![
+                s.id.as_str(),
+                repository,
+                s.source.id.as_str(),
+                s.source.name,
+                s.prefix,
+                state.as_str(),
+                i64::from(status != ShortcutStatus::Lapsed),
+                i64::from(status != ShortcutStatus::SourceGone),
+            ],
+        )?;
+        keep.push(s.id.as_str().to_owned());
+    }
+    let mut stmt =
+        tx.prepare_cached("SELECT id FROM project_shortcuts WHERE repository_id = ?1")?;
+    let ids: Vec<String> = stmt
+        .query_map([repository], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in ids.iter().filter(|id| !keep.contains(id)) {
+        tx.execute("DELETE FROM project_shortcuts WHERE id = ?1", [id])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::{T0, repo, store};
+    use rules::project::Follow;
+    use rules::repository::Home;
+
+    fn folder(name: &str) -> String {
+        name.to_owned()
+    }
+
+    fn view(id: &str, name: &str) -> api::project::ProjectView {
+        let json = api::examples::all()
+            .into_iter()
+            .find(|e| e.name == "project.active")
+            .expect("an example project")
+            .json;
+        let inner = json
+            .as_object()
+            .and_then(|o| o.values().find(|v| v.get("seq").is_some()))
+            .cloned()
+            .unwrap_or(json);
+        let mut v: api::project::ProjectView = serde_json::from_value(inner).unwrap();
+        v.id = api::common::ProjectId::new(id);
+        v.name = name.into();
+        v
+    }
+
+    #[test]
+    fn a_project_the_team_has_is_kept_once_in_a_free_folder() {
+        let mut s = store();
+        let r = repo(&mut s);
+        // This machine's own project already has the folder "app".
+        s.ensure_project(&r.id, &folder, "p-mine", T0).unwrap();
+        let first = s.seen_project(&view("p-team", "app"), &folder).unwrap();
+        assert_eq!(first.home, Home::Team);
+        assert_eq!(first.follow, Follow::On);
+        assert_eq!(first.folder, "app-2");
+        assert!(first.team_id.is_some());
+        let again = s.seen_project(&view("p-team", "renamed"), &folder).unwrap();
+        assert_eq!(again, first);
+        assert_eq!(
+            s.project_repositories("p-team").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(s.project_repositories("p-mine").unwrap(), vec![r.id]);
+    }
+}
