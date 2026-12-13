@@ -5,6 +5,8 @@
 //! the repository, in `<checkout>/.agent-sync/files/<project>/`, which git is told to ignore
 //! ([`hide_from_git`]). When git can't be made to ignore them, they go outside the checkout.
 
+use rules::Millis;
+use rules::session::HookEvent;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -52,6 +54,91 @@ impl FilesPlace {
                 }
                 s
             }
+        }
+    }
+}
+
+/// What a sandbox does with the project files at one hook event (plan 07, 6.4). Each step that
+/// moves files is one call of the files pass, with deletes never recorded and
+/// `personal/plans/` first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudStep {
+    /// The session's start: the key's scope (and the repository's first project), hiding from
+    /// git, the line for the agent, then fetching, then `README.md`. Also the first prompt in a
+    /// sandbox that has no scope yet: Grok Build and Cursor send no start event in the cloud.
+    Start,
+    /// Each prompt: send what an earlier event didn't finish, fetch what changed, and ask for
+    /// the scope again when it is older than [`SCOPE_EVERY`].
+    Prompt,
+    /// After tools: send, only when the last send is older than [`SEND_EVERY`].
+    AfterTools,
+    /// A turn's end: save the session's plan, scan, send.
+    TurnEnd,
+    /// The session's end: send what is left.
+    End,
+}
+
+/// After tools, a send waits until the last one is this old.
+pub const SEND_EVERY: Millis = Millis::minutes(10);
+/// The key's scope is asked for again at a prompt once it is this old.
+pub const SCOPE_EVERY: Millis = Millis::minutes(10);
+
+impl CloudStep {
+    /// The step for `event`. `has_scope`: this sandbox already asked for the key's scope, so a
+    /// prompt isn't the start of the work here. `None`: nothing to do (before an edit).
+    pub fn of(event: HookEvent, has_scope: bool) -> Option<CloudStep> {
+        Some(match event {
+            HookEvent::Start => CloudStep::Start,
+            HookEvent::Prompt if !has_scope => CloudStep::Start,
+            HookEvent::Prompt => CloudStep::Prompt,
+            HookEvent::AfterTools => CloudStep::AfterTools,
+            HookEvent::TurnDone | HookEvent::TurnFailed => CloudStep::TurnEnd,
+            HookEvent::End => CloudStep::End,
+            HookEvent::BeforeEdit => return None,
+        })
+    }
+
+    /// How long the step may take, from the hook's start. Each fits inside the time the tool
+    /// gives the hook (`settings_writer::cloud`): Claude Code 30 s at the start and at a prompt,
+    /// 5 s after tools and at the end, 20 s at a turn's end.
+    pub fn deadline(self) -> Duration {
+        Duration::from_secs(match self {
+            CloudStep::Start => 12,
+            CloudStep::Prompt => 6,
+            CloudStep::AfterTools | CloudStep::End => 3,
+            CloudStep::TurnEnd => 14,
+        })
+    }
+
+    /// Whether the step sends this sandbox's changes.
+    pub fn push(self) -> bool {
+        !matches!(self, CloudStep::Start)
+    }
+
+    /// Whether the step fetches the team's changes.
+    pub fn pull(self) -> bool {
+        matches!(self, CloudStep::Start | CloudStep::Prompt)
+    }
+
+    /// Whether the step saves the session's plan before sending.
+    pub fn saves_plan(self) -> bool {
+        matches!(self, CloudStep::TurnEnd)
+    }
+
+    /// Whether the step sends at all now, given when the last send was.
+    pub fn sends_now(self, last_send: Option<Millis>, now: Millis) -> bool {
+        match self {
+            CloudStep::AfterTools => last_send.is_none_or(|at| now.0 - at.0 >= SEND_EVERY.0),
+            other => other.push(),
+        }
+    }
+
+    /// Whether the step asks for the key's scope, given when it was last asked for.
+    pub fn asks_scope(self, scope_at: Option<Millis>, now: Millis) -> bool {
+        match self {
+            CloudStep::Start => true,
+            CloudStep::Prompt => scope_at.is_none_or(|at| now.0 - at.0 >= SCOPE_EVERY.0),
+            _ => false,
         }
     }
 }
@@ -182,6 +269,57 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn every_hook_event_has_its_step_and_each_step_fits_the_tools_time() {
+        use rules::ClosedList as _;
+        for &e in HookEvent::ALL {
+            let step = CloudStep::of(e, true);
+            assert_eq!(step.is_none(), e == HookEvent::BeforeEdit, "{e:?}");
+        }
+        // Grok Build and Cursor send no start in the cloud: their first prompt is the start.
+        assert_eq!(
+            CloudStep::of(HookEvent::Prompt, false),
+            Some(CloudStep::Start)
+        );
+        assert_eq!(
+            CloudStep::of(HookEvent::Prompt, true),
+            Some(CloudStep::Prompt)
+        );
+        assert_eq!(
+            CloudStep::of(HookEvent::TurnFailed, true),
+            Some(CloudStep::TurnEnd)
+        );
+        // The shortest time a tool gives these hooks, in seconds (settings_writer::cloud).
+        for (step, tool_gives) in [
+            (CloudStep::Start, 30),
+            (CloudStep::Prompt, 30),
+            (CloudStep::AfterTools, 5),
+            (CloudStep::TurnEnd, 20),
+            (CloudStep::End, 5),
+        ] {
+            assert!(step.deadline() + Duration::from_secs(2) <= Duration::from_secs(tool_gives));
+        }
+        assert!(!CloudStep::Start.push() && CloudStep::Start.pull());
+        assert!(CloudStep::TurnEnd.push() && !CloudStep::TurnEnd.pull());
+        assert!(CloudStep::TurnEnd.saves_plan() && !CloudStep::End.saves_plan());
+    }
+
+    #[test]
+    fn after_tools_sends_only_when_the_last_send_is_ten_minutes_old() {
+        let now = Millis(10_000_000);
+        let s = CloudStep::AfterTools;
+        assert!(s.sends_now(None, now));
+        assert!(!s.sends_now(Some(Millis(now.0 - SEND_EVERY.0 + 1)), now));
+        assert!(s.sends_now(Some(Millis(now.0 - SEND_EVERY.0)), now));
+        assert!(CloudStep::TurnEnd.sends_now(Some(now), now));
+        assert!(!CloudStep::Start.sends_now(None, now));
+        // The scope: always at the start, at a prompt once it is old, never otherwise.
+        assert!(CloudStep::Start.asks_scope(Some(now), now));
+        assert!(!CloudStep::Prompt.asks_scope(Some(Millis(now.0 - 1)), now));
+        assert!(CloudStep::Prompt.asks_scope(Some(Millis(now.0 - SCOPE_EVERY.0)), now));
+        assert!(!CloudStep::TurnEnd.asks_scope(None, now));
     }
 
     #[test]
