@@ -1,0 +1,131 @@
+//! Putting a checkpoint's code back (plan 01, 3.7, "Continuing on the same machine").
+//!
+//! - The old session is gone: the code is already in the folder, so nothing is copied.
+//!   [`drift`] says what changed in the folder since the checkpoint, such as a half-done edit
+//!   from an agent that was stopped in the middle of one.
+//! - The old session may still run: [`into_worktree`] makes a new git worktree from the
+//!   checkpoint, with its changes uncommitted on top of the base commit. Build folders never
+//!   travel: they aren't in the bundle.
+
+use crate::capture::{CaptureError, Changed, Scratch, head_of};
+use crate::git::{Env, Repo};
+use std::path::Path;
+
+/// What differs between the checkpoint and the folder now, from the checkpoint to the folder.
+pub fn drift(folder: &Path, scratch: &Path, bundle: &Path) -> Result<Vec<Changed>, CaptureError> {
+    let repo = Repo::discover(folder)?;
+    let s = Scratch::new(&repo, scratch)?;
+    let commit = s.unbundle(bundle)?;
+    let now = s.tree_of_folder()?;
+    let env = s.env();
+    let then = format!("{commit}^{{tree}}");
+    let out = repo.git(
+        &env,
+        &[
+            "diff",
+            "--name-status",
+            "--no-renames",
+            "-z",
+            then.as_str(),
+            now.as_str(),
+        ],
+    )?;
+    let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty());
+    let mut changed = Vec::new();
+    while let (Some(status), Some(path)) = (parts.next(), parts.next()) {
+        changed.push(Changed {
+            status: String::from_utf8_lossy(status).into_owned(),
+            path: String::from_utf8_lossy(path).into_owned(),
+        });
+    }
+    Ok(changed)
+}
+
+/// Makes a worktree at `path` on a new branch `branch` from the checkpoint's base, with the
+/// checkpoint's changes in it, uncommitted. The bundle's objects go into the repository, since
+/// the worktree shares them.
+pub fn into_worktree(
+    folder: &Path,
+    bundle: &Path,
+    base: &str,
+    path: &Path,
+    branch: &str,
+) -> Result<(), CaptureError> {
+    let repo = Repo::discover(folder)?;
+    let env = Env::default();
+    let heads = repo.text(&env, &["bundle", "unbundle", &bundle.to_string_lossy()])?;
+    let commit = head_of(&heads, bundle)?;
+    let target = path.to_string_lossy();
+    repo.git(
+        &env,
+        &["worktree", "add", "-q", "-b", branch, target.as_ref(), base],
+    )?;
+    let wt = Repo::discover(path)?;
+    wt.git(&env, &["read-tree", "-u", "--reset", commit.as_str()])?;
+    // The index back to the base: every change shows as not yet staged, new files as untracked.
+    wt.git(&env, &["reset", "-q"])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::{Captured, capture};
+    use crate::redact::Redactor;
+    use crate::testutil::{TempDir, clone_with_work, fingerprint, git, write};
+
+    #[test]
+    fn a_worktree_gets_the_checkpoint_and_the_folder_stays() {
+        let t = TempDir::new("restore");
+        let work = clone_with_work(t.path());
+        write(&work, "src/lib.rs", "pub fn a() { 1 }\n");
+        write(&work, "src/new.rs", "new\n");
+        write(&work, "target/debug/app", "old program\n");
+        write(&work, ".gitignore", "target/\n");
+        let bundle = t.path().join("b");
+        let Captured::New { facts, .. } =
+            capture(&work, &t.path().join("s"), &bundle, &Redactor::new(), None).unwrap()
+        else {
+            panic!()
+        };
+        // The agent goes on editing after the checkpoint and is stopped halfway.
+        write(&work, "src/lib.rs", "pub fn a() { 1 + \n");
+        let before = fingerprint(&work);
+        let d = drift(&work, &t.path().join("s2"), &bundle).unwrap();
+        assert_eq!(
+            d,
+            [Changed {
+                status: "M".into(),
+                path: "src/lib.rs".into()
+            }]
+        );
+        assert_eq!(fingerprint(&work), before, "drift writes nothing");
+
+        let wt = t.path().join("continue");
+        into_worktree(
+            &work,
+            &bundle,
+            facts.base.as_deref().unwrap(),
+            &wt,
+            "agent-sync/continue-1",
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(wt.join("src/lib.rs")).unwrap(),
+            "pub fn a() { 1 }\n"
+        );
+        assert!(wt.join("src/new.rs").exists());
+        assert!(!wt.join("target").exists(), "build folders don't travel");
+        let status = git(&wt, &["status", "--short"]);
+        assert!(
+            status.lines().any(|l| l.trim() == "M src/lib.rs"),
+            "{status}"
+        );
+        assert!(status.contains("?? src/new.rs"), "{status}");
+        assert_eq!(
+            std::fs::read_to_string(work.join("src/lib.rs")).unwrap(),
+            "pub fn a() { 1 + \n",
+            "the old folder is left as it was"
+        );
+    }
+}

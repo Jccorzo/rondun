@@ -1,0 +1,401 @@
+//! Files written whole, under a lock (plan 01, section 2 "Two tools writing at once"; plan 05,
+//! 9.1 "Writing a file whole").
+//!
+//! A file is never written in place: the new bytes go to a temporary file in the same folder,
+//! which is flushed to disk and then renamed over the old one. A reader sees the old file or the
+//! new one, never half of each, and a crash leaves the old file and a stray temporary one.
+//!
+//! On Windows a rename fails while another program has the file open, which tools and antivirus
+//! do for a moment. [`replace_file`] retries for up to a second, then changes nothing and fails
+//! with [`std::io::ErrorKind::ResourceBusy`] ([`is_busy`]).
+//!
+//! Locks are taken on a separate `.lock` file, never on the file itself: on Windows a lock keeps
+//! others from reading the locked bytes. A lock goes away when its process ends, however it ends.
+
+use crate::Folders;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// How long [`replace_file`] retries a busy file.
+const BUSY_RETRY: Duration = Duration::from_secs(1);
+
+/// Whether an error means the file was busy: in use by another program, or locked by another
+/// agent-sync process for longer than the caller waited.
+pub fn is_busy(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::ResourceBusy
+}
+
+fn busy(path: &Path, why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::ResourceBusy,
+        format!("{} {why}; try again", path.display()),
+    )
+}
+
+fn temporary_beside(path: &Path) -> io::Result<PathBuf> {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} has no file name", path.display()),
+        )
+    })?;
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let mut tmp = std::ffi::OsString::from(".");
+    tmp.push(name);
+    tmp.push(format!(".{}-{n}.tmp", std::process::id()));
+    Ok(path.with_file_name(tmp))
+}
+
+fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    let tmp = temporary_beside(path)?;
+    let written = (|| {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        crate::sys::private_file_options(&mut options, private);
+        let mut file = options.open(&tmp)?;
+        if !private {
+            // Keep the mode of the file it replaces (a settings file stays as the person set it).
+            if let Ok(meta) = fs::metadata(path) {
+                crate::sys::copy_mode(&file, &meta)?;
+            }
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        let start = Instant::now();
+        loop {
+            match fs::rename(&tmp, path) {
+                Ok(()) => break,
+                Err(e) if crate::sys::rename_may_succeed_later(&e) => {
+                    if start.elapsed() >= BUSY_RETRY {
+                        return Err(busy(path, "is in use by another program"));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if let Some(parent) = path.parent() {
+            crate::sys::sync_dir(parent)?;
+        }
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Replaces `path` with `bytes`, whole: a temporary file beside it, flushed, then renamed. The
+/// replaced file's mode is kept. A busy file on Windows is retried for a second, then the call
+/// fails with [`is_busy`] and the file is as it was.
+///
+/// This takes no lock. To read, change and write a file that another process may write too, use
+/// [`edit_file`].
+pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, false)
+}
+
+/// [`replace_file`] for a file only this user may read: mode `0600` on Unix. On Windows files
+/// under the user's profile already are.
+pub fn replace_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, true)
+}
+
+/// Reads `path` (`None` when it doesn't exist), passes the bytes to `change`, and writes back what
+/// it returns, all under the lock at `lock`. `change` returns the new bytes, or `None` to leave the
+/// file alone, and a value for the caller. Another process that edits the same file with the same
+/// lock waits up to `wait`; after that the call fails with [`is_busy`] and nothing is written.
+pub fn edit_file<T, E>(
+    path: &Path,
+    lock: &Path,
+    wait: Duration,
+    change: impl FnOnce(Option<&[u8]>) -> Result<(Option<Vec<u8>>, T), E>,
+) -> Result<T, E>
+where
+    E: From<io::Error>,
+{
+    let _held = FileLock::acquire(lock, wait)?;
+    let old = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let (new, value) = change(old.as_deref())?;
+    if let Some(new) = new
+        && old.as_deref() != Some(new.as_slice())
+    {
+        replace_file(path, &new)?;
+    }
+    Ok(value)
+}
+
+/// An exclusive lock on a lock file, held until dropped or until the process ends.
+#[derive(Debug)]
+pub struct FileLock {
+    _file: File,
+    path: PathBuf,
+}
+
+impl FileLock {
+    fn open(path: &Path) -> io::Result<File> {
+        if let Some(parent) = path.parent() {
+            make_private_dir(parent)?;
+        }
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+    }
+
+    /// Takes the lock if it is free now.
+    pub fn try_acquire(path: &Path) -> io::Result<Option<FileLock>> {
+        let file = FileLock::open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(FileLock {
+                _file: file,
+                path: path.to_owned(),
+            })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    /// Takes the lock, waiting up to `wait`. After that it fails with [`is_busy`].
+    pub fn acquire(path: &Path, wait: Duration) -> io::Result<FileLock> {
+        let file = FileLock::open(path)?;
+        let start = Instant::now();
+        let mut pause = Duration::from_millis(1);
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    return Ok(FileLock {
+                        _file: file,
+                        path: path.to_owned(),
+                    });
+                }
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(e)) => return Err(e),
+            }
+            let spent = start.elapsed();
+            if spent >= wait {
+                return Err(busy(path, "is locked by another agent-sync process"));
+            }
+            std::thread::sleep(pause.min(wait - spent));
+            pause = (pause * 2).min(Duration::from_millis(20));
+        }
+    }
+
+    /// The lock file's path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// One core per person: a lock on [`Folders::core_lock`], held for the core's whole life. The
+/// socket may only be bound while it is held ([`crate::socket::CoreListener::bind`]).
+#[derive(Debug)]
+pub struct CoreLock(FileLock);
+
+impl CoreLock {
+    /// Takes the lock if no other core holds it, without waiting. `None`: a core already runs.
+    pub fn try_acquire(folders: &Folders) -> io::Result<Option<CoreLock>> {
+        make_private_dir(folders.run())?;
+        Ok(FileLock::try_acquire(&folders.core_lock())?.map(CoreLock))
+    }
+
+    /// The lock file's path.
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+/// Creates a folder and its parents, with mode `0700` on Unix for the folder itself. On Windows a
+/// folder under the user's profile is already private to them; its access list isn't changed.
+pub fn make_private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    crate::sys::make_private(path)
+}
+
+/// Whether only this user can read `path`, for `doctor`. `None` where this can't be told
+/// (Windows, for now: plan 05, 9.1 says `doctor` checks the access list; not built).
+pub fn is_private(path: &Path) -> io::Result<Option<bool>> {
+    crate::sys::is_private(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+
+    #[test]
+    fn replace_writes_the_whole_file_and_leaves_no_temporary() {
+        let dir = TestDir::new("replace");
+        let file = dir.path().join("settings.json");
+        replace_file(&file, b"one").unwrap();
+        replace_file(&file, b"two\r\nlines\r\n").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"two\r\nlines\r\n");
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+    }
+
+    #[test]
+    fn a_failed_replace_changes_nothing() {
+        let dir = TestDir::new("replace-fail");
+        // The target is a folder: the rename fails, the temporary file is removed.
+        let target = dir.path().join("folder");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("inside"), b"x").unwrap();
+        assert!(replace_file(&target, b"new").is_err());
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("folder")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_keeps_the_mode_and_private_files_are_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("mode");
+        let file = dir.path().join("s.json");
+        fs::write(&file, b"a").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        replace_file(&file, b"b").unwrap();
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        let secret = dir.path().join("token");
+        replace_private_file(&secret, b"t").unwrap();
+        assert_eq!(
+            fs::metadata(&secret).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        make_private_dir(&dir.path().join("p")).unwrap();
+        assert_eq!(is_private(&dir.path().join("p")).unwrap(), Some(true));
+    }
+
+    #[test]
+    fn a_held_lock_makes_others_wait_then_say_busy() {
+        let dir = TestDir::new("lock");
+        let lock = dir.path().join("locks").join("x.lock");
+        let held = FileLock::acquire(&lock, Duration::ZERO).unwrap();
+        assert!(FileLock::try_acquire(&lock).unwrap().is_none());
+        let start = Instant::now();
+        let err = FileLock::acquire(&lock, Duration::from_millis(100)).unwrap_err();
+        assert!(is_busy(&err), "{err}");
+        assert!(start.elapsed() < Duration::from_millis(500));
+        drop(held);
+        assert!(FileLock::try_acquire(&lock).unwrap().is_some());
+    }
+
+    #[test]
+    fn edit_file_reads_changes_and_writes_under_the_lock() {
+        let dir = TestDir::new("edit");
+        let file = dir.path().join("count");
+        let lock = dir.path().join("count.lock");
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (file, lock) = (file.clone(), lock.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..25 {
+                        edit_file(&file, &lock, Duration::from_secs(10), |old| {
+                            let n: u32 = old
+                                .map(|b| std::str::from_utf8(b).unwrap().parse().unwrap())
+                                .unwrap_or(0);
+                            Ok::<_, io::Error>((Some((n + 1).to_string().into_bytes()), ()))
+                        })
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "200");
+        // `None` writes nothing.
+        edit_file(&file, &lock, Duration::ZERO, |_| {
+            Ok::<_, io::Error>((None, ()))
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "200");
+    }
+
+    #[test]
+    fn one_core_at_a_time() {
+        let dir = TestDir::new("core");
+        let folders = Folders::resolve(
+            crate::Os::current(),
+            &crate::Vars {
+                agent_sync_home: Some(dir.path().to_owned()),
+                user_id: Some("S-1".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let first = CoreLock::try_acquire(&folders).unwrap().unwrap();
+        let start = Instant::now();
+        assert!(CoreLock::try_acquire(&folders).unwrap().is_none());
+        assert!(start.elapsed() < Duration::from_millis(500));
+        drop(first);
+        assert!(CoreLock::try_acquire(&folders).unwrap().is_some());
+    }
+
+    /// Run only as a child of `a_killed_holder_frees_the_lock`: holds the lock in the variable
+    /// `AS_HOLD_LOCK`, says so, and waits to be killed.
+    #[test]
+    #[ignore = "a helper process, started by another test"]
+    fn hold_lock_until_killed() {
+        let Some(path) = std::env::var_os("AS_HOLD_LOCK") else {
+            return;
+        };
+        let _held = FileLock::try_acquire(Path::new(&path)).unwrap().unwrap();
+        println!("holding");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_killed_holder_frees_the_lock() {
+        use std::io::{BufRead, BufReader};
+        let dir = TestDir::new("killed");
+        let lock = dir.path().join("core.lock");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "files::tests::hold_lock_until_killed",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("AS_HOLD_LOCK", &lock)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("holding") {
+            line.clear();
+            assert!(
+                out.read_line(&mut line).unwrap() > 0,
+                "the child ended early"
+            );
+        }
+        let start = Instant::now();
+        assert!(FileLock::try_acquire(&lock).unwrap().is_none());
+        assert!(start.elapsed() < Duration::from_millis(500));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(FileLock::acquire(&lock, Duration::from_secs(5)).is_ok());
+    }
+}

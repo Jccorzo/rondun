@@ -94,3 +94,43 @@ decides. Add new ones at the end; when one is decided, write the decision and th
     `<server>/v0/version` without a key, so that route must answer without one (it is `Both`
     in `api::ROUTES`). `connect --cloud --server <url>` names the server until the team
     commands store it.
+
+
+## Hooks and adapters
+
+Numbered H1, H2, … so they don't collide with the list above.
+
+H1. **Hook samples that are documented, not recorded.** Claude Code 2.1.346 and agy 1.5.30
+    events in `crates/testkit/hooks/` are recorded from real runs in a throwaway repository with
+    project-level hooks. Codex (codex-cli 0.177.4) and Grok Build's terminal (grok 1.0.112) are
+    installed, but neither runs project hooks without trust saved in the person's own `~/.codex`
+    or `~/.grok`, and with a temporary home they have no sign-in; the desktop app isn't
+    installed. Their samples are written from the hook references (Grok's also from the docs
+    built into the `grok` binary) and say so in `source`. Record them once someone can run them
+    with a throwaway account.
+H2. **What the tools do with our answers (tested 2026-12-13).** Claude Code: `additionalContext`
+    on `PreToolUse` with no decision reaches the model and the edit goes ahead; a hook command
+    that doesn't exist (exec form) only prints a notice at the session end. agy 1.5.30: `deny`
+    with `reason` reaches the model; `allow` with `reason` does not, so a warning before an edit
+    waits for the session's next `PreInvocation`, where `injectSteps` reaches it; a missing hook
+    command lets every tool call through. Plan 01, section 5 says Grok Build's terminal has no
+    documented way to warn: the docs inside grok 1.0.112 document `additionalContext` on
+    `PreToolUse` and `PostToolUse`, so the adapter uses it there (not tested).
+H3. **Grok Build's desktop app blocks a `preToolUse` whose output isn't valid JSON.** So even the
+    fail-open answer prints `{"permission":"allow"}` there. A hook command that doesn't exist
+    exits non-zero with no output, which the docs say fails open; not tested.
+H4. **Codex's limits.** `Stop` doesn't say why. A `PostModelRequest` with `status: failed` and an
+    error that reads as a usage limit or billing pauses the session; other failed requests may
+    be retried and are ignored (the lease covers a dead session). Not tested on a real limit.
+H5. **Worktrees share a repository.** The hook names a repository by its cleaned `origin` address
+    (else `path:<top folder>`), read from `.git/config` without running git. Two worktrees of
+    one repository are then one repository, and edits of one file in both warn. If separate
+    worktrees should not warn each other, key by the top folder as well.
+H6. **Hook budget and input size.** The hook answers within 2 s (0.7 s for a session end: Claude
+    Code gives all end hooks 1.5 s together, Codex 1 s), else it prints the "nothing to say"
+    answer and exits 0. It reads at most 8 MiB of input: a `Write` of a larger file is dropped
+    whole, so it gets no warning.
+H7. **Claude Code's attended flag.** `claude -p` sets `CLAUDE_CODE_SESSION_ATTENDED=0` for its
+    hooks (seen in a recorded run; not documented). The adapter reads it only when the input is
+    Claude Code's own, because Claude Code's variables leak into every program it starts (agy's
+    recorded hooks saw `CLAUDECODE=1`).
