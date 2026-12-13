@@ -556,7 +556,8 @@ impl Pass<'_> {
             .store
             .seen_project(view, &|name: &str| name.to_owned())?;
         if row.follow == Follow::Off {
-            self.store.set_follow(&row.id, Follow::On, &this_machine())?;
+            self.store
+                .set_follow(&row.id, Follow::On, &this_machine())?;
         }
         Ok(())
     }

@@ -152,7 +152,10 @@ fn follow_goes_through_the_rule() {
     let (status, body) = s.ask("local_project_follow", &[p], off());
     assert_eq!(status, 403, "{body}");
     assert_eq!(body["error"]["code"], "not_allowed");
-    assert_eq!(body["error"]["message"], rules::project::ONLY_ON_THIS_MACHINE);
+    assert_eq!(
+        body["error"]["message"],
+        rules::project::ONLY_ON_THIS_MACHINE
+    );
     assert_eq!(follow_now(), rules::project::Follow::On);
 
     let (status, body) = s.ask("local_project_share", &[p], Some(json!({"team": "t-1"})));

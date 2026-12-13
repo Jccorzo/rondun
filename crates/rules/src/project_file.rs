@@ -1451,7 +1451,10 @@ mod tests {
             p
         );
         assert_eq!(
-            item_plan_name(None, "Checkout fails when the cart is empty, again and again"),
+            item_plan_name(
+                None,
+                "Checkout fails when the cart is empty, again and again"
+            ),
             "checkout-fails-when-the-cart-is-empty-ag"
         );
         assert!(check_path(&p).is_ok());

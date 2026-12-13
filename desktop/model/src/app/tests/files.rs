@@ -286,7 +286,10 @@ fn a_project_only_on_this_machine_has_no_switch() {
             .unwrap()
     };
     assert!(row("alpha").has_follow);
-    assert!(!row("beta").has_follow, "the core allows neither follow action");
+    assert!(
+        !row("beta").has_follow,
+        "the core allows neither follow action"
+    );
     assert_eq!(row("beta").sentence, "Only on this machine");
 }
 
