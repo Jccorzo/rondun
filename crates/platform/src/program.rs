@@ -16,6 +16,13 @@
 //! is moved in, one without a stamp was never checked and is deleted. Call it when the program
 //! starts and before each update. One folder holds one program (the stamps aren't named after
 //! it), as `~/.agent-sync/bin` does.
+//!
+//! Every step runs under one lock, `.update.lock` in that folder: an update holds it from the
+//! first copy to the last rename, and [`finish_update`] does nothing while another process holds
+//! it. So a copy that starts in the middle of an update never deletes its half-copied or
+//! not-yet-stamped file, and two copies never move the same file twice. Nothing ever writes into
+//! the program's own file: it is only renamed, so whoever starts it gets a whole old or a whole
+//! new program (or, on Windows, none in the instant between the two renames).
 
 use std::ffi::OsString;
 use std::fs;
@@ -163,10 +170,18 @@ pub fn replace_program(new: &Path, target: &Path, version: &str) -> io::Result<(
     replace_with(new, target, version, this_system())
 }
 
+/// How long an update waits for another one to finish.
+const UPDATE_WAIT: Duration = Duration::from_secs(30);
+
+fn lock_path(names: &Names) -> PathBuf {
+    names.dir.join(".update.lock")
+}
+
 fn replace_with(new: &Path, target: &Path, version: &str, swap: Swap) -> io::Result<()> {
     let names = Names::of(target)?;
     let stamp = names.dir.join(stamp_name(version)?);
     fs::create_dir_all(&names.dir)?;
+    let _held = crate::FileLock::acquire(&lock_path(&names), UPDATE_WAIT)?;
     finish_with(target, swap)?;
     // copying: a crash leaves only a part file, which the next run deletes.
     let part = names.unique("part");
@@ -189,7 +204,36 @@ fn replace_with(new: &Path, target: &Path, version: &str, swap: Swap) -> io::Res
 /// Finishes an update that a crash stopped half way, and deletes copies nothing runs any more.
 /// Safe to call at any time; does nothing when no update was under way.
 pub fn finish_update(target: &Path) -> io::Result<()> {
-    finish_with(target, this_system())
+    finish_unless_busy(target, this_system())
+}
+
+/// Whether the folder holds anything an update left: a new file, a stamp or a leftover copy.
+fn anything_left(names: &Names) -> io::Result<bool> {
+    for entry in fs::read_dir(&names.dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if (name.starts_with("update-") && name.ends_with(".stamp"))
+            || names.placed().file_name().is_some_and(|n| *n == *name)
+            || names.is_leftover(&name, "part")
+            || names.is_leftover(&name, "old")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`finish_with`] under the update lock, unless another process holds it: that one is
+/// updating or finishing, and leaves the folder done. Cheap when nothing is left: one listing
+/// of the folder, no lock (each hook calls this).
+fn finish_unless_busy(target: &Path, swap: Swap) -> io::Result<()> {
+    let names = Names::of(target)?;
+    if !names.dir.exists() || !anything_left(&names)? {
+        return Ok(());
+    }
+    match crate::FileLock::try_acquire(&lock_path(&names))? {
+        Some(_held) => finish_with(target, swap),
+        None => Ok(()),
+    }
 }
 
 fn finish_with(target: &Path, swap: Swap) -> io::Result<()> {
@@ -279,6 +323,57 @@ mod tests {
         drop(held);
         finish_update(&target).unwrap();
         assert_eq!(files(target.parent().unwrap()), ["agent-sync.exe"]);
+    }
+
+    /// A copy that starts while another one updates leaves the update alone: its not yet
+    /// stamped new file and its half copy stay, and the update finishes as planned.
+    #[test]
+    fn a_start_during_an_update_leaves_it_alone() {
+        let (_dir, target, download) = setup("busy");
+        let bin = target.parent().unwrap().to_owned();
+        let names = Names::of(&target).unwrap();
+        let held = crate::FileLock::try_acquire(&lock_path(&names))
+            .unwrap()
+            .unwrap();
+        fs::write(bin.join("agent-sync.part-1-2-3.exe"), b"half").unwrap();
+        fs::write(bin.join("agent-sync.new.exe"), b"v2").unwrap();
+        finish_update(&target).unwrap();
+        assert_eq!(
+            files(&bin),
+            [
+                "agent-sync.exe",
+                "agent-sync.new.exe",
+                "agent-sync.part-1-2-3.exe"
+            ]
+        );
+        drop(held);
+        fs::remove_file(bin.join("agent-sync.new.exe")).unwrap();
+        replace_program(&download, &target, "1.2.0").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v2");
+        assert_eq!(files(&bin), ["agent-sync.exe"]);
+    }
+
+    /// Copies started at once, each finishing the same half-done update: one moves the file
+    /// in, the others leave it, and none fails.
+    #[test]
+    fn copies_that_start_at_once_finish_an_update_once() {
+        let (_dir, target, _) = setup("many");
+        let bin = target.parent().unwrap().to_owned();
+        fs::write(bin.join("agent-sync.new.exe"), b"v2").unwrap();
+        fs::write(bin.join("update-1.2.0.stamp"), b"1.2.0").unwrap();
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let target = target.clone();
+                std::thread::spawn(move || finish_update(&target))
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap().unwrap();
+        }
+        // A copy that found the lock taken left the rest to the one that held it.
+        finish_update(&target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v2");
+        assert_eq!(files(&bin), ["agent-sync.exe"]);
     }
 
     #[test]
