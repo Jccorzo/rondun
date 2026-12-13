@@ -386,12 +386,15 @@ CREATE TABLE checkouts (
 ) STRICT;
 
 -- One change of one tool's settings file. At most one planned or applied change per tool and
--- file. A file we created had nothing to copy; a copy is named only once the change is applied.
+-- file. `sha_before` is the SHA-256 of the file before the change, or NULL when there was no
+-- file: then the change created it (`created_file`), and there was nothing to copy. An empty
+-- file has the hash of no bytes, and undo gives it back empty. A copy is named only once the
+-- change is applied.
 CREATE TABLE setup_changes (
   id TEXT PRIMARY KEY,
   tool TEXT NOT NULL {tool},
   file TEXT NOT NULL CHECK (length(file) > 0),
-  sha_before TEXT NOT NULL CHECK (length(sha_before) = 64),
+  sha_before TEXT CHECK (sha_before IS NULL OR length(sha_before) = 64),
   -- The exact texts inserted, and the members created as paths of keys: JSON lists.
   pieces TEXT NOT NULL CHECK (json_valid(pieces) AND json_type(pieces) = 'array'),
   created TEXT NOT NULL CHECK (json_valid(created) AND json_type(created) = 'array'),
@@ -399,14 +402,14 @@ CREATE TABLE setup_changes (
   backup TEXT,
   state TEXT NOT NULL {state},
   changed_ms INTEGER NOT NULL,
-  CHECK (created_file = 0 OR (backup IS NULL AND sha_before = '{nothing}')),
+  CHECK (created_file = (sha_before IS NULL)),
+  CHECK (created_file = 0 OR backup IS NULL),
   CHECK (backup IS NULL OR state IN ({kept}))
 ) STRICT;
 CREATE UNIQUE INDEX setup_one_live ON setup_changes (tool, file) WHERE state IN ({live});
 "#,
         tool = check_in::<Agent>("tool"),
         state = check_in::<SetupState>("state"),
-        nothing = crate::setup::SHA_OF_NOTHING,
     ) + &sessions_without_handle()
 }
 
@@ -1069,6 +1072,11 @@ INSERT INTO setup_changes (id, tool, file, sha_before, pieces, created, created_
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     '["\"hooks\": {}"]', '[["hooks"]]', 0, '/home/ana/.agent-sync/backups/settings.json.1',
     'applied', 900);
+-- A file connect created: there was none before, so there is no hash and no copy.
+INSERT INTO setup_changes (id, tool, file, sha_before, pieces, created, created_file, backup,
+    state, changed_ms)
+  VALUES ('chg-codex', 'codex', '/home/ana/.codex/hooks.json', NULL,
+    '["{\n  \"hooks\": {}\n}\n"]', '[["hooks"]]', 1, NULL, 'applied', 950);
 "#,
         ),
         (

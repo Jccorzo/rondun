@@ -12,6 +12,7 @@
 
 mod board;
 mod claims;
+mod cloud_projects;
 pub mod copies;
 mod error;
 mod items;
@@ -30,6 +31,7 @@ mod tool_events;
 mod tool_process;
 
 pub use claims::{ClaimRow, Taken};
+pub use cloud_projects::CloudProjects;
 pub use error::StoreError;
 pub use items::ItemRow;
 pub use machine::MachineCheck;
@@ -40,7 +42,7 @@ pub use project_files::{
 pub use projects::{ProjectRow, ShortcutRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
-pub use setup::{SHA_OF_NOTHING, SetupChangeRow};
+pub use setup::SetupChangeRow;
 pub use takeovers::{Restated, TakeoverRow};
 pub use team::TeamCopy;
 pub use tool_process::ToolProcess;

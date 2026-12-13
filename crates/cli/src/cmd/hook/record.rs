@@ -33,6 +33,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct Recorded {
     pub reply: Reply,
     pub then: Option<SaveCheckpoint>,
+    /// The store's ids of the session and repository, for the project files' step.
+    pub ids: super::files::Ids,
 }
 
 /// Records `ev` for `repo`, with its files as repository paths. `carries`: text given at this
@@ -49,10 +51,22 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
     };
     let mut reply = reply_of(ev.event, answer.verdict, answer.context.clone());
     let Some(session) = answer.session.as_ref() else {
-        return Some(Recorded { reply, then: None });
+        return Some(Recorded {
+            reply,
+            ..Recorded::default()
+        });
+    };
+    let ids = super::files::Ids {
+        session: Some(session.id.clone()),
+        repository: Some(session.repository_id.clone()),
+        item: answer.item.clone(),
     };
     if answer.outcome == store::EventOutcome::Refused {
-        return Some(Recorded { reply, then: None });
+        return Some(Recorded {
+            reply,
+            then: None,
+            ids,
+        });
     }
     // The tool's process, so a commit made below it names this session (open question G1).
     if let Some(tool) = platform::tool_process()
@@ -91,7 +105,7 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
         transcript: ev.transcript.as_ref().map(|t| t.text.clone()),
         folder: repo.root.clone(),
     });
-    Some(Recorded { reply, then })
+    Some(Recorded { reply, then, ids })
 }
 
 fn open(folders: &Folders) -> Option<store::Store> {

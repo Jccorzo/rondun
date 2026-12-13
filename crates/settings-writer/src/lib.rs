@@ -134,12 +134,10 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The hash recorded for a file that doesn't exist.
-pub const NO_FILE: &str = "none";
-
-/// The hash of a file's bytes, or [`NO_FILE`].
-pub fn hash_of(bytes: Option<&[u8]>) -> String {
-    bytes.map_or_else(|| NO_FILE.to_string(), sha::hex)
+/// The SHA-256 of a file's bytes, in hex; `None` when there is no file. An empty file has the
+/// hash of no bytes: it is a file, and undo gives it back empty.
+pub fn hash_of(bytes: Option<&[u8]>) -> Option<String> {
+    bytes.map(sha::hex)
 }
 
 /// The change one file would get.
@@ -147,7 +145,8 @@ pub fn hash_of(bytes: Option<&[u8]>) -> String {
 pub struct FilePreview {
     pub target: Target,
     pub before: Option<Vec<u8>>,
-    pub sha_before: String,
+    /// [`hash_of`] `before`: `None` when there is no file.
+    pub sha_before: Option<String>,
     /// The file after the change; the same as `before` when there is nothing to do.
     pub after: Vec<u8>,
     pub pieces: Vec<String>,
@@ -248,6 +247,15 @@ impl UndoPreview {
         };
         diff::diff(&text(&self.before), &text(&self.after), 2)
     }
+}
+
+/// The file undo expects to find.
+#[derive(Clone, Copy)]
+enum Seen<'a> {
+    /// Whatever is there.
+    Any,
+    /// The file whose [`hash_of`] the person saw in a preview (`None`: no file).
+    Was(Option<&'a str>),
 }
 
 /// The new content of a file undo writes.
@@ -412,7 +420,6 @@ impl Writer<'_> {
                         sha_before: p.sha_before.clone(),
                         pieces: p.pieces.clone(),
                         created: p.created.clone(),
-                        created_file: p.before.is_none(),
                         backup: None,
                         state,
                         changed_ms: now,
@@ -505,7 +512,7 @@ impl Writer<'_> {
                     r.changed_ms = now;
                     if to == SetupState::Applied
                         && let Some(dir) = &self.backups
-                        && !r.created_file
+                        && !r.created_file()
                     {
                         r.backup = Some(file_key(&dir.join(format!("{id}.bak"))));
                     }
@@ -576,19 +583,20 @@ impl Writer<'_> {
         }
         targets(agent, &self.machine)
             .into_iter()
-            .map(|t| self.undo_file(&t, None, now))
+            .map(|t| self.undo_file(&t, Seen::Any, now))
             .collect()
     }
 
     /// Removes what `connect` added to one file, only if the file is still the one the person
-    /// saw: `seen` is its [`hash_of`] from the preview. Checked under our lock for the file, so
-    /// a file changed since the preview gets [`Error::ChangedSincePreview`] and is not written.
-    pub fn undo_seen(&self, t: &Target, seen: &str, now: Millis) -> Result<Undone, Error> {
+    /// saw: `seen` is its [`hash_of`] from the preview (`None`: there was no file). Checked
+    /// under our lock for the file, so a file changed since the preview gets
+    /// [`Error::ChangedSincePreview`] and is not written.
+    pub fn undo_seen(&self, t: &Target, seen: Option<&str>, now: Millis) -> Result<Undone, Error> {
         self.settle(now).map_err(|err| Error::Io {
             file: t.file.clone(),
             err,
         })?;
-        self.undo_file(t, Some(seen), now)
+        self.undo_file(t, Seen::Was(seen), now)
     }
 
     /// The applied change of `t`'s file, if any.
@@ -637,13 +645,15 @@ impl Writer<'_> {
             .collect()
     }
 
-    fn undo_file(&self, t: &Target, seen: Option<&str>, now: Millis) -> Result<Undone, Error> {
+    fn undo_file(&self, t: &Target, seen: Seen<'_>, now: Millis) -> Result<Undone, Error> {
         let file = &t.file;
         let change = self.applied_change(t)?;
         let (mv, how) = {
             let _held = self.disk.lock(file).map_err(|e| Error::io(file, e))?;
             let bytes = self.read_text(file)?;
-            if seen.is_some_and(|seen| hash_of(bytes.as_deref()) != seen) {
+            if let Seen::Was(seen) = seen
+                && hash_of(bytes.as_deref()).as_deref() != seen
+            {
                 return Err(Error::ChangedSincePreview { file: file.clone() });
             }
             let r = self.removal(t, bytes.as_deref(), change.as_ref())?;
@@ -726,7 +736,9 @@ impl Writer<'_> {
                 });
             }
         };
-        let ours_alone = change.map_or(t.own_file(), |c| c.created_file);
+        // A file we created is deleted only when nothing but ours is in it: no member and no
+        // comment of the person's. Otherwise ours are removed and the file stays.
+        let ours_alone = change.map_or(t.own_file(), Change::created_file);
         let (how, write) = if ours_alone && plan::only_ours_left(t, &new_text) {
             (Undone::Deleted, NewFile::Delete)
         } else {

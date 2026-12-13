@@ -11,7 +11,279 @@
 use super::Deadline;
 use super::repo::Repo;
 use adapters::{Event, Reply};
-use std::time::Instant;
+use local_core::files::cloud::{self, CloudStep, RealSandbox};
+use platform::Folders;
+use rules::Millis;
+use rules::session::HookEvent;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use store::Store;
+
+/// How long past its own time a files step may run before the watchdog ends the hook: enough
+/// to finish one request already sent.
+pub const MARGIN: Duration = Duration::from_millis(1500);
+
+/// The store's ids of the event's session and repository, when the store recorded it.
+#[derive(Clone, Debug, Default)]
+pub struct Ids {
+    pub session: Option<String>,
+    pub repository: Option<String>,
+    /// The item the session holds after the event.
+    pub item: Option<String>,
+}
+
+/// Whether this hook runs in a cloud sandbox: the same test `hook.sh` makes, or the mark
+/// `connect --cloud` leaves.
+pub fn in_sandbox(folders: &Folders, var: impl Fn(&str) -> Option<String>) -> bool {
+    var("AGENT_SYNC_CLOUD").is_some_and(|v| !v.is_empty())
+        || var("CLAUDE_CODE_REMOTE").as_deref() == Some("true")
+        || folders.dot().join("cloud").join("installed").is_file()
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn now() -> Millis {
+    local_core::daemon::system_now()
+}
+
+fn open(folders: &Folders) -> Option<Store> {
+    Store::open(&folders.data().join(store::FILE_NAME)).ok()
+}
+
+/// Whether this event tells the agent where the files are: at a start (and so after a
+/// compaction) when the event carries text, and for a tool whose start carries nothing, at the
+/// first event of the session that does (`Store::take_files_line`).
+fn line_due(store: &mut Store, event: HookEvent, carries: bool, session: Option<&str>) -> bool {
+    if !carries {
+        return false;
+    }
+    let took = session.is_some_and(|s| store.take_files_line(s, now()).unwrap_or(false));
+    took || event == HookEvent::Start
+}
+
+/// A folder as the line shows it: the full path, ending in a separator.
+fn shown(folder: &Path) -> String {
+    let mut s = folder.to_string_lossy().into_owned();
+    if !s.ends_with(std::path::MAIN_SEPARATOR) {
+        s.push(std::path::MAIN_SEPARATOR);
+    }
+    s
+}
+
+/// The line on a laptop (plan 07, 4.5): the repository's project folder and each active
+/// shortcut's folder this machine keeps. No request of any kind.
+fn laptop_line(store: &mut Store, folders: &Folders, repository: &str) -> Option<String> {
+    let project =
+        local_core::files::project_of_repository(store, folders, repository, now()).ok()?;
+    let folder = local_core::files::folder_of(folders, &project);
+    let scope = store.scope_of(repository).ok()?;
+    let read_only: Vec<String> = scope
+        .shortcuts
+        .iter()
+        .filter_map(|(source, prefix)| {
+            let p = store.project(source).ok()?;
+            Some(format!(
+                "{}{prefix}",
+                shown(&local_core::files::folder_of(folders, &p))
+            ))
+        })
+        .collect();
+    Some(rules::project::briefing_line(
+        &shown(&folder),
+        &project.name,
+        &read_only,
+        true,
+        false,
+    ))
+}
+
+/// The files' part of one event. Calls `say` exactly once, as early as it can, with the line
+/// for the agent when this event gets one. In a sandbox, then runs the event's files step.
+pub fn at_event(
+    ev: &Event,
+    repo: &Repo,
+    ids: &Ids,
+    carries: bool,
+    started: Instant,
+    deadline: &Deadline,
+    say: impl FnOnce(Option<String>),
+) {
+    let Some(folders) = Folders::from_env().ok() else {
+        return say(None);
+    };
+    let (Some(mut store), Some(repository)) = (open(&folders), ids.repository.clone()) else {
+        return say(None);
+    };
+    let due = line_due(&mut store, ev.event, carries, ids.session.as_deref());
+    if !in_sandbox(&folders, env) {
+        let line = due
+            .then(|| laptop_line(&mut store, &folders, &repository))
+            .flatten();
+        return say(line);
+    }
+    let has_state = cloud::state_path(&folders, &repo.root).is_file();
+    let Some(step) = CloudStep::of(ev.event, has_state) else {
+        return say(None);
+    };
+    let server = local_core::config::server_url(&folders)
+        .ok()
+        .flatten()
+        .and_then(|url| {
+            local_core::net::Server::for_cloud(&url, env(local_core::net::CLOUD_KEY_VARIABLE)).ok()
+        });
+    let Some(server) = server else {
+        eprintln!("{}", cloud::NO_SERVER);
+        return say(None);
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return say(None);
+    };
+    deadline.extend_to(started + step.deadline() + MARGIN);
+    let plan = if step.saves_plan() {
+        plan_text(&mut store, ev, ids, &repo.root)
+    } else {
+        None
+    };
+    let mut sandbox = RealSandbox::new(&mut store, &folders, server, repo.root.clone(), repository);
+    sandbox.plan = plan;
+    runtime.block_on(cloud::at_event(&mut sandbox, ev.event, started, due, say));
+}
+
+/// The session's plan as `checkpoint save` writes it (`checkpoint::session_plan::plan_md`), made
+/// only when the step asks: the same text, so the project keeps one version of it.
+fn plan_text(
+    store: &mut Store,
+    ev: &Event,
+    ids: &Ids,
+    top: &Path,
+) -> Option<cloud::PlanText<'static>> {
+    let session = ids.session.clone()?;
+    let transcript = std::path::PathBuf::from(&ev.transcript.as_ref()?.text);
+    let item = ids.item.as_ref().and_then(|id| {
+        let i = store.item(id, now()).ok()?;
+        Some(checkpoint::facts::ItemRef {
+            id: i.id,
+            number: i.number,
+            title: Some(i.title),
+        })
+    });
+    let agent = ev.agent;
+    let top = top.to_path_buf();
+    Some(Box::new(move |now: Millis| {
+        let home = platform::Vars::from_process().ok()?.home?;
+        let text = checkpoint::session_plan::plan_md(
+            agent,
+            &transcript,
+            &home,
+            &session,
+            item.as_ref(),
+            now,
+            &checkpoint::redact::Redactor::for_checkout(&top),
+        )?;
+        Some((session, text))
+    }))
+}
+
+/// How long `agent-sync files pull|push` may take (plan 07, 6.5).
+pub const BY_HAND: Duration = Duration::from_secs(60);
+
+/// `agent-sync files pull` (`push: false`) and `files push`, for a cloud tool without hooks
+/// (plan 07, 6.5): the start's step, and the turn end's step without a plan. The pull prints
+/// the line the agent would have been told. On a laptop it does nothing: the core syncs.
+pub fn by_hand(push: bool) -> super::super::Exit {
+    use super::super::Exit;
+    let Ok(folders) = Folders::from_env() else {
+        return Exit::Unexpected;
+    };
+    if !in_sandbox(&folders, env) {
+        println!("Not in a cloud sandbox: agent-sync's core syncs the project files here.");
+        return Exit::Done;
+    }
+    let Some(repo) = std::env::current_dir()
+        .ok()
+        .and_then(|d| super::repo::find(&d))
+    else {
+        eprintln!("Run it in the repository's folder.");
+        return Exit::WrongUse;
+    };
+    let Some(server) = local_core::config::server_url(&folders)
+        .ok()
+        .flatten()
+        .and_then(|url| {
+            local_core::net::Server::for_cloud(&url, env(local_core::net::CLOUD_KEY_VARIABLE)).ok()
+        })
+    else {
+        eprintln!("{}", cloud::NO_SERVER);
+        return Exit::Done;
+    };
+    if folders.create().is_err() {
+        return Exit::Unexpected;
+    }
+    let Some(mut store) = open(&folders) else {
+        return Exit::Unexpected;
+    };
+    let spec = store::RepositorySpec {
+        root_key: repo.root_key.clone(),
+        name: repo.name.clone(),
+    };
+    let Ok(repository) = store.ensure_repository(&spec, now()) else {
+        return Exit::Unexpected;
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return Exit::Unexpected;
+    };
+    let sent_before = load_sent_at(&folders, &repo.root);
+    let event = if push {
+        HookEvent::TurnDone
+    } else {
+        HookEvent::Start
+    };
+    let mut said = None;
+    {
+        let mut sandbox = RealSandbox::new(
+            &mut store,
+            &folders,
+            server,
+            repo.root.clone(),
+            repository.id,
+        );
+        runtime.block_on(cloud::within(
+            &mut sandbox,
+            event,
+            Instant::now(),
+            Some(BY_HAND),
+            !push,
+            |line| said = line,
+        ));
+    }
+    if push {
+        let sent_after = load_sent_at(&folders, &repo.root);
+        if sent_after.is_some() && sent_after != sent_before {
+            println!("Project files sent.");
+        } else {
+            println!("Not every project file was sent. Run it again before you finish.");
+        }
+    } else if let Some(line) = said {
+        println!("{line}");
+    }
+    Exit::Done
+}
+
+/// When this checkout's files were last sent, by the state file.
+fn load_sent_at(folders: &Folders, top: &Path) -> Option<api::Time> {
+    let bytes = std::fs::read(cloud::state_path(folders, top)).ok()?;
+    serde_json::from_slice::<cloud::CloudState>(&bytes)
+        .ok()?
+        .sent_at
+}
 
 /// `reply` with the files' line added to the text the agent gets: after the text already there,
 /// after an empty line.
@@ -24,19 +296,6 @@ pub fn with_line(mut reply: Reply, line: Option<String>) -> Reply {
         None => line,
     });
     reply
-}
-
-/// The files' part of one event. Calls `say` exactly once, as early as it can, with the line
-/// for the agent when this event gets one.
-pub fn at_event(
-    _ev: &Event,
-    _repo: &Repo,
-    _carries: bool,
-    _started: Instant,
-    _deadline: &Deadline,
-    say: impl FnOnce(Option<String>),
-) {
-    say(None);
 }
 
 #[cfg(test)]

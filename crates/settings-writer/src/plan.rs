@@ -417,7 +417,11 @@ fn hollow(v: &Node, our_group: bool) -> bool {
 }
 
 /// Whether a file we created holds nothing but what we created it with, so undo may delete it.
+/// A comment is the person's: the members we create hold no `/`, so any `/` left is in one.
 pub fn only_ours_left(t: &Target, text: &str) -> bool {
+    if text.contains('/') {
+        return false;
+    }
     match parse(text) {
         Ok(None) => true,
         Ok(Some(root)) => root.as_object().is_some_and(|ms| {

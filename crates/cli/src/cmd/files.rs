@@ -52,6 +52,10 @@ pub enum What {
     },
     /// One pass over every followed project now, and wait for it.
     Sync,
+    /// In a cloud sandbox whose tool runs no hooks: fetch the project files now.
+    Pull,
+    /// In a cloud sandbox whose tool runs no hooks: send the project files now.
+    Push,
     /// Share a project of this machine with a team.
     Share {
         project: String,
@@ -200,6 +204,12 @@ fn word<T: ClosedList>(w: &api::OpenWord<T>) -> String {
 
 pub fn run(c: Command) -> Exit {
     let Command::Files { what } = c;
+    // The sandbox's steps, from the files-hook area: no core, the cloud key, its own store.
+    match what {
+        Some(What::Pull) => return super::hook::files::by_hand(false),
+        Some(What::Push) => return super::hook::files::by_hand(true),
+        _ => {}
+    }
     match go(what.unwrap_or(What::Status)) {
         Ok(()) => Exit::Done,
         Err(Stop(e)) => e,
@@ -288,6 +298,8 @@ fn go(what: What) -> Result<(), Stop> {
             Ok(())
         }
         What::Sync => sync(&mut c),
+        // Answered by `run` before the store is opened here.
+        What::Pull | What::Push => Ok(()),
         What::Share { project: p, team } => {
             person_only(&mut c)?;
             let p = project(&mut c, Some(&p))?;

@@ -159,6 +159,80 @@ fn a_file_the_writer_cant_read_is_left_alone() {
     assert_eq!(o.status.code(), Some(2));
 }
 
+/// Each tool's folder, and the files `connect` writes in it, as paths under the home.
+const FRESH: [(&str, &[&str], &[&str]); 4] = [
+    ("claude-code", &[".claude"], &[".claude/settings.json"]),
+    ("codex", &[".codex"], &[".codex/hooks.json"]),
+    (
+        "cursor",
+        &[".cursor", ".grok"],
+        &[".cursor/hooks.json", ".grok/hooks/agent-sync.json"],
+    ),
+    ("antigravity", &[".gemini"], &[".gemini/config/hooks.json"]),
+];
+
+/// A fresh machine: the tool is installed, but its settings file doesn't exist yet. Connect
+/// creates it; disconnect and uninstall delete it again, and doctor shows the tool meanwhile.
+#[test]
+fn on_a_machine_without_the_settings_file_connect_creates_it_and_disconnect_deletes_it() {
+    for (tool, folders, files) in FRESH {
+        let h = Home::new(&format!("fresh-{tool}"));
+        for f in folders {
+            std::fs::create_dir_all(h.home().join(f)).unwrap();
+        }
+        let o = h.run(&["connect", tool, "--yes"]);
+        assert_eq!(o.status.code(), Some(0), "{tool}: {}", text(&o));
+        for f in files {
+            let written = read(&h.home().join(f)).unwrap_or_else(|| panic!("{tool}: {f}"));
+            assert!(
+                String::from_utf8(written).unwrap().contains("--agent"),
+                "{tool}: {f}"
+            );
+        }
+        let o = h.run(&["doctor"]);
+        assert!(
+            text(&o).contains("Waiting for the first event")
+                || text(&o).contains("Needs your approval"),
+            "{tool}: {}",
+            text(&o)
+        );
+        let o = h.run(&["disconnect", tool]);
+        assert_eq!(o.status.code(), Some(0), "{tool}: {}", text(&o));
+        for f in files {
+            assert_eq!(read(&h.home().join(f)), None, "{tool}: {f} is left");
+        }
+        // Connect again works, and uninstall deletes the files as well.
+        let o = h.run(&["connect", tool, "--yes"]);
+        assert_eq!(o.status.code(), Some(0), "{tool}: {}", text(&o));
+        let o = h.run(&["uninstall", "--yes"]);
+        assert_eq!(o.status.code(), Some(0), "{tool}: {}", text(&o));
+        for f in files {
+            assert_eq!(read(&h.home().join(f)), None, "{tool}: {f} is left");
+        }
+    }
+}
+
+/// An empty settings file is a file: disconnect gives it back empty, it doesn't delete it.
+#[test]
+fn an_empty_settings_file_is_given_back_empty() {
+    for (tool, _, files) in FRESH {
+        let h = Home::new(&format!("empty-{tool}"));
+        for f in files {
+            h.put(f, b"");
+        }
+        let o = h.run(&["connect", tool, "--yes"]);
+        assert_eq!(o.status.code(), Some(0), "{tool}: {}", text(&o));
+        for f in files {
+            assert_ne!(read(&h.home().join(f)), Some(Vec::new()), "{tool}: {f}");
+        }
+        let o = h.run(&["disconnect", tool]);
+        assert_eq!(o.status.code(), Some(0), "{tool}: {}", text(&o));
+        for f in files {
+            assert_eq!(read(&h.home().join(f)), Some(Vec::new()), "{tool}: {f}");
+        }
+    }
+}
+
 /// Whether this test runs on Windows, without `cfg` (only `platform` may use it).
 fn cfg_windows() -> bool {
     std::env::consts::OS == "windows"

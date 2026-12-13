@@ -170,7 +170,8 @@ fn a_broken_store_lets_the_tool_go_on() {
     assert_eq!(out, r#"{"permission":"allow"}"#);
 }
 
-/// The text the agent gets from an answer, in any tool's format.
+/// The text the agent gets from an answer, in any tool's format, without the line about the
+/// project files (`hook_files.rs` tests that one).
 fn told(out: &str) -> String {
     if out.is_empty() {
         return String::new();
@@ -186,6 +187,8 @@ fn told(out: &str) -> String {
     ]
     .iter()
     .filter_map(|x| x.as_str())
+    .flat_map(|x| x.split("\n\n"))
+    .filter(|block| !block.starts_with("Project files (not in git):"))
     .collect::<Vec<_>>()
     .join("\n")
 }
