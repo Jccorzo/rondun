@@ -788,3 +788,10 @@ PF38. **Who checks the restated plan.** `checkpoint::handover::read_restated` as
     `MemoryLocal`) always give `takeover: None`, so `sync_confirm` answers "This session took
     nothing over." for every session today; a takeover is confirmed through restated.md. An
     owner for local-core.
+
+PF39. **The plan's time.** `plan.md`'s header says when the plan last changed (the newest of
+    the plan's call or file and its step calls), not when the checkpoint was taken, so the same
+    plan gives the same text at every checkpoint and `save_session_plan` adds no version for
+    it. When the conversation gives no time, the checkpoint's time is used. `checkpoint save`
+    writes the plan into the project folder after the checkpoint is stored; a failure there is
+    said on stderr and doesn't fail the checkpoint.

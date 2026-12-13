@@ -726,7 +726,7 @@ mod tests {
     fn the_handover_shows_the_plan_before_the_stopped_agent() {
         let t = crate::testutil::TempDir::new("handover-plan");
         let work = crate::testutil::clone_with_work(t.path());
-        let plan = "# Plan\n\nSession s1, Claude Code. Saved 2026-12-13 15:02 UTC.\n\n## Plan (approved by the person)\n\nWrite the CSV writer.\n\n## Steps\n\n- [x] Read the exporter\n- [ ] Add tests\n";
+        let plan = "# Plan\n\nSession s1, Claude Code. Last changed 2026-12-13 15:02 UTC.\n\n## Plan (approved by the person)\n\nWrite the CSV writer.\n\n## Steps\n\n- [x] Read the exporter\n- [ ] Add tests\n";
         let mut f = facts();
         let build_with = |f: &Facts, plan: Option<&str>| {
             build(

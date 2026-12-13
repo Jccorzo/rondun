@@ -293,18 +293,15 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
     // tool's private folder: `checkpoint::session_plan`), as the text of `plan.md`.
     let plan = transcript.as_deref().and_then(|path| {
         let home = platform::Vars::from_process().ok()?.home?;
-        let plan = session_plan::capture(agent, path, &home)?;
-        let handle = rules::session::handle(session);
-        Some(session_plan::render(
-            &plan,
-            &session_plan::Header {
-                session: &handle,
-                agent,
-                item: item_ref.as_ref(),
-                at: now,
-            },
+        session_plan::plan_md(
+            agent,
+            path,
+            &home,
+            session,
+            item_ref.as_ref(),
+            now,
             &redactor,
-        ))
+        )
     });
     let saved = shelf()?.take(Take {
         session,
@@ -321,6 +318,9 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
     match saved {
         Ok(s) => {
             println!("Saved checkpoint {} of session {session}.", s.seq());
+            if let Some(text) = &plan {
+                save_plan_in_project(session, text, now);
+            }
             Ok(Exit::Done)
         }
         Err(TakeError::Busy) => {
@@ -328,6 +328,25 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
             Ok(Exit::Done)
         }
         Err(e) => Err(unexpected(e)),
+    }
+}
+
+/// Puts the session's plan into its repository's project folder as a personal file
+/// (`local_core::files::save_session_plan`), with or without the core and a server: the core
+/// finds it at its next scan. The text is already redacted and cut. A failure is said and
+/// doesn't fail the checkpoint, which already has the plan.
+fn save_plan_in_project(session: &str, text: &str, now: Millis) {
+    let saved = folders().and_then(|f| {
+        let mut store = open_store()?;
+        local_core::files::save_session_plan(&mut store, &f, session, text, now)
+            .map_err(|e| unexpected(e.refusal().message))
+    });
+    match saved {
+        Ok(Some(p)) => println!("Saved the session's plan as {}.", p.full_path.display()),
+        Ok(None) => {}
+        Err(Failure(_, why)) => {
+            eprintln!("agent-sync: the session's plan wasn't saved in the project: {why}")
+        }
     }
 }
 

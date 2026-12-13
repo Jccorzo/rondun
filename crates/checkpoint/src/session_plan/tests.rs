@@ -307,6 +307,7 @@ fn exit_plan_mode_gives_the_plan_text_and_whether_it_was_approved() {
     assert_eq!(text.approved, Some(true));
     assert_eq!(text.at, parse_time("2026-12-13T15:02:00.000Z"));
     assert!(plan.steps.is_empty());
+    assert_eq!(plan.changed_at, text.at);
 
     // Refused by the person.
     let refused = lines(&[
@@ -442,6 +443,8 @@ fn task_create_and_update_give_the_steps_in_order() {
             step("Rewrite the parser", PlanStep::Dropped),
         ]
     );
+    // The last TaskUpdate.
+    assert_eq!(plan.changed_at, parse_time("2026-12-13T15:04:02.000Z"));
     let text = render(&plan, &header(Millis(0)), &Redactor::new());
     assert!(text.ends_with(
         "## Steps\n\n- [x] Read the exporter\n- [ ] (doing) Write the CSV writer, with quoting\n- [ ] Add tests\n- [-] (dropped) Rewrite the parser\n"
@@ -489,6 +492,7 @@ fn a_codex_update_plan_gives_the_steps() {
             step("Add tests", PlanStep::Pending),
         ]
     );
+    assert_eq!(plan.changed_at, parse_time("2026-12-13T15:06:00.000Z"));
 }
 
 #[test]
@@ -545,6 +549,7 @@ fn a_secret_in_a_plan_is_replaced() {
             at: None,
         }),
         steps: vec![step(&format!("Rotate {key}"), PlanStep::Pending)],
+        changed_at: None,
     };
     let text = render(&plan, &header(Millis(0)), &r);
     assert!(!text.contains(&key));
@@ -567,6 +572,7 @@ fn plan_md_has_its_header_parts_and_is_cut_at_a_line_end() {
             at: None,
         }),
         steps: Vec::new(),
+        changed_at: None,
     };
     let at = parse_time("2026-12-13T15:02:59.999Z").unwrap();
     let text = render(
@@ -579,7 +585,7 @@ fn plan_md_has_its_header_parts_and_is_cut_at_a_line_end() {
     );
     assert_eq!(
         text,
-        "# Plan\n\nSession s_ab12cd, Claude Code. Item #42 \"Add CSV export\". Saved 2026-12-13 15:02 UTC.\n\n## Plan (not approved)\n\nDo it.\n\n"
+        "# Plan\n\nSession s_ab12cd, Claude Code. Item #42 \"Add CSV export\". Last changed 2026-12-13 15:02 UTC.\n\n## Plan (not approved)\n\nDo it.\n\n"
     );
     let long = SessionPlan {
         text: Some(PlanText {
@@ -588,6 +594,7 @@ fn plan_md_has_its_header_parts_and_is_cut_at_a_line_end() {
             at: None,
         }),
         steps: Vec::new(),
+        changed_at: None,
     };
     let text = render(&long, &header(Millis(0)), &Redactor::new());
     assert!(text.len() <= PLAN_MAX_BYTES);
@@ -605,4 +612,27 @@ fn times_read_and_written_in_utc() {
     assert_eq!(utc_minute(Millis(0)), "1970-01-01 00:00");
     let at = parse_time("2024-02-29T23:59:00Z").unwrap();
     assert_eq!(utc_minute(at), "2024-02-29 23:59");
+}
+
+#[test]
+fn the_same_plan_gives_the_same_plan_md_at_every_checkpoint() {
+    let t = TempDir::new("same");
+    let home = home_with_plans(&t);
+    let r = Redactor::new();
+    for name in [
+        "plan_claude_code_exit_plan_mode.jsonl",
+        "plan_claude_code_tasks.jsonl",
+        "plan_codex_update_plan.jsonl",
+    ] {
+        let path = file(t.path(), name, &sample(name, &home));
+        let agent = if name.contains("codex") {
+            Agent::Codex
+        } else {
+            Agent::ClaudeCode
+        };
+        let first = plan_md(agent, &path, &home, "sess-1", None, Millis(1_000), &r).unwrap();
+        let day_later = plan_md(agent, &path, &home, "sess-1", None, Millis::DAY, &r).unwrap();
+        assert_eq!(first, day_later, "{name}");
+        assert!(first.contains("Session s_"), "{first}");
+    }
 }

@@ -36,6 +36,9 @@ pub struct SessionPlan {
     /// The plan as the agent wrote it, in Markdown.
     pub text: Option<PlanText>,
     pub steps: Vec<Step>,
+    /// When the plan or its steps last changed, as the conversation (or the plan file) says.
+    /// `plan.md`'s header shows it, so the same plan gives the same text at every checkpoint.
+    pub changed_at: Option<Millis>,
 }
 
 /// The plan's text, and whether the person approved it.
@@ -62,7 +65,7 @@ pub struct Header<'a> {
     pub session: &'a str,
     pub agent: Agent,
     pub item: Option<&'a ItemRef>,
-    /// When it is saved.
+    /// When the plan last changed ([`SessionPlan::changed_at`]); else when it is saved.
     pub at: Millis,
 }
 
@@ -119,6 +122,8 @@ fn claude_code(text: &str, home: &Path) -> SessionPlan {
     // `TaskCreate` calls waiting for the result that gives their task's id.
     let mut creating: Vec<(String, String)> = Vec::new();
     let mut todos: Option<Vec<Step>> = None;
+    // When the steps last changed.
+    let mut steps_at: Option<Millis> = None;
     for line in text.lines() {
         let Ok(d) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -175,6 +180,7 @@ fn claude_code(text: &str, home: &Path) -> SessionPlan {
                                 _ => continue,
                             };
                             if let Some((_, step)) = tasks.iter_mut().find(|(t, _)| *t == task) {
+                                steps_at = steps_at.max(at);
                                 if let Some(s) = input.get("status").and_then(Value::as_str) {
                                     step.status = step_status(s);
                                 }
@@ -205,6 +211,7 @@ fn claude_code(text: &str, home: &Path) -> SessionPlan {
                                 })
                                 .unwrap_or_default();
                             todos = Some(list);
+                            steps_at = steps_at.max(at);
                         }
                         _ => {}
                     }
@@ -249,6 +256,7 @@ fn claude_code(text: &str, home: &Path) -> SessionPlan {
                             task_number(&text_of(b.get("content").unwrap_or(&Value::Null)))
                         });
                         if let Some(task) = task {
+                            steps_at = steps_at.max(at);
                             tasks.push((
                                 task,
                                 Step {
@@ -306,8 +314,10 @@ fn claude_code(text: &str, home: &Path) -> SessionPlan {
         }),
         (None, None) => None,
     };
+    let text = text.filter(|t| !t.markdown.trim().is_empty());
     SessionPlan {
-        text: text.filter(|t| !t.markdown.trim().is_empty()),
+        changed_at: text.as_ref().and_then(|t| t.at).max(steps_at),
+        text,
         steps,
     }
 }
@@ -363,6 +373,7 @@ pub fn plan_file(path: &Path, home: &Path) -> Option<(String, Option<Millis>)> {
 /// Codex's session file: the newest `update_plan` call is the whole list.
 fn codex(text: &str) -> SessionPlan {
     let mut steps: Option<Vec<Step>> = None;
+    let mut changed_at = None;
     for line in text.lines() {
         let Ok(d) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -382,6 +393,10 @@ fn codex(text: &str) -> SessionPlan {
         let Some(list) = args.get("plan").and_then(Value::as_array) else {
             continue;
         };
+        changed_at = d
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_time);
         steps = Some(
             list.iter()
                 .map(|s| Step {
@@ -394,7 +409,34 @@ fn codex(text: &str) -> SessionPlan {
     SessionPlan {
         text: None,
         steps: steps.unwrap_or_default(),
+        changed_at,
     }
+}
+
+/// The text of `plan.md` for a session, from its tool's conversation: [`capture`], then
+/// [`render`] with the time the plan last changed (else `now`), so a plan that didn't change
+/// gives the same text at every checkpoint. `None`: no plan.
+pub fn plan_md(
+    agent: Agent,
+    transcript: &Path,
+    home: &Path,
+    session: &str,
+    item: Option<&ItemRef>,
+    now: Millis,
+    redactor: &Redactor,
+) -> Option<String> {
+    let plan = capture(agent, transcript, home)?;
+    let handle = rules::session::handle(session);
+    Some(render(
+        &plan,
+        &Header {
+            session: &handle,
+            agent,
+            item,
+            at: plan.changed_at.unwrap_or(now),
+        },
+        redactor,
+    ))
 }
 
 /// The text of `plan.md`: redacted, at most `PLAN_MAX_BYTES`, cut at a line end when longer.
@@ -416,7 +458,7 @@ pub fn render(plan: &SessionPlan, header: &Header<'_>, redactor: &Redactor) -> S
             }
         }
     }
-    let _ = writeln!(top, " Saved {} UTC.\n", utc_minute(header.at));
+    let _ = writeln!(top, " Last changed {} UTC.\n", utc_minute(header.at));
     let mut body = String::new();
     if let Some(t) = &plan.text {
         let state = match t.approved {
