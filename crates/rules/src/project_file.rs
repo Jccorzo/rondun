@@ -498,6 +498,62 @@ pub fn mentions_item(path: &str, heading: Option<&str>, number: Option<i64>, tit
     })
 }
 
+/// The key that ties a saved plan to its work item (plan 07, 7.4): `#42` for an item with a
+/// number, else its title as [`item_plan_name`] cleans it. The store keeps it for each plan file
+/// ([`plan_item_of`]) and looks a session's item up by it.
+pub fn plan_item_key(number: Option<i64>, title: &str) -> String {
+    match number {
+        Some(n) => format!("#{n}"),
+        None => item_plan_name(None, title),
+    }
+}
+
+/// The work item a saved plan is for, read from the plan file itself, as a [`plan_item_key`]:
+/// the line under `plan.md`'s heading (`Session s_ab12cd, Claude Code. Item #42 "Add CSV
+/// export". …`), else its name (`personal/plans/2026-12-13-42-add-csv-export.md`, made by
+/// [`plan_path`] from [`item_plan_name`]). `start`: the file's first bytes, when it is text.
+/// `None` for a file outside [`PLANS_FOLDER`], or one that names no item.
+pub fn plan_item_of(path: &str, start: Option<&str>) -> Option<String> {
+    let name = path.strip_prefix(PLANS_FOLDER)?;
+    if name.contains('/') {
+        return None;
+    }
+    if let Some(line) = start.and_then(|t| t.lines().take(5).find(|l| l.starts_with("Session "))) {
+        return item_in_header(line);
+    }
+    // `<date>-<number>-<title>.md`: the number right after the date.
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    let rest = stem.get(11..).filter(|_| {
+        let d = stem.as_bytes();
+        d.len() > 11
+            && d[..10].iter().enumerate().all(|(k, c)| match k {
+                4 | 7 => *c == b'-',
+                _ => c.is_ascii_digit(),
+            })
+            && d[10] == b'-'
+    })?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let after = &rest[digits.len()..];
+    if digits.is_empty() || !(after.is_empty() || after.starts_with('-')) {
+        return None;
+    }
+    Some(format!("#{}", digits.parse::<i64>().ok()?))
+}
+
+/// The item named by `plan.md`'s line under its heading: ` Item #42 "Title".` or ` Item
+/// "Title".`. `None` when the line names no item.
+fn item_in_header(line: &str) -> Option<String> {
+    let at = line.find(". Item ")? + ". Item ".len();
+    let rest = &line[at..];
+    if let Some(num) = rest.strip_prefix('#') {
+        let digits: String = num.chars().take_while(char::is_ascii_digit).collect();
+        return Some(plan_item_key(Some(digits.parse().ok()?), ""));
+    }
+    let title = rest.strip_prefix('"')?;
+    let end = title.find("\". ").or_else(|| title.rfind("\"."))?;
+    Some(plan_item_key(None, &title[..end]))
+}
+
 /// The shortest cleaned title that counts as a mention: shorter ones (`fix`, `docs`) are in
 /// too many names.
 pub const TITLE_MENTION_MIN: usize = 8;
@@ -1830,5 +1886,48 @@ mod tests {
             assert!(SEARCH_PER_FILE < SEARCH_MATCHES);
         }
         assert!(plan_path("2026-12-13", "x").starts_with(PLANS_FOLDER));
+    }
+
+    #[test]
+    fn a_plan_file_names_its_item_in_its_first_lines_or_its_name() {
+        let path = plan_path("2026-12-13", &item_plan_name(Some(42), "Add CSV export"));
+        let key = plan_item_key(Some(42), "Add CSV export");
+        assert_eq!(key, "#42");
+        // By its name alone.
+        assert_eq!(plan_item_of(&path, None), Some(key.clone()));
+        assert_eq!(
+            plan_item_of(&path, Some("not a plan.md")),
+            Some(key.clone())
+        );
+        // By the line under plan.md's heading, whatever the name.
+        let header = "# Plan\n\nSession s_ab12cd, Claude Code. Item #42 \"Add CSV export\". Last changed 2026-12-13 15:02 UTC.\n";
+        let named = "personal/plans/2026-12-13-s-ab12cd.md";
+        assert_eq!(plan_item_of(named, Some(header)), Some(key.clone()));
+        // An item without a number, by its title.
+        let local =
+            "# Plan\n\nSession s_ab12cd, Codex. Item \"Tidy the notes\". Last changed x UTC.\n";
+        assert_eq!(
+            plan_item_of(named, Some(local)),
+            Some(plan_item_key(None, "Tidy the notes"))
+        );
+        assert_eq!(plan_item_key(None, "Tidy the notes"), "tidy-the-notes");
+        // The header wins over the name.
+        let other = "# Plan\n\nSession s_x, Codex. Item #7 \"Other\". Last changed x UTC.\n";
+        assert_eq!(plan_item_of(&path, Some(other)), Some("#7".into()));
+        // No item: a session's own plan, a file outside the plans, a date that isn't a number.
+        assert_eq!(plan_item_of(named, None), None);
+        assert_eq!(
+            plan_item_of(
+                named,
+                Some("# Plan\n\nSession s_x, Codex. Last changed x UTC.\n")
+            ),
+            None
+        );
+        assert_eq!(plan_item_of("notes/2026-12-13-42-add.md", None), None);
+        assert_eq!(plan_item_of("personal/plans/2026-12-13.md", None), None);
+        assert_eq!(
+            plan_item_of("personal/plans/old/2026-12-13-42-x.md", None),
+            None
+        );
     }
 }
