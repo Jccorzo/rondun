@@ -188,6 +188,25 @@ impl Redactor {
         r
     }
 
+    /// [`Redactor::for_repository`] for a checkout on this machine: the home folder from `HOME`
+    /// (or `USERPROFILE`), and the author from the repository's git config.
+    pub fn for_checkout(top: &Path) -> Redactor {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from);
+        let mut author = Vec::new();
+        if let Ok(repo) = crate::git::Repo::discover(top) {
+            for key in ["user.name", "user.email"] {
+                if let Ok(v) = repo.text(&Default::default(), &["config", "--get", key])
+                    && !v.is_empty()
+                {
+                    author.push(v);
+                }
+            }
+        }
+        Redactor::for_repository(top, home.as_deref(), &author)
+    }
+
     /// Every secret in `text`, in order, without overlaps.
     pub fn find(&self, text: &str) -> Vec<Hit> {
         let mut hits = Vec::new();
