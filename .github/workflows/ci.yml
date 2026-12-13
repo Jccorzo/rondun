@@ -65,8 +65,8 @@ jobs:
       - run: hushrun run --scope checkpoint checkpoint-clippy -- cargo clippy -p checkpoint --all-targets --locked -- -D warnings
       - run: hushrun run --scope platform platform-test -- cargo nextest run -p platform --locked
       - run: hushrun run --scope platform platform-clippy -- cargo clippy -p platform --all-targets --locked -- -D warnings
-      - run: hushrun run --scope local local-test -- cargo nextest run -p store -p local-core -p cli --locked
-      - run: hushrun run --scope local local-clippy -- cargo clippy -p store -p local-core -p cli --all-targets --locked -- -D warnings
+      - run: hushrun run --scope local local-test -- cargo nextest run -p store -p local-core -p cli -p update --locked
+      - run: hushrun run --scope local local-clippy -- cargo clippy -p store -p local-core -p cli -p update --all-targets --locked -- -D warnings
       - run: hushrun run --scope desktop-logic desktop-logic-test -- cargo nextest run -p desktop-model -p desktop-link --locked -E 'not binary(scan)'
       - run: hushrun run --scope desktop-scan desktop-scan -- cargo test -p desktop-model --test scan --locked
       - run: hushrun run --scope desktop-ui desktop-ui-test -- cargo nextest run -p desktop-views --features test-support,hot-ui --locked
@@ -143,7 +143,7 @@ jobs:
       - uses: hushrun/hushrun/action/setup@0d6c719855fbae11fbf7495fa2d16b29ab0d8e31 # v0.9.0
       - run: hushrun run --scope platform platform-test-windows -- cargo nextest run -p platform --locked
       - run: hushrun run --scope platform platform-clippy-windows -- cargo clippy -p platform --all-targets --locked -- -D warnings
-      - run: hushrun run --scope local local-test-windows -- cargo nextest run -p store -p local-core -p cli --locked
+      - run: hushrun run --scope local local-test-windows -- cargo nextest run -p store -p local-core -p cli -p update --locked
       - run: hushrun run --scope checkpoint checkpoint-test-windows -- cargo nextest run -p checkpoint --locked
       - run: hushrun run --scope settings-writer settings-writer-test-windows -- cargo nextest run -p settings-writer --locked
       # The MSI build follows this command when the app exists.

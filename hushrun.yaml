@@ -99,6 +99,7 @@ scopes:
       - "crates/store/**"
       - "crates/local-core/**"
       - "crates/cli/**"
+      - "crates/update/**"
       - "crates/testkit/**"
       - "crates/adapters/Cargo.toml"
       - "crates/adapters/src/**"

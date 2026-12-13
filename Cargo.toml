@@ -17,6 +17,7 @@ default-members = [
   "crates/local-core",
   "crates/cli",
   "crates/testkit",
+  "crates/update",
   "xtask",
 ]
 
@@ -49,6 +50,7 @@ checkpoint = { path = "crates/checkpoint" }
 store = { path = "crates/store" }
 local-core = { path = "crates/local-core" }
 testkit = { path = "crates/testkit" }
+update = { path = "crates/update" }
 desktop-model = { path = "desktop/model" }
 desktop-link = { path = "desktop/link" }
 desktop-views = { path = "desktop/views" }

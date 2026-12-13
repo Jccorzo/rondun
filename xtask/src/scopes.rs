@@ -80,7 +80,7 @@ const CRATE_SCOPES: &[CrateScope] = &[
     },
     CrateScope {
         name: "local",
-        tested: &["store", "local-core", "cli"],
+        tested: &["store", "local-core", "cli", "update"],
         extra: &[],
         exclude_md: true,
     },
