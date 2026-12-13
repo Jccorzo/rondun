@@ -8,7 +8,7 @@ use crate::closed_list;
 use crate::item::{Intake, ItemStatus, Source};
 use crate::message::{MessageKind, MessageState};
 use crate::note::NoteState;
-use crate::people::Role;
+use crate::people::{InvitationStatus, MachineState, MembershipFacts, MembershipMove, Role};
 use crate::session::SessionStatus;
 
 closed_list! {
@@ -48,6 +48,12 @@ closed_list! {
         RejectNote = "reject_note", "Decline",
         RetireNote = "retire_note", "Retire",
         DeleteCheckpoint = "delete_checkpoint", "Delete saved work",
+        ChangeSettings = "change_settings", "Change settings",
+        Invite = "invite", "Invite someone",
+        ChangeRole = "change_role", "Change role",
+        RemoveMember = "remove_member", "Remove from the team",
+        RemoveMachine = "remove_machine", "Remove this machine",
+        RevokeInvitation = "revoke_invitation", "Revoke",
     }
 }
 
@@ -282,6 +288,134 @@ pub fn checkpoint_actions(state: CheckpointState, actor: &Actor) -> Vec<Allowed>
     vec![verdict]
 }
 
+/// The gate of the team's own decisions (settings, invitations): a member, in the browser, an
+/// admin.
+fn admin_gate(action: Action, actor: &Actor, not_admin: &'static str) -> Allowed {
+    if actor.role.is_none() {
+        no(action, NOT_MEMBER)
+    } else if actor.surface != Surface::Browser {
+        no(action, IN_BROWSER)
+    } else if !actor.role.is_some_and(Role::is_admin) {
+        no(action, not_admin)
+    } else {
+        yes(action)
+    }
+}
+
+/// The actions on a repository's settings, for this actor. Only an admin saves them, in the
+/// browser (plan 02, 3.6).
+pub fn settings_actions(actor: &Actor) -> Vec<Allowed> {
+    vec![admin_gate(
+        Action::ChangeSettings,
+        actor,
+        "Only an admin changes settings.",
+    )]
+}
+
+/// The actions on a team as a whole, for this actor: inviting people.
+pub fn team_actions(actor: &Actor) -> Vec<Allowed> {
+    vec![admin_gate(
+        Action::Invite,
+        actor,
+        "Only an admin invites people.",
+    )]
+}
+
+fn membership_reason(code: crate::Code) -> &'static str {
+    match code {
+        crate::Code::NotMember => NOT_MEMBER,
+        crate::Code::LastOwner => "A team needs an owner. Make someone else owner first.",
+        _ => "Only an admin changes members; only an owner changes owners.",
+    }
+}
+
+/// The actions on one membership, for this actor, from the facts `membership_step` reads.
+/// `change_role` is allowed when at least one other role is.
+pub fn member_actions(facts: MembershipFacts, surface: Surface) -> Vec<Allowed> {
+    if facts.actor_role.is_none() {
+        return vec![
+            no(Action::ChangeRole, NOT_MEMBER),
+            no(Action::RemoveMember, NOT_MEMBER),
+        ];
+    }
+    if surface != Surface::Browser {
+        return vec![
+            no(Action::ChangeRole, IN_BROWSER),
+            no(Action::RemoveMember, IN_BROWSER),
+        ];
+    }
+    let change = if facts.actor_is_target {
+        no(Action::ChangeRole, "Nobody changes their own role.")
+    } else {
+        let mut first_refusal = None;
+        let mut any = false;
+        for role in <Role as crate::ClosedList>::ALL {
+            if *role == facts.target_role {
+                continue;
+            }
+            match crate::people::membership_step(facts, MembershipMove::ChangeRole(*role)) {
+                Ok(_) => any = true,
+                Err(r) => {
+                    first_refusal.get_or_insert(r.code);
+                }
+            }
+        }
+        if any {
+            yes(Action::ChangeRole)
+        } else {
+            no(
+                Action::ChangeRole,
+                membership_reason(first_refusal.unwrap_or(crate::Code::NotAllowed)),
+            )
+        }
+    };
+    let remove = match crate::people::membership_step(facts, MembershipMove::Remove) {
+        Ok(_) => yes(Action::RemoveMember),
+        Err(r) => no(Action::RemoveMember, membership_reason(r.code)),
+    };
+    vec![change, remove]
+}
+
+/// The actions on a machine, for this actor: its person or an admin removes it.
+pub fn machine_actions(
+    state: MachineState,
+    is_owner_of_machine: bool,
+    actor: &Actor,
+) -> Vec<Allowed> {
+    let verdict = if actor.role.is_none() {
+        no(Action::RemoveMachine, NOT_MEMBER)
+    } else if state == MachineState::Removed {
+        no(Action::RemoveMachine, "It is removed already.")
+    } else if actor.surface != Surface::Browser {
+        no(Action::RemoveMachine, IN_BROWSER)
+    } else if crate::people::machine_remove(state, is_owner_of_machine, actor.role).is_ok() {
+        yes(Action::RemoveMachine)
+    } else {
+        no(
+            Action::RemoveMachine,
+            "Only its person or an admin removes it.",
+        )
+    };
+    vec![verdict]
+}
+
+/// The actions on an invitation, for this actor: an admin revokes an open one.
+pub fn invitation_actions(status: InvitationStatus, actor: &Actor) -> Vec<Allowed> {
+    if status != InvitationStatus::Open {
+        let verdict = if actor.role.is_none() {
+            no(Action::RevokeInvitation, NOT_MEMBER)
+        } else {
+            no(Action::RevokeInvitation, "It is not open.")
+        };
+        return vec![verdict];
+    }
+    vec![admin_gate(
+        Action::RevokeInvitation,
+        actor,
+        "Only an admin revokes invitations.",
+    )]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,5 +552,79 @@ mod tests {
         );
         let deleted = checkpoint_actions(CheckpointState::Deleting, &member(Surface::Browser));
         assert!(!deleted[0].allowed);
+    }
+
+    #[test]
+    fn team_decisions_are_an_admins_in_the_browser() {
+        let admin = Actor {
+            surface: Surface::Browser,
+            role: Some(Role::Admin),
+            is_holders_person: false,
+            is_sender: false,
+        };
+        assert!(settings_actions(&admin)[0].allowed);
+        assert!(team_actions(&admin)[0].allowed);
+        let member = member(Surface::Browser);
+        let s = settings_actions(&member)[0];
+        assert!(!s.allowed);
+        assert_eq!(s.reason, Some("Only an admin changes settings."));
+        let app = Actor {
+            surface: Surface::App,
+            ..admin
+        };
+        assert!(!settings_actions(&app)[0].allowed);
+        assert!(invitation_actions(InvitationStatus::Open, &admin)[0].allowed);
+        assert!(!invitation_actions(InvitationStatus::Expired, &admin)[0].allowed);
+        assert!(!invitation_actions(InvitationStatus::Open, &member)[0].allowed);
+        assert!(machine_actions(MachineState::Active, true, &member)[0].allowed);
+        assert!(!machine_actions(MachineState::Active, false, &member)[0].allowed);
+        assert!(machine_actions(MachineState::Active, false, &admin)[0].allowed);
+        assert!(!machine_actions(MachineState::Removed, true, &admin)[0].allowed);
+    }
+
+    #[test]
+    fn member_actions_follow_membership_step() {
+        let facts = |actor_role, actor_is_target, target_role, owners| MembershipFacts {
+            actor_role,
+            actor_is_target,
+            target_role,
+            owners,
+        };
+        let last_owner = member_actions(
+            facts(Some(Role::Owner), true, Role::Owner, 1),
+            Surface::Browser,
+        );
+        assert!(!find(&last_owner, Action::ChangeRole).allowed);
+        let leave = find(&last_owner, Action::RemoveMember);
+        assert!(!leave.allowed);
+        assert_eq!(
+            leave.reason,
+            Some("A team needs an owner. Make someone else owner first.")
+        );
+        let admin_on_member = member_actions(
+            facts(Some(Role::Admin), false, Role::Member, 1),
+            Surface::Browser,
+        );
+        assert!(admin_on_member.iter().all(|a| a.allowed));
+        let admin_on_owner = member_actions(
+            facts(Some(Role::Admin), false, Role::Owner, 2),
+            Surface::Browser,
+        );
+        assert!(admin_on_owner.iter().all(|a| !a.allowed));
+        let member_on_member = member_actions(
+            facts(Some(Role::Member), false, Role::Member, 1),
+            Surface::Browser,
+        );
+        assert!(
+            member_on_member
+                .iter()
+                .all(|a| !a.allowed && a.reason.is_some())
+        );
+        let self_leave = member_actions(
+            facts(Some(Role::Member), true, Role::Member, 1),
+            Surface::Browser,
+        );
+        assert!(find(&self_leave, Action::RemoveMember).allowed);
+        assert!(!find(&self_leave, Action::ChangeRole).allowed);
     }
 }

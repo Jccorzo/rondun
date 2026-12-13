@@ -1,0 +1,81 @@
+{
+  "counts": {
+    "accepted": 1,
+    "suggested": 1
+  },
+  "notes": [
+    {
+      "actions": [
+        {
+          "action": "accept_note",
+          "allowed": true
+        },
+        {
+          "action": "reject_note",
+          "allowed": true
+        },
+        {
+          "action": "retire_note",
+          "allowed": false,
+          "reason": "Only an accepted note is retired."
+        }
+      ],
+      "body": "Run the checkout tests with --test-threads=1: they share a port.",
+      "decided_at": null,
+      "decided_by": null,
+      "id": "7e7e0000-0000-4000-8000-000000000001",
+      "path": "src/checkout/",
+      "review_after": 1799755200000,
+      "suggested_at": 1797076800000,
+      "suggested_by": "5e55a1c0-0000-4000-8000-000000000001",
+      "suggested_person": {
+        "id": "a0a00000-0000-4000-8000-000000000001",
+        "name": "Ana"
+      },
+      "version": 1,
+      "word": "suggested"
+    },
+    {
+      "actions": [
+        {
+          "action": "accept_note",
+          "allowed": false,
+          "reason": "It was decided already."
+        },
+        {
+          "action": "reject_note",
+          "allowed": false,
+          "reason": "It was decided already."
+        },
+        {
+          "action": "retire_note",
+          "allowed": true
+        }
+      ],
+      "body": "The staging database is reset every night.",
+      "decided_at": 1797091200000,
+      "decided_by": {
+        "id": "b0b00000-0000-4000-8000-000000000002",
+        "name": "Bob"
+      },
+      "id": "7e7e0000-0000-4000-8000-000000000002",
+      "path": null,
+      "review_after": 1799755200000,
+      "suggested_at": 1797076800000,
+      "suggested_by": "5e55a1c0-0000-4000-8000-000000000001",
+      "suggested_person": {
+        "id": "a0a00000-0000-4000-8000-000000000001",
+        "name": "Ana"
+      },
+      "version": 2,
+      "word": "accepted"
+    }
+  ],
+  "repository": {
+    "home": "team",
+    "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+    "name": "shop"
+  },
+  "server_time": 1797163200000,
+  "warning": null
+}
