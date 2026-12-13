@@ -211,8 +211,9 @@ fn connect_then_disconnect_gives_back_the_same_bytes() {
                 assert_eq!(case.state(), SetupState::Applied, "{what}");
                 let after = case.bytes().unwrap();
                 assert_eq!(after, p.after, "{what}");
+                let after_text = after.clone();
                 assert_eq!(case.found(), PieceInFile::Exact, "{what}");
-                let text = String::from_utf8(after.clone()).unwrap();
+                let text = String::from_utf8(after_text).unwrap();
                 jsonc::parse(&text).unwrap_or_else(|e| panic!("{what}: {e}\n{text}"));
                 if let Some(before) = &sample {
                     let before = std::str::from_utf8(before).unwrap();
@@ -231,7 +232,19 @@ fn connect_then_disconnect_gives_back_the_same_bytes() {
                 // Connecting again changes nothing.
                 assert!(case.preview().unwrap().already, "{what}");
 
+                // The undo preview shows exactly what undo then writes.
+                let shown = case
+                    .writer()
+                    .undo_preview(agent)
+                    .into_iter()
+                    .flatten()
+                    .find(|u| u.target.file == case.file)
+                    .unwrap();
+                assert_eq!(shown.after, sample, "{what}");
+                assert_eq!(case.bytes(), Some(after), "{what}: the preview wrote");
+
                 let undone = case.undo().unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(undone, shown.how, "{what}");
                 assert_eq!(case.bytes(), sample, "{what}: {undone:?}");
                 assert!(
                     matches!(undone, Undone::Exact | Undone::Deleted),

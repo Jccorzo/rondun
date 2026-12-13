@@ -226,6 +226,41 @@ pub enum Undone {
     AlreadyGone,
 }
 
+/// What undo would do to one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoPreview {
+    pub target: Target,
+    pub before: Option<Vec<u8>>,
+    /// `None` when undo deletes the file (or there is none).
+    pub after: Option<Vec<u8>>,
+    pub how: Undone,
+}
+
+impl UndoPreview {
+    /// The lines that change, with two lines of context.
+    pub fn diff(&self) -> Vec<diff::Line> {
+        let text = |b: &Option<Vec<u8>>| {
+            b.as_deref()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_default()
+        };
+        diff::diff(&text(&self.before), &text(&self.after), 2)
+    }
+}
+
+/// The new content of a file undo writes.
+enum NewFile {
+    Text(String),
+    Delete,
+}
+
+/// What undo does to one file.
+struct Removal {
+    mv: Option<SetupMove>,
+    how: Undone,
+    write: Option<NewFile>,
+}
+
 /// A file's state now, for `doctor` and the app.
 #[derive(Debug)]
 pub struct FileStatus {
@@ -534,45 +569,84 @@ impl Writer<'_> {
             .collect()
     }
 
-    fn undo_file(&self, t: &Target, now: Millis) -> Result<Undone, Error> {
-        let file = &t.file;
-        let key = file_key(file);
-        let change = self
+    /// The applied change of `t`'s file, if any.
+    fn applied_change(&self, t: &Target) -> Result<Option<Change>, Error> {
+        let key = file_key(&t.file);
+        Ok(self
             .journal
             .rows()
-            .map_err(self.journal_err(file))?
+            .map_err(self.journal_err(&t.file))?
             .into_iter()
             .find(|r| {
                 r.file == key && r.tool == t.agent.as_str() && r.state == SetupState::Applied
-            });
-        let (mv, result) = {
+            }))
+    }
+
+    fn read_text(&self, file: &Path) -> Result<Option<Vec<u8>>, Error> {
+        let bytes = self.disk.read(file).map_err(|e| Error::io(file, e))?;
+        if let Some(b) = &bytes {
+            plan::text_of(b).map_err(|why| Error::Unreadable {
+                file: file.to_path_buf(),
+                why,
+            })?;
+        }
+        Ok(bytes)
+    }
+
+    /// What undo would do to each file of `agent`, without writing.
+    pub fn undo_preview(&self, agent: Agent) -> Vec<Result<UndoPreview, Error>> {
+        targets(agent, &self.machine)
+            .into_iter()
+            .map(|t| {
+                let change = self.applied_change(&t)?;
+                let before = self.read_text(&t.file)?;
+                let r = self.removal(&t, before.as_deref(), change.as_ref())?;
+                Ok(UndoPreview {
+                    after: match r.write {
+                        Some(NewFile::Text(text)) => Some(text.into_bytes()),
+                        Some(NewFile::Delete) => None,
+                        None => before.clone(),
+                    },
+                    before,
+                    how: r.how,
+                    target: t,
+                })
+            })
+            .collect()
+    }
+
+    fn undo_file(&self, t: &Target, now: Millis) -> Result<Undone, Error> {
+        let file = &t.file;
+        let change = self.applied_change(t)?;
+        let (mv, how) = {
             let _held = self.disk.lock(file).map_err(|e| Error::io(file, e))?;
-            let bytes = self.disk.read(file).map_err(|e| Error::io(file, e))?;
-            let text = match &bytes {
-                Some(b) => Some(plan::text_of(b).map_err(|why| Error::Unreadable {
-                    file: file.clone(),
-                    why,
-                })?),
-                None => None,
-            };
-            self.remove_ours(t, text, change.as_ref())?
+            let bytes = self.read_text(file)?;
+            let r = self.removal(t, bytes.as_deref(), change.as_ref())?;
+            match r.write {
+                Some(NewFile::Delete) => self.disk.remove(file),
+                Some(NewFile::Text(text)) => self.disk.replace(file, text.as_bytes()),
+                None => Ok(()),
+            }
+            .map_err(|e| Error::io(file, e))?;
+            (r.mv, r.how)
         };
         if let (Some(c), Some(mv)) = (&change, mv) {
             self.finish(&c.id, SetupState::Applied, mv, now, file)?;
         }
-        Ok(result)
+        Ok(how)
     }
 
-    /// Under the lock: works out and writes the file without our entries. Returns the move for
-    /// the live change, if there is one, and what was done.
-    fn remove_ours(
+    /// Works out the file without our entries, the move for the live change if there is one,
+    /// and what that is called. Writes nothing.
+    fn removal(
         &self,
         t: &Target,
-        text: Option<&str>,
+        bytes: Option<&[u8]>,
         change: Option<&Change>,
-    ) -> Result<(Option<SetupMove>, Undone), Error> {
+    ) -> Result<Removal, Error> {
         let file = &t.file;
         let command = &self.machine.command;
+        let text = bytes.and_then(|b| plan::text_of(b).ok());
         let found = match text {
             Some(text) => plan::found(t, command, text).map_err(|why| Error::Unreadable {
                 file: file.clone(),
@@ -616,23 +690,28 @@ impl Writer<'_> {
             }
             // Nothing of ours in the file.
             _ => {
-                return Ok(match change {
-                    Some(_) => (Some(SetupMove::Gone), Undone::AlreadyGone),
-                    None => (None, Undone::NotConnected),
+                return Ok(Removal {
+                    mv: change.map(|_| SetupMove::Gone),
+                    how: if change.is_some() {
+                        Undone::AlreadyGone
+                    } else {
+                        Undone::NotConnected
+                    },
+                    write: None,
                 });
             }
         };
         let ours_alone = change.map_or(t.own_file(), |c| c.created_file);
-        let how = if ours_alone && plan::only_ours_left(t, &new_text) {
-            self.disk.remove(file).map_err(|e| Error::io(file, e))?;
-            Undone::Deleted
+        let (how, write) = if ours_alone && plan::only_ours_left(t, &new_text) {
+            (Undone::Deleted, NewFile::Delete)
         } else {
-            self.disk
-                .replace(file, new_text.as_bytes())
-                .map_err(|e| Error::io(file, e))?;
-            how
+            (how, NewFile::Text(new_text))
         };
-        Ok((Some(SetupMove::Undo { pieces_found: 1 }), how))
+        Ok(Removal {
+            mv: Some(SetupMove::Undo { pieces_found: 1 }),
+            how,
+            write: Some(write),
+        })
     }
 
     /// Each file of `agent`, as it is now.
