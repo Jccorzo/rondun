@@ -151,6 +151,7 @@ pub async fn pass(
         blobs: Blobs::new(folders),
         seq: None,
         at: None,
+        team_projects: Vec::new(),
         project: project.to_owned(),
     };
     let result = p.run(project).await;
@@ -190,6 +191,8 @@ struct Pass<'a> {
     seq: Option<i64>,
     /// The file the pass is working on, for the log when it fails.
     at: Option<String>,
+    /// The team's projects, as `GET …/projects` listed them in this pass.
+    team_projects: Vec<api::project::ProjectView>,
     /// The project's id: joining may change it to the team's.
     project: String,
 }
@@ -251,6 +254,7 @@ impl Pass<'_> {
         self.remove_stray_temps(&folder);
         let p = self.join(p).await?;
         let p = self.leave_if_gone(p).await?;
+        let p = self.refresh_repositories(p).await?;
         if p.home == Home::Leaving {
             self.clear_leaving(&p, &folder)?;
         }
@@ -421,6 +425,7 @@ impl Pass<'_> {
             .await;
         match reply {
             Reply::Done { answer, .. } => {
+                self.team_projects = answer.view.projects.clone();
                 if let Some(v) = answer.view.projects.iter().find(|v| v.id.as_str() == p.id) {
                     self.seq = Some(v.seq);
                     Ok(p)
@@ -437,6 +442,111 @@ impl Pass<'_> {
             }
             _ => Ok(p),
         }
+    }
+
+    /// What the server says of each team repository of this project (`GET …/repositories/{r}/
+    /// project`, plan 07, 3.3, 3.4 and 3.9): its shortcuts, kept as the server's copy, each new
+    /// one's source followed and each one that stopped its source no longer followed (when no
+    /// repository here reaches it any more); and its project, which an admin may have changed:
+    /// the repository then belongs to the new one, followed, and this one leaves (3.2), so no
+    /// old file is ever sent to the new project. Only on a machine of a person: a sandbox keeps
+    /// what its key's scope says.
+    async fn refresh_repositories(&mut self, p: ProjectRow) -> Result<ProjectRow, FilesError> {
+        let (Home::Team, Some(team), Some(server), true) = (
+            p.home,
+            p.team_id.clone(),
+            self.server,
+            self.options.record_deletes,
+        ) else {
+            return Ok(p);
+        };
+        let had = self.store.project_repositories(&p.id)?;
+        if had.is_empty() {
+            return Ok(p);
+        }
+        for repository in had {
+            let Some(team_repository) = self
+                .store
+                .repository(&repository, now())?
+                .team_repository_id
+            else {
+                continue;
+            };
+            let reply: Reply<One<api::project::RepositoryProject>> = server
+                .route::<(), _>("repository_project", &[&team, &team_repository], None, None)
+                .await;
+            let Reply::Done { answer, .. } = reply else {
+                continue;
+            };
+            let answer = answer.view;
+            let reached_before = self.reached_sources()?;
+            self.store.save_shortcuts(&repository, &answer.shortcuts)?;
+            if answer.project.id.as_str() != p.id {
+                // An admin moved the repository to another project.
+                self.follow(&answer.project)?;
+                self.store.set_repository_project(
+                    &repository,
+                    answer.project.id.as_str(),
+                    Some(&p.id),
+                )?;
+            }
+            let reached_now = self.reached_sources()?;
+            for id in reached_now.difference(&reached_before) {
+                if let Some(view) = self
+                    .team_projects
+                    .iter()
+                    .find(|v| v.id.as_str() == id)
+                    .cloned()
+                {
+                    self.follow(&view)?;
+                }
+            }
+            for id in reached_before.difference(&reached_now) {
+                if let Ok(source) = self.store.project(id)
+                    && source.follow == Follow::On
+                    && self.store.project_repositories(id)?.is_empty()
+                {
+                    self.store.set_follow(id, Follow::Off)?;
+                }
+            }
+        }
+        let p = self.store.project(&p.id)?;
+        if p.home == Home::Team && self.store.project_repositories(&p.id)?.is_empty() {
+            // No repository of this machine is in it any more: it leaves, as when the team
+            // stops listing it. Files never sent and personal files stay, as this machine's.
+            let reached = self.reached_sources()?;
+            if !reached.contains(&p.id) {
+                return Ok(self
+                    .store
+                    .project_home(&p.id, ProjectHomeMove::Leave, None)?);
+            }
+        }
+        Ok(p)
+    }
+
+    /// The projects the repositories of this machine reach through an active shortcut.
+    fn reached_sources(&mut self) -> Result<std::collections::BTreeSet<String>, FilesError> {
+        let mut out = std::collections::BTreeSet::new();
+        for r in self.store.repositories(now())? {
+            for s in self.store.shortcuts(&r.id)? {
+                if s.status == rules::project::ShortcutStatus::Active {
+                    out.insert(s.source_project_id);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A team project this machine keeps from now on: made with `on` the first time (3.9), and
+    /// followed again if it was dropped because nothing here reached it.
+    fn follow(&mut self, view: &api::project::ProjectView) -> Result<(), FilesError> {
+        let row = self
+            .store
+            .seen_project(view, &|name: &str| name.to_owned())?;
+        if row.follow == Follow::Off {
+            self.store.set_follow(&row.id, Follow::On)?;
+        }
+        Ok(())
     }
 
     /// Leaving, exactly (3.2): a team file whose bytes are a version this machine had from the

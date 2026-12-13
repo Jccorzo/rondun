@@ -1084,3 +1084,141 @@ async fn a_pass_that_fails_is_logged_once_and_the_project_reads_as_stopped() {
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[1].contains("runs again"), "{said:?}");
 }
+
+/// A repository of this machine, joined to `team` as the server's `server_repo`, whose project
+/// is `project`.
+fn joined_repository(m: &mut Machine, team: &TeamId, server_repo: &api::RepositoryId) -> String {
+    let now = rules::Millis(1);
+    let repo = m
+        .store
+        .ensure_repository(
+            &store::RepositorySpec {
+                root_key: "github:1001".into(),
+                name: "shop-web".into(),
+            },
+            now,
+        )
+        .unwrap()
+        .id;
+    let seq = m.store.start_join(&repo, team.as_str(), &[], now).unwrap();
+    m.store
+        .join_answered(
+            seq,
+            &api::requests::JoinAnswer {
+                server_time: api::Time(1),
+                repository: server_repo.clone(),
+                items: vec![],
+            },
+            now,
+        )
+        .unwrap();
+    let project = m.project.clone();
+    m.store
+        .set_repository_project(&repo, &project, None)
+        .unwrap();
+    repo
+}
+
+/// Plan 07, 3.4 and 3.9: a shortcut made in the browser after this machine joined reaches it at
+/// the next pass, and its source is followed; once it is removed, the source isn't followed
+/// any more, and a stale answer never brings the shortcut back.
+#[tokio::test]
+async fn a_shortcut_made_after_joining_arrives_and_a_removed_one_goes() {
+    let fake = FakeServer::start().await;
+    let (ana, team, shop) = team(&fake).await;
+    let server_repo = fake.add_repository(&team, "shop-web");
+    fake.set_repository_project(&server_repo, &shop);
+    let brand = fake.add_project(&team, "brand");
+    fake.save_project_file(&ana, &brand, "design/logo.md", b"logo", 0);
+    let mut m = Machine::of(&fake, &ana, &team, &shop).await;
+    let repo = joined_repository(&mut m, &team, &server_repo);
+    m.pass().await;
+    assert!(m.store.shortcuts(&repo).unwrap().is_empty());
+
+    // Made in the browser, after the join.
+    let id = fake.add_shortcut(&ana, &server_repo, &brand, "design/");
+    m.pass().await;
+    let shortcuts = m.store.shortcuts(&repo).unwrap();
+    assert_eq!(shortcuts.len(), 1, "{shortcuts:?}");
+    assert_eq!(shortcuts[0].source_project_id, brand.as_str());
+    let source = m.store.project(brand.as_str()).expect("brand is kept here");
+    assert_eq!(source.follow, rules::project::Follow::On);
+    // Its own pass fetches its files.
+    pass(
+        &mut m.store,
+        &m.folders,
+        brand.as_str(),
+        Some(&m.server),
+        &options(),
+    )
+    .await;
+    let folder = folder_of(&m.folders, &m.store.project(brand.as_str()).unwrap());
+    assert_eq!(
+        std::fs::read(folder.join("design/logo.md")).unwrap(),
+        b"logo"
+    );
+
+    // Removed in the browser: at the next pass it is removed here, and brand isn't followed.
+    fake.remove_shortcut(&id);
+    m.pass().await;
+    let shortcuts = m.store.shortcuts(&repo).unwrap();
+    assert!(
+        shortcuts
+            .iter()
+            .all(|s| s.status == rules::project::ShortcutStatus::Removed),
+        "{shortcuts:?}"
+    );
+    assert_eq!(
+        m.store.project(brand.as_str()).unwrap().follow,
+        rules::project::Follow::Off
+    );
+}
+
+/// Plan 07, 3.3: an admin moves the repository to another project. This machine follows the
+/// new project, and the old one leaves as when the team stops listing it: its clean copies go,
+/// an edit never sent stays, and nothing of the old project is sent to the new one.
+#[tokio::test]
+async fn a_repository_moved_to_another_project_follows_it_and_leaves_the_old() {
+    let fake = FakeServer::start().await;
+    let (ana, team, shop) = team(&fake).await;
+    let server_repo = fake.add_repository(&team, "shop-web");
+    fake.set_repository_project(&server_repo, &shop);
+    fake.save_project_file(&ana, &shop, "notes/a.md", b"a", 0);
+    let web = fake.add_project(&team, "web");
+    fake.save_project_file(&ana, &web, "web.md", b"web", 0);
+    let mut m = Machine::of(&fake, &ana, &team, &shop).await;
+    let repo = joined_repository(&mut m, &team, &server_repo);
+    m.pass().await;
+    assert_eq!(m.read("notes/a.md").as_deref(), Some(&b"a"[..]));
+    let old_folder = m.folder();
+    // Made here while the core was down: never sent.
+    std::fs::write(old_folder.join("mine.md"), b"mine").unwrap();
+
+    fake.set_repository_project(&server_repo, &web);
+    m.pass().await;
+    let now_in = m.store.project_of(&repo).unwrap().expect("a project");
+    assert_eq!(now_in.id, web.as_str());
+    assert_eq!(now_in.follow, rules::project::Follow::On);
+    let old = m.store.project(shop.as_str()).unwrap();
+    assert_eq!(old.home, Home::Machine, "{old:?}");
+    assert!(!old_folder.join("notes/a.md").exists());
+    assert_eq!(std::fs::read(old_folder.join("mine.md")).unwrap(), b"mine");
+    // The new project's own pass fetches its files and sends nothing of the old one.
+    pass(
+        &mut m.store,
+        &m.folders,
+        web.as_str(),
+        Some(&m.server),
+        &options(),
+    )
+    .await;
+    let web_folder = folder_of(&m.folders, &m.store.project(web.as_str()).unwrap());
+    assert_eq!(std::fs::read(web_folder.join("web.md")).unwrap(), b"web");
+    let paths: Vec<String> = fake
+        .project_files(&web)
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    assert_eq!(paths, ["web.md"]);
+    assert!(on_server(&fake, &shop, "mine.md").is_none());
+}
