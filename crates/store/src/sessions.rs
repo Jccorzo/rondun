@@ -10,6 +10,7 @@ use crate::outbox;
 use crate::repositories::{self, RepositorySpec};
 use crate::{Result, Store, new_id};
 use api::Word;
+use rules::actions::Surface;
 use rules::claim::{ClaimMove, ClaimState, EditVerdict, claim_step, lease_length};
 use rules::repository::{Home, ShareStatus, Watching};
 use rules::session::{
@@ -73,6 +74,10 @@ pub struct Event {
     /// redacts it before anything leaves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The checkout folder the tool works in (the folder that holds `.git`, as the system
+    /// writes it); a repository can have several (worktrees). Kept even while watching is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 fn yes() -> bool {
@@ -157,30 +162,32 @@ pub struct SessionRow {
     pub share: ShareStatus,
 }
 
-pub(crate) const COLUMNS: &str = "id, repository_id, handle, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share";
+pub(crate) const COLUMNS: &str = "id, repository_id, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share";
 
 pub(crate) fn from_row(r: &Row<'_>) -> Result<SessionRow> {
+    let id: String = r.get(0)?;
     Ok(SessionRow {
-        id: r.get(0)?,
+        // Derived from the id, as the server derives it: never stored.
+        handle: rules::session::handle(&id),
+        id,
         repository_id: r.get(1)?,
-        handle: r.get(2)?,
-        agent: word(&r.get::<_, String>(3)?)?,
-        external_id: r.get(4)?,
-        machine_id: r.get(5)?,
-        generation: r.get(6)?,
-        attended: r.get::<_, i64>(7)? == 1,
-        state: word(&r.get::<_, String>(8)?)?,
+        agent: word(&r.get::<_, String>(2)?)?,
+        external_id: r.get(3)?,
+        machine_id: r.get(4)?,
+        generation: r.get(5)?,
+        attended: r.get::<_, i64>(6)? == 1,
+        state: word(&r.get::<_, String>(7)?)?,
         pause_reason: r
-            .get::<_, Option<String>>(9)?
+            .get::<_, Option<String>>(8)?
             .map(|w| word(&w))
             .transpose()?,
-        started_at: Millis(r.get(10)?),
-        last_event_at: Millis(r.get(11)?),
-        last_event_seq: r.get(12)?,
-        ended_at: r.get::<_, Option<i64>>(13)?.map(Millis),
-        status: word(&r.get::<_, String>(14)?)?,
-        word: word(&r.get::<_, String>(15)?)?,
-        share: word(&r.get::<_, String>(16)?)?,
+        started_at: Millis(r.get(9)?),
+        last_event_at: Millis(r.get(10)?),
+        last_event_seq: r.get(11)?,
+        ended_at: r.get::<_, Option<i64>>(12)?.map(Millis),
+        status: word(&r.get::<_, String>(13)?)?,
+        word: word(&r.get::<_, String>(14)?)?,
+        share: word(&r.get::<_, String>(15)?)?,
     })
 }
 
@@ -195,20 +202,39 @@ pub(crate) fn get(tx: &Transaction<'_>, id: &str) -> Result<SessionRow> {
     }
 }
 
-/// A session by its id or its handle.
+/// A session by its id or its handle, as typed (`rules::session::resolve_handle`: `s_` and six
+/// or more of the id's letters and digits). A handle two sessions share is refused, naming the
+/// longer handles; it never picks one.
 pub(crate) fn find(tx: &Transaction<'_>, id_or_handle: &str) -> Result<SessionRow> {
-    let mut stmt = tx.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM temp.session_now WHERE id = ?1 OR handle = ?1"
-    ))?;
-    let mut rows = stmt.query([id_or_handle])?;
-    match rows.next()? {
-        Some(r) => from_row(r),
-        None => Err(Refusal::with_message(
-            Code::NotFound,
-            format!("No session `{id_or_handle}` on this machine."),
+    let exact: Option<String> = tx
+        .query_row(
+            "SELECT id FROM sessions WHERE id = ?1",
+            [id_or_handle],
+            |r| r.get(0),
         )
-        .into()),
-    }
+        .optional()?;
+    let id = match exact {
+        Some(id) => id,
+        None => {
+            let mut stmt = tx.prepare_cached("SELECT id FROM sessions")?;
+            let ids = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            let found =
+                rules::session::resolve_handle(id_or_handle, ids.iter().map(String::as_str));
+            match found {
+                rules::session::HandleMatch::None => {
+                    return Err(Refusal::with_message(
+                        Code::NotFound,
+                        format!("No session `{}` on this machine.", id_or_handle.trim()),
+                    )
+                    .into());
+                }
+                other => other.refusal(id_or_handle)?.to_owned(),
+            }
+        }
+    };
+    get(tx, &id)
 }
 
 fn open_states() -> String {
@@ -232,19 +258,15 @@ fn start(
     let state = session_step(None, SessionMove::Start)?;
     let length = lease_length(state, e.attended(), repo.lease, repo.idle_lease);
     let id = new_id();
-    // The handle is short; on the rare clash, try another.
-    for _ in 0..8 {
-        let handle = format!("s_{}", &new_id()[..6]);
-        let n = tx.execute(
-            "INSERT INTO sessions (id, repository_id, handle, attended, agent, external_id,
+    {
+        tx.execute(
+            "INSERT INTO sessions (id, repository_id, attended, agent, external_id,
                machine_id, generation, state, started_at, last_event_at, last_event_seq,
                fresh_until, parent_external_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)
-             ON CONFLICT (handle) DO NOTHING",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12)",
             params![
                 id,
                 repo.id,
-                handle,
                 e.attended() as i64,
                 e.agent.0.as_str(),
                 e.external_id,
@@ -258,16 +280,22 @@ fn start(
                 e.parent_id,
             ],
         )?;
-        if n == 1 {
-            return Ok(id);
-        }
     }
-    Err(Refusal::with_message(Code::WrongState, "no free session handle").into())
+    Ok(id)
 }
 
 /// Applies one event inside a write. Used by [`Store::apply_event`] and by the spool.
 pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<EventAnswer> {
     let repo = repositories::ensure(tx, &e.repository())?;
+    if let Some(folder) = e.folder.as_deref().filter(|f| !f.is_empty()) {
+        tx.execute(
+            "INSERT INTO checkouts (repository_id, folder, first_seen_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT (repository_id, folder)
+             DO UPDATE SET last_seen_at = max(last_seen_at, excluded.last_seen_at)",
+            params![repo.id, folder, e.at],
+        )?;
+    }
     if repo.watching == Watching::Off {
         return Ok(EventAnswer::nothing(EventOutcome::Ignored, None));
     }
@@ -418,28 +446,6 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         claims::renew(tx, &id, length, now)?;
     }
 
-    if e.event.0 == HookEvent::AfterTools && !e.paths.is_empty() && to.is_open() {
-        for path in &e.paths {
-            tx.execute(
-                "INSERT INTO touches (session_id, path, first_at, last_at) VALUES (?1, ?2, ?3, ?3)
-                 ON CONFLICT (session_id, path) DO UPDATE SET last_at = max(last_at, excluded.last_at)",
-                params![id, path, e.at],
-            )?;
-        }
-        // A session that edits files gets a work item by itself (plan 01, "Work without a
-        // ticket").
-        if item.is_none() {
-            let stored: Option<String> =
-                tx.query_row("SELECT title FROM sessions WHERE id = ?1", [&id], |r| {
-                    r.get(0)
-                })?;
-            let title = stored.unwrap_or_else(|| format!("Work in {}", repo.name));
-            let new_item = crate::items::create_local(tx, &repo.id, &title, Some(&id), now)?;
-            claims::take(tx, &new_item, &id, None, now)?;
-            item = Some(new_item);
-        }
-    }
-
     let mut verdict = None;
     let mut context = None;
     if e.event.0 == HookEvent::BeforeEdit && !e.paths.is_empty() {
@@ -483,6 +489,45 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             reason: e.reason,
         };
         outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
+    }
+
+    // After the event's own change, so the team knows the session before what it touched.
+    if e.event.0 == HookEvent::AfterTools && !e.paths.is_empty() && to.is_open() {
+        for path in &e.paths {
+            tx.execute(
+                "INSERT INTO touches (session_id, path, first_at, last_at) VALUES (?1, ?2, ?3, ?3)
+                 ON CONFLICT (session_id, path) DO UPDATE SET last_at = max(last_at, excluded.last_at)",
+                params![id, path, e.at],
+            )?;
+        }
+        if repo.home != Home::Machine {
+            // What was really edited, so teammates' edit checks see it.
+            let body = api::requests::ChangeBody::Touched {
+                session: api::SessionId::new(&id),
+                paths: e.paths.clone(),
+            };
+            outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
+        }
+        // A session that edits files gets a work item by itself (plan 01, "Work without a
+        // ticket").
+        if item.is_none() {
+            let stored: Option<String> =
+                tx.query_row("SELECT title FROM sessions WHERE id = ?1", [&id], |r| {
+                    r.get(0)
+                })?;
+            let title = stored.unwrap_or_else(|| format!("Work in {}", repo.name));
+            let new_item = crate::items::create_local(tx, &repo.id, &title, Some(&id), now)?;
+            if repo.home != Home::Machine {
+                // The team learns of the item before the claim that names it.
+                let body = api::requests::ChangeBody::ItemCreated {
+                    item: api::ItemId::new(&new_item),
+                    title: title.clone(),
+                };
+                outbox::enqueue_change(tx, &repo.id, &new_item, body, e.seq, Millis(e.at))?;
+            }
+            claims::take(tx, &new_item, &id, None, Surface::Agent, now)?;
+            item = Some(new_item);
+        }
     }
 
     Ok(EventAnswer {
@@ -552,6 +597,7 @@ pub(crate) mod tests {
             carries_context: true,
             transcript_path: None,
             prompt: None,
+            folder: None,
         }
     }
 
@@ -753,5 +799,100 @@ pub(crate) mod tests {
         // Said once.
         next.seq = 4;
         assert_eq!(s.apply_event(&next, T0).unwrap().context, None);
+    }
+
+    /// In a team repository, an edit is shared: the files it touched, and the work item it
+    /// started, each before the claim that names it. Before, neither was sent, so teammates'
+    /// edit checks never saw the files and the server refused the claim of an item it didn't
+    /// know.
+    #[test]
+    fn a_team_edit_sends_what_it_touched_and_the_item_before_its_claim() {
+        use rules::repository::HomeMove;
+        let mut s = store();
+        let r = repo(&mut s);
+        s.move_home(&r.id, HomeMove::ConfirmJoin, Some(("t", "tr")), T0)
+            .unwrap();
+        s.move_home(
+            &r.id,
+            HomeMove::JoinAnswered {
+                pending_from_join: 0,
+            },
+            None,
+            T0,
+        )
+        .unwrap();
+        let a = session(s.apply_event(&event(HookEvent::Start, 1), T0).unwrap());
+        let mut edit = event(HookEvent::AfterTools, 2);
+        edit.paths = vec!["src/login.rs".into()];
+        let answer = s.apply_event(&edit, T0).unwrap();
+        let item = answer.item.expect("work without a ticket");
+        let rows = s.pending(&r.id, 10, T0).unwrap();
+        let kinds: Vec<String> = rows
+            .iter()
+            .map(|row| match row.kind {
+                crate::OutboxKind::Change => {
+                    let c: api::requests::Change =
+                        serde_json::from_value(row.body.clone()).unwrap();
+                    match c.body {
+                        api::requests::ChangeBody::SessionEvent { event, .. } => {
+                            format!("event {}", event.0.as_str())
+                        }
+                        api::requests::ChangeBody::Touched { session, paths } => {
+                            assert_eq!(session.as_str(), a.id);
+                            format!("touched {}", paths.join(","))
+                        }
+                        api::requests::ChangeBody::ItemCreated { item: i, .. } => {
+                            assert_eq!(i.as_str(), item);
+                            "item".to_owned()
+                        }
+                        other => format!("{other:?}"),
+                    }
+                }
+                _ => format!("request {}", row.body["route"].as_str().unwrap_or("?")),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "event start",
+                "event after_tools",
+                "touched src/login.rs",
+                "item",
+                "request claim"
+            ]
+        );
+    }
+
+    /// A repository's checkout folders come from its hook events, the one seen last first, each
+    /// once. Before, the store kept none, and the app's repository list had no folder.
+    #[test]
+    fn the_folders_a_repository_is_worked_in_are_kept() {
+        let mut s = store();
+        let mut first = event(HookEvent::Start, 1);
+        first.folder = Some("/work/app".into());
+        let r = s
+            .apply_event(&first, T0)
+            .unwrap()
+            .session
+            .unwrap()
+            .repository_id;
+        let mut other = event(HookEvent::Prompt, 2);
+        other.external_id = "conv-2".into();
+        other.folder = Some("/work/app-fix-login".into());
+        s.apply_event(&other, T0).unwrap();
+        let mut again = event(HookEvent::Prompt, 3);
+        again.folder = Some("/work/app".into());
+        s.apply_event(&again, T0).unwrap();
+        assert_eq!(
+            s.checkouts(&r, T0).unwrap(),
+            vec!["/work/app".to_owned(), "/work/app-fix-login".to_owned()]
+        );
+        // A late event doesn't make its folder the latest.
+        let mut late = event(HookEvent::Prompt, 4);
+        late.external_id = "conv-2".into();
+        late.at = T0.0 - 1000;
+        late.folder = Some("/work/app-fix-login".into());
+        s.apply_event(&late, T0).unwrap();
+        assert_eq!(s.checkouts(&r, T0).unwrap()[0], "/work/app");
     }
 }

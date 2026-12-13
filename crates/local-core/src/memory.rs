@@ -192,14 +192,26 @@ impl MemoryLocal {
         })
     }
 
-    /// A request for a route, as the store writes one for a claim or a message. Returns the
-    /// row's number.
+    /// A request for a route, as the store writes one for a claim or a message, asked by an
+    /// agent. Returns the row's number.
     pub fn request(
         &self,
         repo: &RepositoryId,
         route: &'static str,
         params: Vec<String>,
         body: serde_json::Value,
+    ) -> i64 {
+        self.request_for(repo, route, params, body, Surface::Agent)
+    }
+
+    /// [`MemoryLocal::request`], asked by `surface`.
+    pub fn request_for(
+        &self,
+        repo: &RepositoryId,
+        route: &'static str,
+        params: Vec<String>,
+        body: serde_json::Value,
+        surface: Surface,
     ) -> i64 {
         self.with(|m| {
             let seq = m.outbox.keys().next_back().map_or(1, |s| s + 1);
@@ -211,6 +223,7 @@ impl MemoryLocal {
                         route,
                         params,
                         body,
+                        surface,
                     },
                     upload: UploadState::Pending,
                     answer: None,
@@ -322,6 +335,7 @@ impl Local for MemoryLocal {
                             route,
                             params,
                             body,
+                            surface,
                         } => {
                             let mut body = body.clone();
                             map_ids(&mut body, &m.mappings);
@@ -337,6 +351,7 @@ impl Local for MemoryLocal {
                                 route,
                                 params,
                                 body,
+                                surface: *surface,
                             }
                         }
                     };
@@ -472,7 +487,7 @@ impl MemoryLocal {
     /// A session starts, as its start hook records it. Returns its id and handle.
     pub fn start_session(&self, repo: &RepositoryId, at: Millis) -> (SessionId, SessionHandle) {
         let session = SessionId::new(new_id());
-        let handle = SessionHandle::new(format!("s_{}", &session.as_str()[..4]));
+        let handle = SessionHandle::new(rules::session::handle(session.as_str()));
         self.with(|m| {
             m.sessions
                 .insert(session.clone(), (repo.clone(), handle.clone()))
@@ -548,7 +563,13 @@ impl LocalApi for MemoryLocal {
 
     fn session_by_handle(&self, handle: &SessionHandle) -> LocalResult<Option<HandleRef>> {
         Ok(self.with(|m| {
-            let (session, (repo, _)) = m.sessions.iter().find(|(_, (_, h))| h == handle)?;
+            let ids = m.sessions.keys().map(SessionId::as_str);
+            let rules::session::HandleMatch::One(id) =
+                rules::session::resolve_handle(handle.as_str(), ids)
+            else {
+                return None;
+            };
+            let (session, (repo, _)) = m.sessions.iter().find(|(s, _)| s.as_str() == id)?;
             let r = &m.repos[repo];
             let claim = m.claims.get(session);
             Some(HandleRef {

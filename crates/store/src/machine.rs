@@ -39,6 +39,26 @@ impl Store {
         self.write(now, id)
     }
 
+    /// The server refused this machine's id for good (removed from the team, or another
+    /// person's): makes a new id, under the store's write lock, only while the id is still
+    /// `refused` (compare and set). Two processes that both saw the refusal get the same new id.
+    /// The hardware id stays. Returns the id now in use.
+    pub fn replace_machine_id(&mut self, refused: &str, now: Millis) -> Result<String> {
+        self.write(now, |tx| {
+            let current = id(tx)?;
+            if current != refused {
+                return Ok(current);
+            }
+            let fresh = new_id();
+            let n = tx.execute(
+                "UPDATE machine SET id = ?1 WHERE one = 1 AND id = ?2",
+                params![fresh, refused],
+            )?;
+            debug_assert_eq!(n, 1, "the write lock is held");
+            Ok(fresh)
+        })
+    }
+
     /// Compares the stored hardware id with this machine's ([`platform::hardware_id`]); the
     /// core calls it at start. A different one means a cloned disk: the machine gets a new id,
     /// and only sessions of the new id are sent from now on.
@@ -96,5 +116,37 @@ mod tests {
         assert_eq!(old, first);
         assert_ne!(new, first);
         assert_eq!(s.machine_id(T0).unwrap(), new);
+    }
+
+    #[test]
+    fn a_refused_id_is_replaced_once() {
+        let mut s = store();
+        let first = s.machine_id(T0).unwrap();
+        s.check_machine("hw-1", T0).unwrap();
+        let second = s.replace_machine_id(&first, T0).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(s.machine_id(T0).unwrap(), second);
+        // A second process that saw the same refusal gets the id already made, not a third.
+        assert_eq!(s.replace_machine_id(&first, T0).unwrap(), second);
+        assert_eq!(s.machine_id(T0).unwrap(), second);
+        // The hardware is the same machine.
+        assert_eq!(
+            s.check_machine("hw-1", T0).unwrap(),
+            MachineCheck::Same(second)
+        );
+    }
+
+    #[test]
+    fn two_stores_on_one_file_agree_on_the_new_id() {
+        let dir = std::env::temp_dir().join(format!("as-machine-{}", new_id()));
+        let path = dir.join(crate::FILE_NAME);
+        let mut a = Store::open(&path).unwrap();
+        let mut b = Store::open(&path).unwrap();
+        let first = a.machine_id(T0).unwrap();
+        let from_a = a.replace_machine_id(&first, T0).unwrap();
+        let from_b = b.replace_machine_id(&first, T0).unwrap();
+        assert_eq!(from_a, from_b);
+        drop((a, b));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

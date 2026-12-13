@@ -31,7 +31,7 @@ pub mod sha;
 pub mod tools;
 
 pub use disk::{Disk, RealDisk};
-pub use journal::{Change, FileJournal, Journal, MemoryJournal};
+pub use journal::{Change, Journal, MemoryJournal};
 pub use plan::Unreadable;
 pub use rules::setup::{ConnectionWord, PieceInFile, SetupState};
 pub use tools::{AGENTS, Machine, Target, agent_named, targets};

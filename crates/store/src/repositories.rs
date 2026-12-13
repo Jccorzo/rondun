@@ -108,6 +108,18 @@ impl Store {
     }
 
     /// Every repository this machine knows, by name.
+    /// The checkout folders a repository was seen in, the one seen last first.
+    pub fn checkouts(&mut self, repository: &str, now: Millis) -> Result<Vec<String>> {
+        self.read(now, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "SELECT folder FROM checkouts WHERE repository_id = ?1
+                 ORDER BY last_seen_at DESC, folder",
+            )?;
+            let rows = stmt.query_map([repository], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+    }
+
     pub fn repositories(&mut self, now: Millis) -> Result<Vec<RepositoryRow>> {
         self.read(now, |tx| {
             let mut stmt = tx.prepare(&format!(

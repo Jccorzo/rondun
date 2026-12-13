@@ -273,7 +273,7 @@ impl Store {
             } else {
                 claims::Sent::AsClaim
             };
-            let taken = claims::take_as(tx, &t.item_id, session, None, now, sent)?;
+            let taken = claims::take_as(tx, &t.item_id, session, None, Surface::Agent, now, sent)?;
             if let Some(old) = old_claim {
                 tx.execute(
                     "INSERT INTO claim_paths (claim_id, path, mode)
@@ -296,6 +296,8 @@ impl Store {
                     &[id],
                     &body,
                     &t.item_id,
+                    // Asked by the session that continues the work, through its hooks.
+                    Surface::Agent,
                     now,
                 )?;
             }
@@ -345,6 +347,8 @@ impl Store {
                     &[id],
                     &body,
                     &t.item_id,
+                    // Asked by the session that continues the work, through its hooks.
+                    Surface::Agent,
                     now,
                 )?;
             }

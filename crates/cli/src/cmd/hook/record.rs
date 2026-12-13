@@ -136,6 +136,7 @@ pub fn store_event(
         carries_context: carries,
         transcript_path: ev.transcript.as_ref().map(|t| t.text.clone()),
         prompt: ev.prompt.clone(),
+        folder: Some(repo.root.to_string_lossy().into_owned()),
     }
 }
 
