@@ -1006,10 +1006,10 @@ fn project_examples(out: &mut Vec<Example>) {
             rules::Code::Stale,
             rules::project_file::stale_message(&copy.path),
         ),
-        Some(Current::ProjectFile(ProjectFileNow {
+        Some(Current::ProjectFile(Box::new(ProjectFileNow {
             file: project_file(FileStatus::Live),
             conflict_copy: Some(copy),
-        })),
+        }))),
     );
     push(out, "error.stale_project_file".into(), &stale);
     for s in FolderState::ALL {
