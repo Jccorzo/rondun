@@ -1,0 +1,7 @@
+{"type":"agent-sync-sample","note":"Written by hand: no Codex session on the planning machine used update_plan. Its arguments are {\"explanation\"?, \"plan\":[{\"step\",\"status\"}]} with status pending, in_progress or completed; the newest call is the whole list."}
+{"timestamp":"2026-12-13T15:00:00.000Z","type":"session_meta","payload":{"id":"0193-sample","cwd":"/Users/someone/work/shop"}}
+{"timestamp":"2026-12-13T15:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"Add a CSV export."}}
+{"timestamp":"2026-12-13T15:00:05.000Z","type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments":"{\"plan\": [{\"step\": \"Read the exporter\", \"status\": \"in_progress\"}, {\"step\": \"Write the CSV writer\", \"status\": \"pending\"}]}","call_id":"call_1"}}
+{"timestamp":"2026-12-13T15:00:05.100Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"Plan updated"}}
+{"timestamp":"2026-12-13T15:06:00.000Z","type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments":"{\"explanation\": \"The exporter is read.\", \"plan\": [{\"step\": \"Read the exporter\", \"status\": \"completed\"}, {\"step\": \"Write the CSV writer\", \"status\": \"in_progress\"}, {\"step\": \"Add tests\", \"status\": \"pending\"}]}","call_id":"call_2"}}
+{"timestamp":"2026-12-13T15:06:00.100Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_2","output":"Plan updated"}}

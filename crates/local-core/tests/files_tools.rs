@@ -87,6 +87,7 @@ impl Setup {
             api: &self.local,
             now,
             new_id,
+            folder: None,
         };
         mcp.call(tool, args)
     }

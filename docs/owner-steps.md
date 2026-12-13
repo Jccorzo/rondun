@@ -184,3 +184,17 @@ again while `agent-sync.exe` is running (for example `agent-sync mcp` in another
 update must succeed, leaving `agent-sync.old-*.exe` until that process ends. Then the four
 tools' hooks as plan 05, section 8, probe 7 lists, including the committed
 `.claude/settings.json` above on a machine without Git Bash (does it fail, and how loudly).
+
+## Check that a real Claude Code plan reaches plan.md
+
+The session plan reader was built from plan 07's description of Claude Code's conversation
+lines; the builders may not open `~/.claude`. Once, on a Mac with agent-sync connected:
+
+1. In a repository with agent-sync's hooks, start `claude`, switch to plan mode, let it write a
+   plan, and approve it. Let it create a task or two and finish a turn.
+2. `agent-sync checkpoint show` gives the checkpoint's folder; open `plan.md` in it. It should
+   start with `# Plan`, have `## Plan (approved by the person)` with the plan's text, and the
+   tasks under `## Steps`.
+3. If it is missing or wrong, save the conversation's lines (with paths and text replaced) as a
+   new `crates/testkit/plans/plan_*.jsonl` sample and open an issue: the reader follows the
+   real format.

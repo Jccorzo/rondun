@@ -17,7 +17,9 @@
 //! 2. `rules::checkpoint::upload_plan` picks the newest checkpoint to send and skips the older
 //!    waiting ones as superseded;
 //! 3. it reads the repository's setting: `off` skips it; `code` sends the facts without prompt
-//!    or answer text, and the bundle; `conversation` adds the redacted conversation;
+//!    or answer text, the bundle, and the session's `plan.md` when it has one;
+//!    `conversation` adds the redacted conversation. The plan goes in both modes: it is the
+//!    agent's summary of the work, not the conversation;
 //! 4. it uploads (`upload::upload`) and settles the record with the server's answer.
 //!
 //! What is sent is written into the checkpoint's folder at the first try and read back at each
@@ -32,7 +34,7 @@ use crate::upload::{self, Outgoing, PlainFile, TransferError};
 use api::requests::One;
 use api::views::{CheckpointView, SettingsView};
 use api::{ItemId, RepositoryId, SessionId};
-use checkpoint::shelf::{CONVERSATION_FILE, SettleError, team_facts_file};
+use checkpoint::shelf::{CONVERSATION_FILE, PLAN_FILE, SettleError, team_facts_file};
 use checkpoint::{Saved, Shelf};
 use rules::Millis;
 use rules::checkpoint::{
@@ -266,6 +268,15 @@ fn outgoing(
         name: checkpoint::capture::BUNDLE_FILE.to_owned(),
         bytes: std::fs::read(saved.bundle())?,
     }];
+    // Written whole into the checkpoint before it was stored, so a retry reads the same bytes.
+    match std::fs::read(saved.dir.join(PLAN_FILE)) {
+        Ok(bytes) => files.push(PlainFile {
+            name: PLAN_FILE.to_owned(),
+            bytes,
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     let mut missing = None;
     if mode == CheckpointMode::Conversation {
         let mut why = String::new();
