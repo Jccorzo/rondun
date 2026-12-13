@@ -500,6 +500,17 @@ G1. **The commit trailer that names a session.** The merge gate refuses a pull r
     by its files alone, like a person's. The trailer proves nothing (anyone can write one); it
     can only get a pull request refused, never let one through. Owner: whoever builds the commit
     hook (`adapters` or `checkpoint`).
+    Settled (2026-12-13, checkpoint area; branch checkpoint-trailer): `agent-sync connect`, in
+    a git repository and at a terminal only, offers a `prepare-commit-msg` hook
+    (`settings_writer::git_hook`: core.hooksPath respected, a person's hook kept as
+    `prepare-commit-msg.agent-sync-chained` and run first with its exit code honored,
+    `disconnect` puts back exactly what was there). The hook runs `agent-sync hook
+    prepare-commit-msg --agent git`, which adds the trailer (`checkpoint::trailer`, with `git
+    interpret-trailers`, never twice) only when exactly one live session's tool process is
+    among the commit's ancestors: each tool hook notes its tool's process (id and start time,
+    `platform::tool_process`, store table `tool_processes`). A person's commit, a merge and a
+    squash are left alone. Not yet: Windows (no process ancestry read there, so no trailer),
+    and `uninstall` doesn't visit every repository, only the one it runs in.
 G2. **`doctor`'s ruleset and admin checks** (plan 01, 7, "Admins can skip it"; B4). The server
     side is `GET /v0/teams/{team}/repositories/{repository}/gate-setup` (route `gate_setup`,
     answer `One<GateSetupView>`, machine token). Its `setup` word (`rules::github::GateSetup`)

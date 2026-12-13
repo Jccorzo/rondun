@@ -817,3 +817,8 @@ pub(crate) mod socket {
         }
     }
 }
+
+/// Not read on Windows yet: no ancestry, so a commit made there gets no session trailer.
+pub(crate) fn process_info(_pid: u32) -> Option<crate::process::ProcessInfo> {
+    None
+}

@@ -149,8 +149,11 @@ async fn a_write_through_the_socket_is_sent_at_once_and_the_core_waits_while_the
     // Back: a poke sends at once, whatever the wait was.
     fake.set_reachable(true);
     core.poke.notify_one();
-    eventually("the row going out", || local.pending_count() == 0).await;
-    assert!(core.health.lock().unwrap().stopped.is_none());
+    // The row goes out before the round ends; the health is set when it ends.
+    eventually("the row going out and its round ending", || {
+        local.pending_count() == 0 && core.health.lock().unwrap().stopped.is_none()
+    })
+    .await;
 
     stop_tx.send(()).unwrap();
     serve_stop_tx.send(()).unwrap();

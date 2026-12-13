@@ -223,6 +223,12 @@ pub fn make_private_dir(path: &Path) -> io::Result<()> {
     crate::sys::make_private(path)
 }
 
+/// Lets a script be run as a program: mode `0755` on Unix. On Windows git runs hooks through its
+/// own shell, so nothing changes.
+pub fn make_runnable(path: &Path) -> io::Result<()> {
+    crate::sys::make_runnable(path)
+}
+
 /// Whether only this user can read `path`, for `doctor`. Unix: no read, write or run bit for the
 /// group or others. Windows: every entry of the access list that allows something names this
 /// user, SYSTEM or Administrators (plan 05, 9.1). `None` is kept for a system where this can't
