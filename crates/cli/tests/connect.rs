@@ -26,7 +26,12 @@ impl Home {
             .env("AGENT_SYNC_HOME", self.0.join("as"))
             .env("LOCALAPPDATA", self.0.join("local"))
             .stdin(Stdio::null());
-        for v in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"] {
+        for v in [
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "XDG_DATA_HOME",
+            "XDG_RUNTIME_DIR",
+        ] {
             c.env_remove(v);
         }
         c.output().unwrap()
@@ -109,7 +114,10 @@ fn connect_previews_asks_writes_and_disconnect_gives_the_bytes_back() {
 #[test]
 fn connect_without_a_tool_takes_the_installed_ones_and_uninstall_undoes_all() {
     let h = Home::new("all");
-    let claude = h.put(".claude/settings.json", &sample("claude-code", "typical.json"));
+    let claude = h.put(
+        ".claude/settings.json",
+        &sample("claude-code", "typical.json"),
+    );
     let codex = h.put(".codex/hooks.json", &sample("codex", "comments.jsonc.json"));
     let cursor = h.home().join(".cursor/hooks.json");
     let gemini = h.home().join(".gemini/config/hooks.json");
