@@ -437,3 +437,52 @@ async fn a_client_too_old_for_the_core_is_told_and_closed() {
     task.await.unwrap().unwrap();
     let _ = (SessionHandle::new("s"), SessionId::new("s"));
 }
+
+/// A route of this machine only (`/v0/local/…`) is never "signed out", with or without a
+/// server: it was answered `401 signed_out` when no server was set, and the app told the person
+/// to sign in again on its Tools screen.
+#[tokio::test]
+async fn a_local_route_the_core_doesnt_answer_is_not_found_not_signed_out() {
+    let local = Arc::new(MemoryLocal::new(MachineId::new(new_id())));
+    let (_tx, events) = tokio::sync::broadcast::channel(1);
+    let (client, core_end) = tokio::io::duplex(4096);
+    let task = tokio::spawn(serve(
+        core_end,
+        Connection {
+            api: local,
+            server: None,
+            events,
+            now: || Millis(5),
+            poke: None,
+        },
+    ));
+    let (read, mut w) = tokio::io::split(client);
+    let mut r = BufReader::new(read);
+    write(
+        &mut w,
+        &Hello {
+            client_version: Version::this(),
+            client: "app".into(),
+        },
+    )
+    .await;
+    let hello: HelloAnswer = serde_json::from_value(line(&mut r).await).unwrap();
+    assert!(hello.compatible);
+    let route = api::routes::route("local_tools").unwrap();
+    write(
+        &mut w,
+        &api::socket::SocketRequest {
+            id: 1,
+            method: route.method,
+            path: route.path.to_owned(),
+            body: None,
+        },
+    )
+    .await;
+    let answer = line(&mut r).await;
+    assert_eq!(answer["status"], 404, "{answer}");
+    assert_eq!(answer["body"]["error"]["code"], "not_found", "{answer}");
+    drop(w);
+    drop(r);
+    task.await.unwrap().unwrap();
+}

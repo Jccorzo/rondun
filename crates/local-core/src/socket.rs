@@ -124,9 +124,11 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
         surface: Surface::App,
     };
     let local = c.api.answer(&call);
-    // `local` names this machine: the server knows nothing of it.
-    let here = api::routes::find(req.method, &req.path)
-        .is_some_and(|m| m.param("team") == Some(api::LOCAL_TEAM));
+    // `local` names this machine, and `/v0/local/…` routes are only the socket's: the server
+    // knows nothing of them, so they are never forwarded and never "signed out".
+    let here = api::routes::find(req.method, &req.path).is_some_and(|m| {
+        m.param("team") == Some(api::LOCAL_TEAM) || m.route.caller == api::routes::Caller::Local
+    });
     let (status, body) = match (local, &c.server) {
         (Some(a), _) => (a.status, a.body),
         (None, _) if here => refused(Refusal::new(Code::NotFound)),
