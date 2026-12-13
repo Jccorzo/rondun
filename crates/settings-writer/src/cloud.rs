@@ -325,6 +325,19 @@ fn environment_json() -> String {
     )
 }
 
+/// The branch command the `AGENTS.md` section passes as the session: one cloud task works on one
+/// branch, so its checkpoints are numbered in one place.
+pub const SESSION_FROM_BRANCH: &str = "\"$(git branch --show-current)\"";
+
+/// The command a cloud without hooks asks its agent to run at each turn's end: the same
+/// `checkpoint save` the local hooks start, with the task's branch as the session.
+pub fn checkpoint_command(agent: Agent) -> String {
+    format!(
+        "~/.agent-sync/bin/agent-sync checkpoint save --agent {} --session {SESSION_FROM_BRANCH}",
+        agent.as_str()
+    )
+}
+
 /// The section a cloud without hooks gets in `AGENTS.md`, without its marker lines and with
 /// `\n` line endings.
 fn agents_md_section(agent: Agent) -> String {
@@ -342,12 +355,12 @@ fn agents_md_section(agent: Agent) -> String {
          {title} runs no hooks, so please do this yourself:\n\
          \n\
          - Before you end each turn, commit your work to the task's branch and push it.\n\
-         - Then run `~/.agent-sync/bin/agent-sync checkpoint --agent {agent}`. It saves the\n  \
+         - Then run `{command}`. It saves the\n  \
            uncommitted work and the facts of the session. If the command isn't there, skip it.\n\
          - Write every message the person sent you into the commit message, word for word.\n\
          \n\
          {extra}",
-        agent = agent.as_str(),
+        command = checkpoint_command(agent),
     )
 }
 
