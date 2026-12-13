@@ -560,12 +560,11 @@ fn shell_hook_lines_fail_open() {
                     .unwrap();
                 assert!(out.status.success(), "{line}");
                 let printed = String::from_utf8_lossy(&out.stdout);
-                match fallback {
-                    settings_writer::tools::Fallback::Nothing => assert_eq!(printed, ""),
-                    settings_writer::tools::Fallback::EmptyAnswer => {
-                        assert_eq!(printed.trim(), "{}")
-                    }
-                }
+                assert_eq!(
+                    printed.trim(),
+                    fallback.answer(h.event).unwrap_or(""),
+                    "{line}"
+                );
                 // A command that is there: arguments and exit code pass through.
                 std::fs::create_dir_all(Path::new(&m.command).parent().unwrap()).unwrap();
                 std::fs::write(&m.command, "#!/bin/sh\necho \"$@\"\nexit 2\n").unwrap();

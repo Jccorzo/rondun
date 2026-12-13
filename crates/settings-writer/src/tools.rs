@@ -91,6 +91,8 @@ const CODEX: &[Hook] = &[
     hook("PreToolUse", HookEvent::BeforeEdit, 5),
     hook("PostToolUse", HookEvent::AfterTools, 5),
     hook("Stop", HookEvent::TurnDone, 10),
+    // Codex's `Stop` doesn't say why it stopped; a failed model request may be a usage limit.
+    hook("PostModelRequest", HookEvent::TurnFailed, 5),
     // 1 second by default, 3 at most.
     hook("SessionEnd", HookEvent::End, 3),
 ];
@@ -129,7 +131,8 @@ pub enum LineForm {
     Shell { fallback: Fallback },
     /// The bare `.exe` path and plain arguments, which cmd, PowerShell and Git Bash all run.
     Bare,
-    /// PowerShell's call operator: Grok Build's desktop app on Windows runs hooks in PowerShell.
+    /// PowerShell: Grok Build's desktop app on Windows runs hooks in PowerShell. The line tests
+    /// the `.exe` exists, as the shell line does, and passes its exit code on.
     PowerShell,
 }
 
@@ -140,6 +143,22 @@ pub enum Fallback {
     Nothing,
     /// Prints `{}`, an answer with no decision (Antigravity reads the output as JSON).
     EmptyAnswer,
+    /// Grok Build's desktop app blocks a `preToolUse` whose output isn't valid JSON: prints
+    /// `{"permission":"allow"}` there and `{}` for its other events, the same as the adapter's
+    /// answer when it has nothing to say.
+    GrokDesktop,
+}
+
+impl Fallback {
+    /// The text the line prints when the command is gone, if any.
+    pub fn answer(self, event: &str) -> Option<&'static str> {
+        match self {
+            Fallback::Nothing => None,
+            Fallback::EmptyAnswer => Some("{}"),
+            Fallback::GrokDesktop if event == "preToolUse" => Some(r#"{"permission":"allow"}"#),
+            Fallback::GrokDesktop => Some("{}"),
+        }
+    }
 }
 
 /// How the entries sit in the file.
@@ -243,7 +262,7 @@ pub fn targets(agent: Agent, m: &Machine) -> Vec<Target> {
                     LineForm::PowerShell
                 } else {
                     LineForm::Shell {
-                        fallback: Fallback::Nothing,
+                        fallback: Fallback::GrokDesktop,
                     }
                 },
                 command_windows: false,
@@ -288,9 +307,9 @@ pub fn line(form: LineForm, command: &str, agent: Agent, event: &str) -> String 
         LineForm::Exec => format!("{command} {args}"),
         LineForm::Shell { fallback } => {
             let c = sh_quote(command);
-            let otherwise = match fallback {
-                Fallback::Nothing => "true",
-                Fallback::EmptyAnswer => "echo '{}'",
+            let otherwise = match fallback.answer(event) {
+                None => "true".to_string(),
+                Some(text) => format!("echo '{text}'"),
             };
             format!("[ -x {c} ] && exec {c} {args} || {otherwise}")
         }
@@ -301,7 +320,13 @@ pub fn line(form: LineForm, command: &str, agent: Agent, event: &str) -> String 
                 format!("{command} {args}")
             }
         }
-        LineForm::PowerShell => format!("& '{}' {args}", command.replace('\'', "''")),
+        LineForm::PowerShell => {
+            let c = format!("'{}'", command.replace('\'', "''"));
+            let otherwise = Fallback::GrokDesktop.answer(event).unwrap_or("{}");
+            format!(
+                "if (Test-Path -LiteralPath {c}) {{ & {c} {args}; exit $LASTEXITCODE }} else {{ '{otherwise}' }}"
+            )
+        }
     }
 }
 
@@ -460,9 +485,9 @@ mod tests {
                 LineForm::PowerShell,
                 r"C:\Users\O'Hara\x.exe",
                 Agent::Cursor,
-                "stop"
+                "preToolUse"
             ),
-            r"& 'C:\Users\O''Hara\x.exe' hook stop --agent cursor"
+            r#"if (Test-Path -LiteralPath 'C:\Users\O''Hara\x.exe') { & 'C:\Users\O''Hara\x.exe' hook preToolUse --agent cursor; exit $LASTEXITCODE } else { '{"permission":"allow"}' }"#
         );
     }
 

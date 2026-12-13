@@ -4,17 +4,19 @@
 //! isn't free in 500 ms, the event goes to `spool/` as a whole file and the tool goes on; the
 //! next hook, or the core, reads it back.
 //!
-//! Around the store's write, the hook also:
+//! After the store's write, the hook also:
 //!
-//! - at a start with `AGENT_SYNC_TAKEOVER` set, accepts the takeover it names;
-//! - refuses an edit while its session's accepted takeover isn't confirmed
-//!   (`rules::takeover::edits_wait_for_confirm`), with `checkpoint::handover::confirm_hint()`;
+//! - at a start with `AGENT_SYNC_TAKEOVER` set, accepts the takeover it names for the new
+//!   session;
+//! - refuses an edit while the session's accepted takeover isn't confirmed
+//!   (`rules::takeover::edits_wait_for_confirm`), with `checkpoint::handover::confirm_hint()`,
+//!   and confirms it once the agent's restatement reads;
 //! - after answering, saves a checkpoint at a turn's end, and after tools when one is due
 //!   (`checkpoint::due`), in a detached `agent-sync checkpoint save`, so a large repository never
 //!   holds the tool up.
 //!
-//! The store doesn't keep takeovers yet: until it does, accepting does nothing and no session
-//! waits for a confirm.
+//! A conversation that was taken over gets `Refused` from the store: its edits are refused with
+//! the store's reason, like any refused edit.
 
 use super::repo::Repo;
 use adapters::{Event, Reply};
@@ -39,42 +41,51 @@ pub struct Recorded {
 pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Option<Recorded> {
     let folders = Folders::from_env().ok()?;
     let (now, seq) = clock();
-    if ev.event == HookEvent::Start
-        && let Some(id) = std::env::var(checkpoint::handover::TAKEOVER_VAR)
-            .ok()
-            .filter(|v| !v.is_empty())
-    {
-        takeover::accept(&folders, ev, &id, now);
-    }
-    if ev.event == HookEvent::BeforeEdit
-        && let Some(reason) = takeover::refuse_edit(&folders, ev, repo, paths, now)
-    {
-        return Some(Recorded {
-            reply: Reply {
-                verdict: EditVerdict::Refuse,
-                reason: Some(reason),
-                context: None,
-            },
-            then: None,
-        });
-    }
     let event = store_event(ev, repo, paths, carries, now, seq);
     let answer = match store::spool::record(folders.data(), &event, now).ok()? {
         store::spool::Recorded::Applied(answer) => answer,
         // Busy: the event waits in the spool; nothing to say this time.
         store::spool::Recorded::Spooled(_) => return Some(Recorded::default()),
     };
-    let reply = reply_of(ev.event, answer.verdict, answer.context.clone());
-    let then = answer.session.as_ref().and_then(|s| {
-        checkpoints::due_at(&folders, ev.event, &s.id, now).then(|| SaveCheckpoint {
-            session: s.id.clone(),
-            agent: ev.agent,
-            item: answer.item.clone(),
-            transcript: ev.transcript.as_ref().map(|t| t.text.clone()),
-            folder: repo.root.clone(),
-        })
+    let mut reply = reply_of(ev.event, answer.verdict, answer.context.clone());
+    let Some(session) = answer.session.as_ref() else {
+        return Some(Recorded { reply, then: None });
+    };
+    if answer.outcome == store::EventOutcome::Refused {
+        return Some(Recorded { reply, then: None });
+    }
+    match ev.event {
+        HookEvent::Start => {
+            if let Some(id) = std::env::var(checkpoint::handover::TAKEOVER_VAR)
+                .ok()
+                .filter(|v| !v.is_empty())
+            {
+                takeover::accept(&folders, &id, &session.id, now);
+            }
+        }
+        HookEvent::BeforeEdit if reply.verdict != EditVerdict::Refuse => {
+            if let Some(reason) = takeover::refuse_edit(&folders, &session.id, repo, paths, now) {
+                reply = Reply {
+                    verdict: EditVerdict::Refuse,
+                    reason: Some(reason),
+                    context: None,
+                };
+            }
+        }
+        _ => {}
+    }
+    let then = checkpoints::due_at(&folders, ev.event, &session.id, now).then(|| SaveCheckpoint {
+        session: session.id.clone(),
+        agent: ev.agent,
+        item: answer.item.clone(),
+        transcript: ev.transcript.as_ref().map(|t| t.text.clone()),
+        folder: repo.root.clone(),
     });
     Some(Recorded { reply, then })
+}
+
+fn open(folders: &Folders) -> Option<store::Store> {
+    store::Store::open(&folders.data().join(store::FILE_NAME)).ok()
 }
 
 /// The time by the machine's clock, and the event's number: nanoseconds, so it grows with time
@@ -205,39 +216,60 @@ mod checkpoints {
 /// Takeovers at the hook (plan 01, 3.7).
 mod takeover {
     use super::*;
-    use rules::takeover::TakeoverState;
 
-    /// At a start with `AGENT_SYNC_TAKEOVER=<id>`: this session accepts that takeover. Waits for
-    /// the store's accept.
-    pub fn accept(_folders: &Folders, _ev: &Event, _takeover: &str, _now: Millis) {}
-
-    /// The takeover this session accepted, if any. Waits for the store's read.
-    fn mine(_folders: &Folders, _ev: &Event, _now: Millis) -> Option<TakeoverState> {
-        None
+    /// At a start with `AGENT_SYNC_TAKEOVER=<id>`: `session` accepts that takeover, continuing
+    /// from the old session's newest checkpoint. Accepting again is a no-op; an offer that is
+    /// gone or another session's is left alone, and the session works as a new one.
+    pub fn accept(folders: &Folders, id: &str, session: &str, now: Millis) {
+        let Some(mut store) = open(folders) else {
+            return;
+        };
+        let from_seq = store.takeover(id, now).ok().and_then(|t| {
+            checkpoint::Shelf::new(folders.checkpoints())
+                .newest(&t.from_session, now)
+                .map(|s| s.seq())
+        });
+        let _ = store.accept_takeover(id, session, from_seq, now);
     }
 
-    /// Confirms this session's takeover once the agent has restated the work. Waits for the
-    /// store's confirm.
-    fn confirm(_folders: &Folders, _ev: &Event, _now: Millis) {}
-
-    /// Before an edit, while the takeover waits for a confirm: the refusal's reason, or `None`
-    /// to let the edit go on.
+    /// Before an edit, while the session's takeover waits for a confirm: the refusal's reason,
+    /// or `None` to let the edit go on.
     pub fn refuse_edit(
         folders: &Folders,
-        ev: &Event,
+        session: &str,
         repo: &Repo,
         paths: &[String],
         now: Millis,
     ) -> Option<String> {
-        if !rules::takeover::edits_wait_for_confirm(mine(folders, ev, now)) {
+        let mut store = open(folders)?;
+        let mine = store.takeover_of_session(session, now).ok().flatten()?;
+        if !rules::takeover::edits_wait_for_confirm(Some(mine.state)) {
             return None;
         }
-        gate(paths, &repo.root, || confirm(folders, ev, now))
+        gate(paths, &repo.root, |r| {
+            store
+                .confirm_takeover(
+                    &mine.id,
+                    &store::Restated {
+                        goal: r.goal,
+                        done: r.done,
+                        failed: r.failed,
+                        next: r.next,
+                        test_result: r.test_result,
+                    },
+                    now,
+                )
+                .is_ok()
+        })
     }
 
-    /// The gate on its own. The agent may write its restatement; once the restatement reads,
-    /// the takeover is confirmed and edits go on; else the hint says what to do.
-    pub(super) fn gate(paths: &[String], top: &Path, confirm: impl FnOnce()) -> Option<String> {
+    /// The gate on its own. The agent may write its restatement; once the restatement reads and
+    /// the takeover is confirmed, edits go on; else the hint says what to do.
+    pub(super) fn gate(
+        paths: &[String],
+        top: &Path,
+        confirm: impl FnOnce(checkpoint::handover::Restated) -> bool,
+    ) -> Option<String> {
         if !paths.is_empty()
             && paths
                 .iter()
@@ -245,8 +277,9 @@ mod takeover {
         {
             return None;
         }
-        if checkpoint::handover::read_restated(top).is_ok() {
-            confirm();
+        if let Ok(restated) = checkpoint::handover::read_restated(top)
+            && confirm(restated)
+        {
             return None;
         }
         Some(checkpoint::handover::confirm_hint())
@@ -299,7 +332,10 @@ mod tests {
     }
 
     fn gate_of(paths: &[String], top: &Path, confirmed: &mut bool) -> Option<String> {
-        takeover::gate(paths, top, || *confirmed = true)
+        takeover::gate(paths, top, |_| {
+            *confirmed = true;
+            true
+        })
     }
 
     #[test]

@@ -19,6 +19,7 @@ use crate::local::{Local, LocalError, Outgoing, Pending, Repo, Settled};
 use crate::net::{Reply, Server};
 use api::feed::FeedAnswer;
 use api::requests::{BATCH_MAX, BatchAnswer, BatchRequest, Board, JoinAnswer};
+use api::socket::SocketEvent;
 use api::{ErrorBody, RepositoryId};
 use rules::repository::Home;
 use std::sync::Arc;
@@ -51,6 +52,8 @@ pub struct Round {
     pub copies: usize,
     /// Repositories the server said this person is no longer in.
     pub left: Vec<RepositoryId>,
+    /// The feed's events, for the socket's listeners.
+    pub events: Vec<SocketEvent>,
 }
 
 /// The sender and reader of one machine.
@@ -319,7 +322,12 @@ impl<L: Local> Sync<L> {
                     feed.last_seq,
                     answer.server_time.into(),
                 )?;
-                self.local.heard(&repo.id, &feed.events);
+                round
+                    .events
+                    .extend(feed.events.into_iter().map(|event| SocketEvent {
+                        repository: repo.id.clone(),
+                        event,
+                    }));
                 round.copies += 1;
                 Ok(Pulled::Changed)
             }
