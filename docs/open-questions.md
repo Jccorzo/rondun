@@ -244,6 +244,32 @@ C9. **Allowed commands** in the handover come from the repository's `.claude/set
 C10. **Redaction.** Our own token shape `as[a-z]_…` is a placeholder until server-people fixes
     it. The encryption nonce is derived from the file's content, so the same file encrypts the
     same way (a retried upload is the same bytes).
+C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository carries
+    `upload.json` (`rules::checkpoint::CheckpointUpload`: waiting, sent, refused, skipped),
+    moved only by the core's pass (`local_core::transfer`) under the session's lock. Choices:
+    only the newest checkpoint of a session is sent, older waiting ones are skipped as
+    superseded (the server keeps the newest; `rules::checkpoint::kept` decides how long); the
+    mode is the repository's setting at each try, and what a try sends is written once per mode
+    (`team-facts-<mode>.json`, `conversation.json`) so a retry sends the same bytes; the
+    conversation is the whole redacted transcript each time, never parts; a refusal settles
+    except not-member, signed-out and update-required, which wait; the client doesn't compute
+    `kept`. A per-person "don't share my conversation" choice is not built. Not tried on
+    Windows yet: the locks are `std::fs::File::lock`.
+C12. **Deleting saved work deletes it on the team server too.** `agent-sync checkpoint delete`
+    deletes here at once and leaves `<seq>.withdraw.json` (`withdrawing`) for each checkpoint
+    that was sent or may be in flight; the core's next pass sends the server's delete first,
+    then uploads. It says "deleting on the team server…" until the record goes. Local
+    retention (14 days, 2 GB) deletes here only.
+C13. **`continue` in a team repository.** It offers the takeover on the server (one person's
+    other machine may offer while the claim is live; a teammate only once it is paused or
+    expired, `rules::takeover::may_offer`), records the offer in the store
+    (`takeovers.on_server`), downloads the item's newest readable checkpoint and opens it with
+    the key the server sends, and restores it in a new worktree or, with `--here`, in this
+    folder on a new branch when the folder has no changes of its own. Nobody holding the item
+    (`wrong_state`) means no takeover; the code still comes. The machine learns its own session
+    was taken over or ended from the board (`rules::session::move_from_server`), so its next
+    edit is refused here. The data key travels under TLS only, as plan 01, 6 says (server open
+    question 45).
 
 ## Desktop app
 

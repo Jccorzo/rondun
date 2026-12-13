@@ -14,6 +14,7 @@
 //! - [`mcp`]: the MCP server's protocol and tools;
 //! - [`signin`]: connecting this machine with a code approved in the browser;
 //! - [`upload`]: sending a checkpoint encrypted, and opening a teammate's;
+//! - [`transfer`]: the checkpoint outbox: each checkpoint saved for a team, uploaded once;
 //! - [`stored`]: [`local::Local`] and [`local::LocalApi`] on the real store;
 //! - [`memory`]: the same in memory, for tests that need no file.
 
@@ -29,6 +30,7 @@ pub mod signin;
 pub mod socket;
 pub mod stored;
 pub mod sync;
+pub mod transfer;
 pub mod upload;
 
 // Dependency edges of the crate map, used by the code to come.

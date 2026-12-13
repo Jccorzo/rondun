@@ -20,7 +20,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 
 /// `CHECK (<col> IN (…))`, or NULL.
 fn check_in_or_null<T: ClosedList>(column: &str) -> String {
@@ -294,6 +294,53 @@ CREATE TABLE takeovers (
   CHECK ((state = '{confirmed}') = (restated IS NOT NULL)),
   CHECK (to_session IS NULL OR to_session <> from_session)
 ) STRICT;
+CREATE UNIQUE INDEX takeovers_one_offer ON takeovers (item_id) WHERE state = '{offered}';
+CREATE INDEX takeovers_to ON takeovers (to_session);
+"#,
+        reason = check_in::<TakeoverReason>("reason"),
+        state = check_in::<TakeoverState>("state"),
+        confirmed = TakeoverState::Confirmed.as_str(),
+        offered = TakeoverState::Offered.as_str(),
+    )
+}
+
+/// The SQL that makes version 3 from version 2: a takeover offered on the team server is kept
+/// too (`on_server = 1`), so this machine's start hook can accept it and its edit hook can wait
+/// for the confirmation. Its old session may be a teammate's, which this machine never saw, so
+/// `from_session` no longer references `sessions`. The table is made again and its rows copied:
+/// SQLite can't drop a reference in place.
+pub fn version_3() -> String {
+    use rules::takeover::{TakeoverReason, TakeoverState};
+    let accepted = quoted(&[TakeoverState::Accepted, TakeoverState::Confirmed]);
+    format!(
+        r#"
+CREATE TABLE takeovers_3 (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES items ON DELETE CASCADE,
+  -- The session the work comes from: this machine's, or (on_server = 1) any of the team's.
+  from_session TEXT NOT NULL,
+  -- 1: the team server made the offer and decides its moves; this machine keeps a copy and
+  -- sends its accept and confirm through the outbox. 0: made and decided on this machine.
+  on_server INTEGER NOT NULL DEFAULT 0 CHECK (on_server IN (0, 1)),
+  reason TEXT NOT NULL {reason},
+  state TEXT NOT NULL {state},
+  to_session TEXT REFERENCES sessions ON DELETE CASCADE,
+  -- The checkpoint it continues from, fixed when accepted.
+  from_seq INTEGER,
+  -- What the new session restated, as JSON: exactly when confirmed.
+  restated TEXT,
+  offered_at INTEGER NOT NULL,
+  offered_until INTEGER NOT NULL,
+  CHECK ((state IN ({accepted})) = (to_session IS NOT NULL)),
+  CHECK ((state = '{confirmed}') = (restated IS NOT NULL)),
+  CHECK (to_session IS NULL OR to_session <> from_session)
+) STRICT;
+INSERT INTO takeovers_3 (id, item_id, from_session, on_server, reason, state, to_session,
+                         from_seq, restated, offered_at, offered_until)
+  SELECT id, item_id, from_session, 0, reason, state, to_session, from_seq, restated,
+         offered_at, offered_until FROM takeovers;
+DROP TABLE takeovers;
+ALTER TABLE takeovers_3 RENAME TO takeovers;
 CREATE UNIQUE INDEX takeovers_one_offer ON takeovers (item_id) WHERE state = '{offered}';
 CREATE INDEX takeovers_to ON takeovers (to_session);
 "#,

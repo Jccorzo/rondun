@@ -229,6 +229,24 @@ impl FakeServer {
         })
     }
 
+    /// Sets a repository's checkpoint setting (`code` until set).
+    pub fn set_checkpoints(
+        &self,
+        repository: &RepositoryId,
+        setting: rules::repository::CheckpointSetting,
+    ) {
+        self.with(|w| {
+            if let Some(r) = w.repositories.get_mut(repository) {
+                r.checkpoints = setting;
+            }
+        })
+    }
+
+    /// The state of a checkpoint as stored.
+    pub fn checkpoint_state(&self, session: &SessionId, seq: i64) -> Option<CheckpointState> {
+        self.with(|w| w.checkpoints.get(&(session.clone(), seq)).map(|c| c.state))
+    }
+
     /// The state of a session as stored.
     pub fn session_state(&self, session: &SessionId) -> Option<SessionState> {
         self.with(|w| w.sessions.get(session).map(|s| s.state))
@@ -306,6 +324,7 @@ struct Repo {
     name: String,
     lease: Millis,
     idle_lease: Millis,
+    checkpoints: rules::repository::CheckpointSetting,
     events: Vec<api::feed::FeedEvent>,
 }
 
@@ -1005,6 +1024,36 @@ fn route(
             now,
         ),
         "item_checkpoint" => item_checkpoint(w, &ItemId::new(p("item")), now),
+        "checkpoint_delete" => checkpoint_delete(
+            w,
+            &repo,
+            SessionId::new(p("session")),
+            p("seq").parse().unwrap_or(0),
+            now,
+        ),
+        "settings" => {
+            let r = &w.repositories[&repo];
+            let view = SettingsView {
+                repository: w.repository_ref(&repo),
+                overlap: rules::repository::Overlap::Warn.into(),
+                checkpoints: r.checkpoints.into(),
+                lease_ms: r.lease.0,
+                idle_lease_ms: r.idle_lease.0,
+                checkpoint_keep_ms: api::views::keep_default(),
+                version: 1,
+                changed_by: None,
+                changed_at: None,
+                admins: Vec::new(),
+                actions: Vec::new(),
+            };
+            (
+                200,
+                json(&One {
+                    server_time: now.into(),
+                    view,
+                }),
+            )
+        }
         _ => refusal(Refusal::with_message(
             Code::NotFound,
             format!("The test server doesn't answer {name}."),
@@ -1116,6 +1165,7 @@ fn join(
                     name: req.name.clone(),
                     lease: rules::repository::LEASE_DEFAULT,
                     idle_lease: rules::repository::IDLE_LEASE_DEFAULT,
+                    checkpoints: rules::repository::CheckpointSetting::Code,
                     events: Vec::new(),
                 },
             );
@@ -1914,6 +1964,40 @@ fn checkpoint_begin(
             data_key: c.data_key.clone(),
         }),
     )
+}
+
+/// Deleting a checkpoint: its files go at once (the real server's sweep does it later).
+fn checkpoint_delete(
+    w: &mut World,
+    repo: &RepositoryId,
+    session: SessionId,
+    seq: i64,
+    now: Millis,
+) -> Answer {
+    let key = (session.clone(), seq);
+    let Some(c) = w.checkpoints.get(&key) else {
+        return refusal(Refusal::new(Code::NotFound));
+    };
+    match rules::checkpoint::checkpoint_step(c.state, rules::checkpoint::CheckpointMove::Delete) {
+        Ok(s) => {
+            if c.state != s {
+                let names: Vec<String> = c.files.iter().map(|f| f.name.clone()).collect();
+                for name in names {
+                    w.bucket.remove(&format!("{session}/{seq}/{name}"));
+                }
+                w.checkpoints.get_mut(&key).expect("checkpoint").state = s;
+                w.event(repo, api::feed::FeedKind::Checkpoint, session.as_str(), now);
+            }
+            (
+                200,
+                json(&One {
+                    server_time: now.into(),
+                    view: w.checkpoint_view(&key),
+                }),
+            )
+        }
+        Err(r) => refusal(r),
+    }
 }
 
 fn checkpoint_commit(
