@@ -56,3 +56,30 @@ decides. Add new ones at the end; when one is decided, write the decision and th
 17. **Action paths.** Plan 01, 4.1 writes actions as `{claim}:release`. Axum (matchit) matches
     one parameter per segment and no text after it, so actions are their own segment:
     `/claims/{claim}/release`. A test in `api::routes` keeps every path that way.
+18. **What the core asks the store.** `local_core::local::Local` (outbox, join, leaving, feed
+    position, the team's copy) and `LocalApi` (the socket's and the MCP tools' requests) are traits
+    in `local-core`, because `store` can't depend on `local-core`. The store's functions do the
+    moves; `local-core` adapts them to the traits. `local_core::memory::MemoryLocal` is an
+    in-memory implementation the core's tests use.
+19. **A write that waits.** In a team repository a claim, message or answer made by an agent or
+    the app is recorded in the outbox and answered `202 {"share": "waiting", "outbox": n}`; the
+    final answer (201, or 409 with the current state) is the row's, once the core sent it. `api`
+    has no type for the 202 body yet.
+20. **Checkpoint manifest and sizes.** `local_core::upload::manifest` is one line per file,
+    `sha256 size name` of the file before encryption, sorted by name; its SHA-256 is
+    `manifest_sha256`. The sizes sent at the begin are of the encrypted files (32 bytes more each:
+    `checkpoint::crypt`'s mark, nonce and tag), which is what the server finds in the bucket; the
+    `sha256` of each file is of its content before encryption, since the key comes after the
+    begin. The server's checkpoint routes should check sizes the same way.
+21. **TLS provider.** rustls 0.23.48 marks `crypto::ring::default_provider` deprecated (no
+    post-quantum key exchange). The only provider with it, aws-lc-rs, builds C code with cmake, so
+    the core keeps ring, like hushrun, with `#[allow(deprecated)]`.
+22. **The surface header.** Calls made for an agent or for the app send `agent-sync-surface:
+    agent|app` (the server's name). The constant lives in `local_core::net::SURFACE_HEADER` until
+    `api` names it.
+23. **The team server's address.** The public repository names no server. `sign-in` takes
+    `--server <url>` or `AGENT_SYNC_SERVER`, and keeps it beside the database for the core.
+24. **The copy is the whole board.** When the feed has events, the core reads `GET /board` again
+    and saves it whole, with the feed number. Reading only the changed things is left for later.
+25. **Cancelling a join.** `joining → machine` needs "records already sent are withdrawn", and
+    no route withdraws them, so cancelling isn't built. A join that can't finish stays `joining`.
