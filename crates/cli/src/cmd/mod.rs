@@ -9,6 +9,7 @@ pub mod core;
 pub mod hook;
 pub mod mcp;
 pub mod team;
+pub mod update;
 
 use std::process::ExitCode;
 

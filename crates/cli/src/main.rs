@@ -36,11 +36,16 @@ enum Command {
     Mcp(cmd::mcp::Command),
     #[command(flatten)]
     Core(cmd::core::Command),
+    #[command(flatten)]
+    Update(cmd::update::Command),
 }
 
 fn main() -> ExitCode {
     // Wrong use exits 2 (plan 01, 4.3); clap's own exit code for it is 2 as well.
     let cli = Cli::parse();
+    // An update left half way (a crash, or a running copy on Windows) is finished first, so
+    // this run and the next ones use one whole program.
+    cmd::update::finish_installed();
     let exit = match cli.command {
         Command::Hook(c) => cmd::hook::run(c),
         Command::Connect(c) => cmd::connect::run(c),
@@ -49,6 +54,7 @@ fn main() -> ExitCode {
         Command::Team(c) => cmd::team::run(c),
         Command::Mcp(c) => cmd::mcp::run(c),
         Command::Core(c) => cmd::core::run(c),
+        Command::Update(c) => cmd::update::run(c),
     };
     exit.into()
 }
@@ -83,6 +89,7 @@ mod tests {
             "agent-sync sign-out",
             "agent-sync mcp",
             "agent-sync core",
+            "agent-sync update",
         ] {
             let args: Vec<&str> = line.split(' ').collect();
             assert!(Cli::try_parse_from(&args).is_ok(), "{line}");

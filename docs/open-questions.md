@@ -403,8 +403,13 @@ R7. **Updating the command on Windows.** `install.ps1` does the rename steps wit
     Settled: `platform::replace_program` and `platform::finish_update` take install.ps1's steps
     and names (`.part-`, `.new`, `update-<version>.stamp`, `.old-`), one rename on macOS and Linux,
     and are tested from each crash point on every system. The desktop app calls `finish_update`
-    before it starts the core; `agent-sync update` and the command's own start should call it too
-    (cli, not built).
+    before it starts the core, and every start of the command calls it too, hooks included;
+    `agent-sync update` finishes and says what is in place. All steps run under one lock in the
+    program's folder, so a start during an update leaves it alone and copies starting at once
+    move a file once. Still open: install.ps1 doesn't take that lock (it runs when no copy
+    should), and `agent-sync update` doesn't download: the one updater is the desktop app's, and
+    a release source and signing key don't exist yet. Plan 01's "copy the database before an
+    update" isn't done either; it needs SQLite's backup from the store, not a file copy.
 R8. **The server's lowest version, in a sandbox.** The cloud install script asks
     `<server>/v0/version` without a key, so that route must answer without one (it is `Both`
     in `api::ROUTES`). `connect --cloud --server <url>` names the server until the team
