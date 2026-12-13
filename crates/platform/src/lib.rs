@@ -31,7 +31,7 @@ pub use files::{
 };
 pub use folders::{Folders, Os, Vars};
 pub use machine::hardware_id;
-pub use process::spawn_detached;
+pub use process::{ProcessInfo, ancestors, process_info, spawn_detached, tool_process};
 pub use socket::CoreAddress;
 
 /// The folder name agent-sync uses under each system's data folder.
