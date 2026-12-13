@@ -21,7 +21,8 @@
         "change_role",
         "remove_member",
         "remove_machine",
-        "revoke_invitation"
+        "revoke_invitation",
+        "revoke_cloud_key"
       ],
       "type": "string",
       "x-labels": {
@@ -41,6 +42,7 @@
         "reopen": "Allow taking again",
         "retire_note": "Retire",
         "revoke": "Stop this session",
+        "revoke_cloud_key": "Revoke this key",
         "revoke_invitation": "Revoke",
         "take_over": "Take over",
         "withdraw": "Withdraw"
@@ -977,6 +979,196 @@
         "lease_until",
         "paths",
         "paths_version"
+      ],
+      "type": "object"
+    },
+    "CloudKeyCreate": {
+      "description": "`POST …/cloud-keys`, in the browser: a key for one repository and one cloud.",
+      "properties": {
+        "cloud": {
+          "$ref": "#/$defs/Agent"
+        },
+        "id": {
+          "$ref": "#/$defs/CloudKeyId"
+        },
+        "visible_in_sandbox": {
+          "description": "Only for clouds without proxy secrets: the key then lives 7 days.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "cloud",
+        "visible_in_sandbox"
+      ],
+      "type": "object"
+    },
+    "CloudKeyId": {
+      "description": "A cloud key's id (a UUID, made by the browser that creates it).",
+      "type": "string"
+    },
+    "CloudKeyStatus": {
+      "enum": [
+        "active",
+        "expired",
+        "revoked",
+        "lapsed"
+      ],
+      "type": "string",
+      "x-labels": {
+        "active": "Active",
+        "expired": "Expired",
+        "lapsed": "Its maker left the team",
+        "revoked": "Revoked"
+      }
+    },
+    "CloudKeyStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CloudKeyStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "CloudKeyView": {
+      "description": "A cloud key: one repository and one provider's cloud. `secret` is sent once, in the answer\nthat creates it; only its hash is kept.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "cloud": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "created_by": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/CloudKeyId"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "secret": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/CloudKeyStatusOrUnknown"
+        },
+        "visible_in_sandbox": {
+          "description": "The sandbox can read it (the environment-variable fallback): 7 days instead of 90.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "repository",
+        "cloud",
+        "created_by",
+        "status",
+        "visible_in_sandbox",
+        "created_at",
+        "expires_at",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "CloudKeyViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "cloud": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "created_by": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/CloudKeyId"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "secret": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "status": {
+          "$ref": "#/$defs/CloudKeyStatusOrUnknown"
+        },
+        "visible_in_sandbox": {
+          "description": "The sandbox can read it (the environment-variable fallback): 7 days instead of 90.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "repository",
+        "cloud",
+        "created_by",
+        "status",
+        "visible_in_sandbox",
+        "created_at",
+        "expires_at",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "CloudKeysAnswer": {
+      "description": "`GET …/cloud-keys`: the repository's cloud keys, newest first.",
+      "properties": {
+        "actions": {
+          "description": "The reader's own actions here: `create_cloud_key` is not one; any member in the browser\nmay make a key.",
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/CloudKeyView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "keys",
+        "actions"
       ],
       "type": "object"
     },
@@ -4594,6 +4786,18 @@
       ],
       "type": "object"
     },
+    "TeamCreate": {
+      "description": "`PUT /v0/teams/{team}`, in the browser: make a team, with its id made by the browser. The\nperson becomes its owner. The same id and name again answer the same.",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "TeamId": {
       "description": "A team's id (a UUID). A repository whose home is this machine uses [`LOCAL_TEAM`].",
       "type": "string"
@@ -4618,6 +4822,37 @@
         }
       },
       "required": [
+        "id",
+        "name",
+        "role",
+        "repositories"
+      ],
+      "type": "object"
+    },
+    "TeamViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TeamId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "repositories": {
+          "items": {
+            "$ref": "#/$defs/RepositoryRef"
+          },
+          "type": "array"
+        },
+        "role": {
+          "$ref": "#/$defs/RoleOrUnknown"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
         "id",
         "name",
         "role",
@@ -4862,6 +5097,42 @@
         {
           "label": "Removed",
           "word": "removed"
+        }
+      ]
+    },
+    {
+      "list": "cloud_key_state",
+      "type": "CloudKeyState",
+      "words": [
+        {
+          "label": "Active",
+          "word": "active"
+        },
+        {
+          "label": "Revoked",
+          "word": "revoked"
+        }
+      ]
+    },
+    {
+      "list": "cloud_key_status",
+      "type": "CloudKeyStatus",
+      "words": [
+        {
+          "label": "Active",
+          "word": "active"
+        },
+        {
+          "label": "Expired",
+          "word": "expired"
+        },
+        {
+          "label": "Revoked",
+          "word": "revoked"
+        },
+        {
+          "label": "Its maker left the team",
+          "word": "lapsed"
         }
       ]
     },
@@ -5720,6 +5991,10 @@
         {
           "label": "Revoke",
           "word": "revoke_invitation"
+        },
+        {
+          "label": "Revoke this key",
+          "word": "revoke_cloud_key"
         }
       ]
     },
@@ -6124,6 +6399,30 @@
       "request": null
     },
     {
+      "answer": "CloudKeysAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "cloud_keys",
+      "path": "/v0/teams/{team}/repositories/{repository}/cloud-keys",
+      "request": null
+    },
+    {
+      "answer": "CloudKeyViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "cloud_key_create",
+      "path": "/v0/teams/{team}/repositories/{repository}/cloud-keys",
+      "request": "CloudKeyCreate"
+    },
+    {
+      "answer": "CloudKeyViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "cloud_key_revoke",
+      "path": "/v0/teams/{team}/repositories/{repository}/cloud-keys/{key}/revoke",
+      "request": null
+    },
+    {
       "answer": "SettingsViewAnswer",
       "caller": "browser",
       "method": "PUT",
@@ -6162,6 +6461,14 @@
       "name": "me",
       "path": "/v0/me",
       "request": null
+    },
+    {
+      "answer": "TeamViewAnswer",
+      "caller": "browser",
+      "method": "PUT",
+      "name": "team_create",
+      "path": "/v0/teams/{team}",
+      "request": "TeamCreate"
     },
     {
       "answer": "MembersAnswer",

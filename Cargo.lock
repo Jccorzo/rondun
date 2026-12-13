@@ -1239,6 +1239,7 @@ dependencies = [
  "settings-writer",
  "store",
  "testkit",
+ "tokio",
 ]
 
 [[package]]
@@ -4648,6 +4649,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "store",
  "testkit",
  "tokio",
@@ -7538,9 +7540,13 @@ name = "store"
 version = "0.1.0"
 dependencies = [
  "api",
+ "platform",
  "rules",
  "rusqlite",
+ "serde",
+ "serde_json",
  "testkit",
+ "uuid",
 ]
 
 [[package]]

@@ -21,16 +21,7 @@ use std::time::Duration;
 /// contract names it.)
 pub const SURFACE_HEADER: &str = "agent-sync-surface";
 
-/// Who a call is made for, as the server's actions see it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Surface {
-    /// The `agent-sync` command, run by a person: no header.
-    Command,
-    /// An agent, through MCP or a hook.
-    Agent,
-    /// The desktop app, through the core's socket.
-    App,
-}
+pub use crate::local::Surface;
 
 /// How long one request may take before it counts as "no answer".
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -169,6 +160,11 @@ impl Server {
     }
 
     /// The same server, with calls made for `surface`.
+    /// The machine token it sends, if any.
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
     pub fn for_surface(&self, surface: Surface) -> Server {
         Server {
             surface,
@@ -209,6 +205,48 @@ impl Server {
         self.call(route, params, query, body).await
     }
 
+    /// Calls a filled path with its query string, as the core's socket received it, and
+    /// returns the answer's JSON as it is.
+    pub async fn raw(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Reply<serde_json::Value> {
+        let url = format!("{}{}", self.base, path_and_query);
+        self.send(method, &url, body).await
+    }
+
+    /// Sends a file's bytes to an upload link. Links carry their own permission, so no token
+    /// is sent.
+    pub async fn put_bytes(&self, url: &str, bytes: Vec<u8>) -> Result<(), String> {
+        let resp = self
+            .http
+            .put(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| describe(&e))?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(format!("the upload was answered {}", resp.status()))
+        }
+    }
+
+    /// Reads a file from a download link.
+    pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        let resp = self.http.get(url).send().await.map_err(|e| describe(&e))?;
+        if !resp.status().is_success() {
+            return Err(format!("the download was answered {}", resp.status()));
+        }
+        resp.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| describe(&e))
+    }
+
     async fn send<B: Serialize, T: DeserializeOwned>(
         &self,
         method: Method,
@@ -225,9 +263,12 @@ impl Server {
             req = req.bearer_auth(t);
         }
         match self.surface {
-            Surface::Command => {}
-            Surface::Agent => req = req.header(SURFACE_HEADER, "agent"),
-            Surface::App => req = req.header(SURFACE_HEADER, "app"),
+            // The browser never goes through the core; without the header the server counts
+            // the call as the command's.
+            Surface::Command | Surface::Browser => {}
+            Surface::Agent | Surface::App => {
+                req = req.header(SURFACE_HEADER, rules::ClosedList::as_str(self.surface))
+            }
         }
         if let Some(b) = body {
             match serde_json::to_vec(b) {

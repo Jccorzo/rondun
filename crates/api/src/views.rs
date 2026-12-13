@@ -11,7 +11,7 @@ use rules::handoff::HandoffState;
 use rules::item::{ItemStatus, Source};
 use rules::message::{MessageKind, MessageWord};
 use rules::note::NoteWord;
-use rules::people::{InvitationStatus, MachineState, Role};
+use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role};
 use rules::repository::{CheckpointSetting, Home, Overlap, ShareStatus};
 use rules::session::{Agent, PauseReason, SessionWord};
 use rules::setup::ConnectionWord;
@@ -260,6 +260,24 @@ pub struct TeamView {
     pub name: String,
     pub role: OpenWord<Role>,
     pub repositories: Vec<RepositoryRef>,
+}
+
+/// A cloud key: one repository and one provider's cloud. `secret` is sent once, in the answer
+/// that creates it; only its hash is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudKeyView {
+    pub id: CloudKeyId,
+    pub repository: RepositoryId,
+    pub cloud: OpenWord<Agent>,
+    pub created_by: PersonRef,
+    pub status: OpenWord<CloudKeyStatus>,
+    /// The sandbox can read it (the environment-variable fallback): 7 days instead of 90.
+    pub visible_in_sandbox: bool,
+    pub created_at: Time,
+    pub expires_at: Time,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    pub actions: Vec<ActionView>,
 }
 
 /// The counts of the notes screen.

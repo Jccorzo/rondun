@@ -149,6 +149,8 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<people::SignInState>(),
         info::<people::SignInStatus>(),
         info::<people::MachineState>(),
+        info::<people::CloudKeyState>(),
+        info::<people::CloudKeyStatus>(),
         info::<repository::Home>(),
         info::<repository::Watching>(),
         info::<repository::Overlap>(),

@@ -1,0 +1,26 @@
+{
+  "source": "documented",
+  "note": "Codex hooks reference (learn.chatgpt.com/docs/hooks), read 2026-12-13. Not recorded: codex-cli 0.177.4 is installed, but project hooks need trust that is saved in the person's own ~/.codex, and a temporary CODEX_HOME has no sign-in",
+  "agent_flag": "codex",
+  "event_arg": "Stop",
+  "env": {
+    "CODEX_SANDBOX": "seatbelt"
+  },
+  "input": {
+    "session_id": "019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f",
+    "transcript_path": "/Users/someone/.codex/sessions/2026/12/13/rollout-019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f.jsonl",
+    "cwd": "/Users/someone/work/shop",
+    "model": "gpt-5.5-codex",
+    "hook_event_name": "Stop",
+    "turn_id": "019b1f0e-8a00-7000-8000-000000000001",
+    "stop_hook_active": false,
+    "last_assistant_message": "Done.",
+    "permission_mode": "default"
+  },
+  "expect": {
+    "agent": "codex",
+    "session": "019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f",
+    "root": "/Users/someone/work/shop",
+    "event": "turn_done"
+  }
+}

@@ -1,0 +1,119 @@
+//! Connecting a machine to the team server with a code the person approves in the browser (plan
+//! 01, 3.2): `POST /v0/sign-ins`, show the code and the address, ask how it stands until it is
+//! approved, refused or out of time, then take the token once with `POST /v0/sign-ins/{code}/use`.
+//!
+//! The code's states are the server's (`rules::people::SignInStatus`); this side only reads
+//! them. The token goes to the system's secret store, under [`TOKEN_SECRET`]; only the core and
+//! the team commands read it.
+
+use crate::net::{Reply, Server};
+use api::requests::{MachineToken, SignInAnswer, SignInStart, SignInStatusAnswer, SignInUse};
+use api::{ErrorBody, MachineId};
+use rules::people::SignInStatus;
+use std::time::Duration;
+
+/// The secret's name for the machine token.
+pub const TOKEN_SECRET: &str = "machine-token";
+
+/// How often the waiting machine asks.
+pub const POLL_EVERY: Duration = Duration::from_secs(2);
+
+/// Why a sign-in ended without a token.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SignInError {
+    /// The person refused the code in the browser.
+    Refused,
+    /// The code ran out (10 minutes) before it was approved.
+    Expired,
+    /// The code was used already (by this machine's earlier try).
+    Used,
+    /// The server answered with a refusal.
+    Server(Box<ErrorBody>),
+    /// 426: update agent-sync first.
+    UpdateRequired,
+    /// No answer from the server.
+    NoAnswer(String),
+}
+
+impl std::fmt::Display for SignInError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SignInError::Refused => f.write_str("the code was refused in the browser"),
+            SignInError::Expired => f.write_str("the code ran out; run sign-in again"),
+            SignInError::Used => f.write_str("the code was already used; run sign-in again"),
+            SignInError::Server(b) => f.write_str(&b.error.message),
+            SignInError::UpdateRequired => f.write_str("update agent-sync, then sign in again"),
+            SignInError::NoAnswer(why) => write!(f, "the server didn't answer: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for SignInError {}
+
+fn fail<T>(reply: Reply<T>) -> SignInError {
+    match reply {
+        Reply::Refused { body, .. } | Reply::NotMember(body) => SignInError::Server(Box::new(body)),
+        Reply::UpdateRequired(_) => SignInError::UpdateRequired,
+        Reply::SignedOut => SignInError::Refused,
+        Reply::NoAnswer(why) => SignInError::NoAnswer(why),
+        Reply::Done { .. } => SignInError::NoAnswer("unexpected answer".into()),
+    }
+}
+
+/// Signs this machine in. `show` is called once with the code and the address to open. A
+/// server that doesn't answer while waiting is asked again; the code's own expiry ends the wait.
+pub async fn sign_in(
+    server: &Server,
+    machine: &MachineId,
+    machine_name: &str,
+    poll_every: Duration,
+    show: impl FnOnce(&SignInAnswer),
+) -> Result<MachineToken, SignInError> {
+    let start = SignInStart {
+        machine: machine.clone(),
+        machine_name: machine_name.to_owned(),
+    };
+    let code: SignInAnswer = match server.route("sign_in_start", &[], None, Some(&start)).await {
+        Reply::Done { answer, .. } => answer,
+        other => return Err(fail(other)),
+    };
+    show(&code);
+    let mut misses = 0u32;
+    loop {
+        let status: Reply<SignInStatusAnswer> = server
+            .route::<(), _>("sign_in_status", &[&code.code], None, None)
+            .await;
+        let status = match status {
+            Reply::Done { answer, .. } => answer.status,
+            Reply::NoAnswer(why) => {
+                misses += 1;
+                // Ten minutes is the code's life; past that many misses, give up.
+                if u64::from(misses) * poll_every.as_millis().max(1) as u64 > 600_000 {
+                    return Err(SignInError::NoAnswer(why));
+                }
+                tokio::time::sleep(poll_every).await;
+                continue;
+            }
+            other => return Err(fail(other)),
+        };
+        match status.known() {
+            Some(SignInStatus::Waiting) => tokio::time::sleep(poll_every).await,
+            Some(SignInStatus::Approved) => break,
+            Some(SignInStatus::Refused) => return Err(SignInError::Refused),
+            Some(SignInStatus::Expired) => return Err(SignInError::Expired),
+            Some(SignInStatus::Used) => return Err(SignInError::Used),
+            // A word this version doesn't know: keep asking until the code runs out.
+            None => tokio::time::sleep(poll_every).await,
+        }
+    }
+    let used = SignInUse {
+        machine: machine.clone(),
+    };
+    match server
+        .route("sign_in_use", &[&code.code], None, Some(&used))
+        .await
+    {
+        Reply::Done { answer, .. } => Ok(answer),
+        other => Err(fail(other)),
+    }
+}

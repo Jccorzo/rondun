@@ -20,7 +20,7 @@ use rules::claim::{ClaimStatus, PathMode};
 use rules::item::{Intake, ItemStatus, Source};
 use rules::message::{MessageKind, MessageState, MessageWord};
 use rules::note::{NoteState, NoteWord};
-use rules::people::{InvitationStatus, MachineState, Role};
+use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role};
 use rules::repository::{Home, ShareStatus};
 use rules::session::{Agent, PauseReason, SessionStatus, SessionWord};
 use rules::setup::ConnectionWord;
@@ -410,6 +410,30 @@ fn machine(state: MachineState) -> MachineView {
     }
 }
 
+fn cloud_key(status: CloudKeyStatus) -> CloudKeyView {
+    CloudKeyView {
+        id: CloudKeyId::new("c10d0000-0000-4000-8000-000000000001"),
+        repository: repository().id,
+        cloud: Agent::ClaudeCode.into(),
+        created_by: ana(),
+        status: status.into(),
+        visible_in_sandbox: false,
+        created_at: NOW,
+        expires_at: Time(NOW.0 + rules::people::CLOUD_KEY_LIFETIME.0),
+        secret: None,
+        actions: action_views(actions::cloud_key_actions(status, true, &browser_reader())),
+    }
+}
+
+fn team() -> TeamView {
+    TeamView {
+        id: TeamId::new("7ea40000-0000-4000-8000-000000000001"),
+        name: "Acme".into(),
+        role: Role::Owner.into(),
+        repositories: vec![repository()],
+    }
+}
+
 /// The reader in the browser, where people and settings are managed. `Owner`, like
 /// [`reader`].
 fn browser_reader() -> Actor {
@@ -478,12 +502,7 @@ fn me() -> MeAnswer {
     MeAnswer {
         server_time: NOW,
         person: ana(),
-        teams: vec![TeamView {
-            id: TeamId::new("7ea40000-0000-4000-8000-000000000001"),
-            name: "Acme".into(),
-            role: Role::Owner.into(),
-            repositories: vec![repository()],
-        }],
+        teams: vec![team()],
     }
 }
 
@@ -639,6 +658,9 @@ pub fn all() -> Vec<Example> {
     for s in MachineState::ALL {
         push(&mut out, format!("machine.{s}"), &one(machine(*s)));
     }
+    for s in CloudKeyStatus::ALL {
+        push(&mut out, format!("cloud_key.{s}"), &one(cloud_key(*s)));
+    }
     for c in rules::Code::ALL {
         push(&mut out, format!("error.{c}"), &error(*c));
     }
@@ -646,6 +668,7 @@ pub fn all() -> Vec<Example> {
     push(&mut out, "settings".into(), &one(settings()));
     push(&mut out, "members".into(), &members());
     push(&mut out, "me".into(), &me());
+    push(&mut out, "team".into(), &one(team()));
     push(&mut out, "notes".into(), &notes());
     push(&mut out, "feed".into(), &feed());
     push(&mut out, "version".into(), &version_view());

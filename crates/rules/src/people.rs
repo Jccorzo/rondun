@@ -47,6 +47,9 @@ closed_list! {
     }
 }
 
+/// How long an invitation can be accepted.
+pub const INVITATION_LIFETIME: Millis = Millis::days(7);
+
 /// An invitation's status at `now`.
 pub fn invitation_status(
     state: InvitationState,
@@ -195,6 +198,75 @@ pub fn machine_remove(
         MachineState::Active => Ok(MachineState::Removed),
         // "200 if already so" (plan 01, 4.1).
         MachineState::Removed => Ok(MachineState::Removed),
+    }
+}
+
+closed_list! {
+    /// A cloud key's stored state (plan 05, 4.1): a key for one repository and one provider's
+    /// cloud, kept in that provider's secret store.
+    pub enum CloudKeyState("cloud_key_state") {
+        Active = "active", "Active",
+        Revoked = "revoked", "Revoked",
+    }
+}
+
+closed_list! {
+    /// A cloud key as every reader sees it. `expired` and `lapsed` are decided on read, never
+    /// stored: `lapsed` means its maker is no longer in the team, which refuses it at once.
+    pub enum CloudKeyStatus("cloud_key_status") {
+        Active = "active", "Active",
+        Expired = "expired", "Expired",
+        Revoked = "revoked", "Revoked",
+        Lapsed = "lapsed", "Its maker left the team",
+    }
+}
+
+/// How long a cloud key lives. It is not renewed by use: it sits in a store we can't rotate.
+pub const CLOUD_KEY_LIFETIME: Millis = Millis::days(90);
+/// How long a key the sandbox can read lives (the environment-variable fallback).
+pub const CLOUD_KEY_VISIBLE_LIFETIME: Millis = Millis::days(7);
+/// The app warns this long before a cloud key ends.
+pub const CLOUD_KEY_WARN_BEFORE: Millis = Millis::days(14);
+
+/// A cloud key's lifetime: shorter when the sandbox can read it.
+pub fn cloud_key_lifetime(visible_in_sandbox: bool) -> Millis {
+    if visible_in_sandbox {
+        CLOUD_KEY_VISIBLE_LIFETIME
+    } else {
+        CLOUD_KEY_LIFETIME
+    }
+}
+
+/// A cloud key's status at `now`. Server, app and web all call this; only `active` is accepted.
+pub fn cloud_key_status(
+    state: CloudKeyState,
+    expires_at: Millis,
+    now: Millis,
+    maker_is_member: bool,
+) -> CloudKeyStatus {
+    match state {
+        CloudKeyState::Revoked => CloudKeyStatus::Revoked,
+        CloudKeyState::Active if !maker_is_member => CloudKeyStatus::Lapsed,
+        CloudKeyState::Active if expires_at.is_after(now) => CloudKeyStatus::Active,
+        CloudKeyState::Active => CloudKeyStatus::Expired,
+    }
+}
+
+/// The guard for revoking a cloud key: its maker or an admin. `active → revoked`; a revoked key
+/// answers 200 again.
+pub fn cloud_key_revoke(
+    from: CloudKeyState,
+    actor_is_maker: bool,
+    actor_role: Option<Role>,
+) -> Result<CloudKeyState, Refusal> {
+    let Some(role) = actor_role else {
+        return refuse(Code::NotMember);
+    };
+    if !(actor_is_maker || role.is_admin()) {
+        return refuse(Code::NotAllowed);
+    }
+    match from {
+        CloudKeyState::Active | CloudKeyState::Revoked => Ok(CloudKeyState::Revoked),
     }
 }
 
@@ -421,6 +493,44 @@ mod tests {
                 .unwrap_err()
                 .code,
             Code::NotAllowed
+        );
+    }
+
+    #[test]
+    fn a_cloud_key_lapses_when_its_maker_leaves_and_never_renews() {
+        let until = NOW + CLOUD_KEY_LIFETIME;
+        assert_eq!(
+            cloud_key_status(CloudKeyState::Active, until, NOW, true),
+            CloudKeyStatus::Active
+        );
+        assert_eq!(
+            cloud_key_status(CloudKeyState::Active, until, NOW, false),
+            CloudKeyStatus::Lapsed
+        );
+        assert_eq!(
+            cloud_key_status(CloudKeyState::Active, NOW, NOW, true),
+            CloudKeyStatus::Expired
+        );
+        assert_eq!(
+            cloud_key_status(CloudKeyState::Revoked, until, NOW, false),
+            CloudKeyStatus::Revoked
+        );
+        assert_eq!(cloud_key_lifetime(true), Millis::days(7));
+        assert_eq!(
+            cloud_key_revoke(CloudKeyState::Active, true, Some(Role::Member)),
+            Ok(CloudKeyState::Revoked)
+        );
+        assert_eq!(
+            cloud_key_revoke(CloudKeyState::Active, false, Some(Role::Member))
+                .unwrap_err()
+                .code,
+            Code::NotAllowed
+        );
+        assert_eq!(
+            cloud_key_revoke(CloudKeyState::Active, true, None)
+                .unwrap_err()
+                .code,
+            Code::NotMember
         );
     }
 

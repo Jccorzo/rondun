@@ -6,7 +6,6 @@
 //! own transaction, guarded by the old state in its `WHERE`. Until the store implements this
 //! trait, [`crate::memory::MemoryLocal`] does, for tests.
 
-use api::feed::FeedEvent;
 use api::requests::{Board, Change, JoinAnswer, JoinRequest};
 use api::{ErrorBody, MachineId, RepositoryId, TeamId};
 use rules::Millis;
@@ -133,7 +132,92 @@ pub trait Local: Send + Sync {
         Ok(())
     }
 
-    /// Events that came from the feed, for whoever listens (the socket). The store needn't keep
-    /// them.
-    fn heard(&self, _repo: &RepositoryId, _events: &[FeedEvent]) {}
+    /// What the server said about one row, once it is settled.
+    fn outcome(&self, seq: i64) -> LocalResult<Option<Settled>>;
+}
+
+// ---- The local API: what the socket and the MCP tools ask the store ----
+
+/// Who a call is made for: `rules`' word, as the actions see it.
+pub use rules::actions::Surface;
+
+/// One request to the local API: a path of `api::ROUTES` (filled, with its query string), its
+/// JSON body, and who it is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ApiCall<'a> {
+    pub method: api::routes::Method,
+    pub path: &'a str,
+    pub body: Option<&'a serde_json::Value>,
+    pub surface: Surface,
+}
+
+/// The store's answer: an HTTP status and the same JSON the server would send.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApiAnswer {
+    pub status: u16,
+    pub body: serde_json::Value,
+}
+
+/// A session found by its handle, with what the tools need to address it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandleRef {
+    /// The `{team}` segment: [`api::LOCAL_TEAM`] for a repository whose home is this machine.
+    pub team: String,
+    pub repository: RepositoryId,
+    pub session: api::SessionId,
+    /// The item it holds, and its claim.
+    pub item: Option<api::ItemId>,
+    pub claim: Option<api::ClaimId>,
+    /// The takeover it accepted and hasn't confirmed yet.
+    pub takeover: Option<api::TakeoverId>,
+}
+
+/// The local API, answered by the store: reads of a team repository from its copy, writes
+/// recorded and (for a team) put in the outbox.
+pub trait LocalApi: Send + Sync {
+    /// The answer to a call, or `None` when the store doesn't keep what is asked (a team's
+    /// members, a teammate's checkpoint): the core then asks the server.
+    fn answer(&self, call: &ApiCall<'_>) -> Option<ApiAnswer>;
+
+    /// The session with this handle, on this machine.
+    fn session_by_handle(&self, handle: &api::SessionHandle) -> LocalResult<Option<HandleRef>>;
+
+    /// An item of a repository by its id or its issue number (`#42` or `42`).
+    fn item_by_ref(&self, repo: &RepositoryId, text: &str) -> LocalResult<Option<api::ItemId>>;
+
+    /// `sync_lookup`: search the checkpoint this session continues.
+    fn lookup(
+        &self,
+        _session: &HandleRef,
+        _query: &str,
+    ) -> Result<api::mcp::LookupAnswer, rules::Refusal> {
+        Err(rules::Refusal::with_message(
+            rules::Code::NotFound,
+            "This session continues no checkpoint.",
+        ))
+    }
+}
+
+/// The routes whose writes wait in the outbox of a team repository.
+pub const OUTBOX_ROUTES: &[&str] = &[
+    "claim",
+    "claim_release",
+    "claim_paths",
+    "message",
+    "message_answer",
+    "message_withdraw",
+    "takeover_offer",
+    "takeover_accept",
+    "takeover_confirm",
+    "takeover_cancel",
+    "handoff",
+    "note",
+];
+
+/// The answer to a write that waits in the outbox: the row's number and `waiting`.
+pub fn waiting(seq: i64) -> ApiAnswer {
+    ApiAnswer {
+        status: 202,
+        body: serde_json::json!({"share": "waiting", "outbox": seq}),
+    }
 }

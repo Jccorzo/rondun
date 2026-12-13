@@ -1,0 +1,163 @@
+//! Where the team server is, and the machine's token for it.
+//!
+//! The address is set by `agent-sync sign-in --server <url>` and kept in `server.json` in the
+//! data folder, written whole; `AGENT_SYNC_SERVER` overrides it for one process. The token is in
+//! the system's secret store under [`crate::signin::TOKEN_SECRET`]. This repository names no
+//! server (it is public), so with neither set the machine works alone.
+
+use crate::net::{NetConfig, Server, http_client};
+use crate::run::FindServer;
+use crate::signin::TOKEN_SECRET;
+use platform::Folders;
+use platform::secrets::Secrets;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// The variable that overrides the server's address.
+pub const SERVER_VARIABLE: &str = "AGENT_SYNC_SERVER";
+
+/// The file in the data folder that keeps the address.
+pub const SERVER_FILE: &str = "server.json";
+
+/// What `server.json` holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerFile {
+    pub url: String,
+}
+
+fn server_file(folders: &Folders) -> PathBuf {
+    folders.data().join(SERVER_FILE)
+}
+
+/// Checks an address: `https://…`, or `http://` to this machine (tests and a local server).
+pub fn check_url(url: &str) -> Result<String, String> {
+    let url = url.trim().trim_end_matches('/');
+    let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
+        .iter()
+        .any(|p| {
+            url == *p || url.starts_with(&format!("{p}:")) || url.starts_with(&format!("{p}/"))
+        });
+    if url.starts_with("https://") && url.len() > "https://".len() || local {
+        Ok(url.to_owned())
+    } else {
+        Err(format!(
+            "{url:?} isn't a server address: it starts with https:// (or http://localhost)"
+        ))
+    }
+}
+
+/// The server's address: the variable, else the file. `None`: none set.
+pub fn server_url(folders: &Folders) -> Result<Option<String>, String> {
+    if let Some(v) = std::env::var_os(SERVER_VARIABLE).filter(|v| !v.is_empty()) {
+        let v = v
+            .into_string()
+            .map_err(|_| format!("{SERVER_VARIABLE} isn't text"))?;
+        return check_url(&v).map(Some);
+    }
+    let path = server_file(folders);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let file: ServerFile = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("{} can't be read: {e}", path.display()))?;
+            check_url(&file.url).map(Some)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{} can't be read: {e}", path.display())),
+    }
+}
+
+/// Keeps the server's address, written whole.
+pub fn save_server_url(folders: &Folders, url: &str) -> Result<(), String> {
+    let url = check_url(url)?;
+    folders.create().map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&ServerFile { url }).map_err(|e| e.to_string())?;
+    platform::replace_file(&server_file(folders), &bytes).map_err(|e| e.to_string())
+}
+
+/// The machine token, if this machine is signed in.
+pub fn token(secrets: &dyn Secrets) -> Result<Option<String>, String> {
+    secrets.get(TOKEN_SECRET).map_err(|e| e.to_string())
+}
+
+/// The server with this machine's token, if both are set.
+pub fn signed_in_server(
+    folders: &Folders,
+    secrets: &dyn Secrets,
+    http: &reqwest::Client,
+) -> Result<Option<Server>, String> {
+    let Some(url) = server_url(folders)? else {
+        return Ok(None);
+    };
+    let Some(token) = token(secrets)? else {
+        return Ok(None);
+    };
+    Ok(Some(Server::new(http.clone(), &url, Some(token))))
+}
+
+/// The core's way to find its server, read again each time it has none.
+pub fn find_server(
+    folders: Folders,
+    secrets: Arc<dyn Secrets + Send + Sync>,
+    net: &NetConfig,
+) -> Result<FindServer, String> {
+    let http = http_client(net).map_err(|e| e.to_string())?;
+    Ok(Box::new(move || {
+        signed_in_server(&folders, secrets.as_ref(), &http)
+            .ok()
+            .flatten()
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_https_or_this_machine_is_an_address() {
+        assert_eq!(
+            check_url("https://sync.example.com/").unwrap(),
+            "https://sync.example.com"
+        );
+        assert!(check_url("http://localhost:8080").is_ok());
+        assert!(check_url("http://127.0.0.1").is_ok());
+        assert!(check_url("http://sync.example.com").is_err());
+        assert!(check_url("http://localhost.example.com").is_err());
+        assert!(check_url("https://").is_err());
+        assert!(check_url("sync.example.com").is_err());
+    }
+
+    #[test]
+    fn the_address_and_the_token_make_the_server() {
+        let dir = std::env::temp_dir().join(format!("as-config-{}", uuid::Uuid::new_v4()));
+        let vars = platform::Vars {
+            agent_sync_home: Some(dir.clone()),
+            home: Some(dir.clone()),
+            ..platform::Vars::default()
+        };
+        let folders = Folders::resolve(platform::Os::current(), &vars).unwrap();
+        let secrets = platform::secrets::FileSecrets::new(folders.secrets());
+        let http = http_client(&NetConfig::default()).unwrap();
+        // The variable isn't set in tests; only the file counts.
+        if std::env::var_os(SERVER_VARIABLE).is_none() {
+            assert_eq!(server_url(&folders).unwrap(), None);
+            save_server_url(&folders, "https://sync.example.com/").unwrap();
+            assert_eq!(
+                server_url(&folders).unwrap().as_deref(),
+                Some("https://sync.example.com")
+            );
+            assert!(
+                signed_in_server(&folders, &secrets, &http)
+                    .unwrap()
+                    .is_none()
+            );
+            secrets.set(TOKEN_SECRET, "asm_x").unwrap();
+            assert!(
+                signed_in_server(&folders, &secrets, &http)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
