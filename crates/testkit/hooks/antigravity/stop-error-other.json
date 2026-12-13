@@ -1,0 +1,35 @@
+{
+  "source": "derived",
+  "note": "As stop-error-quota, with another error",
+  "agent_flag": "antigravity",
+  "event_arg": "Stop",
+  "env": {
+    "ANTIGRAVITY_CONVERSATION_ID": "1935f101-a716-45a9-9d06-ab2495313535",
+    "CLAUDECODE": "1"
+  },
+  "input": {
+    "artifactDirectoryPath": "/Users/someone/.gemini/antigravity-cli/brain/1935f101-a716-45a9-9d06-ab2495313535",
+    "continuationActive": false,
+    "conversationId": "1935f101-a716-45a9-9d06-ab2495313535",
+    "cwd": "/Users/someone/work/shop",
+    "error": "INTERNAL: stream closed",
+    "executionNum": 0,
+    "fullyIdle": true,
+    "hookEventName": "Stop",
+    "lastUserInput": "Create a file notes.txt containing the line 'one'. Then edit notes.txt so the line says 'two'. Reply with just OK.",
+    "modelName": "gemini-4-neon-medium",
+    "rootConversationId": "1935f101-a716-45a9-9d06-ab2495313535",
+    "terminationReason": "ERROR",
+    "transcriptPath": "/Users/someone/.gemini/antigravity-cli/brain/1935f101-a716-45a9-9d06-ab2495313535/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/Users/someone/work/shop"
+    ]
+  },
+  "expect": {
+    "agent": "antigravity",
+    "session": "1935f101-a716-45a9-9d06-ab2495313535",
+    "root": "/Users/someone/work/shop",
+    "event": "turn_failed",
+    "pause": "error"
+  }
+}

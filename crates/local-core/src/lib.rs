@@ -2,6 +2,18 @@
 //! the team server, reads the live feed, uploads checkpoints, cleans up, and serves the desktop
 //! app and the IDE on a private socket with `api`'s JSON. One core per person, held by a file
 //! lock.
+//!
+//! - [`net`]: the HTTPS client (rustls, the system's trust store, proxies from the environment);
+//! - [`backoff`]: when to ask the server again;
+//! - [`local`]: what the core needs from the local store, as a trait;
+//! - [`sync`]: sending the outbox and reading the feed into the store's copy;
+//! - [`memory`]: an in-memory store for tests, until `store` implements [`local::Local`].
+
+pub mod backoff;
+pub mod local;
+pub mod memory;
+pub mod net;
+pub mod sync;
 
 // Dependency edges of the crate map, used by the code to come.
 use checkpoint as _;

@@ -1,0 +1,33 @@
+{
+  "source": "documented",
+  "note": "Grok Build desktop app hooks reference (docs.grok.com/build/agents-window/hooks), read 2026-12-13. Not recorded: the desktop app isn't installed here",
+  "agent_flag": "cursor",
+  "event_arg": "beforeSubmitPrompt",
+  "env": {
+    "CURSOR_PROJECT_DIR": "/Users/someone/work/shop",
+    "CURSOR_VERSION": "3.4.0",
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop"
+  },
+  "input": {
+    "conversation_id": "c0a8e3d2-5b6f-4e1a-9c7d-2f3e4a5b6c7d",
+    "generation_id": "g-1d2e3f",
+    "model": "grok-code-2",
+    "cursor_version": "3.4.0",
+    "workspace_roots": [
+      "/Users/someone/work/shop"
+    ],
+    "user_email": "someone@example.com",
+    "transcript_path": null,
+    "hook_event_name": "beforeSubmitPrompt",
+    "prompt": "Add a dark mode toggle",
+    "attachments": []
+  },
+  "expect": {
+    "agent": "cursor",
+    "session": "c0a8e3d2-5b6f-4e1a-9c7d-2f3e4a5b6c7d",
+    "root": "/Users/someone/work/shop",
+    "event": "prompt",
+    "title": "Add a dark mode toggle",
+    "turn": "g-1d2e3f"
+  }
+}

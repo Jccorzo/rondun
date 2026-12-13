@@ -1,0 +1,65 @@
+{
+  "source": "recorded",
+  "note": "Claude Code 2.1.346 on macOS, recorded 2026-12-13 with `claude -p` and project hooks in a throwaway repository",
+  "agent_flag": "claude-code",
+  "event_arg": "PostToolUse",
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "CLAUDECODE": "1",
+    "CLAUDE_CODE_SESSION_ATTENDED": "0"
+  },
+  "input": {
+    "session_id": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "transcript_path": "/Users/someone/.claude/projects/-Users-someone-work-shop/eb96eaea-0bd7-4c74-8ff1-a848839b515d.jsonl",
+    "cwd": "/Users/someone/work/shop",
+    "prompt_id": "fc5b1a78-7f64-4439-9f70-3185782ccbcf",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "model": "claude-haiku-5-5",
+    "context_window": {
+      "context_window_size": 1000000
+    },
+    "hook_event_name": "PostToolUse",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "/Users/someone/work/shop/notes.txt",
+      "old_string": "one\n",
+      "new_string": "two\n",
+      "replace_all": false
+    },
+    "tool_response": {
+      "filePath": "/Users/someone/work/shop/notes.txt",
+      "oldString": "one\n",
+      "newString": "two\n",
+      "originalFile": "one\n",
+      "structuredPatch": [
+        {
+          "oldStart": 1,
+          "oldLines": 1,
+          "newStart": 1,
+          "newLines": 1,
+          "lines": [
+            "-one",
+            "+two"
+          ]
+        }
+      ],
+      "userModified": false,
+      "replaceAll": false
+    },
+    "tool_use_id": "toolu_011HGwMerXSoAbrT2WbKkDbv",
+    "duration_ms": 2
+  },
+  "expect": {
+    "agent": "claude-code",
+    "session": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "root": "/Users/someone/work/shop",
+    "event": "after_tools",
+    "paths": [
+      "notes.txt"
+    ],
+    "tool_call": "toolu_011HGwMerXSoAbrT2WbKkDbv"
+  }
+}
