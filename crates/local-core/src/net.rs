@@ -258,9 +258,12 @@ impl Server {
             req = req.bearer_auth(t);
         }
         match self.surface {
-            Surface::Command => {}
-            Surface::Agent => req = req.header(SURFACE_HEADER, "agent"),
-            Surface::App => req = req.header(SURFACE_HEADER, "app"),
+            // The browser never goes through the core; without the header the server counts
+            // the call as the command's.
+            Surface::Command | Surface::Browser => {}
+            Surface::Agent | Surface::App => {
+                req = req.header(SURFACE_HEADER, rules::ClosedList::as_str(self.surface))
+            }
         }
         if let Some(b) = body {
             match serde_json::to_vec(b) {

@@ -138,16 +138,8 @@ pub trait Local: Send + Sync {
 
 // ---- The local API: what the socket and the MCP tools ask the store ----
 
-/// Who a call is made for, as the actions see it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Surface {
-    /// The `agent-sync` command, run by a person.
-    Command,
-    /// An agent, through MCP or a hook.
-    Agent,
-    /// The desktop app or the IDE, through the core's socket.
-    App,
-}
+/// Who a call is made for: `rules`' word, as the actions see it.
+pub use rules::actions::Surface;
 
 /// One request to the local API: a path of `api::ROUTES` (filled, with its query string), its
 /// JSON body, and who it is for.
