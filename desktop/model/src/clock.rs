@@ -14,6 +14,24 @@ pub fn hh_mm(at: Millis, offset: Offset) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
+/// "14:05" when `at` is on the day of `now`, else "2026-12-12 14:05", in local time.
+pub fn when(at: Millis, now: Millis, offset: Offset) -> String {
+    if day(at, offset) == day(now, offset) {
+        return hh_mm(at, offset);
+    }
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = day(at, offset) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {}", hh_mm(at, offset))
+}
+
 /// The local day of `at`, as a number of days since 1970-01-01: two moments on the same day
 /// have the same number.
 pub fn day(at: Millis, offset: Offset) -> i64 {
@@ -37,6 +55,18 @@ pub fn length(of: Millis) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_of_another_day_carries_its_date() {
+        // 2026-12-13 12:00 UTC.
+        let now = Millis(1_797_163_200_000);
+        assert_eq!(when(now, now, Offset(0)), "12:00");
+        assert_eq!(
+            when(Millis(now.0 - 86_400_000), now, Offset(0)),
+            "2026-12-12 12:00"
+        );
+        assert_eq!(when(Millis(0), now, Offset(60)), "1970-01-01 01:00");
+    }
 
     #[test]
     fn times_read_on_the_local_clock() {

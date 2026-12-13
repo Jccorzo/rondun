@@ -43,6 +43,21 @@ pub enum Action {
     SetOrder(Order),
     /// Start at login: on (`true`) or off.
     SetStartAtLogin(bool),
+    ShowFiles,
+    /// A project's id.
+    OpenProject(String),
+    /// A project's id and a file's id.
+    OpenFileHistory(String, String),
+    /// A project's id and the choice's word (`put_back`, `delete_them`).
+    FolderDecision(String, String),
+    /// A project's id; kept on this machine (`true`) or not.
+    SetFollow(String, bool),
+    /// A project's id, a file's id and the version's number.
+    RestoreVersion(String, String, i64),
+    /// Opens a folder or a file with the system's own program.
+    OpenPath(String),
+    /// Shows a file in the system's file manager.
+    RevealPath(String),
 }
 
 impl Action {
@@ -90,6 +105,41 @@ impl Action {
             Action::CancelContinue => Msg::CancelContinue { now },
             Action::SetOrder(order) => Msg::SetOrder(order),
             Action::SetStartAtLogin(on) => Msg::AskStartAtLogin(on),
+            Action::ShowFiles => Msg::Show {
+                section: Section::Files,
+                now,
+            },
+            Action::OpenProject(p) => Msg::OpenProject {
+                project: api::ProjectId::new(p),
+                now,
+            },
+            Action::OpenFileHistory(p, f) => Msg::OpenFileHistory {
+                project: api::ProjectId::new(p),
+                file: api::ProjectFileId::new(f),
+                now,
+            },
+            Action::FolderDecision(p, choice) => Msg::FolderDecision {
+                project: api::ProjectId::new(p),
+                choice: rules::project::FolderChoice::parse(&choice)?,
+                now,
+            },
+            Action::SetFollow(p, on) => Msg::SetFollow {
+                project: api::ProjectId::new(p),
+                follow: if on {
+                    rules::project::Follow::On
+                } else {
+                    rules::project::Follow::Off
+                },
+                now,
+            },
+            Action::RestoreVersion(p, f, n) => Msg::RestoreVersion {
+                project: api::ProjectId::new(p),
+                file: api::ProjectFileId::new(f),
+                n,
+                now,
+            },
+            Action::OpenPath(path) => Msg::OpenPath(path),
+            Action::RevealPath(path) => Msg::RevealPath(path),
         })
     }
 }
@@ -108,6 +158,11 @@ pub struct LookProps {
 }
 
 fn look<T>(load: &Load<T>, now: Millis, m: &AppModel) -> LookProps {
+    look_of(load, now, m.offset)
+}
+
+/// The freshness line of one load at `now`.
+pub fn look_of<T>(load: &Load<T>, now: Millis, offset: crate::clock::Offset) -> LookProps {
     let failed = load
         .failure()
         .map(|f| format!("{} Nothing was changed.", f.message));
@@ -122,7 +177,7 @@ fn look<T>(load: &Load<T>, now: Millis, m: &AppModel) -> LookProps {
             ..LookProps::default()
         },
         Look::Stale { since } => LookProps {
-            stale_since: Some(format!("Last updated {}", hh_mm(since, m.offset))),
+            stale_since: Some(format!("Last updated {}", hh_mm(since, offset))),
             failed,
             ..LookProps::default()
         },
@@ -227,6 +282,8 @@ pub struct NowProps {
     pub look: LookProps,
     /// Writes are off: the core can't be reached.
     pub read_only: bool,
+    /// "Project files need you: …", on top, linking to Files.
+    pub files_need: Option<String>,
 }
 
 /// History: one line per piece of work that ended.
@@ -422,6 +479,8 @@ pub struct WorkProps {
     pub facts: Vec<(String, String)>,
     pub cont: ContinueProps,
     pub read_only: bool,
+    /// The session's saved plan: its path in the project, and its full path for [Open].
+    pub plan: Option<(String, String)>,
 }
 
 /// The first open: one sentence, a picture of a lane with a joint, three promises, one button.
@@ -474,6 +533,7 @@ pub enum ScreenProps {
     Review(ReviewProps),
     FirstSteps(FirstStepsProps),
     Work(WorkProps),
+    Files(crate::files::FilesProps),
 }
 
 impl AppModel {
@@ -502,6 +562,7 @@ impl AppModel {
             Screen::Section(Section::Now) => ScreenProps::Now(self.now_props(now)),
             Screen::Section(Section::History) => ScreenProps::History(self.history_props(now)),
             Screen::Section(Section::Tools) => ScreenProps::Tools(self.tools_props(now)),
+            Screen::Section(Section::Files) => ScreenProps::Files(self.files_props(now)),
             Screen::Review(r) => ScreenProps::Review(self.review_props(r)),
             Screen::FirstSteps { tool } => ScreenProps::FirstSteps(self.first_steps_props(*tool)),
             Screen::Work(w) => ScreenProps::Work(self.work_props(&w.session, &w.cont, now)),
@@ -562,7 +623,16 @@ impl AppModel {
             empty,
             look,
             read_only: !self.connection.may_write(),
+            files_need: self
+                .files_need()
+                .map(|n| format!("Project files need you: {n}")),
         }
+    }
+
+    pub fn files_props(&self, now: Millis) -> crate::files::FilesProps {
+        let look = look(&self.files.projects, now, self);
+        self.files
+            .props(now, self.offset, self.connection.may_write(), look)
     }
 
     pub fn history_props(&self, now: Millis) -> HistoryProps {
@@ -858,6 +928,11 @@ impl AppModel {
             })
             .collect();
         let item = row.and_then(|r| r.item.clone());
+        let plan = self.files.plan_of(session).map(|(full, path)| (path, full));
+        let mut gets: Vec<String> = GETS.iter().map(|s| (*s).to_owned()).collect();
+        if plan.is_some() {
+            gets.push("The plan".into());
+        }
         let tool_name = picked.map_or("the tool", |t| t.label());
         let (phase, message) = match cont {
             Continue::Closed => (ContinuePhase::Closed, String::new()),
@@ -899,7 +974,7 @@ impl AppModel {
             cont: ContinueProps {
                 phase,
                 tools,
-                gets: GETS.iter().map(|s| (*s).to_owned()).collect(),
+                gets,
                 not_gets: DOES_NOT_GET.iter().map(|s| (*s).to_owned()).collect(),
                 command: match (item, picked) {
                     (Some(i), Some(t)) => continue_command(&i, t),
@@ -911,6 +986,7 @@ impl AppModel {
                 refused,
             },
             read_only: !self.connection.may_write(),
+            plan,
         }
     }
 }

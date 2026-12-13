@@ -6,7 +6,7 @@ use gpui_kit::{AnyElement, App, Context, IntoElement, Render, Window};
 
 use crate::brand::{self, Palette};
 use crate::hot_bridge::{UiCallback, UiSlots};
-use crate::{first_steps, history, now, review, shell, tools, welcome, work};
+use crate::{files, first_steps, history, now, review, shell, tools, welcome, work};
 
 /// Draws one screen's view.
 pub fn render_screen(
@@ -25,6 +25,7 @@ pub fn render_screen(
         ScreenProps::History(p) => {
             history::render_history(p, pal, &mut slots, on_action, window, cx)
         }
+        ScreenProps::Files(p) => files::render_files(p, pal, &mut slots, on_action, window, cx),
         ScreenProps::Tools(p) => tools::render_tools(p, pal, &mut slots, on_action, window, cx),
         ScreenProps::Review(p) => review::render_review(p, pal, &mut slots, on_action, window, cx),
         ScreenProps::FirstSteps(p) => {

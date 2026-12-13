@@ -1,0 +1,523 @@
+//! Files: the list of projects, what needs the person, the buttons, and Now's grouping by
+//! project (07-project-files.md, 10.2 and 11.8).
+
+use super::*;
+use crate::files::NeedKind;
+use serde_json::{Value, json};
+
+const REPO: &str = "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60";
+
+/// One project as the core sends it: the example for `state` (`ok`, `missing`,
+/// `many_missing`), with its id, name and repositories set.
+fn project(id: &str, name: &str, repos: &[&str], state: &str) -> Value {
+    let mut p = testkit::example(&format!("local.project.{state}"));
+    p.as_object_mut().unwrap().remove("server_time");
+    p["project"] = json!({"id": id, "name": name});
+    p["folder"] = format!("/Users/ana/agent-sync/projects/{name}").into();
+    p["repositories"] = repos
+        .iter()
+        .map(|r| json!({"id": r, "name": format!("repo-{r}"), "home": "team"}))
+        .collect();
+    p["counts"] = json!({"files": 3, "pending": 0, "held_back": 0, "conflicts": 0, "refused": 0, "incoming": 0});
+    p["stopped"] = Value::Null;
+    p
+}
+
+fn projects(list: &[Value]) -> Value {
+    json!({"server_time": T0.0, "projects": list})
+}
+
+/// A file list of `project` holding the example's files.
+fn files_of(project: &str, paths: &[(&str, &str)]) -> Value {
+    let mut l = testkit::example("local.project_files");
+    let one = l["files"][0].clone();
+    l["project"]["id"] = project.into();
+    l["files"] = paths
+        .iter()
+        .enumerate()
+        .map(|(i, (path, word))| {
+            let mut f = one.clone();
+            f["id"] = format!("f-{i}").into();
+            f["path"] = (*path).into();
+            f["word"] = (*word).into();
+            f["changed_at"] = (T0.0 - 1000 * i as i64).into();
+            f
+        })
+        .collect();
+    l
+}
+
+/// A connected model whose core lists `list` as its projects.
+fn with_projects(words: &[(&str, &str)], list: &[Value]) -> AppModel {
+    let mut m = connected(words);
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("any"),
+        now: T0,
+    });
+    let out = answer(&mut m, &ask_for(&out, "/local/projects"), projects(list));
+    // The file lists the screen wants are read with empty answers.
+    for a in asks(&out) {
+        answer(&mut m, &a, files_of("x", &[]));
+    }
+    m
+}
+
+fn files_props(m: &AppModel) -> crate::files::FilesProps {
+    m.files_props(T0)
+}
+
+#[test]
+fn by_project_groups_by_the_projects_name() {
+    let mut m = with_projects(
+        &[("working", "a"), ("waiting", "b")],
+        &[project("p1", "storefront", &[REPO], "ok")],
+    );
+    m.update(Msg::SetOrder(Order::ByProject));
+    let now = m.now_props(T0);
+    let titles: Vec<_> = now.groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["storefront"],
+        "the project's name, not the repository's ({})",
+        m.rows()[0].project
+    );
+}
+
+#[test]
+fn rows_that_need_a_decision_come_first() {
+    let mut m = with_projects(
+        &[],
+        &[
+            project("p1", "alpha", &[], "ok"),
+            project("p2", "zulu", &[], "missing"),
+        ],
+    );
+    let p = files_props(&m);
+    let names: Vec<_> = p.projects.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["zulu", "alpha"],
+        "the project that needs a decision first"
+    );
+    assert_eq!(
+        p.needs[0].text,
+        "The folder of project zulu isn't where it was."
+    );
+    assert_eq!(
+        p.needs[0]
+            .choices
+            .iter()
+            .map(|(_, l)| l.as_str())
+            .collect::<Vec<_>>(),
+        ["Put the files back", "Yes, they are deleted"]
+    );
+    // Now has one row on top for it, and so does the menu.
+    assert!(
+        m.now_props(T0)
+            .files_need
+            .is_some_and(|n| n.contains("zulu"))
+    );
+
+    // Inside a project: files that aren't up to date first, worst first, then the rest.
+    let out = m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/projects/p1/files"),
+        files_of(
+            "p1",
+            &[
+                ("a-synced.md", "synced"),
+                ("b-pending.md", "pending"),
+                ("c-conflict.md", "conflict"),
+                ("d-held.md", "held_back"),
+            ],
+        ),
+    );
+    let open = files_props(&m).open.expect("the project is open");
+    let first: Vec<_> = open.attention.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(first, ["c-conflict.md", "d-held.md", "b-pending.md"]);
+    let rest: Vec<_> = open.recent.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(rest, ["a-synced.md"]);
+    // The conflict is named on top too, with the file to show.
+    let p = files_props(&m);
+    let conflict = p
+        .needs
+        .iter()
+        .find(|n| n.text == "c-conflict.md: two versions were kept.")
+        .expect("the conflict needs the person");
+    assert_eq!(
+        conflict.reveal.as_deref(),
+        Some("/Users/ana/agent-sync/projects/alpha/c-conflict.md")
+    );
+}
+
+#[test]
+fn an_older_file_list_is_dropped() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    let first = m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let second = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&second, "/projects/p1/files"),
+        files_of("p1", &[("new.md", "pending")]),
+    );
+    answer(
+        &mut m,
+        &ask_for(&first, "/projects/p1/files"),
+        files_of("p1", &[("old.md", "synced")]),
+    );
+    let open = files_props(&m).open.unwrap();
+    let paths: Vec<_> = open
+        .attention
+        .iter()
+        .chain(&open.recent)
+        .map(|f| f.path.as_str())
+        .collect();
+    assert_eq!(paths, ["new.md"]);
+}
+
+#[test]
+fn a_folder_button_stays_busy_until_the_core_answers() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "missing")]);
+    let busy = |m: &AppModel| files_props(m).needs[0].busy;
+    // A poll was on its way before the press.
+    let poll = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let press = m.update(Msg::FolderDecision {
+        project: api::ProjectId::new("p1"),
+        choice: FolderChoice::PutBack,
+        now: T0,
+    });
+    let sent = ask_for(&press, "/projects/p1/folder");
+    assert_eq!(
+        sent.body,
+        Some(json!({"decision": "put_back", "seen": "missing"}))
+    );
+    assert!(busy(&m));
+    // A second press while busy sends nothing.
+    assert!(
+        asks(&m.update(Msg::FolderDecision {
+            project: api::ProjectId::new("p1"),
+            choice: FolderChoice::PutBack,
+            now: T0,
+        }))
+        .is_empty()
+    );
+    // The poll's answer, read before the decision, settles nothing.
+    answer(
+        &mut m,
+        &ask_for(&poll, "/local/projects"),
+        projects(&[project("p1", "shop", &[], "missing")]),
+    );
+    assert!(busy(&m));
+    // The core answers: the button stays busy until its new state is read and shown.
+    let after = answer(&mut m, &sent, testkit::example("local.project.ok"));
+    assert!(busy(&m));
+    assert_eq!(
+        files_props(&m).needs[0].text,
+        "The folder of project shop isn't where it was.",
+        "nothing the core didn't say yet"
+    );
+    answer(
+        &mut m,
+        &ask_for(&after, "/local/projects"),
+        projects(&[project("p1", "shop", &[], "ok")]),
+    );
+    let p = files_props(&m);
+    assert!(p.needs.is_empty(), "{:?}", p.needs);
+    assert_eq!(p.projects[0].sentence, "Up to date");
+}
+
+#[test]
+fn a_409_on_a_folder_decision_reads_again_and_says_so() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "missing")]);
+    let press = m.update(Msg::FolderDecision {
+        project: api::ProjectId::new("p1"),
+        choice: FolderChoice::DeleteThem,
+        now: T0,
+    });
+    let after = m.update(Msg::Answer {
+        id: ask_for(&press, "/folder").id,
+        status: 409,
+        body: testkit::example("error.stale"),
+        now: T0,
+    });
+    // The disk came back meanwhile: the core says many files are gone now.
+    answer(
+        &mut m,
+        &ask_for(&after, "/local/projects"),
+        projects(&[project("p1", "shop", &[], "many_missing")]),
+    );
+    let n = &files_props(&m).needs[0];
+    assert!(!n.busy);
+    assert!(n.text.contains("are gone from the folder"), "{}", n.text);
+    assert!(
+        n.said
+            .as_deref()
+            .is_some_and(|s| s.contains("while you looked")),
+        "{:?}",
+        n.said
+    );
+}
+
+#[test]
+fn only_the_switch_that_failed_goes_back() {
+    let mut m = with_projects(
+        &[],
+        &[
+            project("p1", "alpha", &[], "ok"),
+            project("p2", "beta", &[], "ok"),
+        ],
+    );
+    let follow = |m: &AppModel, name: &str| {
+        files_props(m)
+            .projects
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap()
+    };
+    let a = m.update(Msg::SetFollow {
+        project: api::ProjectId::new("p1"),
+        follow: Follow::Off,
+        now: T0,
+    });
+    let b = m.update(Msg::SetFollow {
+        project: api::ProjectId::new("p2"),
+        follow: Follow::Off,
+        now: T0,
+    });
+    assert!(!follow(&m, "alpha").follow && !follow(&m, "beta").follow);
+    assert!(follow(&m, "alpha").follow_busy && follow(&m, "beta").follow_busy);
+    let mut off = project("p1", "alpha", &[], "ok");
+    off["follow"] = "off".into();
+    let read_a = answer(&mut m, &ask_for(&a, "/p1/follow"), off.clone());
+    let read_b = m.update(Msg::Answer {
+        id: ask_for(&b, "/p2/follow").id,
+        status: 400,
+        body: testkit::example("error.bad_input"),
+        now: T0,
+    });
+    // Two reads were asked; the newer answers for both.
+    let _ = read_a;
+    answer(
+        &mut m,
+        &ask_for(&read_b, "/local/projects"),
+        projects(&[off, project("p2", "beta", &[], "ok")]),
+    );
+    let (alpha, beta) = (follow(&m, "alpha"), follow(&m, "beta"));
+    assert!(!alpha.follow && !alpha.follow_busy && alpha.follow_said.is_none());
+    assert!(beta.follow, "back to what the core says");
+    assert!(!beta.follow_busy);
+    assert!(
+        beta.follow_said
+            .is_some_and(|s| s.contains("Nothing was changed"))
+    );
+}
+
+#[test]
+fn a_restore_waits_for_the_new_history_and_never_says_more_than_the_core() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    let out = m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/files"),
+        files_of("p1", &[("notes.md", "synced")]),
+    );
+    let out = m.update(Msg::OpenFileHistory {
+        project: api::ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f-0"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/f-0/versions"),
+        testkit::example("local.file_versions"),
+    );
+    let history = |m: &AppModel| files_props(m).open.unwrap().history.unwrap();
+    let h = history(&m);
+    assert!(!h.versions[0].can_restore, "the newest is what is on disk");
+    assert!(h.versions[1].can_restore);
+    assert_eq!(h.versions[1].from, "written by an agent");
+    let press = m.update(Msg::RestoreVersion {
+        project: api::ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f-0"),
+        n: 2,
+        now: T0,
+    });
+    let sent = ask_for(&press, "/f-0/restore");
+    assert_eq!(sent.body.as_ref().unwrap()["n"], 2);
+    assert!(history(&m).versions[1].busy);
+    // The disk moved on: 409. The history is read again and the screen says so.
+    let after = m.update(Msg::Answer {
+        id: sent.id,
+        status: 409,
+        body: testkit::example("error.stale"),
+        now: T0,
+    });
+    assert!(history(&m).versions[1].busy);
+    answer(
+        &mut m,
+        &ask_for(&after, "/f-0/versions"),
+        testkit::example("local.file_versions"),
+    );
+    let h = history(&m);
+    assert!(!h.versions[1].busy);
+    assert!(h.said.is_some_and(|s| s.contains("while you looked")));
+}
+
+#[test]
+fn a_files_event_reads_the_projects_and_that_list_again() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    ask_for(&out, "/local/projects");
+    ask_for(&out, "/projects/p1/files");
+}
+
+#[test]
+fn a_session_with_a_saved_plan_shows_it_and_continue_says_the_plan_moves() {
+    let mut m = with_projects(
+        &[("stopped", "s1")],
+        &[project("p1", "shop", &[REPO], "ok")],
+    );
+    let out = m.update(Msg::OpenWork {
+        session: SessionId::new("s1"),
+    });
+    let mut list = files_of("p1", &[("personal/plans/2026-12-13-s1.md", "synced")]);
+    list["files"][0]["plan_of"] = "s1".into();
+    answer(&mut m, &ask_for(&out, "/projects/p1/files"), list);
+    let w = match m.screen_props(T0) {
+        crate::props::ScreenProps::Work(w) => w,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        w.plan,
+        Some((
+            "personal/plans/2026-12-13-s1.md".to_owned(),
+            "/Users/ana/agent-sync/projects/shop/personal/plans/2026-12-13-s1.md".to_owned()
+        ))
+    );
+    assert!(w.cont.gets.iter().any(|g| g == "The plan"));
+}
+
+#[test]
+fn many_files_gone_names_them_and_a_held_back_file_says_why() {
+    let mut p = project("p1", "shop", &[], "many_missing");
+    p["counts"]["held_back"] = 1.into();
+    let mut m = connected(&[]);
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let out = answer(&mut m, &ask_for(&out, "/local/projects"), projects(&[p]));
+    let mut list = files_of("p1", &[("deploy.sh", "held_back")]);
+    list["files"][0]["held"] = "secret".into();
+    answer(&mut m, &ask_for(&out, "/projects/p1/files"), list);
+    let needs = files_props(&m).needs;
+    assert_eq!(needs.len(), 2, "{needs:?}");
+    assert!(needs[0].text.starts_with("14 of 14 files of project shop"));
+    assert_eq!(needs[0].names, ["notes/rollout.md", "scripts/deploy.sh"]);
+    assert_eq!(needs[1].text, "deploy.sh wasn't sent: it holds a secret.");
+    assert_eq!(
+        m.files.needs().iter().filter(|n| n.kind.decides()).count(),
+        1
+    );
+    assert_eq!(needs[1].tone, crate::style::Tone::Warn);
+    let _ = NeedKind::HeldBack;
+}
+
+#[test]
+fn a_press_the_core_never_answered_doesnt_claim_nothing_changed() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "missing")]);
+    m.update(Msg::FolderDecision {
+        project: api::ProjectId::new("p1"),
+        choice: FolderChoice::PutBack,
+        now: T0,
+    });
+    m.update(Msg::Disconnected { now: T0 });
+    let n = &files_props(&m).needs[0];
+    assert!(!n.busy, "no button stays busy forever");
+    let said = n.said.clone().expect("it says what is known");
+    assert!(!said.contains("Nothing was changed"), "{said}");
+    assert!(said.contains("may have"), "{said}");
+}
+
+#[test]
+fn a_list_asked_while_the_core_was_away_is_read_again_when_it_is_back() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    m.update(Msg::Disconnected { now: T0 });
+    // Opened while the core is away: the request goes nowhere.
+    m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    let mut sent = out.clone();
+    sent.extend(answer(
+        &mut m,
+        &ask_for(&out, "/local/projects"),
+        projects(&[project("p1", "shop", &[], "ok")]),
+    ));
+    answer(
+        &mut m,
+        &ask_for(&sent, "/projects/p1/files"),
+        files_of("p1", &[("back.md", "synced")]),
+    );
+    let open = files_props(&m).open.unwrap();
+    assert_eq!(open.recent[0].path, "back.md");
+}
+
+#[test]
+fn a_shortcuts_read_only_file_needs_nobody() {
+    let mut p = project("p1", "shop", &[], "ok");
+    p["counts"]["held_back"] = 1.into();
+    let mut m = connected(&[]);
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let out = answer(&mut m, &ask_for(&out, "/local/projects"), projects(&[p]));
+    let mut list = files_of("p1", &[("design/logo.md", "held_back")]);
+    list["files"][0]["held"] = "read_only".into();
+    answer(&mut m, &ask_for(&out, "/projects/p1/files"), list);
+    assert!(files_props(&m).needs.is_empty());
+}
+
+#[test]
+fn the_menu_says_when_project_files_need_you() {
+    let m = with_projects(&[], &[project("p2", "zulu", &[], "missing")]);
+    let menu = crate::menu::menu_with_files(
+        &m.rows(),
+        m.needs_you(),
+        T0,
+        m.offset,
+        m.files_need().is_some(),
+    );
+    assert_eq!(menu.rows[0].text, "Project files need you");
+    assert_eq!(menu.rows[0].action, crate::menu::MenuAction::OpenFiles);
+    assert_eq!(menu.rows[1].text, "No agent is working");
+}
