@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "desktop/*", "xtask"]
+# Installer files, not a crate.
+exclude = ["desktop/packaging"]
 # The desktop crates build GPUI, which needs system libraries on Linux and about 15 CPU-minutes
 # cold. A bare `cargo build` or `cargo test` leaves them out; build them with `-p` or the
 # aliases in .cargo/config.toml.
