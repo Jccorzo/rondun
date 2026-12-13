@@ -16,6 +16,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/rondun-desktop"
 sed "s/@VERSION@/$version/g" "$root/desktop/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
+cp "$root/desktop/packaging/macos/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 
 if [ -n "${RONDUN_SIGN_IDENTITY:-}" ]; then
   codesign --force --options runtime --timestamp \

@@ -11,6 +11,9 @@
   <string>com.rondun.desktop</string>
   <key>CFBundleExecutable</key>
   <string>rondun-desktop</string>
+  <!-- AppIcon.icns, drawn from AppIcon.svg (the brand tile on macOS's icon grid). -->
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
