@@ -217,7 +217,9 @@ fn count(t: &Target, command: &str, root: &Node) -> Count {
             ms.iter()
                 .filter_map(|m| m.value.as_array())
                 .flatten()
-                .filter(|i| i.value.mentions(OUR_NAME))
+                // Ours: it runs agent-sync's hook with `--agent`. A script that only lives in a
+                // folder named agent-sync isn't.
+                .filter(|i| i.value.mentions(OUR_NAME) && i.value.mentions("--agent"))
                 .count()
         }),
     };

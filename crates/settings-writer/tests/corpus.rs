@@ -608,3 +608,72 @@ fn claude_codes_entry_never_blocks_on_failure() {
         }
     }
 }
+
+/// A disk that lets another agent-sync process run `settle` just before the first lock of the
+/// settings file is taken: the moment between recording `planned` and writing, in the code
+/// before this test.
+struct SettleFirst<'a> {
+    real: RealDisk,
+    other: &'a dyn Fn(),
+    fired: std::cell::Cell<bool>,
+}
+
+impl Disk for SettleFirst<'_> {
+    fn read(&self, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        self.real.read(path)
+    }
+    fn replace(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        self.real.replace(path, bytes)
+    }
+    fn remove(&self, path: &Path) -> std::io::Result<()> {
+        self.real.remove(path)
+    }
+    fn lock(&self, path: &Path) -> std::io::Result<Box<dyn std::any::Any>> {
+        if !self.fired.replace(true) {
+            (self.other)();
+        }
+        self.real.lock(path)
+    }
+}
+
+#[test]
+fn a_settle_from_another_process_never_drops_a_change_being_written() {
+    let case = Case::new(Agent::ClaudeCode, 0, false, Some(b"{}\n"));
+    let p = case.preview().unwrap();
+    let settled = std::cell::RefCell::new(Vec::new());
+    let other = || {
+        let w = case.writer();
+        settled.borrow_mut().extend(w.settle(NOW).unwrap());
+    };
+    let disk = SettleFirst {
+        real: case.disk.clone(),
+        other: &other,
+        fired: std::cell::Cell::new(false),
+    };
+    let w = Writer {
+        machine: case.m.clone(),
+        disk: &disk,
+        journal: &case.journal,
+        backups: None,
+    };
+    let r = w.apply_file(&p, NOW);
+    assert!(matches!(r, Ok(Applied::Written { .. })), "{r:?}");
+    assert_eq!(case.found(), PieceInFile::Exact);
+    assert_eq!(
+        case.state(),
+        SetupState::Applied,
+        "settled: {:?}",
+        settled.borrow()
+    );
+}
+
+#[test]
+fn a_hook_that_only_lives_in_a_folder_named_agent_sync_isnt_ours() {
+    let sample = b"{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"~/src/agent-sync/scripts/notify.sh\"\n          }\n        ]\n      }\n    ]\n  }\n}\n";
+    let case = Case::new(Agent::ClaudeCode, 0, false, Some(sample));
+    assert_eq!(case.found(), PieceInFile::Absent);
+    let p = case.preview().unwrap();
+    case.writer().apply_file(&p, NOW).unwrap();
+    assert_eq!(case.undo().unwrap(), Undone::Exact);
+    assert_eq!(case.bytes().as_deref(), Some(&sample[..]));
+}

@@ -386,6 +386,9 @@ impl Writer<'_> {
         let file = &p.target.file;
         let key = file_key(file);
         let id = new_id(&key, now);
+        // Our lock for this file is held from before the change is `planned` until it is
+        // settled, so `settle` in another process never sees it half way.
+        let _held = self.disk.lock(file).map_err(|e| Error::io(file, e))?;
         // none → planned, refused while another change of this file is live. Checked and
         // written under the journal's lock.
         let mut refused = None;
@@ -427,16 +430,13 @@ impl Writer<'_> {
         result
     }
 
-    /// Under our lock: read the file again, write it if it is still the previewed one, and
-    /// read it back. Returns the move that settles the planned change, and the answer.
+    /// Under our lock (the caller's): read the file again, write it if it is still the
+    /// previewed one, and read it back. Returns the move that settles the planned change, and the
+    /// answer.
     fn write_planned(&self, p: &FilePreview, id: &str) -> (SetupMove, Result<Applied, Error>) {
         let file = &p.target.file;
         let dropped = SetupMove::Write {
             file_unchanged: false,
-        };
-        let _held = match self.disk.lock(file) {
-            Ok(g) => g,
-            Err(e) => return (dropped, Err(Error::io(file, e))),
         };
         let now_bytes = match self.disk.read(file) {
             Ok(b) => b,
@@ -530,8 +530,17 @@ impl Writer<'_> {
             }) else {
                 continue;
             };
+            let _held = self.disk.lock(&target.file)?;
+            // A change being applied holds this lock; once we have it, it may be settled.
+            let still_planned = self
+                .journal
+                .rows()?
+                .iter()
+                .any(|x| x.id == r.id && x.state == SetupState::Planned);
+            if !still_planned {
+                continue;
+            }
             let in_file = {
-                let _held = self.disk.lock(&target.file)?;
                 self.disk
                     .read(&target.file)?
                     .as_deref()
