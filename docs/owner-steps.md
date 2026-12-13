@@ -52,7 +52,13 @@ signature and the hash, then puts the program in place (`crates/update`, used by
 `rondun update` and the desktop app; docs/open-questions.md, D8 and R7). Its tests use a
 key made in the test. While release.conf's `UPDATE_KEY` is empty (or all zeros), or its
 `DOWNLOAD_BASE` is the placeholder, the updater refuses to check or install anything and says
-why. Checks are strict (`verify_strict`), so a weak key is refused too. Before it ships:
+why. Checks are strict (`verify_strict`), so a weak key is refused too.
+
+**Done for the beta (2026-12-13):** the key was made on the owner's Mac into
+`~/.config/rondun-release/update-signing-key` (the 32-byte seed in hex, mode 600, never printed
+or committed), and its public half is release.conf's `UPDATE_KEY`.
+`scripts/release-local.sh` signs with it. Keep a copy offline; to use it in release.yml, add it
+as the secret of step 3. The steps below make a new one instead:
 
 1. Make an ed25519 key pair on an offline machine with OpenSSL 3 (macOS's own `openssl` is
    LibreSSL and has no ed25519; use Homebrew's):
