@@ -11,12 +11,18 @@ publish.workspace = true
 name = "agent-sync-desktop"
 path = "src/main.rs"
 
-# Stub for now: the desktop agent adds gpui-kit (pinned in [workspace.dependencies]).
 [dependencies]
+rules.workspace = true
+api.workspace = true
 desktop-model.workspace = true
 desktop-link.workspace = true
 desktop-views.workspace = true
 desktop-native.workspace = true
+gpui-kit.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+testkit.workspace = true
 
 [features]
 hot-ui = ["desktop-views/hot-ui"]

@@ -4,6 +4,7 @@
 
 use crate::error::ErrorBody;
 use crate::feed::{FeedAnswer, FeedEvent};
+use crate::local::*;
 use crate::mcp::*;
 use crate::requests::*;
 use crate::socket::{Hello, HelloAnswer, SocketMessage, SocketRequest};
@@ -59,6 +60,11 @@ pub fn document() -> Value {
         CloudKeysAnswer,
         NotesAnswer,
         ToolsAnswer,
+        RepositoriesAnswer,
+        SetupPreviewRequest,
+        SetupApply,
+        One<SetupPreviewView>,
+        One<ToolView>,
         FeedAnswer,
         FeedEvent,
         ErrorBody,

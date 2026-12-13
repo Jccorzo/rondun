@@ -1,12 +1,30 @@
-//! Every screen of the desktop app (desktop/experience.md, section 12.1). A stub for now: the
-//! desktop agent adds gpui-kit `=0.13.0` and hot-ui `=0.2.0`. Colours live only in `brand.rs`.
+//! Every screen of the desktop app (desktop/experience.md, sections 3 and 6). Views draw the
+//! props the model gives them and hand back actions; they hold no state of their own beyond
+//! what GPUI keeps for focus and scrolling. Colours live only in `brand.rs`.
+
+pub mod brand;
+pub mod hot_bridge;
+pub mod parts;
+pub mod root;
+pub mod widgets;
+
+pub mod first_steps;
+pub mod history;
+pub mod now;
+pub mod review;
+pub mod shell;
+pub mod tools;
+pub mod welcome;
+pub mod work;
 
 pub use desktop_model::SessionWord;
+pub use desktop_model::props::Action;
+pub use hot_bridge::{UiCallback, UiSlots};
+pub use root::Root;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn views_build_on_the_model() {
-        let _ = super::SessionWord::Working;
-    }
+/// Loads the fonts, the theme and, with the `hot-ui` feature, starts watching the view files.
+/// Call once at start, after `gpui_kit::init`.
+pub fn init(cx: &mut gpui_kit::App) {
+    brand::init(cx);
+    hot_bridge::init(cx);
 }

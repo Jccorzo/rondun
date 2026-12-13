@@ -326,7 +326,62 @@ fn tool(word: ConnectionWord) -> ToolView {
     ToolView {
         tool: Agent::ClaudeCode.into(),
         connection: word.into(),
+        found: true,
         file: "~/.claude/settings.json".into(),
+    }
+}
+
+fn local_repositories() -> crate::local::RepositoriesAnswer {
+    crate::local::RepositoriesAnswer {
+        server_time: NOW,
+        repositories: vec![crate::local::LocalRepository {
+            repository: RepositoryRef {
+                home: Home::Machine.into(),
+                ..repository()
+            },
+            folder: "/Users/ana/code/shop".into(),
+        }],
+    }
+}
+
+fn preview(change: rules::setup::SetupChange) -> crate::local::SetupPreviewView {
+    use rules::setup::{DiffSide, SetupChange};
+    let ours = [
+        "  \"hooks\": {",
+        "    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"~/.agent-sync/bin/agent-sync hook claude-code\"}]}]",
+        "  },",
+    ];
+    let ours_side = match change {
+        SetupChange::Connect => DiffSide::Added,
+        SetupChange::Disconnect => DiffSide::Removed,
+    };
+    let mut lines = vec![crate::local::DiffLine {
+        side: DiffSide::Same.into(),
+        text: "{".into(),
+    }];
+    lines.extend(ours.iter().map(|t| crate::local::DiffLine {
+        side: ours_side.into(),
+        text: (*t).into(),
+    }));
+    lines.extend(
+        ["  \"theme\": \"dark\"", "}"]
+            .iter()
+            .map(|t| crate::local::DiffLine {
+                side: DiffSide::Same.into(),
+                text: (*t).into(),
+            }),
+    );
+    crate::local::SetupPreviewView {
+        tool: Agent::ClaudeCode.into(),
+        change: change.into(),
+        folder: None,
+        file: "~/.claude/settings.json".into(),
+        file_sha256: Some("5f0c".repeat(16)),
+        lines,
+        backup: Some(
+            "~/Library/Application Support/agent-sync/backups/claude-settings-1797163200000.json"
+                .into(),
+        ),
     }
 }
 
@@ -617,6 +672,15 @@ pub fn all() -> Vec<Example> {
     push(&mut out, "notes".into(), &notes());
     push(&mut out, "feed".into(), &feed());
     push(&mut out, "version".into(), &version_view());
+    push(&mut out, "local.repositories".into(), &local_repositories());
+    let mut stale_preview = error(rules::Code::Stale);
+    stale_preview.current = Some(Current::Preview(preview(
+        rules::setup::SetupChange::Connect,
+    )));
+    push(&mut out, "error.stale_preview".into(), &stale_preview);
+    for c in rules::setup::SetupChange::ALL {
+        push(&mut out, format!("preview.{c}"), &one(preview(*c)));
+    }
     let unknown = {
         let mut v = session(SessionWord::Working);
         v.word = OpenWord::Unknown("dreaming".into());

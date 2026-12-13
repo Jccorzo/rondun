@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>agent-sync</string>
+  <key>CFBundleDisplayName</key>
+  <string>agent-sync</string>
+  <!-- A placeholder until the product has its domain (docs/open-questions.md). -->
+  <key>CFBundleIdentifier</key>
+  <string>org.agent-sync.desktop</string>
+  <key>CFBundleExecutable</key>
+  <string>agent-sync-desktop</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <!-- Opening Terminal with a command goes through AppleScript. -->
+  <key>NSAppleEventsUsageDescription</key>
+  <string>agent-sync opens Terminal to continue a piece of work in another tool.</string>
+</dict>
+</plist>

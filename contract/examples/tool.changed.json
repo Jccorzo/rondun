@@ -4,6 +4,7 @@
     {
       "connection": "changed",
       "file": "~/.claude/settings.json",
+      "found": true,
       "tool": "claude-code"
     }
   ]

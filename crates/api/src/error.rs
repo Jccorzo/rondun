@@ -36,6 +36,8 @@ pub enum Current {
     Settings(SettingsView),
     /// For `update_required` (426): the version to install.
     Version(VersionView),
+    /// For a settings change refused as `stale`: the new preview.
+    Preview(crate::local::SetupPreviewView),
 }
 
 impl ErrorBody {
