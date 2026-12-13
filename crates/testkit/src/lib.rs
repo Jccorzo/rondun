@@ -4,6 +4,8 @@
 //! Only a dev-dependency. Files tests read at run time (saved hook samples) live under this
 //! crate, which every scope that uses it includes whole.
 
+pub mod server;
+
 use std::sync::atomic::{AtomicI64, Ordering};
 
 pub use api::examples::{Example, NOW};
