@@ -223,7 +223,7 @@ fn files_held_back() {
     check(
         "files-held-back",
         scenes::files_held_back(),
-        &["scripts/deploy.sh wasn't sent: it holds a secret."],
+        &["scripts/deploy.sh wasn't sent: it holds an AWS access key."],
     );
 }
 
@@ -256,7 +256,8 @@ fn files_share_offer() {
         "files-share-offer",
         scenes::files_share_offer(),
         &[
-            "These files are only on this computer, and repository shop is in a team now. To share them with the team, run:",
+            "The files of project shop are only on this computer, and its repository shop is in team Acme now.",
+            "Share with Acme",
         ],
     );
 }

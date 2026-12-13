@@ -12,7 +12,7 @@ use api::feed::{FeedKind, POLL_EVERY_MS};
 use api::local::{RepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView};
 use api::project::{
     FolderDecision, FollowSet, LocalFileRestore, LocalFileVersions, LocalProjectFiles,
-    LocalProjects,
+    LocalProjects, ProjectShare,
 };
 use api::requests::{Board, One, TakeoverOffer, ToolsAnswer};
 use api::routes::{self, Method};
@@ -224,6 +224,12 @@ pub enum Msg {
     SetFollow {
         project: ProjectId,
         follow: Follow,
+        now: Millis,
+    },
+    /// [Share with <team>]: the team the person saw offered.
+    ShareProject {
+        project: ProjectId,
+        team: api::TeamId,
         now: Millis,
     },
     RestoreVersion {
@@ -764,6 +770,23 @@ impl AppModel {
                         Button::Folder,
                         ProjectAsk::Folder(choice),
                         "local_project_folder",
+                        serde_json::to_value(body).expect("JSON"),
+                    );
+                }
+            }
+            Msg::ShareProject {
+                project,
+                team,
+                now: _,
+            } => {
+                if self.files.project(&project).is_some() {
+                    let body = ProjectShare { team: team.clone() };
+                    self.press(
+                        &mut out,
+                        project,
+                        Button::Share,
+                        ProjectAsk::Share(team),
+                        "local_project_share",
                         serde_json::to_value(body).expect("JSON"),
                     );
                 }

@@ -52,6 +52,8 @@ pub enum Action {
     FolderDecision(String, String),
     /// A project's id; kept on this machine (`true`) or not.
     SetFollow(String, bool),
+    /// A project's id and the team's id.
+    ShareProject(String, String),
     /// A project's id, a file's id and the version's number.
     RestoreVersion(String, String, i64),
     /// Opens a folder or a file with the system's own program.
@@ -121,6 +123,11 @@ impl Action {
             Action::FolderDecision(p, choice) => Msg::FolderDecision {
                 project: api::ProjectId::new(p),
                 choice: rules::project::FolderChoice::parse(&choice)?,
+                now,
+            },
+            Action::ShareProject(p, t) => Msg::ShareProject {
+                project: api::ProjectId::new(p),
+                team: api::TeamId::new(t),
                 now,
             },
             Action::SetFollow(p, on) => Msg::SetFollow {
