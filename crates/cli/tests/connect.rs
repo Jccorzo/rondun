@@ -1,0 +1,155 @@
+//! `agent-sync connect`, `disconnect`, `doctor` and `uninstall`, run as the real command on a
+//! temporary home. Never the real `~/.claude`, `~/.codex`, `~/.gemini`, `~/.grok` or `~/.cursor`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new(name: &str) -> Home {
+        let p = std::env::temp_dir().join(format!("as-connect-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(p.join("home")).unwrap();
+        Home(p)
+    }
+
+    fn home(&self) -> PathBuf {
+        self.0.join("home")
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_agent-sync"));
+        c.args(args)
+            .env("HOME", self.home())
+            .env("USERPROFILE", self.home())
+            .env("AGENT_SYNC_HOME", self.0.join("as"))
+            .env("LOCALAPPDATA", self.0.join("local"))
+            .stdin(Stdio::null());
+        for v in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"] {
+            c.env_remove(v);
+        }
+        c.output().unwrap()
+    }
+
+    fn put(&self, rel: &str, bytes: &[u8]) -> PathBuf {
+        let p = self.home().join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sample(tool: &str, name: &str) -> Vec<u8> {
+    testkit::settings_samples(tool)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .unwrap()
+        .1
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+fn read(p: &Path) -> Option<Vec<u8>> {
+    std::fs::read(p).ok()
+}
+
+#[test]
+fn connect_previews_asks_writes_and_disconnect_gives_the_bytes_back() {
+    let h = Home::new("one");
+    let original = sample("claude-code", "other-hooks.crlf.json");
+    let file = h.put(".claude/settings.json", &original);
+
+    let o = h.run(&["connect", "claude-code", "--preview"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let shown = text(&o);
+    assert!(shown.contains("SessionStart (Session start)"), "{shown}");
+    assert!(shown.contains(" + "), "{shown}");
+    assert_eq!(read(&file), Some(original.clone()));
+
+    // No terminal and no --yes: nothing is written.
+    let o = h.run(&["connect", "claude-code"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert_eq!(read(&file), Some(original.clone()));
+
+    let o = h.run(&["connect", "claude-code", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let written = String::from_utf8(read(&file).unwrap()).unwrap();
+    assert!(written.contains("\"--agent\""), "{written}");
+    assert!(!written.replace("\r\n", "").contains('\n'), "CRLF kept");
+
+    let o = h.run(&["connect", "claude-code", "--yes"]);
+    assert!(text(&o).contains("already connected"), "{}", text(&o));
+
+    let o = h.run(&["doctor"]);
+    let shown = text(&o);
+    assert!(shown.contains("Waiting for the first event"), "{shown}");
+    // The command isn't installed in this home, and a tool is connected: a problem.
+    assert_eq!(o.status.code(), Some(1), "{shown}");
+
+    let o = h.run(&["disconnect", "claude-code"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(read(&file), Some(original));
+    let o = h.run(&["disconnect"]);
+    assert!(text(&o).contains("No tool is connected"), "{}", text(&o));
+}
+
+#[test]
+fn connect_without_a_tool_takes_the_installed_ones_and_uninstall_undoes_all() {
+    let h = Home::new("all");
+    let claude = h.put(".claude/settings.json", &sample("claude-code", "typical.json"));
+    let codex = h.put(".codex/hooks.json", &sample("codex", "comments.jsonc.json"));
+    let cursor = h.home().join(".cursor/hooks.json");
+    let gemini = h.home().join(".gemini/config/hooks.json");
+
+    let o = h.run(&["connect", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("/hooks"), "Codex's approval is named");
+    assert_ne!(read(&claude), Some(sample("claude-code", "typical.json")));
+    assert_ne!(read(&codex), Some(sample("codex", "comments.jsonc.json")));
+    assert!(read(&cursor).is_none() && read(&gemini).is_none());
+
+    // A command to remove.
+    let command = h.0.join("as/bin").join(if cfg_windows() {
+        "agent-sync.exe"
+    } else {
+        "agent-sync"
+    });
+    std::fs::create_dir_all(command.parent().unwrap()).unwrap();
+    std::fs::write(&command, b"").unwrap();
+
+    let o = h.run(&["uninstall", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(read(&claude), Some(sample("claude-code", "typical.json")));
+    assert_eq!(read(&codex), Some(sample("codex", "comments.jsonc.json")));
+    assert!(!command.exists());
+    assert!(text(&o).contains("data is kept"), "{}", text(&o));
+}
+
+#[test]
+fn a_file_the_writer_cant_read_is_left_alone() {
+    let h = Home::new("bad");
+    let file = h.put(".gemini/config/hooks.json", b"{ not json");
+    let o = h.run(&["connect", "antigravity", "--yes"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(read(&file), Some(b"{ not json".to_vec()));
+    let o = h.run(&["connect", "nothing-like-this"]);
+    assert_eq!(o.status.code(), Some(2));
+}
+
+/// Whether this test runs on Windows, without `cfg` (only `platform` may use it).
+fn cfg_windows() -> bool {
+    std::env::consts::OS == "windows"
+}

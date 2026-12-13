@@ -1,30 +1,476 @@
 //! `connect`, `disconnect`, `doctor` and `uninstall` (plan 01, 2 and 4.3). Owner: the
 //! settings-writer area.
+//!
+//! Each command shows the exact change first. `connect` writes only after the person says yes
+//! (or passes `--yes`); between the preview and the write, the file is read again under a lock,
+//! and if it changed nothing is written.
 
-use super::{Exit, not_built};
+use super::Exit;
+use rules::session::Agent;
+use rules::{ClosedList, Millis};
+use settings_writer::diff::{self, Line};
+use settings_writer::{
+    Applied, Error, FileJournal, FilePreview, Machine, RealDisk, Undone, Writer, agent_named,
+};
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Show, then write, the hooks in a tool's settings.
+    /// Show, then write, the hooks in a tool's settings: claude-code, antigravity, codex or
+    /// grok-build. Without a tool, every tool installed here.
     Connect {
         tool: Option<String>,
         /// Show the exact change and write nothing.
         #[arg(long)]
         preview: bool,
+        /// Write without asking.
+        #[arg(long)]
+        yes: bool,
     },
     /// Remove exactly what `connect` added.
-    Disconnect { tool: Option<String> },
+    Disconnect {
+        tool: Option<String>,
+        /// Show what would be removed and write nothing.
+        #[arg(long)]
+        preview: bool,
+    },
     /// Check the hooks, the store, the core, the server and the clock.
     Doctor,
     /// Undo every settings change, remove the login item and the command.
-    Uninstall,
+    Uninstall {
+        /// Undo without asking.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 pub fn run(cmd: Command) -> Exit {
+    let env = match Env::from_process() {
+        Ok(env) => env,
+        Err(e) => {
+            eprintln!("agent-sync: {e}");
+            return Exit::Unexpected;
+        }
+    };
     match cmd {
-        Command::Connect { .. } => not_built("connect"),
-        Command::Disconnect { .. } => not_built("disconnect"),
-        Command::Doctor => not_built("doctor"),
-        Command::Uninstall => not_built("uninstall"),
+        Command::Connect { tool, preview, yes } => connect(&env, tool.as_deref(), preview, yes),
+        Command::Disconnect { tool, preview } => disconnect(&env, tool.as_deref(), preview),
+        Command::Doctor => doctor(&env),
+        Command::Uninstall { yes } => uninstall(&env, yes),
+    }
+}
+
+/// This machine's folders and the writer's parts.
+struct Env {
+    folders: platform::Folders,
+    machine: Machine,
+    disk: RealDisk,
+    journal: FileJournal,
+}
+
+impl Env {
+    fn from_process() -> std::io::Result<Env> {
+        let folders = platform::Folders::from_env()?;
+        let vars = platform::Vars::from_process()?;
+        let home = vars.home.clone().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "no home folder is set")
+        })?;
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let machine = Machine {
+            home,
+            windows: folders.os() == platform::Os::Windows,
+            command: folders.command().to_string_lossy().into_owned(),
+            codex_home: var("CODEX_HOME"),
+            claude_config_dir: var("CLAUDE_CONFIG_DIR"),
+        };
+        Ok(Env {
+            disk: RealDisk {
+                locks: folders.locks(),
+            },
+            journal: FileJournal {
+                path: folders.data().join("setup-changes.json"),
+                lock: folders.locks().join("setup-changes.lock"),
+            },
+            machine,
+            folders,
+        })
+    }
+
+    fn writer(&self) -> Writer<'_> {
+        Writer {
+            machine: self.machine.clone(),
+            disk: &self.disk,
+            journal: &self.journal,
+            backups: Some(self.folders.backups()),
+        }
+    }
+}
+
+fn now() -> Millis {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    Millis(i64::try_from(ms).unwrap_or(i64::MAX))
+}
+
+/// The tool named on the command line, or every tool whose folder exists here.
+fn chosen(tool: Option<&str>, only: impl Fn(Agent) -> bool) -> Result<Vec<Agent>, Exit> {
+    match tool {
+        Some(word) => match agent_named(word) {
+            Some(a) => Ok(vec![a]),
+            None => {
+                eprintln!(
+                    "agent-sync: no tool named {word:?}. Name one of: claude-code, antigravity, codex, grok-build"
+                );
+                Err(Exit::WrongUse)
+            }
+        },
+        None => Ok(settings_writer::AGENTS
+            .into_iter()
+            .filter(|a| only(*a))
+            .collect()),
+    }
+}
+
+/// Whether a tool seems installed: the folder of one of its files exists.
+fn installed(env: &Env, agent: Agent) -> bool {
+    settings_writer::targets(agent, &env.machine)
+        .iter()
+        .any(|t| {
+            t.file
+                .strip_prefix(&env.machine.home)
+                .ok()
+                .and_then(|rel| rel.components().next())
+                .is_some_and(|top| env.machine.home.join(top).is_dir())
+        })
+}
+
+fn label(agent: Agent) -> &'static str {
+    agent.label()
+}
+
+fn print_diff(lines: &[Line]) {
+    print!("{}", indent(&diff::render(lines)));
+}
+
+fn indent(text: &str) -> String {
+    text.lines().map(|l| format!("    {l}\n")).collect()
+}
+
+fn print_preview(env: &Env, p: &FilePreview) {
+    let path = p.target.file.display();
+    if p.already {
+        println!(
+            "  {}: {path}\n    already connected; nothing to change.",
+            p.target.label
+        );
+        return;
+    }
+    if p.creates_file() {
+        println!("  {}: {path} (a new file)", p.target.label);
+    } else {
+        println!("  {}: {path}", p.target.label);
+    }
+    print_diff(&p.diff());
+    println!("    What each hook does:");
+    for h in p.hooks(&env.machine.command) {
+        println!("      {} ({}): {}", h.event, h.does, h.line);
+    }
+}
+
+/// Asks on the terminal; anything but yes is no.
+fn ask(question: &str) -> bool {
+    print!("{question} [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    if std::io::stdin().lock().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Whether to write: `--yes`, or a yes on the terminal. Without a terminal, `--yes` is needed.
+fn confirmed(yes: bool, question: &str) -> Result<bool, Exit> {
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        eprintln!("agent-sync: nothing was written. Run again with --yes to write this change.");
+        return Err(Exit::WrongUse);
+    }
+    Ok(ask(question))
+}
+
+fn exit_for(e: &Error) -> Exit {
+    if e.is_conflict() {
+        Exit::Conflict
+    } else {
+        Exit::Unexpected
+    }
+}
+
+/// The worse of two exits: a conflict over nothing, anything over a conflict.
+fn worse(a: Exit, b: Exit) -> Exit {
+    let rank = |e: Exit| match e {
+        Exit::Done => 0,
+        Exit::Conflict => 1,
+        _ => 2,
+    };
+    if rank(b) > rank(a) { b } else { a }
+}
+
+fn connect(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -> Exit {
+    let w = env.writer();
+    if let Err(e) = w.settle(now()) {
+        eprintln!("agent-sync: {e}");
+        return Exit::Unexpected;
+    }
+    let agents = match chosen(tool, |a| installed(env, a)) {
+        Ok(a) if a.is_empty() => vec![Agent::ClaudeCode],
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    let mut exit = Exit::Done;
+    let mut previews = Vec::new();
+    for agent in agents {
+        println!("{}:", label(agent));
+        let p = w.preview(agent);
+        for f in &p.files {
+            match f {
+                Ok(f) => print_preview(env, f),
+                Err(e) => {
+                    println!("  {e}");
+                    exit = worse(exit, exit_for(e));
+                }
+            }
+        }
+        if agent == Agent::Codex {
+            println!("  Codex asks you to approve new hooks: run /hooks in Codex once after this.");
+        }
+        previews.push(p);
+    }
+    let to_write = previews
+        .iter()
+        .flat_map(|p| p.files.iter().flatten())
+        .any(|f| !f.already);
+    if preview_only || !to_write {
+        if preview_only && to_write {
+            println!("Nothing was written (--preview).");
+        }
+        return exit;
+    }
+    match confirmed(yes, "Write these changes?") {
+        Ok(true) => {}
+        Ok(false) => {
+            println!("Nothing was written.");
+            return exit;
+        }
+        Err(e) => return e,
+    }
+    for p in &previews {
+        for (f, r) in p.files.iter().flatten().zip(w.apply(p, now())) {
+            match r {
+                Ok(Applied::Written { .. }) => println!("Wrote {}.", f.target.file.display()),
+                Ok(Applied::Already) => {}
+                Err(e) => {
+                    println!("{e}");
+                    exit = worse(exit, exit_for(&e));
+                }
+            }
+        }
+    }
+    exit
+}
+
+fn undo_word(how: &Undone) -> &'static str {
+    match how {
+        Undone::NotConnected => "not connected; nothing to remove",
+        Undone::Exact => "our entries removed; the rest of the file is as it was",
+        Undone::ByContent => {
+            "our entries removed (the tool had rewritten the file, so they were found by content)"
+        }
+        Undone::Deleted => "the file we created removed",
+        Undone::AlreadyGone => "our entries were already gone",
+    }
+}
+
+/// Shows and then makes the undo of each tool. With `confirm`, asks first.
+fn undo_tools(env: &Env, agents: &[Agent], preview_only: bool, confirm: Option<bool>) -> Exit {
+    let w = env.writer();
+    if let Err(e) = w.settle(now()) {
+        eprintln!("agent-sync: {e}");
+        return Exit::Unexpected;
+    }
+    let mut exit = Exit::Done;
+    let mut any = false;
+    for agent in agents {
+        for r in w.undo_preview(*agent) {
+            match r {
+                Ok(u) if u.how == Undone::NotConnected => {}
+                Ok(u) => {
+                    any = true;
+                    println!("{}: {}", u.target.label, u.target.file.display());
+                    print_diff(&u.diff());
+                }
+                Err(e) => {
+                    any = true;
+                    println!("{e}");
+                    exit = worse(exit, exit_for(&e));
+                }
+            }
+        }
+    }
+    if !any {
+        println!("No tool is connected; nothing to remove.");
+        return exit;
+    }
+    if preview_only {
+        println!("Nothing was written (--preview).");
+        return exit;
+    }
+    if let Some(yes) = confirm {
+        match confirmed(yes, "Remove these entries?") {
+            Ok(true) => {}
+            Ok(false) => {
+                println!("Nothing was written.");
+                return Exit::Done;
+            }
+            Err(e) => return e,
+        }
+    }
+    for agent in agents {
+        let files = settings_writer::targets(*agent, &env.machine);
+        for (t, r) in files.iter().zip(w.undo(*agent, now())) {
+            match r {
+                Ok(Undone::NotConnected) => {}
+                Ok(how) => println!("{}: {}.", t.file.display(), undo_word(&how)),
+                Err(e) => {
+                    println!("{e}");
+                    exit = worse(exit, exit_for(&e));
+                }
+            }
+        }
+    }
+    exit
+}
+
+fn disconnect(env: &Env, tool: Option<&str>, preview_only: bool) -> Exit {
+    let w = env.writer();
+    let connected = w.connected_agents();
+    let agents = match chosen(tool, |a| connected.contains(&a)) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    undo_tools(env, &agents, preview_only, None)
+}
+
+fn uninstall(env: &Env, yes: bool) -> Exit {
+    let w = env.writer();
+    let agents = w.connected_agents();
+    println!("1. Undo every settings change:");
+    let exit = undo_tools(env, &agents, false, Some(yes));
+    if exit != Exit::Done {
+        println!(
+            "The command stays until every change is undone. Fix the files above, then run this again."
+        );
+        return exit;
+    }
+    if !w.connected_agents().is_empty() {
+        return Exit::Done;
+    }
+    println!("2. Remove the command:");
+    let command = env.folders.command();
+    match std::fs::remove_file(&command) {
+        Ok(()) => println!("   Removed {}.", command.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("   {} isn't there.", command.display())
+        }
+        Err(e) => println!(
+            "   {} couldn't be removed ({e}). Delete it by hand once no tool runs it.",
+            command.display()
+        ),
+    }
+    println!(
+        "3. The login item belongs to the desktop app; remove the app to remove it. Sign this machine out of its team with `agent-sync sign-out` before removing the command, if it joined one."
+    );
+    println!(
+        "4. Your data is kept in {}. Delete that folder yourself if you don't want it.",
+        env.folders.data().display()
+    );
+    Exit::Done
+}
+
+fn doctor(env: &Env) -> Exit {
+    let w = env.writer();
+    let mut problems = 0;
+    if let Err(e) = w.settle(now()) {
+        println!("settings journal: {e}");
+        problems += 1;
+    }
+    println!("Hooks:");
+    for agent in settings_writer::AGENTS {
+        for s in w.status(agent) {
+            // Events since the change come from the store, which `doctor` doesn't read yet.
+            let word = s.word(false);
+            let path = s.target.file.display();
+            let detail = match &s.found {
+                Err(why) => {
+                    problems += 1;
+                    format!(" ({why})")
+                }
+                Ok(_) if word == settings_writer::ConnectionWord::Changed => {
+                    problems += 1;
+                    " (run `agent-sync disconnect` and connect again, or repair it by hand)".into()
+                }
+                Ok(_) if word == settings_writer::ConnectionWord::NeedsApproval => {
+                    " (approve it with /hooks in Codex)".into()
+                }
+                Ok(_) => String::new(),
+            };
+            let state = s
+                .change
+                .as_ref()
+                .map(|c| format!(", change {} {}", c.id, c.state.as_str()))
+                .unwrap_or_default();
+            println!(
+                "  {} ({}): {}{detail}{state}",
+                s.target.label,
+                path,
+                word.label()
+            );
+        }
+    }
+    let command = env.folders.command();
+    let connected = !w.connected_agents().is_empty();
+    if command.is_file() {
+        println!("Command: {}", command.display());
+    } else if connected {
+        problems += 1;
+        println!(
+            "Command: {} is missing. The hooks do nothing until it is back; run the installer, or `agent-sync uninstall`.",
+            command.display()
+        );
+    } else {
+        println!("Command: {} isn't installed there.", command.display());
+    }
+    println!("Data folder: {}", show(env.folders.data()));
+    println!("Store, core, server and clock: not checked by this version.");
+    if problems == 0 {
+        Exit::Done
+    } else {
+        Exit::Unexpected
+    }
+}
+
+fn show(p: &Path) -> String {
+    if p.is_dir() {
+        p.display().to_string()
+    } else {
+        format!("{} (not created yet)", p.display())
     }
 }
