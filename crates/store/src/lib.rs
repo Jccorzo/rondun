@@ -19,6 +19,7 @@ mod outbox;
 mod repositories;
 pub mod schema;
 mod sessions;
+mod setup;
 pub mod spool;
 mod takeovers;
 mod team;
@@ -30,6 +31,7 @@ pub use machine::MachineCheck;
 pub use outbox::{OutboxKind, OutboxRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
+pub use setup::{SHA_OF_NOTHING, SetupChangeRow};
 pub use takeovers::{OFFER_FOR, Restated, TakeoverRow};
 pub use team::TeamCopy;
 
@@ -114,6 +116,9 @@ impl Store {
         }
         if version < 2 {
             tx.execute_batch(&schema::version_2())?;
+        }
+        if version < 3 {
+            tx.execute_batch(&schema::version_3())?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {}", schema::VERSION))?;
         tx.commit()?;
@@ -215,6 +220,38 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, schema::VERSION);
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A store at version 2, with a repository and a session, gets the settings changes' table
+    /// and keeps its rows.
+    #[test]
+    fn a_version_2_store_moves_to_version_3_and_keeps_its_rows() {
+        let dir = std::env::temp_dir().join(format!("as-store-v2-{}", new_id()));
+        let path = dir.join(FILE_NAME);
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(&schema::version_1()).unwrap();
+            conn.execute_batch(&schema::version_2()).unwrap();
+            conn.execute_batch(
+                "INSERT INTO repositories (id, root_key, name) VALUES ('r', 'github:1', 'shop');
+                 INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id,
+                   started_at, last_event_at, last_event_seq, fresh_until)
+                 VALUES ('s', 'r', 'brisk-otter', 'claude-code', 'conv-1', 'm', 1, 1, 1, 1);
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let mut s = Store::open(&path).unwrap();
+        let v: i64 = s
+            .conn()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, schema::VERSION);
+        assert_eq!(s.session("s", Millis(1)).unwrap().handle, "brisk-otter");
+        assert!(s.setup_changes(Millis(1)).unwrap().is_empty());
         drop(s);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -20,7 +20,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 /// `CHECK (<col> IN (…))`, or NULL.
 fn check_in_or_null<T: ClosedList>(column: &str) -> String {
@@ -285,6 +285,39 @@ CREATE INDEX takeovers_to ON takeovers (to_session);
         state = check_in::<TakeoverState>("state"),
         confirmed = TakeoverState::Confirmed.as_str(),
         offered = TakeoverState::Offered.as_str(),
+    )
+}
+
+/// The SQL that makes version 3 from version 2: settings changes (plan 01, 2 "Changing a tool's
+/// settings"), kept before in the settings writer's own file.
+pub fn version_3() -> String {
+    use rules::setup::SetupState;
+    let live = quoted(&[SetupState::Planned, SetupState::Applied]);
+    let kept = quoted(&[SetupState::Applied, SetupState::Undone]);
+    format!(
+        r#"
+-- One change of one tool's settings file. At most one planned or applied change per tool and
+-- file. A file we created had nothing to copy; a copy is named only once the change is applied.
+CREATE TABLE setup_changes (
+  id TEXT PRIMARY KEY,
+  tool TEXT NOT NULL {tool},
+  file TEXT NOT NULL CHECK (length(file) > 0),
+  sha_before TEXT NOT NULL CHECK (length(sha_before) = 64),
+  -- The exact texts inserted, and the members created as paths of keys: JSON lists.
+  pieces TEXT NOT NULL CHECK (json_valid(pieces) AND json_type(pieces) = 'array'),
+  created TEXT NOT NULL CHECK (json_valid(created) AND json_type(created) = 'array'),
+  created_file INTEGER NOT NULL CHECK (created_file IN (0, 1)),
+  backup TEXT,
+  state TEXT NOT NULL {state},
+  changed_ms INTEGER NOT NULL,
+  CHECK (created_file = 0 OR (backup IS NULL AND sha_before = '{nothing}')),
+  CHECK (backup IS NULL OR state IN ({kept}))
+) STRICT;
+CREATE UNIQUE INDEX setup_one_live ON setup_changes (tool, file) WHERE state IN ({live});
+"#,
+        tool = check_in::<Agent>("tool"),
+        state = check_in::<SetupState>("state"),
+        nothing = crate::setup::SHA_OF_NOTHING,
     )
 }
 
