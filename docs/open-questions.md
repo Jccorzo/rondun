@@ -79,9 +79,8 @@ Numbered C1, C2, … so they don't collide with the list above.
 
 C1. **What the core asks the store.** `local_core::local::Local` (outbox, join, leaving, feed
     position, the team's copy) and `LocalApi` (the socket's and the MCP tools' requests) are traits
-    in `local-core`, because `store` can't depend on `local-core`. The store's functions do the
-    moves; `local-core` adapts them to the traits. `local_core::memory::MemoryLocal` is an
-    in-memory implementation the core's tests use.
+    in `local-core`, because `store` can't depend on `local-core`. `local_core::stored::StoreLocal`
+    implements them on `store::Store`; `local_core::memory::MemoryLocal` in memory, for tests.
 C2. **A write that waits.** In a team repository a claim, message or answer made by an agent or
     the app is recorded in the outbox and answered `202 {"share": "waiting", "outbox": n}`; the
     final answer (201, or 409 with the current state) is the row's, once the core sent it. `api`
@@ -104,6 +103,25 @@ C7. **The copy is the whole board.** When the feed has events, the core reads `G
     and saves it whole, with the feed number. Reading only the changed things is left for later.
 C8. **Cancelling a join.** `joining → machine` needs "records already sent are withdrawn", and
     no route withdraws them, so cancelling isn't built. A join that can't finish stays `joining`.
+C9. **Words the core answers with that `rules` doesn't list.** The socket answers `503` with
+    code `no_answer` when the team server didn't answer, and `500` with `local_store` when the
+    store failed (busy, a broken file). Both are `OpenWord::Unknown` today; `rules::Code` could
+    name them.
+C10. **Paths of a team claim.** `store::Store::set_paths` doesn't queue `claim_paths`; the core
+    queues it right after, in a second write. A crash between the two leaves the paths only on
+    this machine. The store could queue it in the same write, as it does for claims.
+C11. **Accepted rows keep no answer.** The store keeps the server's answer only for a refused
+    row, so `Local::outcome` of an accepted row has no body (a takeover's `from_seq`, a
+    message's id). The checkpoint to continue is read again with `GET …/items/{item}/checkpoint`.
+C12. **A second copy on one Mac shares the Keychain.** `AGENT_SYNC_HOME` moves every folder, but
+    `platform::secrets::system` on macOS is always the login Keychain, so two copies share the
+    machine token's name. The core reads the token only once a server address is set.
+C13. **The machine's name at sign-in** is `--name`, else the `HOSTNAME` or `COMPUTERNAME`
+    variable, else "this machine". `platform` could read the system's name.
+C14. **Signing in again after a removal.** The server answers `409 wrong_state` to a sign-in
+    with the id of a removed or signed-out machine; the client then needs a new machine id. The
+    store makes a new id only for a cloned disk (`check_machine`); it needs a call to make a new
+    one on purpose.
 
 ## Hooks and adapters
 
