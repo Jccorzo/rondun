@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use desktop::wire;
-use desktop_link::{Link, LinkEvent, UnixSocket};
+use desktop_link::{Core, Link, LinkEvent};
 use desktop_model::{AppModel, Msg};
 use testkit::core::{FakeCore, STOPPED};
 
@@ -65,9 +65,13 @@ fn the_model_sees_sessions_claims_and_a_takeover_through_the_socket() {
     };
     let start = || {
         let (tx, rx) = channel();
-        let link = Link::start(UnixSocket(path.clone()), "app", move |e| {
-            let _ = tx.send(e);
-        });
+        let link = Link::start(
+            Core(platform::CoreAddress::Socket(path.clone())),
+            "app",
+            move |e| {
+                let _ = tx.send(e);
+            },
+        );
         (link, rx)
     };
 

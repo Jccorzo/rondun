@@ -1,5 +1,7 @@
 //! Every screen renders off screen with GPUI's real renderer and text system, in light and in
-//! dark, and is saved as a PNG under the test's target folder. Needs a GPU, no display.
+//! dark, and is saved as a PNG under the test's target folder. Needs a GPU or a software
+//! renderer, no display. Where GPUI finds neither, every test is listed as ignored and the
+//! reason is printed ([`no_renderer`]).
 //!
 //! GPUI's platform must be made on the main thread, so this file has its own `main`
 //! (`harness = false`). It answers the two calls nextest makes of a test binary: `--list`
@@ -197,14 +199,41 @@ const TESTS: &[(&str, fn())] = &[
     ("history", history),
 ];
 
+/// Why the screens can't be drawn here, if they can't: GPUI found no renderer. On Linux it
+/// draws with wgpu, which takes a software Vulkan driver (Mesa's lavapipe, the
+/// `mesa-vulkan-drivers` package) where there is no GPU; a runner without one has no renderer.
+fn no_renderer() -> Option<String> {
+    match gpui_kit::platform::current_headless_renderer() {
+        Ok(Some(_)) => None,
+        Ok(None) => Some("GPUI has no off-screen renderer on this system".into()),
+        Err(e) => Some(format!(
+            "GPUI found no GPU or software renderer ({e}); on Linux install a software Vulkan driver such as mesa-vulkan-drivers"
+        )),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--list") {
-        if !args.iter().any(|a| a == "--ignored") {
+        // Without a renderer every test is listed as ignored, so nextest reports them skipped
+        // instead of failing; run with `--ignored` to see the reason.
+        let skipped = no_renderer().is_some();
+        if args.iter().any(|a| a == "--ignored") == skipped {
             for (name, _) in TESTS {
                 println!("{name}: test");
             }
         }
+        return;
+    }
+    if let Some(why) = no_renderer() {
+        eprintln!("screens: skipped: {why}");
+        if args.iter().any(|a| a == "--ignored") {
+            panic!("screens: can't draw here: {why}");
+        }
+        println!(
+            "\ntest result: ok. 0 passed; 0 failed; {} ignored",
+            TESTS.len()
+        );
         return;
     }
     let exact = args.iter().any(|a| a == "--exact");

@@ -1,6 +1,6 @@
 //! Windows: the tray icon (`Shell_NotifyIconW` on a hidden message window, `TrackPopupMenu`
-//! for its menu), Windows Terminal, reduced motion, and start at login under
-//! `HKCU\...\Run`. Only `windows` features GPUI already turns on are used.
+//! for its menu), Windows Terminal and reduced motion (start at login is
+//! `platform::login`). Only `windows` features GPUI already turns on are used.
 //!
 //! The message window is made on the main thread, so GPUI's own message loop delivers its
 //! messages; there is no second loop.
@@ -210,33 +210,6 @@ pub fn reduce_motion() -> bool {
         )
     };
     read.is_ok() && !animate.as_bool()
-}
-
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-
-pub fn start_at_login() -> bool {
-    windows_registry::CURRENT_USER
-        .open(RUN_KEY)
-        .and_then(|k| k.get_string(desktop_model::PRODUCT))
-        .is_ok()
-}
-
-pub fn set_start_at_login(on: bool) -> io::Result<()> {
-    let key = windows_registry::CURRENT_USER
-        .create(RUN_KEY)
-        .map_err(io::Error::other)?;
-    if on {
-        let exe = std::env::current_exe()?;
-        key.set_string(desktop_model::PRODUCT, format!("\"{}\"", exe.display()))
-            .map_err(io::Error::other)
-    } else {
-        match key.remove_value(desktop_model::PRODUCT) {
-            Ok(()) => Ok(()),
-            // Already off.
-            Err(_) if !start_at_login() => Ok(()),
-            Err(e) => Err(io::Error::other(e)),
-        }
-    }
 }
 
 pub fn tray() -> Tray {

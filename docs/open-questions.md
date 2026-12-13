@@ -231,10 +231,20 @@ D1. **Local routes the app reads.** The contract got `GET /v0/local/repositories
 D2. **The core's socket.** The app connects to `~/.agent-sync/run/core.sock`, or to
     `AGENT_SYNC_CORE_SOCKET` when set (tests and the demo core use it). When `platform` offers
     the path, the app takes it from there.
+    Settled: the app takes the address from `platform::Folders` (it follows `AGENT_SYNC_HOME`),
+    `AGENT_SYNC_CORE_SOCKET` still wins, and the app starts `agent-sync core` from its fixed
+    path when it can't reach one (round 2, desktop branch).
 D3. **Windows named pipe.** `desktop-link` has the `NamedPipe` connector but it answers
     "unsupported": a pipe that reads and writes from two threads needs overlapped I/O, which
     should come from `platform` with the core's side. Until then the Windows app shows
     "Reaching agent-sync…".
+    Settled: `platform::socket::connect_blocking` opens the pipe with `FILE_FLAG_OVERLAPPED`; each
+    read and write is an overlapped call waited on together with a "closed" event, so a waiting
+    read never holds up a write and dropping the writer wakes the reader. Both clients (this one
+    and tokio's) refuse a pipe whose owner isn't this user, SYSTEM or Administrators, or whose
+    access list lets anyone else in; `is_private` reads access lists on Windows now.
+    `desktop-link::Core` uses it on every system. Compiled and clippy-clean for
+    `x86_64-pc-windows-msvc` here; its tests run first in CI's `platform-test-windows`.
 D4. **Overlap.** The brand's "overlapping" state has no field in the board yet, so the app
     doesn't draw it. It needs the core to report two live claims on one file.
 D5. **Words the brand and the model disagreed on.** No news is drawn grey (the brand's
@@ -247,12 +257,32 @@ D6. **Windows and Linux not compiled here.** `desktop-native`'s Windows and Linu
     CI's `desktop-app-windows` and `desktop-app-linux` are their first build.
 D7. **Start at login on macOS** needs `SMAppService` from the signed bundle; it stays off (and
     says so) until the bundle exists. Windows uses the `Run` key, Linux an XDG autostart file.
+    Settled for now: `platform::login::LoginItem`. macOS writes a LaunchAgent file
+    (`~/Library/LaunchAgents/org.agent-sync.desktop.plist`, `RunAtLoad`), which works unsigned;
+    `SMAppService.agent` registers the same kind of file from the signed bundle, so switch when
+    the bundle is signed. A LaunchAgent switched off in System Settings' Login Items still has
+    its file, so the app would show "on" for it: only SMAppService can read that switch.
+    Windows: the `Run` value; Linux: the autostart file, where `Hidden=true` or
+    `X-GNOME-Autostart-enabled=false` reads as off. The entry is the state's one home; the
+    model's `StartAtLogin` only shows it and a change in flight. With `AGENT_SYNC_HOME` the entry
+    moves where no system reads it.
 D8. **The updater.** The model has its states (only a checked signature reaches "verified"),
     but the download and the ed25519 check are not built: they need the product's domain and a
     signature crate. docs/owner-steps.md lists the key steps.
+    Network part built: `desktop::updater::run` reads a signed `versions.json` (signature at
+    `versions.json.sig`, hex), picks the newest version for the program and target, downloads it
+    into memory, checks its SHA-256 and its own ed25519 signature against the public key in
+    `Feed` (built into the app once the owner makes one), and puts it in place with `platform::replace_program`. HTTPS only, except to this
+    machine. Not wired to a schedule or a button yet: there is no domain and no key
+    (docs/owner-steps.md). It updates the command (`~/.agent-sync/bin/agent-sync`); the app
+    itself still hands over to the system's installer, not built.
 D9. **Local time.** The app reads its UTC offset once at start with `date +%z` (Unix); on
     Windows it shows UTC until `platform` offers the offset. A change of time zone while the app
     runs shows after a restart.
+    Settled: `platform::utc_offset_minutes(at)` (`localtime_r` after `tzset`, or Windows'
+    `SystemTimeToTzSpecificLocalTimeEx`), read again each second by the app, so summer time and a
+    change of zone show at once. Times from before a summer-time change are shown with today's
+    offset; the model would need the offset per moment to fix that.
 D10. **Linux reduced motion** is not read yet (GNOME's `enable-animations` through the
     settings portal); motion stays on, the default in desktop/experience.md, 6.1.
 D11. **gpui-kit 0.13 already turns on Wayland** for `gpui_platform`; the plan's note to add it
@@ -264,6 +294,10 @@ D12. **The status item's look.** macOS shows a text mark (`◧`) and the count, 
 D13. **Screens tests need a GPU.** `desktop-views/tests/screens.rs` renders with GPUI's real
     renderer (Metal here). On Linux CI it needs the system packages and a software Vulkan or
     GL driver; if the runner has none, that check will fail there and needs a decision.
+    Settled: GPUI draws with wgpu on Linux and takes a software adapter, so CI's Linux job
+    installs `mesa-vulkan-drivers` (lavapipe). Where GPUI finds no renderer at all the screens
+    test lists every test as ignored, so nextest skips them, and running them with `--ignored`
+    prints why. Not run on Linux here.
 
 ## The settings writer (settings-writer)
 
@@ -347,6 +381,11 @@ R7. **Updating the command on Windows.** `install.ps1` does the rename steps wit
     runs): `platform` owns that code. install.ps1 and scripts/test-install.ps1 were reviewed but
     not run: this Mac has no PowerShell, and the PowerShell container hung under emulation. Run
     `pwsh -File scripts/test-install.ps1` on Windows (probe 7) or add it to CI's Windows job.
+    Settled: `platform::replace_program` and `platform::finish_update` take install.ps1's steps
+    and names (`.part-`, `.new`, `update-<version>.stamp`, `.old-`), one rename on macOS and Linux,
+    and are tested from each crash point on every system. The desktop app calls `finish_update`
+    before it starts the core; `agent-sync update` and the command's own start should call it too
+    (cli, not built).
 R8. **The server's lowest version, in a sandbox.** The cloud install script asks
     `<server>/v0/version` without a key, so that route must answer without one (it is `Both`
     in `api::ROUTES`). `connect --cloud --server <url>` names the server until the team

@@ -162,23 +162,6 @@ pub fn reduce_motion() -> bool {
     unsafe { msg_send![&*ws, accessibilityDisplayShouldReduceMotion] }
 }
 
-/// Start at login needs `SMAppService` (ServiceManagement), which only works from a signed
-/// app bundle. Until the bundle exists it stays off (docs/open-questions.md).
-pub fn start_at_login() -> bool {
-    false
-}
-
-pub fn set_start_at_login(on: bool) -> io::Result<()> {
-    if on {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "start at login needs the signed app bundle",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
 pub fn tray() -> Tray {
     Tray::Shown
 }

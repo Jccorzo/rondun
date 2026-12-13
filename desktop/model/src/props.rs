@@ -41,6 +41,8 @@ pub enum Action {
     OpenTerminal,
     CancelContinue,
     SetOrder(Order),
+    /// Start at login: on (`true`) or off.
+    SetStartAtLogin(bool),
 }
 
 impl Action {
@@ -87,6 +89,7 @@ impl Action {
             Action::OpenTerminal => Msg::OpenTerminal,
             Action::CancelContinue => Msg::CancelContinue { now },
             Action::SetOrder(order) => Msg::SetOrder(order),
+            Action::SetStartAtLogin(on) => Msg::AskStartAtLogin(on),
         })
     }
 }
@@ -260,9 +263,24 @@ pub struct ToolsProps {
     pub look: LookProps,
     /// "Your desktop hides tray icons…", on Linux without a tray host.
     pub tray_line: Option<String>,
+    /// Start at login: its line, and the button that changes it.
+    pub login: LoginProps,
     /// The few settings ("On this Mac").
     pub settings: Vec<String>,
     pub empty: Option<EmptyProps>,
+}
+
+/// The start at login line of Tools.
+#[derive(Clone, Debug, PartialEq, Default, HotValue)]
+pub struct LoginProps {
+    /// "Start at login: off".
+    pub line: String,
+    /// "Turn on" or "Turn off"; none while it changes or can't be read.
+    pub button: Option<String>,
+    /// What the button asks for.
+    pub turn_on: bool,
+    /// Why the last change didn't happen.
+    pub failed: Option<String>,
 }
 
 /// What a tool says when it stops (desktop/experience.md, section 7).
@@ -617,8 +635,13 @@ impl AppModel {
             rows,
             look,
             tray_line: self.tray.tools_line().map(str::to_owned),
+            login: LoginProps {
+                line: self.start_at_login.line(),
+                button: self.start_at_login.button().map(|(l, _)| l.to_owned()),
+                turn_on: self.start_at_login.button().is_some_and(|(_, on)| on),
+                failed: self.start_at_login.failure().map(str::to_owned),
+            },
             settings: vec![
-                "Start at login: off".into(),
                 "Notifications: when an agent stops or goes quiet".into(),
                 "Saved work is kept 14 days".into(),
             ],

@@ -5,7 +5,6 @@
 //! one tray flag the app reads (`Tray::Shown` or `Tray::NoHost`).
 
 use std::io;
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,37 +131,6 @@ pub fn open_terminal(folder: &str, command: &str) -> io::Result<()> {
 /// reads it there, motion stays on (the default in desktop/experience.md, 6.1).
 pub fn reduce_motion() -> bool {
     false
-}
-
-fn autostart_path() -> io::Result<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home folder"))?;
-    Ok(config.join("autostart").join("agent-sync.desktop"))
-}
-
-pub fn start_at_login() -> bool {
-    autostart_path().is_ok_and(|p| p.exists())
-}
-
-pub fn set_start_at_login(on: bool) -> io::Result<()> {
-    let path = autostart_path()?;
-    if on {
-        let exe = std::env::current_exe()?;
-        let dir = path.parent().expect("the autostart folder");
-        std::fs::create_dir_all(dir)?;
-        // Whole file: a temp file, then a rename.
-        let tmp = dir.join(".agent-sync.desktop.tmp");
-        std::fs::write(&tmp, crate::autostart_file(&exe.to_string_lossy()))?;
-        std::fs::rename(&tmp, &path)
-    } else {
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        }
-    }
 }
 
 pub fn tray() -> Tray {

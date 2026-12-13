@@ -12,6 +12,7 @@ pub mod app;
 pub mod clock;
 pub mod connection;
 pub mod load;
+pub mod login;
 pub mod menu;
 pub mod now;
 pub mod props;

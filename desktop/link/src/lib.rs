@@ -5,7 +5,7 @@
 //! [`Link::send`] writes one request; its `id` is the generation the model gave it, so an answer
 //! is matched to what asked for it there, and an old one is dropped there.
 //!
-//! The transport is a [`Connect`]: a Unix socket here, a named pipe on Windows, an in-memory
+//! The transport is a [`Connect`]: the core's socket or named pipe ([`Core`]), or an in-memory
 //! pipe in tests.
 
 use std::io::{self, BufRead, BufReader, Write};
@@ -46,31 +46,15 @@ where
     }
 }
 
-/// The core's socket at `path`.
-#[cfg(unix)]
-pub struct UnixSocket(pub std::path::PathBuf);
+/// The core's address: its Unix socket, or its named pipe on Windows, which `platform` opens
+/// for overlapped I/O so the link's reader and writer don't wait for each other. A pipe that
+/// lets other users in is refused.
+pub struct Core(pub platform::CoreAddress);
 
-#[cfg(unix)]
-impl Connect for UnixSocket {
+impl Connect for Core {
     fn connect(&self) -> io::Result<Pipe> {
-        let stream = std::os::unix::net::UnixStream::connect(&self.0)?;
-        let read = stream.try_clone()?;
-        Ok((Box::new(BufReader::new(read)), Box::new(stream)))
-    }
-}
-
-/// The core's named pipe on Windows. Not built yet: a synchronous pipe handle serializes a
-/// blocking read and a write, so this needs overlapped I/O (docs/open-questions.md).
-#[cfg(windows)]
-pub struct NamedPipe(pub String);
-
-#[cfg(windows)]
-impl Connect for NamedPipe {
-    fn connect(&self) -> io::Result<Pipe> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("the named pipe {} isn't supported by the app yet", self.0),
-        ))
+        let (reader, writer) = platform::socket::connect_blocking(&self.0)?;
+        Ok((Box::new(BufReader::new(reader)), Box::new(writer)))
     }
 }
 

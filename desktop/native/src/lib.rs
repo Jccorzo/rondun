@@ -1,6 +1,6 @@
 //! The system pieces of the desktop app, one module per system (desktop/experience.md, 6.1 and
 //! 12.1): the menu bar item or tray icon and its menu, opening a terminal with a command,
-//! reduced motion, start at login, and whether a tray host exists. No GPUI.
+//! reduced motion, and whether a tray host exists. Start at login is `platform::login`. No GPUI.
 //!
 //! Every system module offers the same few items; the app calls them through this file. What
 //! can be decided without the system (the menu's lines, the terminal command, the autostart
@@ -52,15 +52,6 @@ mod system {
     }
     pub fn reduce_motion() -> bool {
         false
-    }
-    pub fn start_at_login() -> bool {
-        false
-    }
-    pub fn set_start_at_login(_on: bool) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "not on this system",
-        ))
     }
     pub fn tray() -> Tray {
         Tray::NoHost
@@ -141,16 +132,6 @@ pub fn reduce_motion() -> bool {
     system::reduce_motion()
 }
 
-/// Whether the app starts at login.
-pub fn start_at_login() -> bool {
-    system::start_at_login()
-}
-
-/// Turns start at login on or off. Off at first.
-pub fn set_start_at_login(on: bool) -> io::Result<()> {
-    system::set_start_at_login(on)
-}
-
 /// Whether the system shows a tray item now.
 pub fn tray() -> Tray {
     system::tray()
@@ -215,15 +196,6 @@ pub fn windows_terminals(folder: &str, command: &str) -> Vec<Vec<String>> {
             command.into(),
         ],
     ]
-}
-
-/// The XDG autostart file that starts the app at login on Linux.
-pub fn autostart_file(executable: &str) -> String {
-    format!(
-        "[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
-        name = desktop_model::PRODUCT,
-        exec = executable,
-    )
 }
 
 #[cfg(test)]
@@ -300,12 +272,5 @@ mod tests {
         let t = windows_terminals(r"C:\code\shop", "agent-sync continue x");
         assert_eq!(t[0][0], "wt.exe");
         assert_eq!(t[1][0], "cmd.exe");
-    }
-
-    #[test]
-    fn the_autostart_file_starts_the_app() {
-        let f = autostart_file("/home/ana/.local/share/agent-sync/agent-sync-desktop");
-        assert!(f.starts_with("[Desktop Entry]\n"));
-        assert!(f.contains("Exec=/home/ana/.local/share/agent-sync/agent-sync-desktop\n"));
     }
 }

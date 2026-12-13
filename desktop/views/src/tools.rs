@@ -141,6 +141,23 @@ pub fn render_tools(
                         .pt_2()
                         .gap_1()
                         .child(parts::heading("On this computer", pal))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(parts::body(props.login.line.clone(), pal))
+                                .when_some(props.login.button.clone(), |el, label| {
+                                    el.child(parts::plain(
+                                        "start-at-login",
+                                        label,
+                                        Action::SetStartAtLogin(props.login.turn_on),
+                                        &on_action,
+                                    ))
+                                }),
+                        )
+                        .when_some(props.login.failed.clone(), |el, why| {
+                            el.child(parts::banner("start-at-login-failed", &why, Tone::Stop, pal))
+                        })
                         .children(props.settings.iter().map(|s| parts::body(s.clone(), pal))),
                 ),
         )

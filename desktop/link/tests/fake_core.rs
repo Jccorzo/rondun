@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use desktop_link::{Link, LinkEvent, SocketMessage, SocketRequest, UnixSocket};
+use desktop_link::{Core, Link, LinkEvent, SocketMessage, SocketRequest};
 use testkit::core::{FakeCore, REPO, STOPPED};
 
 /// A socket path short enough for `sun_path` (104 bytes on macOS).
@@ -88,9 +88,13 @@ fn requests_answers_and_the_live_feed_over_a_socket() {
     let core = FakeCore::new();
     let _listener = serve(core.clone(), &path);
     let (tx, rx) = channel();
-    let link = Link::start(UnixSocket(path.clone()), "app", move |e| {
-        let _ = tx.send(e);
-    });
+    let link = Link::start(
+        Core(platform::CoreAddress::Socket(path.clone())),
+        "app",
+        move |e| {
+            let _ = tx.send(e);
+        },
+    );
     let LinkEvent::Connected(hello) = next(&rx) else {
         panic!("first the hello")
     };
@@ -116,9 +120,13 @@ fn a_core_that_restarts_is_reached_again() {
     let core = FakeCore::new();
     let served = serve(core.clone(), &path);
     let (tx, rx) = channel();
-    let link = Link::start(UnixSocket(path.clone()), "app", move |e| {
-        let _ = tx.send(e);
-    });
+    let link = Link::start(
+        Core(platform::CoreAddress::Socket(path.clone())),
+        "app",
+        move |e| {
+            let _ = tx.send(e);
+        },
+    );
     assert!(matches!(next(&rx), LinkEvent::Connected(_)));
     // The core stops: its socket file goes and its connections end.
     let _ = std::fs::remove_file(&path);

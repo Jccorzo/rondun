@@ -6,6 +6,7 @@
 //! (a terminal, a notification, the clipboard), and new props for the window and the menu. The
 //! app keeps nothing on disk: closing it loses nothing, because the core has it all.
 
+pub mod updater;
 pub mod wire;
 
 use std::path::PathBuf;
@@ -25,21 +26,23 @@ use gpui_kit::{
 };
 use rules::Millis;
 
-/// The environment variable that points the app at another core socket (tests, the demo core).
+/// The environment variable that points the app at another core (tests, the demo core): a
+/// socket's path, or a pipe's name on Windows. When it is set the app starts no core.
 pub const SOCKET_ENV: &str = "AGENT_SYNC_CORE_SOCKET";
 
-/// The core's socket: `~/.agent-sync/run/core.sock`, or [`SOCKET_ENV`].
-pub fn socket_path() -> Option<PathBuf> {
+/// Where the app finds the core: [`SOCKET_ENV`], else `platform`'s address for this user
+/// (`~/.agent-sync/run/core.sock`, or `\\.\pipe\agent-sync-<SID>` on Windows), which follows
+/// `AGENT_SYNC_HOME`.
+pub fn core_address(folders: Option<&platform::Folders>) -> Option<platform::CoreAddress> {
     if let Some(p) = std::env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
+        let text = p.to_string_lossy();
+        return Some(if text.starts_with(r"\\.\pipe\") {
+            platform::CoreAddress::Pipe(text.into_owned())
+        } else {
+            platform::CoreAddress::Socket(PathBuf::from(p))
+        });
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(
-        PathBuf::from(home)
-            .join(".agent-sync")
-            .join("run")
-            .join("core.sock"),
-    )
+    folders.map(|f| f.core_address().clone())
 }
 
 /// The clock, in the core's unit.
@@ -50,34 +53,52 @@ pub fn now() -> Millis {
     Millis(i64::try_from(ms).unwrap_or(i64::MAX))
 }
 
-/// The local time's offset from UTC, for the times the app shows.
-fn local_offset() -> Offset {
-    #[cfg(unix)]
-    {
-        // `date +%z` prints "+0100"; the standard library has no time zones.
-        let out = std::process::Command::new("date").arg("+%z").output();
-        if let Ok(out) = out
-            && let Ok(text) = String::from_utf8(out.stdout)
-        {
-            return parse_offset(text.trim()).unwrap_or(Offset(0));
-        }
-    }
-    Offset(0)
+/// The local time's offset from UTC at `at`, read from the system each time, so summer time and
+/// a change of time zone show without a restart. UTC when the system can't say.
+pub fn offset_at(at: Millis) -> Offset {
+    Offset(platform::utc_offset_minutes(at.0).unwrap_or(0))
 }
 
-/// "+0130" as 90 minutes, "-0500" as -300.
-pub fn parse_offset(text: &str) -> Option<Offset> {
-    let (sign, digits) = match text.as_bytes().first()? {
-        b'+' => (1, &text[1..]),
-        b'-' => (-1, &text[1..]),
-        _ => return None,
-    };
-    if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+/// Whether the system started the app at login: then it stays in the menu bar or tray.
+pub fn started_at_login() -> bool {
+    std::env::args().any(|a| a == platform::login::AT_LOGIN_ARG)
+}
+
+/// Reads start at login from the system's entry, for the model.
+fn read_start_at_login(write_error: Option<String>) -> Msg {
+    let on = platform::login::LoginItem::from_env()
+        .and_then(|item| item.state())
+        .map(|s| s != platform::login::LoginState::Off)
+        .map_err(|e| e.to_string());
+    Msg::StartAtLoginRead { on, write_error }
+}
+
+/// Turns start at login on or off for this program, then reads the entry again.
+fn set_start_at_login(on: bool) -> Msg {
+    let written = platform::login::LoginItem::from_env().and_then(|item| {
+        if on {
+            item.turn_on(&std::env::current_exe()?)
+        } else {
+            item.turn_off()
+        }
+    });
+    read_start_at_login(written.err().map(|e| e.to_string()))
+}
+
+/// Starts `agent-sync core` from its fixed path, detached. A core that already runs holds the
+/// lock, and the new one ends at once, so this is safe to repeat. Nothing to do when the command
+/// isn't installed or another core was named with [`SOCKET_ENV`].
+fn start_core(folders: Option<&platform::Folders>) {
+    if std::env::var_os(SOCKET_ENV).is_some_and(|p| !p.is_empty()) {
+        return;
     }
-    let hours: i32 = digits[..2].parse().ok()?;
-    let minutes: i32 = digits[2..].parse().ok()?;
-    Some(Offset(sign * (hours * 60 + minutes)))
+    let Some(f) = folders else { return };
+    let command = f.command();
+    // An update a crash stopped half way is finished first.
+    let _ = platform::finish_update(&command);
+    if command.exists() {
+        let _ = platform::spawn_detached(std::process::Command::new(&command).arg("core"));
+    }
 }
 
 /// Everything the loop owns.
@@ -91,13 +112,17 @@ struct Desk {
     /// Whether the first-open screen was decided, once the first answers were in.
     first_open_decided: bool,
     last_tick: Millis,
+    folders: Option<platform::Folders>,
 }
 
 impl Global for Desk {}
 
 /// Starts the app.
 pub fn run() {
-    let socket = socket_path();
+    let folders = platform::Folders::from_env().ok();
+    let address = core_address(folders.as_ref());
+    start_core(folders.as_ref());
+    let at_login = started_at_login();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     // Starting the app again (or a click on its Dock icon) shows the window.
     app.on_reopen(show_window);
@@ -108,7 +133,7 @@ pub fn run() {
         cx.set_quit_mode(QuitMode::Explicit);
 
         let (tx, events) = channel();
-        let link = start_link(socket, move |e| {
+        let link = start_link(address, move |e| {
             let _ = tx.send(e);
         });
         let (pick_tx, picks) = channel();
@@ -116,7 +141,7 @@ pub fn run() {
             let _ = pick_tx.send(i);
         })
         .ok();
-        let mut model = AppModel::new(local_offset());
+        let mut model = AppModel::new(offset_at(now()));
         model.update(Msg::ReduceMotion(desktop_native::reduce_motion()));
         let tray = if status.is_some() {
             desktop_native::tray()
@@ -124,6 +149,7 @@ pub fn run() {
             desktop_native::Tray::NoHost
         };
         model.update(Msg::TrayChanged(tray));
+        model.update(read_start_at_login(None));
         cx.set_global(Desk {
             model,
             link,
@@ -133,8 +159,12 @@ pub fn run() {
             window: None,
             first_open_decided: false,
             last_tick: Millis::ZERO,
+            folders,
         });
-        show_window(cx);
+        // Started at login with a menu bar item or tray: no window until the person asks.
+        if !(at_login && tray == desktop_native::Tray::Shown) {
+            show_window(cx);
+        }
         cx.on_system_notification_response(|response, cx| {
             show_window(cx);
             let session = api::SessionId::new(response.tag.to_string());
@@ -152,19 +182,15 @@ pub fn run() {
     });
 }
 
-#[cfg(unix)]
-fn start_link(socket: Option<PathBuf>, on_event: impl Fn(LinkEvent) + Send + 'static) -> Link {
-    let path = socket.unwrap_or_else(|| PathBuf::from(".agent-sync/run/core.sock"));
-    Link::start(desktop_link::UnixSocket(path), "desktop", on_event)
-}
-
-#[cfg(windows)]
-fn start_link(_socket: Option<PathBuf>, on_event: impl Fn(LinkEvent) + Send + 'static) -> Link {
-    Link::start(
-        desktop_link::NamedPipe(r"\\.\pipe\agent-sync-core".into()),
-        "desktop",
-        on_event,
-    )
+fn start_link(
+    address: Option<platform::CoreAddress>,
+    on_event: impl Fn(LinkEvent) + Send + 'static,
+) -> Link {
+    let address = address.unwrap_or_else(|| {
+        // No home folder: a path that fails to connect, so the window says the core is away.
+        platform::CoreAddress::Socket(PathBuf::from(".agent-sync/run/core.sock"))
+    });
+    Link::start(desktop_link::Core(address), "desktop", on_event)
 }
 
 /// One turn of the loop: what arrived, then the tick.
@@ -186,7 +212,13 @@ fn pump(cx: &mut App) {
     }
     let ticked = msgs.iter().any(|m| matches!(m, Msg::Tick { .. }));
     if ticked {
-        cx.global_mut::<Desk>().last_tick = t;
+        let desk = cx.global_mut::<Desk>();
+        desk.last_tick = t;
+        desk.model.offset = offset_at(t);
+    }
+    if msgs.iter().any(|m| matches!(m, Msg::Disconnected { .. })) {
+        // The core went away or never was: start it (a running one keeps its lock).
+        start_core(cx.global::<Desk>().folders.as_ref());
     }
     for i in picked {
         let action = cx
@@ -277,6 +309,10 @@ fn apply(cx: &mut App, msg: Msg) {
                 });
             }
             Out::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Out::SetStartAtLogin(on) => {
+                let read = set_start_at_login(on);
+                cx.global_mut::<Desk>().model.update(read);
+            }
         }
     }
 }
@@ -352,18 +388,4 @@ fn show_window(cx: &mut App) {
         }
     })
     .detach();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn offsets_read_like_date_prints_them() {
-        assert_eq!(parse_offset("+0130"), Some(Offset(90)));
-        assert_eq!(parse_offset("-0500"), Some(Offset(-300)));
-        assert_eq!(parse_offset("+0000"), Some(Offset(0)));
-        assert_eq!(parse_offset("0100"), None);
-        assert_eq!(parse_offset("+01"), None);
-    }
 }

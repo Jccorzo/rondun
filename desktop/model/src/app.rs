@@ -25,6 +25,7 @@ use serde::de::DeserializeOwned;
 use crate::clock::Offset;
 use crate::connection::Connection;
 use crate::load::{Failure, Load};
+use crate::login::StartAtLogin;
 use crate::now::{Order, Row, rows};
 use crate::review::{Folder, Refused, Review, ReviewMove};
 use crate::tray::Tray;
@@ -93,6 +94,9 @@ pub enum Out {
     },
     /// Put text on the clipboard.
     Copy(String),
+    /// Turn start at login on or off, then read the entry again
+    /// ([`Msg::StartAtLoginRead`]).
+    SetStartAtLogin(bool),
 }
 
 /// What comes in.
@@ -163,6 +167,14 @@ pub enum Msg {
     SetOrder(Order),
     TrayChanged(Tray),
     ReduceMotion(bool),
+    /// The person asks to start at login, or not.
+    AskStartAtLogin(bool),
+    /// The login entry was read: at start, and after each change. `write_error`: why the
+    /// change failed.
+    StartAtLoginRead {
+        on: Result<bool, String>,
+        write_error: Option<String>,
+    },
 }
 
 /// The app's state.
@@ -177,6 +189,7 @@ pub struct AppModel {
     pub order: Order,
     pub tray: Tray,
     pub reduce_motion: bool,
+    pub start_at_login: StartAtLogin,
     /// The last word seen per session, to notify once when one stops or goes quiet.
     seen_words: BTreeMap<SessionId, String>,
     pending: BTreeMap<u64, Target>,
@@ -199,6 +212,7 @@ impl AppModel {
             order: Order::default(),
             tray: Tray::default(),
             reduce_motion: false,
+            start_at_login: StartAtLogin::default(),
             seen_words: BTreeMap::new(),
             pending: BTreeMap::new(),
             next_generation: 1,
@@ -490,6 +504,17 @@ impl AppModel {
             Msg::SetOrder(order) => self.order = order,
             Msg::TrayChanged(tray) => self.tray = tray,
             Msg::ReduceMotion(on) => self.reduce_motion = on,
+            Msg::AskStartAtLogin(to) => {
+                let (next, write) = std::mem::take(&mut self.start_at_login).ask(to);
+                self.start_at_login = next;
+                if write {
+                    out.push(Out::SetStartAtLogin(to));
+                }
+            }
+            Msg::StartAtLoginRead { on, write_error } => {
+                self.start_at_login =
+                    std::mem::take(&mut self.start_at_login).read(on, write_error);
+            }
         }
         out
     }
