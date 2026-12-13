@@ -36,7 +36,7 @@ pub use takeovers::{OFFER_FOR, Restated, TakeoverRow};
 pub use team::TeamCopy;
 
 use rules::Millis;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 use std::time::Duration;
 
@@ -106,6 +106,16 @@ impl Store {
         if version > schema::VERSION {
             return Err(StoreError::NewerSchema(version));
         }
+        // A step may make a table again (SQLite can't change a column in place): with foreign
+        // keys on, dropping the old table would delete every row that refers to it. They can
+        // only be turned off outside a transaction; they are checked and turned on again after.
+        self.conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        let migrated = self.migrate_steps();
+        self.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        migrated
+    }
+
+    fn migrate_steps(&mut self) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -119,6 +129,16 @@ impl Store {
         }
         if version < 3 {
             tx.execute_batch(&schema::version_3())?;
+        }
+        // Checked before the commit: a step that left a row referring to nothing is undone.
+        let broken: Option<String> = tx
+            .query_row("PRAGMA foreign_key_check", [], |r| r.get(0))
+            .optional()?;
+        if let Some(table) = broken {
+            return Err(StoreError::Refused(rules::Refusal::with_message(
+                rules::Code::WrongState,
+                format!("After the migration, {table} has rows that refer to nothing."),
+            )));
         }
         tx.execute_batch(&format!("PRAGMA user_version = {}", schema::VERSION))?;
         tx.commit()?;

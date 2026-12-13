@@ -328,6 +328,74 @@ CREATE UNIQUE INDEX setup_one_live ON setup_changes (tool, file) WHERE state IN 
         tool = check_in::<Agent>("tool"),
         state = check_in::<SetupState>("state"),
         nothing = crate::setup::SHA_OF_NOTHING,
+    ) + &sessions_without_handle()
+}
+
+/// `sessions` made again without its `handle` column: a session's handle is derived from its
+/// id (`rules::session::handle`) wherever it is shown, as the server derives it, so the store
+/// and the team never show two handles for one session. SQLite can't drop a UNIQUE column in
+/// place, so the table is made again and its rows copied; [`crate::Store`] turns foreign keys
+/// off around the migration, or dropping the old table would delete every row that refers to
+/// it.
+fn sessions_without_handle() -> String {
+    let state_list = |open: bool| {
+        quoted(
+            &SessionState::ALL
+                .iter()
+                .copied()
+                .filter(|s| s.is_open() == open)
+                .collect::<Vec<_>>(),
+        )
+    };
+    format!(
+        r#"
+CREATE TABLE sessions_3 (
+  id TEXT PRIMARY KEY,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  attended INTEGER NOT NULL DEFAULT 1 CHECK (attended IN (0, 1)),
+  agent TEXT NOT NULL {agent},
+  external_id TEXT NOT NULL,
+  machine_id TEXT NOT NULL,
+  generation INTEGER NOT NULL DEFAULT 1 CHECK (generation >= 1),
+  state TEXT NOT NULL DEFAULT 'working' {session_state},
+  pause_reason TEXT {pause_reason},
+  started_at INTEGER NOT NULL,
+  last_event_at INTEGER NOT NULL,
+  -- The machine's number of the last event applied: a late event never undoes a newer one.
+  last_event_seq INTEGER NOT NULL,
+  -- last_event_at plus the lease that applied then; "fresh" is `fresh_until > now`, on read.
+  fresh_until INTEGER NOT NULL,
+  ended_at INTEGER,
+  -- The conversation this one belongs to, when the tool says.
+  parent_external_id TEXT,
+  -- The first prompt's title: the title of work without a ticket.
+  title TEXT,
+  -- A warning that waits for an event whose answer the tool shows.
+  pending_warning TEXT,
+  -- The tool's own transcript file, from the start hook, for checkpoints.
+  transcript_path TEXT,
+  CHECK ((state = '{paused}') = (pause_reason IS NOT NULL)),
+  CHECK ((state IN ({closed})) = (ended_at IS NOT NULL))
+) STRICT;
+INSERT INTO sessions_3 (id, repository_id, attended, agent, external_id, machine_id, generation,
+    state, pause_reason, started_at, last_event_at, last_event_seq, fresh_until, ended_at,
+    parent_external_id, title, pending_warning, transcript_path)
+  SELECT id, repository_id, attended, agent, external_id, machine_id, generation, state,
+    pause_reason, started_at, last_event_at, last_event_seq, fresh_until, ended_at,
+    parent_external_id, title, pending_warning, transcript_path FROM sessions;
+DROP TABLE sessions;
+ALTER TABLE sessions_3 RENAME TO sessions;
+CREATE UNIQUE INDEX sessions_one_open ON sessions (repository_id, agent, machine_id, external_id)
+  WHERE state IN ({open});
+CREATE UNIQUE INDEX sessions_generation
+  ON sessions (repository_id, agent, machine_id, external_id, generation);
+"#,
+        agent = check_in::<Agent>("agent"),
+        session_state = check_in::<SessionState>("state"),
+        pause_reason = check_in_or_null::<PauseReason>("pause_reason"),
+        paused = SessionState::Paused.as_str(),
+        closed = state_list(false),
+        open = state_list(true),
     )
 }
 
