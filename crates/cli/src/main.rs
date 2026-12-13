@@ -38,6 +38,8 @@ enum Command {
     Core(cmd::core::Command),
     #[command(flatten)]
     Update(cmd::update::Command),
+    #[command(flatten)]
+    Files(cmd::files::Command),
 }
 
 fn main() -> ExitCode {
@@ -55,6 +57,7 @@ fn main() -> ExitCode {
         Command::Mcp(c) => cmd::mcp::run(c),
         Command::Core(c) => cmd::core::run(c),
         Command::Update(c) => cmd::update::run(c),
+        Command::Files(c) => cmd::files::run(c),
     };
     exit.into()
 }
@@ -90,6 +93,19 @@ mod tests {
             "agent-sync mcp",
             "agent-sync core",
             "agent-sync update",
+            "agent-sync files",
+            "agent-sync files status",
+            "agent-sync files list --prefix plans/",
+            "agent-sync files history notes.md",
+            "agent-sync files restore notes.md --version 1",
+            "agent-sync files sync",
+            "agent-sync files share shop --team acme",
+            "agent-sync files follow shop on",
+            "agent-sync files folder shop put-back",
+            "agent-sync files folder shop deleted",
+            "agent-sync files project shop",
+            "agent-sync files shortcut add brand/design/",
+            "agent-sync files shortcut remove brand/design/",
         ] {
             let args: Vec<&str> = line.split(' ').collect();
             assert!(Cli::try_parse_from(&args).is_ok(), "{line}");
