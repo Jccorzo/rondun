@@ -722,8 +722,7 @@ mod tests {
             *s2.borrow_mut() = Some(line);
         })
         .await;
-        let line = said.borrow_mut().take().expect("the answer was given");
-        line
+        said.borrow_mut().take().expect("the answer was given")
     }
 
     #[tokio::test]
