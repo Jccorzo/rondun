@@ -62,6 +62,10 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 clap = { version = "4.6.10", features = ["derive"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs", "process", "signal"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+# The platform crate's system calls, each only on its own system (06, section 2.1).
+security-framework = { version = "3.7.0", default-features = false }
+secret-service = { version = "6.0.0", features = ["crypto-rust"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_System_Registry", "Win32_System_Threading"] }
 
 # The GPUI stack, pinned exactly (the owner's decision, 2026-12-13). No desktop crate uses them
 # yet: the desktop agent adds them, with the Cargo.lock change, in its own commit.
