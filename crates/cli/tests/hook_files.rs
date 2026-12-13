@@ -256,11 +256,15 @@ async fn a_sandbox_start_puts_the_files_beside_the_repository_and_git_status_is_
     w.put("shop/notes/new.md", "new");
     let transcript = w.dir.join("home/.claude/projects/shop/conv-cloud.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    std::fs::write(
-        &transcript,
-        include_str!("../../testkit/plans/plan_claude_code_todo_write.jsonl"),
-    )
-    .unwrap();
+    // An approved plan, as Claude Code writes it in the conversation.
+    let lines = [
+        serde_json::json!({"type":"assistant","timestamp":"2026-12-13T15:02:00Z","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"e1","name":"ExitPlanMode","input":{"plan":"# CSV\n\nWrite the CSV writer."}}]}}),
+        serde_json::json!({"type":"user","timestamp":"2026-12-13T15:02:01Z","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"e1","content":"User has approved your plan. You can now start coding."}]}}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(&transcript, text).unwrap();
     w.send_with("claude-code/stop", "conv-cloud", |v| {
         v["transcript_path"] = Value::from(transcript.to_string_lossy().into_owned());
     });

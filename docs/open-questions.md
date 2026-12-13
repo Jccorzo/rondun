@@ -860,6 +860,8 @@ PF47. **A shortcut's file an agent changed in a sandbox stays changed (files-cor
     when the server has a newer one. Reported to files-core; when it lands,
     `a_turn_end_sends_changed_files_and_a_shortcuts_files_never` (local-core/tests/files_cloud.rs)
     gets the put-back assertion.
+    **Settled** by files-core in f7d2801: the pass keeps the agent's bytes in the blob folder and
+    puts the team's version back; the test asserts it.
 
 PF48. **Laptops get the line too, and the hook makes the repository's project for it.** At a
     session's start on a laptop the hook calls `files::project_of_repository` (which makes the

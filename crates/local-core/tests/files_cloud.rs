@@ -386,9 +386,9 @@ async fn a_turn_end_sends_changed_files_and_a_shortcuts_files_never() {
         ["notes/new.md", "notes/rollout.md", "personal/plans/p.md"]
     );
     assert!(!t.fake.any_body_holds(b"changed here"));
-    // Not after the next fetch either. (That the team's version then replaces it, plan 07, 6.3,
-    // is open: docs/open-questions.md, PF47.)
+    // The next fetch puts the team's version back (plan 07, 6.3), and still sends nothing.
     s.at(HookEvent::Prompt, Duration::ZERO).await;
+    assert_eq!(s.read("brand/design/logo.md").as_deref(), Some("logo"));
     assert!(!t.fake.any_body_holds(b"changed here"));
     assert_eq!(
         server_paths(&t.fake, &t.brand),
