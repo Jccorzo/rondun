@@ -425,6 +425,27 @@ pub struct MembersAnswer {
     pub members: Vec<MemberView>,
     pub machines: Vec<MachineView>,
     pub invitations: Vec<InvitationView>,
+    /// The team's own actions for this reader: `invite`.
+    pub actions: Vec<ActionView>,
+}
+
+/// `GET /v0/me`, in the browser: who is signed in and their teams. 401 when signed out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MeAnswer {
+    pub server_time: Time,
+    pub person: PersonRef,
+    pub teams: Vec<TeamView>,
+}
+
+/// `GET /notes`: suggested notes first, then accepted ones, with the counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NotesAnswer {
+    pub server_time: Time,
+    pub repository: RepositoryRef,
+    pub notes: Vec<NoteView>,
+    pub counts: NoteCounts,
+    /// Set when the accepted notes make every briefing long (`rules::note::briefing_warning`).
+    pub warning: Option<String>,
 }
 
 /// `GET /v0/local/tools` (local core only): every tool on this machine and its connection.

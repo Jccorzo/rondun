@@ -1,4 +1,11 @@
 {
+  "actions": [
+    {
+      "action": "revoke_invitation",
+      "allowed": false,
+      "reason": "A person does this in the browser."
+    }
+  ],
   "expires_at": 1797768000000,
   "id": "1a710000-0000-4000-8000-000000000001",
   "role": "member",

@@ -42,6 +42,19 @@ pub fn note_word(state: NoteState, review_after: Option<Millis>, now: Millis) ->
 /// The largest note, in bytes.
 pub const BODY_MAX_BYTES: usize = 2048;
 
+/// From this many accepted notes on, the notes screen warns that briefings get long (plan 02,
+/// 3.3: "14 notes go into each briefing. Long briefings cost tokens.").
+pub const BRIEFING_NOTES_WARN: u32 = 12;
+
+/// The notes screen's warning for this many accepted notes, or `None`.
+pub fn briefing_warning(accepted: u32) -> Option<String> {
+    (accepted >= BRIEFING_NOTES_WARN).then(|| {
+        format!(
+            "{accepted} notes go into each briefing. Long briefings cost tokens: retire the ones that are old."
+        )
+    })
+}
+
 /// A move of a note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteMove {
@@ -128,6 +141,16 @@ pub fn suggest(body: &str) -> Result<NoteState, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_accepted_notes_give_a_warning() {
+        assert_eq!(briefing_warning(BRIEFING_NOTES_WARN - 1), None);
+        assert!(
+            briefing_warning(14)
+                .unwrap()
+                .starts_with("14 notes go into each briefing.")
+        );
+    }
 
     fn accept(surface: Surface, seen: i64) -> NoteMove {
         NoteMove::Accept {
