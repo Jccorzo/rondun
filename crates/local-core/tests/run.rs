@@ -157,3 +157,69 @@ async fn a_write_through_the_socket_is_sent_at_once_and_the_core_waits_while_the
     sync.await.unwrap();
     serving.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_refused_token_is_not_sent_again_and_a_new_sign_in_is_picked_up() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let machine = MachineId::new(new_id());
+    let first = fake.add_machine(&ana, &machine, "mac");
+    let local = Arc::new(MemoryLocal::new(machine.clone()));
+    let repo = local.add_repository("github:1001", "shop");
+    let issue = local.add_item(&repo, Some(42), "Fix the login page");
+    local.start_join(&repo, &team, &[issue]).unwrap();
+
+    // The secret store, as the core reads it.
+    let token = Arc::new(std::sync::Mutex::new(None::<String>));
+    let http = http_client(&NetConfig::default()).unwrap();
+    let (url, read) = (fake.url.clone(), token.clone());
+    let find: local_core::run::FindServer = Box::new(move || {
+        let t = read.lock().unwrap().clone()?;
+        Some(Server::new(http.clone(), &url, Some(t)))
+    });
+    let core = Core::new(local.clone(), find, now);
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let sync = tokio::spawn(core.clone().sync_loop(async {
+        let _ = stop_rx.await;
+    }));
+
+    // Not signed in: nothing is sent.
+    eventually("the core saying it is signed out", || {
+        matches!(core.health.lock().unwrap().stopped, Some(Stop::SignedOut))
+    })
+    .await;
+    assert_eq!(fake.count("join"), 0);
+
+    // Signed in: it joins.
+    *token.lock().unwrap() = Some(first);
+    core.poke.notify_one();
+    eventually("the join", || {
+        local.home(&repo) == rules::repository::Home::Team
+    })
+    .await;
+
+    // The machine is removed on the server: 401, and the core stops sending that token.
+    fake.remove_machine(&machine);
+    local.start_session(&repo, now());
+    core.poke.notify_one();
+    eventually("the 401", || {
+        matches!(core.health.lock().unwrap().stopped, Some(Stop::SignedOut))
+    })
+    .await;
+    let asked = fake.count("batch") + fake.count("feed");
+    for _ in 0..3 {
+        core.poke.notify_one();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(fake.count("batch") + fake.count("feed"), asked);
+
+    // Signed in again, as a new machine token: the row goes out.
+    let second = fake.add_machine(&ana, &MachineId::new(new_id()), "mac again");
+    *token.lock().unwrap() = Some(second);
+    core.poke.notify_one();
+    eventually("the row going out", || local.pending_count() == 0).await;
+
+    stop_tx.send(()).unwrap();
+    sync.await.unwrap();
+}

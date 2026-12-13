@@ -160,6 +160,11 @@ impl Server {
     }
 
     /// The same server, with calls made for `surface`.
+    /// The machine token it sends, if any.
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
     pub fn for_surface(&self, surface: Surface) -> Server {
         Server {
             surface,

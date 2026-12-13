@@ -2,8 +2,8 @@
 //!
 //! The sending loop's state is one [`Backoff`] value: a round runs at once when it is due, then
 //! every [`api::feed::POLL_EVERY_MS`], later after failures (1 s doubling to 5 minutes), and at
-//! once when poked (a client wrote something, or the network came back). After 401 or 426 it
-//! waits for a poke only: nothing would change until the person signs in or updates.
+//! once when poked (a client wrote something, or the network came back). Signed out, it looks
+//! for a new token at each poll without asking the server; after 426 it waits for a poke.
 
 use crate::backoff::Backoff;
 use crate::local::{Local, LocalApi};
@@ -50,6 +50,9 @@ pub struct Core<L: Local + LocalApi + 'static> {
     /// `None` until the machine signs in, and again after the server said "signed out".
     server: Mutex<Option<Server>>,
     find_server: FindServer,
+    /// The token the server answered 401 to: until another one is found, the core is signed
+    /// out and sends nothing.
+    refused_token: Mutex<Option<String>>,
     pub poke: Arc<Notify>,
     pub events: broadcast::Sender<SocketEvent>,
     pub now: fn() -> Millis,
@@ -62,6 +65,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             local,
             server: Mutex::new(None),
             find_server,
+            refused_token: Mutex::new(None),
             poke: Arc::new(Notify::new()),
             events: broadcast::channel(256).0,
             now,
@@ -69,11 +73,14 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         })
     }
 
-    /// The server to talk to, looked up again if there is none.
+    /// The server to talk to, looked up again if there is none. A token the server refused
+    /// counts as none.
     pub fn server(&self) -> Option<Server> {
         let mut server = self.server.lock().expect("server lock");
         if server.is_none() {
-            *server = (self.find_server)();
+            let refused = self.refused_token.lock().expect("token lock").clone();
+            *server = (self.find_server)()
+                .filter(|s| refused.is_none() || s.token() != refused.as_deref());
         }
         server.clone()
     }
@@ -86,9 +93,10 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             return Some(Stop::SignedOut);
         };
         let now = (self.now)();
-        let result = Sync::new(self.local.clone(), server).round().await;
+        let result = Sync::new(self.local.clone(), server.clone()).round().await;
         if matches!(result, Err(Stop::SignedOut)) {
-            // The token is no longer good: look again after the next sign-in.
+            // The token is no longer good: wait for the next sign-in's.
+            *self.refused_token.lock().expect("token lock") = server.token().map(str::to_owned);
             *self.server.lock().expect("server lock") = None;
         }
         let mut health = self.health.lock().expect("health lock");
@@ -107,14 +115,18 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                 if !matches!(stop, Stop::NoAnswer(_)) {
                     health.last_answer = Some(now);
                 }
-                backoff.failed(now);
+                // Signed out, asking again changes nothing until a new token: no wait grows.
+                if !matches!(stop, Stop::SignedOut) {
+                    backoff.failed(now);
+                }
                 health.stopped = Some(stop.clone());
                 Some(stop)
             }
         }
     }
 
-    /// Sends and reads until `stop` resolves.
+    /// Sends and reads until `stop` resolves. Signed out, it looks for a new token at each
+    /// poll, which costs no request; after 426 it waits for a poke (a new version restarts it).
     pub async fn sync_loop(self: Arc<Self>, stop: impl Future<Output = ()>) {
         tokio::pin!(stop);
         let mut backoff = Backoff::default();
@@ -122,8 +134,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             let now = (self.now)();
             let mut only_poke = false;
             if backoff.due(now)
-                && let Some(Stop::SignedOut | Stop::UpdateRequired(_)) =
-                    self.round(&mut backoff).await
+                && let Some(Stop::UpdateRequired(_)) = self.round(&mut backoff).await
             {
                 only_poke = true;
             }
