@@ -611,7 +611,11 @@ PF1. **Where the landed contract differs from plan 07, section 4.** The code is 
       the new routes. The route-path test exempts `Local` routes from "a path with
       `/repositories/` starts with the repository prefix".
     - Added on request: `ProjectView.open_conflicts` (P7) and `LocalFileView.plan_of` (P5), both
-      `#[serde(default)]`.
+      `#[serde(default)]`; `HeldBack::ReadOnly` ("read_only", "From another project: read only")
+      and the move `held_back --Pulled--> synced`, for a shortcut's source project in a sandbox
+      (P2; the store allows it only `WHERE held = 'read_only'`).
+    - `Current::ProjectFile` and `Current::LocalProject` hold a `Box` (clippy: a large variant);
+      the JSON is the same.
     - `LocalProjectFiles` is `{ project: ProjectRef, files, more }`; `LocalProjects`,
       `LocalFileVersions { file, versions }`. `ReadOnlyPlace { project, prefix }`;
       `FileHistoryEntry.version` is this machine's number (`n`).

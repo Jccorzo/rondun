@@ -23,6 +23,7 @@
 pub mod backoff;
 pub mod config;
 pub mod daemon;
+pub mod files;
 pub mod local;
 pub mod local_routes;
 pub mod mcp;
