@@ -680,7 +680,8 @@ impl AppModel {
             selected: folder.is_none(),
         }];
         if let Some(repos) = self.repositories.data() {
-            for l in &repos.repositories {
+            // `""`: the core doesn't know this repository's folder.
+            for l in repos.repositories.iter().filter(|l| !l.folder.is_empty()) {
                 scopes.push(ScopeProps {
                     label: format!("Only {}", l.folder),
                     folder: Some(l.folder.clone()),

@@ -235,6 +235,18 @@ D1. **Local routes the app reads.** The contract got `GET /v0/local/repositories
     `setup_change` and `diff_side` lists, and `ToolView.found`. A stale apply answers 409 with
     the new preview as `current`; a read-only file 403 `not_allowed`; a file that isn't JSON 400
     `bad_input`. The local-core owner implements them; until then testkit's `FakeCore` does.
+    Settled: the real core answers all four (`local_core::local_routes`, round 2, desktop
+    branch), with the same writer and journal `agent-sync connect` uses, and apply checks the
+    seen hash again under the file's lock. Still open:
+    - The store doesn't keep the checkout folder of a repository with a remote, so
+      `LocalRepository.folder` is `""` for it and the app shows no "Only this folder" choice.
+      The hook knows the folder (`cmd/hook/repo.rs`, `Repo::root`); the store needs a column
+      for it (store and adapters owners).
+    - A project's own settings file (`folder` set) is refused with 400: settings-writer has
+      targets only in the home folder.
+    - `Setup::for_machine` uses the journal file `connect` uses on main. When settings changes
+      move into the store (`StoreJournal`, on the local-core branch), the core must use that
+      journal too: move `StoreJournal` where both cli and local-core can reach it.
 D2. **The core's socket.** The app connects to `~/.agent-sync/run/core.sock`, or to
     `AGENT_SYNC_CORE_SOCKET` when set (tests and the demo core use it). When `platform` offers
     the path, the app takes it from there.

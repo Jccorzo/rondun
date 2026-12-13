@@ -279,6 +279,11 @@ fn main() {
     // First open: connected, tools read.
     app.settle("connected", |m| m.tools.data().is_some());
     app.model.welcome_if_first_open();
+    // The login item isn't read here: this example never looks at the real one.
+    app.send(Msg::StartAtLoginRead {
+        on: Ok(false),
+        write_error: None,
+    });
     shoot(&mut cx, &app.model, &out, "real-welcome");
 
     // Tools, after "Look for tools".

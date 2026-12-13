@@ -307,3 +307,37 @@ fn a_too_old_app_asks_for_nothing() {
             .contains("Update the app")
     );
 }
+
+/// A repository the core first sees after the app connected (a hook started a session in a new
+/// folder) shows up at the next poll: the list of repositories is read again with the boards.
+#[test]
+fn a_repository_that_appears_after_connecting_is_read_at_the_next_poll() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/tools"),
+        testkit::example("tool.connected"),
+    );
+    let mut none = testkit::example("local.repositories");
+    none["repositories"] = serde_json::json!([]);
+    answer(&mut m, &ask_for(&out, "/local/repositories"), none);
+    assert!(m.rows().is_empty());
+    let later = T0 + Millis(POLL_EVERY_MS);
+    let out = m.update(Msg::Tick { now: later });
+    let out = answer(
+        &mut m,
+        &ask_for(&out, "/local/repositories"),
+        testkit::example("local.repositories"),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/board"),
+        board_with(&[("working", "a")]),
+    );
+    assert_eq!(m.rows().len(), 1);
+}

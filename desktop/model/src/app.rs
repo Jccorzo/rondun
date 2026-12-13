@@ -236,13 +236,15 @@ impl AppModel {
         self.tools.data().map_or(&[], |t| t.tools.as_slice())
     }
 
-    /// The folder of a repository, as the core sent it.
+    /// The folder of a repository, as the core sent it; `None` when the core doesn't know it
+    /// (it sends `""`).
     pub fn folder(&self, repository: &RepositoryId) -> Option<&str> {
         self.repositories.data().and_then(|r| {
             r.repositories
                 .iter()
                 .find(|l| &l.repository.id == repository)
                 .map(|l| l.folder.as_str())
+                .filter(|f| !f.is_empty())
         })
     }
 
@@ -392,6 +394,11 @@ impl AppModel {
                     }
                     if !self.tools.is_waiting() {
                         self.read_tools(&mut out, now);
+                    }
+                    // A repository can appear after connecting (a hook in a new folder); its
+                    // answer reads the boards of new ones.
+                    if !self.repositories.is_waiting() {
+                        self.read_repositories(&mut out, now);
                     }
                     if let Screen::Work(w) = &self.screen
                         && let Continue::Waiting { takeover, .. } = &w.cont
