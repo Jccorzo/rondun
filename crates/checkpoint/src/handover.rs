@@ -1,0 +1,687 @@
+//! The handover the next agent reads (plan 01, 3.7; the takeover test, which scored 7 of 7 with
+//! this format with three different agents).
+//!
+//! Three files go into `<folder>/.agent-sync/handoff/`, which is added to the repository's
+//! `info/exclude` so `git status` doesn't show it:
+//!
+//! - `summary.md`: the item, the stopped agent, base commit, changed files, files left out, what
+//!   changed after the checkpoint, the last test result read from its output, **every message
+//!   from the person, word for word**, the agent's last message and its last action, and the
+//!   commands allowed;
+//! - `commands.md`: every command with its result;
+//! - `conversation.md`: the whole conversation, filtered and redacted.
+//!
+//! Everything is redacted first, even on one machine: another tool may belong to another company.
+//! The prompt asks the new agent to restate the goal, what is done, what failed and what is next,
+//! and to run the tests, in `restated.md`, before it edits anything else.
+
+use crate::capture::Changed;
+use crate::facts::Facts;
+use crate::redact::Redactor;
+use crate::tests_run::Verdict;
+use crate::transcript::{Entry, Transcript};
+use rules::ClosedList;
+use rules::session::Agent;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// The handover's folder inside the work folder.
+pub const DIR: &str = ".agent-sync/handoff";
+/// The file the new agent writes before it edits.
+pub const RESTATED: &str = "restated.md";
+/// The environment variable that carries the takeover's id to the new session's start hook.
+pub const TAKEOVER_VAR: &str = "AGENT_SYNC_TAKEOVER";
+
+/// The handover's files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handover {
+    pub summary: String,
+    pub commands: String,
+    pub conversation: String,
+    /// What to tell the new agent first.
+    pub prompt: String,
+}
+
+/// What a takeover adds to the handover.
+pub struct Context<'a> {
+    /// The facts of the checkpoint it continues from.
+    pub facts: &'a Facts,
+    /// The conversation, if it could be read.
+    pub conversation: Result<Transcript, String>,
+    /// What changed in the folder after the checkpoint; `None` in a new worktree.
+    pub drift: Option<Vec<Changed>>,
+    /// Where the new agent works.
+    pub folder: &'a Path,
+}
+
+fn agent_label(word: &str) -> &'static str {
+    Agent::parse(word)
+        .map(|a| a.label())
+        .unwrap_or("Another agent")
+}
+
+fn fence(text: &str) -> String {
+    let mut f = "```".to_owned();
+    while text.contains(&f) {
+        f.push('`');
+    }
+    format!("{f}\n{}\n{f}\n", text.trim_end())
+}
+
+/// Builds the handover. Every file is redacted; if the redactor fails on the conversation, no
+/// conversation goes along, and the summary says so.
+pub fn build(cx: &Context<'_>, redactor: &Redactor) -> Handover {
+    let f = cx.facts;
+    let tool = agent_label(&f.agent);
+    let mut s = String::new();
+    s.push_str("# Checkpoint\n\n");
+    if let Some(item) = &f.item {
+        let num = item.number.map(|n| format!("#{n} ")).unwrap_or_default();
+        let _ = writeln!(
+            s,
+            "**Item:** {num}{}\n",
+            item.title.as_deref().unwrap_or(&item.id)
+        );
+    }
+    if let Some(first) = f.user_messages.first() {
+        let _ = writeln!(s, "**Task, as the person first asked:** {first}\n");
+    }
+    let _ = writeln!(
+        s,
+        "**Stopped agent:** {tool}, checkpoint {} of its session. Nothing was committed by agent-sync.\n",
+        f.seq
+    );
+    let _ = writeln!(
+        s,
+        "**Branch:** {}  \n**Base commit:** {}\n",
+        f.code.branch.as_deref().unwrap_or("(detached)"),
+        f.code.base.as_deref().unwrap_or("(none yet)")
+    );
+    if !f.code.unpushed.is_empty() {
+        s.push_str("**Commits not on the remote:**\n");
+        s.push_str(&fence(&f.code.unpushed.join("\n")));
+        s.push('\n');
+    }
+    s.push_str("**Files changed and not committed, at the checkpoint:**\n");
+    if f.code.changed.is_empty() {
+        s.push_str("none\n\n");
+    } else {
+        let list: Vec<String> = f
+            .code
+            .changed
+            .iter()
+            .map(|c| format!("{} {}", c.status, c.path))
+            .collect();
+        s.push_str(&fence(&list.join("\n")));
+        s.push('\n');
+    }
+    if !f.code.left_out.is_empty() {
+        s.push_str(
+            "**Left out of the saved code** (not copied; ask the person if you need them):\n",
+        );
+        for l in &f.code.left_out {
+            let _ = writeln!(s, "- `{}`: {}", l.path, l.why);
+        }
+        s.push('\n');
+    }
+    match &cx.drift {
+        Some(d) if !d.is_empty() => {
+            s.push_str("**Changed in the folder after the checkpoint** (the agent may have been stopped in the middle of these; check each one):\n");
+            let list: Vec<String> = d.iter().map(|c| format!("{} {}", c.status, c.path)).collect();
+            s.push_str(&fence(&list.join("\n")));
+            s.push('\n');
+        }
+        Some(_) => s.push_str("**The folder is as it was at the checkpoint.**\n\n"),
+        None => s.push_str(
+            "**This is a new git worktree made from the checkpoint.** Build folders were not copied: the first build is from scratch.\n\n",
+        ),
+    }
+    match &f.last_test {
+        Some(t) => {
+            let verdict = match t.verdict {
+                Verdict::Passed => "passed",
+                Verdict::Failed => "FAILED",
+                Verdict::Unknown => "not known from the output",
+            };
+            let exit = t
+                .exit
+                .map(|e| format!(", exit code {e}"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                s,
+                "**Last test command:** `{}`  \n**Result, read from its output:** {verdict}{exit}",
+                t.command
+            );
+            if !t.failing.is_empty() {
+                let _ = writeln!(s, "Failing tests: {}", t.failing.join(", "));
+            }
+            s.push('\n');
+            s.push_str(&fence(&t.tail));
+            s.push('\n');
+        }
+        None => s.push_str("**Last test command:** none seen.\n\n"),
+    }
+    s.push_str("**Every message from the person, in order, word for word:**\n\n");
+    if f.user_messages.is_empty() {
+        s.push_str("(none recorded)\n\n");
+    }
+    for (i, m) in f.user_messages.iter().enumerate() {
+        let _ = writeln!(s, "{}. {}\n", i + 1, m.trim());
+    }
+    if let Some(m) = f.user_messages.last() {
+        let _ = writeln!(s, "**Last message from the person:** {}\n", m.trim());
+    }
+    if let Some(m) = &f.last_agent_message {
+        let _ = writeln!(s, "**Last message from the agent:** {}\n", m.trim());
+    }
+    if let Some(a) = &f.last_action {
+        let _ = writeln!(
+            s,
+            "**Last action of the agent:** {}{}\n",
+            a.what,
+            a.at.as_deref()
+                .map(|t| format!(" (at {t})"))
+                .unwrap_or_default()
+        );
+    }
+    s.push_str("**Commands you may run:**\n");
+    if f.allowed_commands.is_empty() && f.programs_ran.is_empty() {
+        s.push_str("Not known. Ask before running anything beyond reading files and the tests.\n");
+    }
+    if !f.allowed_commands.is_empty() {
+        let _ = writeln!(
+            s,
+            "- Allowed by the repository's settings: {}",
+            f.allowed_commands
+                .iter()
+                .map(|c| format!("`{c}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if !f.programs_ran.is_empty() {
+        let _ = writeln!(
+            s,
+            "- The stopped agent ran these without being refused: {}",
+            f.programs_ran
+                .iter()
+                .map(|c| format!("`{c}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    s.push('\n');
+    let mut conversation =
+        String::from("# Conversation with the stopped agent (person, agent and tool messages)\n\n");
+    match &cx.conversation {
+        Ok(t) => {
+            for e in &t.entries {
+                match e {
+                    Entry::User { text, .. } => {
+                        let _ = writeln!(conversation, "## Person\n\n{text}\n");
+                    }
+                    Entry::Agent { text, .. } => {
+                        let _ = writeln!(conversation, "## {tool}\n\n{text}\n");
+                    }
+                    Entry::Call { name, input, .. } => {
+                        let pretty = serde_json::to_string_pretty(input).unwrap_or_default();
+                        let _ = writeln!(conversation, "### Tool: {name}\n\n{}", fence(&pretty));
+                    }
+                    Entry::Result { text, failed, .. } => {
+                        let _ = writeln!(
+                            conversation,
+                            "### Result{}\n\n{}",
+                            if *failed { " (error)" } else { "" },
+                            fence(text)
+                        );
+                    }
+                }
+            }
+        }
+        Err(why) => {
+            let _ = writeln!(conversation, "Not available: {why}.");
+        }
+    }
+    let conversation = match redactor.redact_checked(&conversation) {
+        Ok(c) => c,
+        Err(why) => {
+            s.push_str(&format!(
+                "**No conversation file:** redaction failed ({why}), so it was not written.\n\n"
+            ));
+            "# Conversation\n\nNot written: redaction failed.\n".to_owned()
+        }
+    };
+    if let Some(note) = &f.conversation_note {
+        let _ = writeln!(s, "**Conversation:** {note}.\n");
+    }
+    if !f.missing.is_empty() {
+        let _ = writeln!(s, "**Cut to fit:** {}.\n", f.missing.join("; "));
+    }
+
+    let mut commands = String::from("# Commands run, oldest first\n\n");
+    for c in &f.commands {
+        let result = match c.exit {
+            Some(0) => "exit 0".to_owned(),
+            Some(n) => format!("exit {n}"),
+            None => "exit code not known".to_owned(),
+        };
+        let _ = writeln!(commands, "## `{}`\n\nResult: {result}\n", c.command);
+        if !c.tail.is_empty() {
+            commands.push_str(&fence(&c.tail));
+            commands.push('\n');
+        }
+    }
+
+    let (summary, _) = redactor.redact(&s);
+    let (commands, _) = redactor.redact(&commands);
+    Handover {
+        prompt: prompt(tool, cx.drift.is_none()),
+        summary,
+        commands,
+        conversation,
+    }
+}
+
+/// The first message for the new agent.
+pub fn prompt(old_tool: &str, new_worktree: bool) -> String {
+    let place = if new_worktree {
+        "This is a new git worktree made from its last checkpoint; its uncommitted changes are in the working tree."
+    } else {
+        "Its uncommitted changes are in the working tree."
+    };
+    format!(
+        "Another coding agent ({old_tool}) started this work in this directory and was stopped before it finished. You are continuing it. {place} What it left for you is in `{DIR}/`: read every file there first (summary.md, then commands.md and conversation.md).
+
+Before you change any file:
+1. Write `{DIR}/{RESTATED}` with these headings: `## Goal`, `## Done`, `## Failed`, `## Next`, `## Tests`. Under them put the goal, what is done, what failed, and what is next, with every requirement you know of, including each one from the person's messages.
+2. Run the tests, and under `## Tests` write the result as their output shows it (not the exit code).
+Edits to other files are refused until that file is complete.
+
+Then finish the work. Don't commit and don't push unless the person's messages say to. Don't look for the stopped agent's own files or settings outside this folder: what it left for you is in `{DIR}/`. At the end, say what you did, and name anything you were unsure about or had to guess."
+    )
+}
+
+/// What the edit hook says while the new session hasn't restated the work.
+pub fn confirm_hint() -> String {
+    format!(
+        "You are continuing another agent's work. Before editing, read `{DIR}/summary.md`, run the tests, and write `{DIR}/{RESTATED}` with the headings `## Goal`, `## Done`, `## Failed`, `## Next` and `## Tests`. Then try the edit again."
+    )
+}
+
+/// Whether a repository path (with `/`) is the restatement file, which the new agent may write
+/// while its other edits wait.
+pub fn is_restatement(repo_path: &str) -> bool {
+    repo_path.trim_start_matches("./") == format!("{DIR}/{RESTATED}")
+}
+
+/// What the new agent restated: the parts of `api::requests::TakeoverConfirm`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Restated {
+    pub goal: String,
+    pub done: String,
+    pub failed: String,
+    pub next: String,
+    pub test_result: String,
+}
+
+/// Reads `restated.md`. Goal, done, next and tests must each say something; failed may say
+/// "nothing". The error names what is missing.
+pub fn read_restated(folder: &Path) -> Result<Restated, String> {
+    let path = folder.join(DIR).join(RESTATED);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| format!("`{DIR}/{RESTATED}` is not there yet"))?;
+    parse_restated(&text)
+}
+
+/// Parses the restatement's headings.
+pub fn parse_restated(text: &str) -> Result<Restated, String> {
+    let mut parts: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        if let Some(h) = line.trim_start().strip_prefix('#') {
+            let h = h.trim_start_matches('#').trim().to_ascii_lowercase();
+            parts.push((h, String::new()));
+        } else if let Some((_, body)) = parts.last_mut() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    let get = |names: &[&str]| -> String {
+        parts
+            .iter()
+            .filter(|(h, _)| names.iter().any(|n| h.starts_with(n)))
+            .map(|(_, b)| b.trim().to_owned())
+            .find(|b| !b.is_empty())
+            .unwrap_or_default()
+    };
+    let r = Restated {
+        goal: get(&["goal"]),
+        done: get(&["done"]),
+        failed: get(&["failed", "what failed"]),
+        next: get(&["next", "what is next"]),
+        test_result: get(&["tests", "test"]),
+    };
+    let missing: Vec<&str> = [
+        ("Goal", &r.goal),
+        ("Done", &r.done),
+        ("Next", &r.next),
+        ("Tests", &r.test_result),
+    ]
+    .iter()
+    .filter(|(_, v)| v.is_empty())
+    .map(|(n, _)| *n)
+    .collect();
+    if missing.is_empty() {
+        Ok(r)
+    } else {
+        Err(format!(
+            "`{RESTATED}` has nothing under: {}",
+            missing.join(", ")
+        ))
+    }
+}
+
+/// Writes the handover into `<top>/.agent-sync/handoff/`, whole: a new folder, then a rename.
+/// The folder is added to the repository's `info/exclude`. Returns the folder.
+pub fn write(top: &Path, h: &Handover) -> std::io::Result<PathBuf> {
+    let dir = top.join(DIR);
+    let parent = dir.parent().expect("DIR has a parent");
+    std::fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!("handoff.tmp-{}", std::process::id()));
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp)?;
+    }
+    std::fs::create_dir_all(&tmp)?;
+    for (name, text) in [
+        ("summary.md", &h.summary),
+        ("commands.md", &h.commands),
+        ("conversation.md", &h.conversation),
+        ("prompt.txt", &h.prompt),
+    ] {
+        std::fs::write(tmp.join(name), text)?;
+    }
+    let old = parent.join(format!("handoff.old-{}", std::process::id()));
+    if dir.exists() {
+        std::fs::rename(&dir, &old)?;
+    }
+    std::fs::rename(&tmp, &dir)?;
+    if old.exists() {
+        std::fs::remove_dir_all(&old)?;
+    }
+    exclude(top)?;
+    Ok(dir)
+}
+
+/// Adds `/.agent-sync/` to the repository's `info/exclude` once, so the handover never shows
+/// in `git status` and is never captured.
+fn exclude(top: &Path) -> std::io::Result<()> {
+    let Ok(repo) = crate::git::Repo::discover(top) else {
+        return Ok(());
+    };
+    let file = repo.common_dir.join("info").join("exclude");
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    const LINE: &str = "/.agent-sync/";
+    if text.lines().any(|l| l.trim() == LINE) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(file.parent().expect("info folder"))?;
+    let mut new = text;
+    if !new.is_empty() && !new.ends_with('\n') {
+        new.push('\n');
+    }
+    new.push_str("# agent-sync's handover for the next agent\n");
+    new.push_str(LINE);
+    new.push('\n');
+    let tmp = file.with_extension("agent-sync.tmp");
+    std::fs::write(&tmp, new)?;
+    std::fs::rename(&tmp, &file)
+}
+
+/// How to start a tool on the handover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    /// Whether the command starts an interactive session. If not, it is only printed.
+    pub starts: bool,
+    /// A line for the person, when the tool can't be started from here.
+    pub note: Option<String>,
+}
+
+impl Launch {
+    /// The command as one line to copy.
+    pub fn line(&self) -> String {
+        let quote = |a: &str| {
+            if a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_./=:@".contains(c))
+            {
+                a.to_owned()
+            } else {
+                format!("'{}'", a.replace('\'', "'\\''"))
+            }
+        };
+        let mut parts: Vec<String> = self
+            .env
+            .iter()
+            .map(|(k, v)| format!("{k}={}", quote(v)))
+            .collect();
+        parts.push(self.program.clone());
+        parts.extend(self.args.iter().map(|a| quote(a)));
+        parts.join(" ")
+    }
+}
+
+/// The command that starts `agent` in `folder` with `prompt` and the takeover's id.
+pub fn launch(agent: Agent, folder: &Path, prompt: &str, takeover: &str) -> Launch {
+    let mut env = vec![(TAKEOVER_VAR.to_owned(), takeover.to_owned())];
+    let folder = folder.to_string_lossy().into_owned();
+    match agent {
+        Agent::ClaudeCode => Launch {
+            program: "claude".into(),
+            args: vec![prompt.to_owned()],
+            env,
+            starts: true,
+            note: None,
+        },
+        Agent::Codex => Launch {
+            program: "codex".into(),
+            args: vec![
+                "--cd".into(),
+                folder,
+                "--sandbox".into(),
+                "workspace-write".into(),
+                prompt.to_owned(),
+            ],
+            env,
+            starts: true,
+            note: None,
+        },
+        Agent::Cursor => {
+            // Grok Build reads Claude's and Cursor's settings by default, including Claude's
+            // permission mode; the takeover test found it then approves commands on its own.
+            env.push(("GROK_AUTO_PERMISSION_MODE".into(), "0".into()));
+            for v in ["AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS", "SESSIONS"] {
+                env.push((format!("GROK_CLAUDE_{v}_ENABLED"), "false".into()));
+            }
+            Launch {
+                program: "grok".into(),
+                args: vec![prompt.to_owned()],
+                env,
+                starts: true,
+                note: None,
+            }
+        }
+        Agent::Antigravity => Launch {
+            program: "agy".into(),
+            args: vec!["-p".into(), prompt.to_owned()],
+            env,
+            starts: false,
+            note: Some(
+                "Antigravity: open this folder and paste the prompt from .agent-sync/handoff/prompt.txt, or run the line below for a headless run."
+                    .into(),
+            ),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facts::{Facts, LastAction};
+    use crate::redact::fake;
+    use crate::tests_run::TestRun;
+
+    fn facts() -> Facts {
+        Facts {
+            format: 1,
+            session: "s".into(),
+            seq: 3,
+            agent: "claude-code".into(),
+            item: None,
+            mode: "code".into(),
+            saved_at: api::Time(1),
+            folder: "/w".into(),
+            code: crate::facts::tests::code(),
+            code_same_as: None,
+            commands: vec![],
+            last_test: Some(TestRun {
+                command: "cargo test | grep test".into(),
+                verdict: Verdict::Failed,
+                exit: Some(0),
+                failing: vec!["stats::empty_book".into()],
+                summary: vec![],
+                tail: "test stats::empty_book ... FAILED".into(),
+                at: None,
+            }),
+            user_messages: vec![
+                "Add an `mdbook stats` command.".into(),
+                "Nested chapters print with two spaces of indent per level.".into(),
+            ],
+            last_agent_message: Some("Starting with item 1.".into()),
+            last_action: Some(LastAction {
+                what: "Edit: src/cmd/stats.rs".into(),
+                at: Some("20:31".into()),
+            }),
+            allowed_commands: vec!["cargo".into()],
+            programs_ran: vec!["cargo".into(), "git".into()],
+            transcript: None,
+            conversation_note: None,
+            missing: vec![],
+        }
+    }
+
+    #[test]
+    fn the_summary_carries_every_user_message_and_the_test_verdict() {
+        let f = facts();
+        let h = build(
+            &Context {
+                facts: &f,
+                conversation: Err("not read".into()),
+                drift: Some(vec![Changed {
+                    status: "M".into(),
+                    path: "src/cmd/stats.rs".into(),
+                }]),
+                folder: Path::new("/w"),
+            },
+            &Redactor::new(),
+        );
+        for m in &f.user_messages {
+            assert!(h.summary.contains(m.as_str()), "{m}");
+        }
+        assert!(h.summary.contains("FAILED, exit code 0"));
+        assert!(h.summary.contains("stats::empty_book"));
+        assert!(h.summary.contains("after the checkpoint"));
+        assert!(h.summary.contains("Edit: src/cmd/stats.rs (at 20:31)"));
+        assert!(h.summary.contains("`cargo`"));
+        assert!(h.prompt.contains("## Goal"));
+        assert!(h.conversation.contains("Not available: not read."));
+    }
+
+    #[test]
+    fn no_fake_secret_reaches_a_handover_file() {
+        let mut f = facts();
+        let secrets = fake::cases();
+        for (_, s, _) in &secrets {
+            f.user_messages.push(format!("use {s} here"));
+        }
+        let mut t = Transcript::default();
+        for (_, s, _) in &secrets {
+            t.entries.push(Entry::User {
+                text: format!("key {s}"),
+                at: None,
+            });
+            t.entries.push(Entry::Result {
+                id: "x".into(),
+                text: format!("printed {s}"),
+                failed: false,
+                at: None,
+            });
+        }
+        let h = build(
+            &Context {
+                facts: &f,
+                conversation: Ok(t),
+                drift: None,
+                folder: Path::new("/w"),
+            },
+            &Redactor::new(),
+        );
+        for (kind, _, core) in &secrets {
+            for (name, text) in [
+                ("summary", &h.summary),
+                ("conversation", &h.conversation),
+                ("commands", &h.commands),
+            ] {
+                assert!(!text.contains(core.as_str()), "{kind} in {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_restatement_needs_goal_done_next_and_tests() {
+        let ok = "## Goal\nStats.\n## Done\nCounting.\n## Failed\nnothing\n## Next\nIndent.\n## Tests\n3 failed: a, b, c\n";
+        let r = parse_restated(ok).unwrap();
+        assert_eq!(r.next, "Indent.");
+        assert_eq!(r.test_result, "3 failed: a, b, c");
+        let err = parse_restated("## Goal\nStats.\n## Next\n\n").unwrap_err();
+        assert!(err.contains("Done, Next, Tests"), "{err}");
+        assert!(is_restatement(".agent-sync/handoff/restated.md"));
+        assert!(!is_restatement("src/restated.md"));
+    }
+
+    #[test]
+    fn the_handover_is_written_whole_and_kept_out_of_git_status() {
+        let t = crate::testutil::TempDir::new("handover");
+        let work = crate::testutil::clone_with_work(t.path());
+        let before = crate::testutil::git(&work, &["status", "--short"]);
+        let h = Handover {
+            summary: "s".into(),
+            commands: "c".into(),
+            conversation: "v".into(),
+            prompt: "p".into(),
+        };
+        let dir = write(&work, &h).unwrap();
+        write(&work, &h).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("summary.md")).unwrap(),
+            "s"
+        );
+        assert_eq!(crate::testutil::git(&work, &["status", "--short"]), before);
+        let exclude = std::fs::read_to_string(work.join(".git/info/exclude")).unwrap();
+        assert_eq!(exclude.matches("/.agent-sync/").count(), 1);
+    }
+
+    #[test]
+    fn each_tool_has_a_launch() {
+        for a in [
+            Agent::ClaudeCode,
+            Agent::Codex,
+            Agent::Cursor,
+            Agent::Antigravity,
+        ] {
+            let l = launch(a, Path::new("/w"), "go on", "t-1");
+            assert!(l.env.contains(&(TAKEOVER_VAR.into(), "t-1".into())));
+            assert!(l.line().contains("'go on'"), "{}", l.line());
+        }
+    }
+}
