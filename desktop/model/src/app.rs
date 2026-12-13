@@ -10,12 +10,19 @@ use std::collections::BTreeMap;
 use api::error::{Current, ErrorBody};
 use api::feed::{FeedKind, POLL_EVERY_MS};
 use api::local::{RepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView};
+use api::project::{
+    FolderDecision, FollowSet, LocalFileRestore, LocalFileVersions, LocalProjectFiles,
+    LocalProjects,
+};
 use api::requests::{Board, One, TakeoverOffer, ToolsAnswer};
 use api::routes::{self, Method};
 use api::views::{TakeoverView, ToolView};
-use api::{LOCAL_TEAM, OpenWord, RepositoryId, SessionId, TakeoverId, Time};
+use api::{
+    LOCAL_TEAM, OpenWord, ProjectFileId, ProjectId, RepositoryId, SessionId, TakeoverId, Time,
+};
 use rules::ClosedList;
 use rules::Millis;
+use rules::project::{FolderChoice, Follow};
 use rules::session::{Agent, PauseReason};
 use rules::setup::{ConnectionWord, SetupChange};
 use rules::takeover::TakeoverReason;
@@ -24,6 +31,7 @@ use serde::de::DeserializeOwned;
 
 use crate::clock::Offset;
 use crate::connection::Connection;
+use crate::files::{Act, ActMove, Button, FileHistory, Files, ProjectAsk};
 use crate::load::{Failure, Load};
 use crate::login::StartAtLogin;
 use crate::now::{Order, ProjectNames, Row, rows};
@@ -31,12 +39,14 @@ use crate::review::{Folder, Refused, Review, ReviewMove};
 use crate::tray::Tray;
 use crate::work::{Continue, ContinueMove, WorkScreen, continue_command};
 
-/// The window's three sections.
+/// The window's sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
 pub enum Section {
     #[default]
     Now,
     History,
+    /// Project files on this computer.
+    Files,
     Tools,
 }
 
@@ -65,6 +75,16 @@ pub enum Target {
     Offer,
     TakeoverRead(TakeoverId),
     Cancel,
+    /// This computer's projects.
+    Projects,
+    /// A project's files.
+    ProjectFiles(ProjectId),
+    /// A file's local history.
+    FileVersions(ProjectFileId),
+    /// A project's button.
+    ProjectAct(ProjectId, Button),
+    /// Restoring a version of a file.
+    Restore(ProjectFileId),
 }
 
 /// A request for the link to send.
@@ -97,6 +117,10 @@ pub enum Out {
     /// Turn start at login on or off, then read the entry again
     /// ([`Msg::StartAtLoginRead`]).
     SetStartAtLogin(bool),
+    /// Open a folder or a file with the system's own program.
+    OpenPath(String),
+    /// Show a file in the system's file manager.
+    RevealPath(String),
 }
 
 /// What comes in.
@@ -175,6 +199,41 @@ pub enum Msg {
         on: Result<bool, String>,
         write_error: Option<String>,
     },
+    /// The core says something changed for a project's files.
+    FilesChanged {
+        project: ProjectId,
+        now: Millis,
+    },
+    OpenProject {
+        project: ProjectId,
+        now: Millis,
+    },
+    /// Opens a file's local history, or closes it when it is open.
+    OpenFileHistory {
+        project: ProjectId,
+        file: ProjectFileId,
+        now: Millis,
+    },
+    /// "Put the files back" or "Yes, they are deleted".
+    FolderDecision {
+        project: ProjectId,
+        choice: FolderChoice,
+        now: Millis,
+    },
+    /// "Kept on this machine", on or off.
+    SetFollow {
+        project: ProjectId,
+        follow: Follow,
+        now: Millis,
+    },
+    RestoreVersion {
+        project: ProjectId,
+        file: ProjectFileId,
+        n: i64,
+        now: Millis,
+    },
+    OpenPath(String),
+    RevealPath(String),
 }
 
 /// The app's state.
@@ -190,6 +249,8 @@ pub struct AppModel {
     pub tray: Tray,
     pub reduce_motion: bool,
     pub start_at_login: StartAtLogin,
+    /// Project files on this computer.
+    pub files: Files,
     /// The last word seen per session, to notify once when one stops or goes quiet.
     seen_words: BTreeMap<SessionId, String>,
     pending: BTreeMap<u64, Target>,
@@ -213,6 +274,7 @@ impl AppModel {
             tray: Tray::default(),
             reduce_motion: false,
             start_at_login: StartAtLogin::default(),
+            files: Files::default(),
             seen_words: BTreeMap::new(),
             pending: BTreeMap::new(),
             next_generation: 1,
@@ -232,7 +294,26 @@ impl AppModel {
 
     /// The name of each repository's project, from the core's list of projects.
     pub fn project_names(&self) -> ProjectNames {
-        ProjectNames::new()
+        self.files.names()
+    }
+
+    /// What project files need decided, in one sentence, when something does: Now and the menu
+    /// show it.
+    pub fn files_need(&self) -> Option<String> {
+        self.files
+            .needs()
+            .into_iter()
+            .find(|n| n.kind.decides())
+            .map(|n| n.text)
+    }
+
+    /// The project of a repository, as the core's list of projects says.
+    pub fn project_of(&self, repository: &RepositoryId) -> Option<ProjectId> {
+        self.files
+            .views()
+            .iter()
+            .find(|v| v.repositories.iter().any(|r| &r.id == repository))
+            .map(|v| v.project.id.clone())
     }
 
     /// The core's count of what needs the person, summed over the boards.
@@ -293,6 +374,67 @@ impl AppModel {
         self.repositories = std::mem::take(&mut self.repositories).request(g, now);
     }
 
+    fn read_projects(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
+        let g = self.ask(out, Target::Projects, "local_projects", &[], None);
+        self.files.projects = std::mem::take(&mut self.files.projects).request(g, now);
+        g
+    }
+
+    fn read_files(&mut self, out: &mut Vec<Out>, project: ProjectId, now: Millis) {
+        let g = self.ask(
+            out,
+            Target::ProjectFiles(project.clone()),
+            "local_project_files",
+            &[project.as_str()],
+            None,
+        );
+        let load = self.files.lists.remove(&project).unwrap_or_default();
+        self.files.lists.insert(project, load.request(g, now));
+    }
+
+    fn read_versions(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
+        let Some((project, file)) = self
+            .files
+            .history
+            .as_ref()
+            .map(|h| (h.project.clone(), h.file.clone()))
+        else {
+            return 0;
+        };
+        let g = self.ask(
+            out,
+            Target::FileVersions(file.clone()),
+            "local_project_file_versions",
+            &[project.as_str(), file.as_str()],
+            None,
+        );
+        if let Some(h) = self.files.history.as_mut() {
+            h.versions = std::mem::take(&mut h.versions).request(g, now);
+        }
+        g
+    }
+
+    /// The projects whose file lists the screens need: Files' and the open work's.
+    fn wanted_lists(&self) -> Vec<ProjectId> {
+        let mut want = self.files.wanted_lists();
+        if let Screen::Work(w) = &self.screen
+            && let Some(p) = self.repo_of(&w.session).and_then(|r| self.project_of(&r))
+            && !want.contains(&p)
+        {
+            want.push(p);
+        }
+        want
+    }
+
+    /// Reads the file lists that are wanted and not already on their way.
+    fn read_wanted_lists(&mut self, out: &mut Vec<Out>, now: Millis) {
+        for p in self.wanted_lists() {
+            if !self.files.lists.get(&p).is_some_and(Load::is_waiting) {
+                self.read_files(out, p, now);
+            }
+        }
+    }
+
     fn read_board(&mut self, out: &mut Vec<Out>, repository: RepositoryId, now: Millis) {
         let g = self.ask(
             out,
@@ -336,6 +478,7 @@ impl AppModel {
                 // Everything is read again: the core may have changed while we were away.
                 self.read_tools(&mut out, now);
                 self.read_repositories(&mut out, now);
+                self.read_projects(&mut out, now);
                 let repos: Vec<RepositoryId> = self.boards.keys().cloned().collect();
                 for r in repos {
                     self.read_board(&mut out, r, now);
@@ -409,6 +552,10 @@ impl AppModel {
                     if !self.repositories.is_waiting() {
                         self.read_repositories(&mut out, now);
                     }
+                    // Its answer reads the file lists that are wanted.
+                    if !self.files.projects.is_waiting() {
+                        self.read_projects(&mut out, now);
+                    }
                     if let Screen::Work(w) = &self.screen
                         && let Continue::Waiting { takeover, .. } = &w.cont
                     {
@@ -427,6 +574,14 @@ impl AppModel {
                 self.screen = Screen::Section(section);
                 if section == Section::Tools && !self.tools.is_waiting() {
                     self.read_tools(&mut out, now);
+                }
+                if section == Section::Files {
+                    // The tab shows every project; a project opened before is closed.
+                    self.files.open = None;
+                    self.files.history = None;
+                    if !self.files.projects.is_waiting() {
+                        self.read_projects(&mut out, now);
+                    }
                 }
             }
             Msg::Connect { tool, now } => {
@@ -475,8 +630,16 @@ impl AppModel {
                     session,
                     cont: Continue::Closed,
                 });
+                // Its project's files say whether the session has a saved plan.
+                let now = self.now;
+                self.read_wanted_lists(&mut out, now);
             }
             Msg::Back => {
+                if self.screen == Screen::Section(Section::Files) && self.files.open.is_some() {
+                    self.files.open = None;
+                    self.files.history = None;
+                    return out;
+                }
                 self.screen = Screen::Section(match &self.screen {
                     Screen::Review(_) | Screen::FirstSteps { .. } => Section::Tools,
                     _ => Section::Now,
@@ -531,8 +694,158 @@ impl AppModel {
                 self.start_at_login =
                     std::mem::take(&mut self.start_at_login).read(on, write_error);
             }
+            Msg::FilesChanged { project, now } => {
+                self.now = now;
+                if !self.files.projects.is_waiting() {
+                    self.read_projects(&mut out, now);
+                }
+                if self.files.lists.contains_key(&project) {
+                    self.read_files(&mut out, project.clone(), now);
+                }
+                if self
+                    .files
+                    .history
+                    .as_ref()
+                    .is_some_and(|h| h.project == project)
+                {
+                    self.read_versions(&mut out, now);
+                }
+            }
+            Msg::OpenProject { project, now } => {
+                self.screen = Screen::Section(Section::Files);
+                self.files.history = None;
+                self.files.open = Some(project.clone());
+                self.read_files(&mut out, project, now);
+            }
+            Msg::OpenFileHistory { project, file, now } => {
+                if self.files.history.as_ref().is_some_and(|h| h.file == file) {
+                    self.files.history = None;
+                } else {
+                    self.files.history = Some(FileHistory {
+                        project,
+                        file,
+                        versions: Load::Idle,
+                        restore: Act::Idle,
+                    });
+                    self.read_versions(&mut out, now);
+                }
+            }
+            Msg::FolderDecision {
+                project,
+                choice,
+                now: _,
+            } => {
+                let seen = self.files.project(&project).and_then(|v| {
+                    crate::files::folder_choices(v)
+                        .iter()
+                        .any(|(c, _)| *c == choice)
+                        .then_some(v.folder_state.known())
+                        .flatten()
+                });
+                if let Some(seen) = seen {
+                    let body = FolderDecision {
+                        decision: choice.into(),
+                        seen: seen.into(),
+                    };
+                    self.press(
+                        &mut out,
+                        project,
+                        Button::Folder,
+                        ProjectAsk::Folder(choice),
+                        "local_project_folder",
+                        serde_json::to_value(body).expect("JSON"),
+                    );
+                }
+            }
+            Msg::SetFollow {
+                project,
+                follow,
+                now: _,
+            } => {
+                if self.files.project(&project).is_some() {
+                    let body = FollowSet {
+                        follow: follow.into(),
+                    };
+                    self.press(
+                        &mut out,
+                        project,
+                        Button::Follow,
+                        ProjectAsk::Follow(follow),
+                        "local_project_follow",
+                        serde_json::to_value(body).expect("JSON"),
+                    );
+                }
+            }
+            Msg::RestoreVersion {
+                project,
+                file,
+                n,
+                now: _,
+            } => {
+                let seen = self.files.history.as_ref().and_then(|h| {
+                    (h.file == file && h.project == project && !h.restore.busy()).then(|| {
+                        h.versions
+                            .data()
+                            .map(|d| d.file.seen.clone())
+                            .unwrap_or_else(|| {
+                                self.files
+                                    .files(&project)
+                                    .iter()
+                                    .find(|f| f.id == file)
+                                    .and_then(|f| f.seen.clone())
+                            })
+                    })
+                });
+                if let Some(seen) = seen
+                    && self.connection.may_write()
+                {
+                    let body = LocalFileRestore { n, seen };
+                    let g = self.ask(
+                        &mut out,
+                        Target::Restore(file.clone()),
+                        "local_project_file_restore",
+                        &[project.as_str(), file.as_str()],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                    if let Some(h) = self.files.history.as_mut() {
+                        h.restore = std::mem::take(&mut h.restore).step(ActMove::Send {
+                            ask: n,
+                            generation: g,
+                        });
+                    }
+                }
+            }
+            Msg::OpenPath(path) => out.push(Out::OpenPath(path)),
+            Msg::RevealPath(path) => out.push(Out::RevealPath(path)),
         }
         out
+    }
+
+    /// A project's button was pressed: send it unless that button is busy or writes are off.
+    fn press(
+        &mut self,
+        out: &mut Vec<Out>,
+        project: ProjectId,
+        button: Button,
+        ask: ProjectAsk,
+        route: &str,
+        body: serde_json::Value,
+    ) {
+        let key = (project.clone(), button);
+        if !self.connection.may_write() || self.files.acts.get(&key).is_some_and(Act::busy) {
+            return;
+        }
+        let g = self.ask(
+            out,
+            Target::ProjectAct(project.clone(), button),
+            route,
+            &[project.as_str()],
+            Some(body),
+        );
+        let act = self.files.acts.remove(&key).unwrap_or_default();
+        self.files
+            .acts
+            .insert(key, act.step(ActMove::Send { ask, generation: g }));
     }
 
     fn repo_of(&self, session: &SessionId) -> Option<RepositoryId> {
@@ -727,6 +1040,110 @@ impl AppModel {
                         takeover: o.view,
                         server_time: o.server_time,
                     });
+                }
+            }
+            Target::Projects => {
+                let r = parse::<One<LocalProjects>>(result)
+                    .map(|o| o.view)
+                    .map_err(|(f, _)| f);
+                let ok = r.is_ok();
+                self.files.projects = std::mem::take(&mut self.files.projects).answer(id, r, now);
+                if self.files.projects.generation() != id {
+                    return;
+                }
+                // The read every busy button waits for, if it was asked after its answer.
+                for act in self.files.acts.values_mut() {
+                    *act = std::mem::take(act).step(ActMove::Read { generation: id });
+                }
+                if ok {
+                    let ids: Vec<ProjectId> = self
+                        .files
+                        .views()
+                        .iter()
+                        .map(|v| v.project.id.clone())
+                        .collect();
+                    self.files.lists.retain(|k, _| ids.contains(k));
+                    self.files.acts.retain(|(k, _), _| ids.contains(k));
+                    if self.files.open.as_ref().is_some_and(|o| !ids.contains(o)) {
+                        self.files.open = None;
+                        self.files.history = None;
+                    }
+                    self.read_wanted_lists(out, now);
+                }
+            }
+            Target::ProjectFiles(project) => {
+                let r = parse::<One<LocalProjectFiles>>(result)
+                    .map(|o| o.view)
+                    .map_err(|(f, _)| f);
+                if let Some(load) = self.files.lists.remove(&project) {
+                    self.files.lists.insert(project, load.answer(id, r, now));
+                }
+            }
+            Target::FileVersions(file) => {
+                let r = parse::<One<LocalFileVersions>>(result)
+                    .map(|o| o.view)
+                    .map_err(|(f, _)| f);
+                if let Some(h) = self.files.history.as_mut().filter(|h| h.file == file) {
+                    h.versions = std::mem::take(&mut h.versions).answer(id, r, now);
+                    if h.versions.generation() == id {
+                        h.restore =
+                            std::mem::take(&mut h.restore).step(ActMove::Read { generation: id });
+                    }
+                }
+            }
+            Target::ProjectAct(project, button) => {
+                let r = result.map(|_| ()).map_err(|(f, _)| f);
+                // The core's new state is read again; the button stays busy until it is shown.
+                let read = if self.connection.may_write() {
+                    let g = self.read_projects(out, now);
+                    if self.files.lists.contains_key(&project) {
+                        self.read_files(out, project.clone(), now);
+                    }
+                    g
+                } else {
+                    0
+                };
+                if let Some(act) = self.files.acts.remove(&(project.clone(), button)) {
+                    let act = act.step(ActMove::Answered {
+                        generation: id,
+                        result: r,
+                        read,
+                    });
+                    // Nothing can be read with the core away: say what happened now.
+                    let act = if read == 0 {
+                        act.step(ActMove::Read { generation: 0 })
+                    } else {
+                        act
+                    };
+                    self.files.acts.insert((project, button), act);
+                }
+            }
+            Target::Restore(file) => {
+                let r = result.map(|_| ()).map_err(|(f, _)| f);
+                let open = self.files.history.as_ref().is_some_and(|h| h.file == file);
+                if !open {
+                    return;
+                }
+                let read = if self.connection.may_write() {
+                    let project = self.files.history.as_ref().map(|h| h.project.clone());
+                    if let Some(p) = project.filter(|p| self.files.lists.contains_key(p)) {
+                        self.read_files(out, p, now);
+                    }
+                    self.read_versions(out, now)
+                } else {
+                    0
+                };
+                if let Some(h) = self.files.history.as_mut() {
+                    let act = std::mem::take(&mut h.restore).step(ActMove::Answered {
+                        generation: id,
+                        result: r,
+                        read,
+                    });
+                    h.restore = if read == 0 {
+                        act.step(ActMove::Read { generation: 0 })
+                    } else {
+                        act
+                    };
                 }
             }
         }

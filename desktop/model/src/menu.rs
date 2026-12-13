@@ -19,6 +19,8 @@ pub enum MenuAction {
     OpenWork(String),
     OpenNow,
     OpenHistory,
+    /// Opens Files: project files need the person.
+    OpenFiles,
     OpenTools,
     Quit,
     /// A line that only informs.
@@ -71,7 +73,25 @@ fn line(text: String, action: MenuAction, separated: bool) -> MenuRow {
 /// working…"; one line for those that wait for the next message; "N ended today"; History.
 /// `rows` are every row (Now and History); `badge` is the core's count.
 pub fn menu(rows: &[Row], badge: u32, now: Millis, offset: Offset) -> Menu {
+    menu_with_files(rows, badge, now, offset, false)
+}
+
+/// The menu, with one line on top when project files need a decision.
+pub fn menu_with_files(
+    rows: &[Row],
+    badge: u32,
+    now: Millis,
+    offset: Offset,
+    files_need_you: bool,
+) -> Menu {
     let mut out = Vec::new();
+    if files_need_you {
+        out.push(line(
+            "Project files need you".into(),
+            MenuAction::OpenFiles,
+            false,
+        ));
+    }
     let mut by_time: Vec<&Row> = rows.iter().collect();
     by_time.sort_by_key(|r| std::cmp::Reverse(r.last_event_at));
     for r in by_time
@@ -106,7 +126,7 @@ pub fn menu(rows: &[Row], badge: u32, now: Millis, offset: Offset) -> Menu {
         };
         out.push(line(text, MenuAction::OpenNow, false));
     }
-    if out.is_empty() {
+    if out.iter().all(|r| r.action == MenuAction::OpenFiles) {
         out.push(line("No agent is working".into(), MenuAction::None, false));
     }
     let today = day(now, offset);

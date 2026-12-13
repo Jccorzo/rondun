@@ -1,6 +1,8 @@
 use super::*;
 use crate::load::Look;
 
+mod files;
+
 const T0: Millis = Millis(1_797_163_200_000);
 
 fn asks(out: &[Out]) -> Vec<Ask> {
@@ -56,6 +58,11 @@ fn connected(words: &[(&str, &str)]) -> AppModel {
         &mut m,
         &ask_for(&out, "/local/tools"),
         testkit::example("tool.connected"),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/projects"),
+        serde_json::json!({"server_time": T0.0, "projects": []}),
     );
     let out = answer(
         &mut m,

@@ -3,6 +3,7 @@
 
 use desktop_model::now::Order;
 use desktop_model::props::{Action, NowProps, RowProps};
+use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -127,6 +128,27 @@ pub fn render_now(
     };
     v_flex()
         .size_full()
+        .when_some(props.files_need.clone(), |el, text| {
+            el.child(
+                h_flex()
+                    .px_4()
+                    .pt_3()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(parts::banner(
+                        "files-need",
+                        &text,
+                        Tone::Stop,
+                        pal,
+                    )))
+                    .child(parts::plain(
+                        "open-files",
+                        "Open Files",
+                        Action::ShowFiles,
+                        &on_action,
+                    )),
+            )
+        })
         .child(
             h_flex()
                 .px_4()
