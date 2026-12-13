@@ -49,7 +49,7 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         .map_err(|e| e.to_string())?;
     let local = Arc::new(StoreLocal::new(store, system_now));
     let secrets: Arc<dyn platform::secrets::Secrets + Send + Sync> =
-        Arc::from(platform::secrets::system(folders));
+        Arc::from(platform::secrets::system(folders).map_err(|e| e.to_string())?);
     let net = NetConfig::from_env().map_err(|e| e.to_string())?;
     let find = config::find_server(folders.clone(), secrets, &net)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
