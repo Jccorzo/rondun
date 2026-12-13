@@ -25,7 +25,7 @@ use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role};
 use rules::repository::{Home, ShareStatus};
 use rules::session::{Agent, PauseReason, SessionState, SessionStatus, SessionWord};
 use rules::setup::ConnectionWord;
-use rules::takeover::{TakeoverReason, TakeoverState};
+use rules::takeover::{TakeoverReason, TakeoverStatus};
 use serde::Serialize;
 
 /// One example: its file name without `.json`, and its JSON.
@@ -113,6 +113,14 @@ pub fn session(word: SessionWord) -> SessionView {
         ended_at: closed.then(|| at(-1)),
         share: ShareStatus::Shared.into(),
         actions: action_views(actions::session_actions(status, &reader())),
+        touched: if closed {
+            Vec::new()
+        } else {
+            vec![TouchView {
+                path: "src/checkout/cart.rs".into(),
+                at: at(-3),
+            }]
+        },
     }
 }
 
@@ -160,6 +168,10 @@ pub fn item(status: ItemStatus) -> ItemView {
             person: Some(ana()),
             claim: c.into(),
             lease_until: at(11),
+            paths: vec![PathView {
+                path: "src/checkout/".into(),
+                mode: PathMode::Shared.into(),
+            }],
         }),
         saved_work_at: (status == ItemStatus::Ready).then(|| at(-58)),
         version: 3,
@@ -254,6 +266,7 @@ fn message(word: MessageWord) -> MessageView {
         answered_at: answered.then(|| at(-1)),
         due_at: due,
         created_at: at(-10),
+        shown_at: Some(at(-9)),
         actions: action_views(actions::message_actions(kind, state, true, &reader())),
     }
 }
@@ -309,16 +322,20 @@ fn checkpoint(state: CheckpointState) -> CheckpointView {
     }
 }
 
-fn takeover(state: TakeoverState) -> TakeoverView {
-    let accepted = matches!(state, TakeoverState::Accepted | TakeoverState::Confirmed);
+fn takeover(status: TakeoverStatus) -> TakeoverView {
+    let accepted = matches!(status, TakeoverStatus::Accepted | TakeoverStatus::Confirmed);
     TakeoverView {
         id: TakeoverId::new("7a4e0000-0000-4000-8000-000000000001"),
         item: ItemId::new(ITEM),
         from_session: SessionId::new(SESSION),
         to_session: accepted.then(|| SessionId::new(OTHER_SESSION)),
         reason: TakeoverReason::Limit.into(),
-        state: state.into(),
-        offered_until: at(30),
+        status: status.into(),
+        offered_until: if status == TakeoverStatus::Expired {
+            at(-1)
+        } else {
+            at(15)
+        },
         from_seq: accepted.then_some(7),
     }
 }
@@ -453,6 +470,7 @@ fn settings() -> SettingsView {
         checkpoints: CheckpointSetting::Code.into(),
         lease_ms: defaults.lease.0,
         idle_lease_ms: defaults.idle_lease.0,
+        checkpoint_keep_ms: defaults.keep.0,
         version: 4,
         changed_by: Some(bob()),
         changed_at: Some(at(-100)),
@@ -629,7 +647,7 @@ fn error(code: rules::Code) -> ErrorBody {
         rules::Code::ItemTaken => Some(Current::Item(item(ItemStatus::InProgress))),
         rules::Code::SessionOver => Some(Current::Session(session(SessionWord::TakenOver))),
         rules::Code::TakeoverGone | rules::Code::TakeoverOpen => {
-            Some(Current::Takeover(takeover(TakeoverState::Accepted)))
+            Some(Current::Takeover(takeover(TakeoverStatus::Accepted)))
         }
         rules::Code::AlreadyAnswered => Some(Current::Message(message(MessageWord::Answered))),
         rules::Code::PathHeld => Some(Current::Claim(claim(ClaimStatus::Live))),
@@ -720,7 +738,7 @@ pub fn all() -> Vec<Example> {
     for s in CheckpointState::ALL {
         push(&mut out, format!("checkpoint.{s}"), &one(checkpoint(*s)));
     }
-    for s in TakeoverState::ALL {
+    for s in TakeoverStatus::ALL {
         push(&mut out, format!("takeover.{s}"), &one(takeover(*s)));
     }
     for w in ConnectionWord::ALL {

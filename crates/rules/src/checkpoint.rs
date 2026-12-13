@@ -38,6 +38,154 @@ pub const ABANDON_AFTER: Millis = Millis::HOUR;
 /// On a machine: checkpoints older than this are deleted first (plan 01, 2 "Storage").
 pub const LOCAL_KEEP: Millis = Millis::days(14);
 
+// ---- Retention (plan 01, 6) ----
+//
+// How long the server keeps a checkpoint is read now, from facts that only move forward, never
+// fixed when it was saved: `kept` is the one definition, for the server's readers, its sweep and
+// any client that wants to know what the server still has.
+
+/// Kept at most this long after its session's last event. An admin can shorten it
+/// (`repository::Settings::keep`).
+pub const KEEP_AFTER_LAST_EVENT: Millis = Millis::days(30);
+/// Kept at most this long after its item is done (closed or gone).
+pub const KEEP_AFTER_DONE: Millis = Millis::days(14);
+/// Never kept longer than this after it began: the facts' limit. Facts go with their checkpoint.
+pub const KEEP_AT_MOST: Millis = Millis::days(90);
+/// Code checkpoints kept per session: an older one is gone once the third newer one is stored.
+/// A checkpoint with its conversation is kept while it lasts: its parts build the conversation.
+pub const CODE_KEPT_PER_SESSION: usize = 3;
+/// A member who leaves: their conversations are kept this long, then deleted. Code stays until
+/// its normal date. Joining again within it keeps them.
+pub const CONVERSATION_AFTER_LEAVING: Millis = Millis::days(7);
+
+/// The file of a checkpoint that holds the conversation: its name starts with `conversation`.
+/// A `code` checkpoint has none; every other file is code or facts.
+pub fn is_conversation_file(name: &str) -> bool {
+    name.starts_with("conversation")
+}
+
+/// What retention reads about one checkpoint. Each fact only moves forward, so a verdict read
+/// later never brings back a checkpoint an earlier one called gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeepFacts {
+    pub mode: CheckpointMode,
+    pub created_at: Millis,
+    /// The newest event of its session.
+    pub session_last_event_at: Millis,
+    /// When its item stopped being open (closed or gone); `None` while open or without an item.
+    pub item_done_at: Option<Millis>,
+    /// When the third newer checkpoint of its session was stored (stored once counts, even if
+    /// deleted since); `None` while it is among the newest three.
+    pub third_newer_stored_at: Option<Millis>,
+    /// The repository's `keep` setting.
+    pub keep: Millis,
+    /// When the repository last stopped saving code (`off`), if after this checkpoint began.
+    pub code_cut_at: Option<Millis>,
+    /// When the repository last stopped saving conversations, if after this checkpoint began.
+    pub conversation_cut_at: Option<Millis>,
+    /// When the person who saved it left the team, the first time after it began and not
+    /// undone by joining again within [`CONVERSATION_AFTER_LEAVING`].
+    pub saver_left_at: Option<Millis>,
+}
+
+/// Until when the server keeps a checkpoint, and its conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// Past this the checkpoint is gone ([`readable`]).
+    pub until: Millis,
+    /// Past this its conversation is gone, while its code may stay. `None` for a `code` one.
+    pub conversation_until: Option<Millis>,
+}
+
+impl Kept {
+    /// Whether the conversation can be read now (the checkpoint must be [`readable`] too).
+    pub fn conversation_readable(&self, now: Millis) -> bool {
+        self.conversation_until.is_some_and(|t| t.is_after(now))
+    }
+}
+
+/// The one retention rule (plan 01, 6). The earliest of: 30 days (or the repository's shorter
+/// `keep`) after the session's last event; 14 days (or `keep`, if shorter) after the item is
+/// done; 90 days after it began; a code checkpoint once three newer ones of its session were
+/// stored; the moment its repository turned checkpoints off. The conversation goes earlier: when
+/// the repository stops saving conversations, or 7 days after its person left the team.
+pub fn kept(f: &KeepFacts) -> Kept {
+    let keep = f.keep.min(KEEP_AFTER_LAST_EVENT);
+    let mut until = (f.session_last_event_at + keep).min(f.created_at + KEEP_AT_MOST);
+    if let Some(done) = f.item_done_at {
+        until = until.min(done + KEEP_AFTER_DONE.min(keep));
+    }
+    if f.mode == CheckpointMode::Code
+        && let Some(t) = f.third_newer_stored_at
+    {
+        until = until.min(t);
+    }
+    if let Some(t) = f.code_cut_at {
+        until = until.min(t);
+    }
+    let conversation_until = (f.mode == CheckpointMode::Conversation).then(|| {
+        let mut c = until;
+        if let Some(t) = f.conversation_cut_at {
+            c = c.min(t);
+        }
+        if let Some(left) = f.saver_left_at {
+            c = c.min(left + CONVERSATION_AFTER_LEAVING);
+        }
+        c
+    });
+    Kept {
+        until,
+        conversation_until,
+    }
+}
+
+/// Dropping a checkpoint's conversation while its code stays: `stored` with `conversation`
+/// becomes `stored` with `code`, and the conversation's files go at the next sweep. Repeated, it
+/// answers the same. Only a stored checkpoint has a conversation to drop.
+pub fn drop_conversation(
+    state: CheckpointState,
+    mode: CheckpointMode,
+) -> Result<CheckpointMode, Refusal> {
+    match (state, mode) {
+        (CheckpointState::Stored, _) => Ok(CheckpointMode::Code),
+        _ => refuse(Code::WrongState),
+    }
+}
+
+closed_list! {
+    /// Whether a reader gets a checkpoint's conversation, and if not, why.
+    pub enum ConversationAccess("conversation_access") {
+        Included = "included", "Included",
+        /// Saved without one: the repository saves code only, or the person chose so.
+        NotSaved = "not_saved", "Not stored for this team",
+        /// It was stored and is deleted now (retention, the setting, its person left).
+        Deleted = "deleted", "Deleted",
+        /// Only its own person and whoever continues the work read it (plan 02, 5).
+        NotYours = "not_yours", "Only its person and whoever continues the work can read it",
+    }
+}
+
+/// Who reads a checkpoint's conversation: its own person, or the person whose session holds the
+/// item now (continues the work). Being an admin opens nothing (plan 02, 5).
+pub fn conversation_access(
+    mode: CheckpointMode,
+    kept: &Kept,
+    dropped: bool,
+    is_saver: bool,
+    continues: bool,
+    now: Millis,
+) -> ConversationAccess {
+    match mode {
+        CheckpointMode::Code if dropped => ConversationAccess::Deleted,
+        CheckpointMode::Code => ConversationAccess::NotSaved,
+        CheckpointMode::Conversation if !kept.conversation_readable(now) => {
+            ConversationAccess::Deleted
+        }
+        CheckpointMode::Conversation if is_saver || continues => ConversationAccess::Included,
+        CheckpointMode::Conversation => ConversationAccess::NotYours,
+    }
+}
+
 /// What a repeated begin finds at `(session, seq)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Existing {
@@ -141,6 +289,118 @@ pub fn newest_readable(checkpoints: &[(i64, CheckpointState, Millis)], now: Mill
         .max()
 }
 
+closed_list! {
+    /// Whether a checkpoint saved on a machine has reached the team server (plan 01, 6: the core
+    /// uploads what the hooks save). Kept beside the checkpoint on the machine; only the core's
+    /// upload pass moves it, with [`checkpoint_upload_step`].
+    pub enum CheckpointUpload("checkpoint_upload") {
+        Waiting = "waiting", "Waiting to send",
+        Sent = "sent", "On the team server",
+        Refused = "refused", "Refused by the team server",
+        Skipped = "skipped", "Not sent",
+        /// The person deleted it here; the team server's copy is being deleted.
+        Withdrawing = "withdrawing", "Deleting on the team server",
+        /// The team server answered the delete: deleted, or it never had it.
+        Withdrawn = "withdrawn", "Deleted on the team server",
+    }
+}
+
+closed_list! {
+    /// Why a waiting checkpoint was not sent.
+    pub enum UploadSkip("upload_skip") {
+        /// A newer checkpoint of the same session was sent: the server keeps the newest ones.
+        Superseded = "superseded", "A newer checkpoint was sent",
+        /// The repository's setting is `off`: the team stores no checkpoint.
+        Off = "off", "This repository stores no checkpoints",
+    }
+}
+
+/// A move of a checkpoint's upload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadMove {
+    /// The server committed it: `stored`.
+    Stored,
+    /// The server refused it with a 4xx (`session_over`, `id_reused`, `not_allowed`).
+    Refused,
+    /// Not sent, for this reason.
+    Skip(UploadSkip),
+    /// The person deleted it on this machine (`agent-sync checkpoint delete`): whatever may be
+    /// on the team server goes too. One still waiting may be in flight, so it is deleted there
+    /// as well; the server answers "not found" if it never arrived.
+    Withdraw,
+    /// The team server answered the delete ([`withdraw_settles`]).
+    Withdrawn,
+}
+
+/// The one function that moves a checkpoint's upload: `waiting → sent | refused | skipped`,
+/// and, when the person deletes it, `waiting | sent → withdrawing → withdrawn`.
+/// Repeating the move that settled it changes nothing, so a pass that crashed after the server
+/// answered converges.
+pub fn checkpoint_upload_step(
+    from: CheckpointUpload,
+    mv: UploadMove,
+) -> Result<CheckpointUpload, Refusal> {
+    use CheckpointUpload as U;
+    match (from, mv) {
+        (U::Waiting, UploadMove::Stored) | (U::Sent, UploadMove::Stored) => Ok(U::Sent),
+        (U::Waiting, UploadMove::Refused) | (U::Refused, UploadMove::Refused) => Ok(U::Refused),
+        (U::Waiting | U::Skipped, UploadMove::Skip(_)) => Ok(U::Skipped),
+        (U::Waiting | U::Sent | U::Withdrawing, UploadMove::Withdraw) => Ok(U::Withdrawing),
+        // Nothing of it is on the server: deleting here is all.
+        (U::Refused | U::Skipped | U::Withdrawn, UploadMove::Withdraw) => Ok(from),
+        (U::Withdrawing | U::Withdrawn, UploadMove::Withdrawn) => Ok(U::Withdrawn),
+        _ => refuse(Code::WrongState),
+    }
+}
+
+/// What the upload pass does with one session's readable checkpoints on a machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UploadPlan {
+    /// The checkpoint to send now.
+    pub send: Option<i64>,
+    /// Waiting checkpoints that will never be sent: a newer one is sent or to be sent.
+    pub superseded: Vec<i64>,
+}
+
+/// Per session: the newest checkpoint is the only one sent. Every older one still waiting is
+/// skipped, and so is everything older than the newest one already sent, refused or skipped.
+/// So the server gets the session's checkpoints in order, never an older one after a newer
+/// one, and what it keeps ([`kept`]: three newer code ones end an older one) is the newest the
+/// machine saved.
+/// Each entry is `(seq, upload)`.
+pub fn upload_plan(list: &[(i64, CheckpointUpload)]) -> UploadPlan {
+    let Some(&(newest, newest_upload)) = list.iter().max_by_key(|(seq, _)| *seq) else {
+        return UploadPlan::default();
+    };
+    let mut superseded: Vec<i64> = list
+        .iter()
+        .filter(|(seq, u)| *seq < newest && *u == CheckpointUpload::Waiting)
+        .map(|(seq, _)| *seq)
+        .collect();
+    superseded.sort_unstable();
+    UploadPlan {
+        send: (newest_upload == CheckpointUpload::Waiting).then_some(newest),
+        superseded,
+    }
+}
+
+/// Whether a refusal of an upload settles it as `refused`. Not a member, signed out and update
+/// required don't: the sending loop handles them, and the upload is tried again afterwards.
+pub fn upload_refusal_settles(code: Code) -> bool {
+    !matches!(
+        code,
+        Code::NotMember | Code::SignedOut | Code::UpdateRequired
+    )
+}
+
+/// Whether the team server's answer to deleting a checkpoint ends the withdrawal. Deleted, not
+/// found (it never arrived) and wrong state (still uploading: never readable, abandoned later)
+/// all end it, as does any other refusal; not a member, signed out and update required wait for
+/// the machine to be fixed, and no answer is tried again.
+pub fn withdraw_settles(code: Code) -> bool {
+    upload_refusal_settles(code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +477,146 @@ mod tests {
         assert!(checkpoint_step(S::Abandoned, CheckpointMove::Delete).is_err());
     }
 
+    fn facts() -> KeepFacts {
+        KeepFacts {
+            mode: CheckpointMode::Code,
+            created_at: Millis::days(100),
+            session_last_event_at: Millis::days(101),
+            item_done_at: None,
+            third_newer_stored_at: None,
+            keep: KEEP_AFTER_LAST_EVENT,
+            code_cut_at: None,
+            conversation_cut_at: None,
+            saver_left_at: None,
+        }
+    }
+
+    #[test]
+    fn kept_until_the_earliest_limit() {
+        let f = facts();
+        assert_eq!(kept(&f).until, Millis::days(131));
+        assert_eq!(kept(&f).conversation_until, None);
+        // A later event moves it on, up to 90 days after it began.
+        let busy = KeepFacts {
+            session_last_event_at: Millis::days(170),
+            ..f
+        };
+        assert_eq!(kept(&busy).until, Millis::days(190));
+        // An admin's shorter setting.
+        let short = KeepFacts {
+            keep: Millis::days(7),
+            ..f
+        };
+        assert_eq!(kept(&short).until, Millis::days(108));
+        // Done: 14 days, or the shorter setting.
+        let done = KeepFacts {
+            item_done_at: Some(Millis::days(102)),
+            ..f
+        };
+        assert_eq!(kept(&done).until, Millis::days(116));
+        assert_eq!(
+            kept(&KeepFacts {
+                keep: Millis::days(3),
+                ..done
+            })
+            .until,
+            Millis::days(104)
+        );
+        // Three newer ones: gone when the third was stored, for code only.
+        let old = KeepFacts {
+            third_newer_stored_at: Some(Millis::days(100) + Millis::HOUR),
+            ..f
+        };
+        assert_eq!(kept(&old).until, Millis::days(100) + Millis::HOUR);
+        let talk = KeepFacts {
+            mode: CheckpointMode::Conversation,
+            ..old
+        };
+        assert_eq!(kept(&talk).until, Millis::days(131));
+        // Turned off.
+        let off = KeepFacts {
+            code_cut_at: Some(Millis::days(105)),
+            ..f
+        };
+        assert_eq!(kept(&off).until, Millis::days(105));
+    }
+
+    #[test]
+    fn the_conversation_goes_first() {
+        let f = KeepFacts {
+            mode: CheckpointMode::Conversation,
+            ..facts()
+        };
+        assert_eq!(kept(&f).conversation_until, Some(Millis::days(131)));
+        let cut = KeepFacts {
+            conversation_cut_at: Some(Millis::days(102)),
+            ..f
+        };
+        assert_eq!(kept(&cut).until, Millis::days(131));
+        assert_eq!(kept(&cut).conversation_until, Some(Millis::days(102)));
+        let left = KeepFacts {
+            saver_left_at: Some(Millis::days(110)),
+            ..f
+        };
+        assert_eq!(kept(&left).until, Millis::days(131));
+        assert_eq!(kept(&left).conversation_until, Some(Millis::days(117)));
+        assert!(kept(&left).conversation_readable(Millis::days(116)));
+        assert!(!kept(&left).conversation_readable(Millis::days(117)));
+    }
+
+    #[test]
+    fn who_reads_a_conversation() {
+        use ConversationAccess as A;
+        let now = Millis::days(101);
+        let talk = kept(&KeepFacts {
+            mode: CheckpointMode::Conversation,
+            ..facts()
+        });
+        let m = CheckpointMode::Conversation;
+        assert_eq!(
+            conversation_access(m, &talk, false, true, false, now),
+            A::Included
+        );
+        assert_eq!(
+            conversation_access(m, &talk, false, false, true, now),
+            A::Included
+        );
+        assert_eq!(
+            conversation_access(m, &talk, false, false, false, now),
+            A::NotYours
+        );
+        let later = Millis::days(200);
+        assert_eq!(
+            conversation_access(m, &talk, false, true, false, later),
+            A::Deleted
+        );
+        let code = kept(&facts());
+        let c = CheckpointMode::Code;
+        assert_eq!(
+            conversation_access(c, &code, false, true, false, now),
+            A::NotSaved
+        );
+        assert_eq!(
+            conversation_access(c, &code, true, true, false, now),
+            A::Deleted
+        );
+    }
+
+    #[test]
+    fn dropping_a_conversation() {
+        assert_eq!(
+            drop_conversation(S::Stored, CheckpointMode::Conversation),
+            Ok(CheckpointMode::Code)
+        );
+        assert_eq!(
+            drop_conversation(S::Stored, CheckpointMode::Code),
+            Ok(CheckpointMode::Code)
+        );
+        assert!(drop_conversation(S::Deleting, CheckpointMode::Conversation).is_err());
+        assert!(is_conversation_file("conversation.jsonl"));
+        assert!(!is_conversation_file("code.bundle"));
+    }
+
     #[test]
     fn a_takeover_uses_the_newest_stored_checkpoint() {
         let now = Millis(1_000);
@@ -229,5 +629,94 @@ mod tests {
         ];
         assert_eq!(newest_readable(&list, now), Some(2));
         assert_eq!(newest_readable(&[], now), None);
+    }
+
+    #[test]
+    fn an_upload_settles_once_and_repeats_converge() {
+        use CheckpointUpload as U;
+        assert_eq!(
+            checkpoint_upload_step(U::Waiting, UploadMove::Stored),
+            Ok(U::Sent)
+        );
+        assert_eq!(
+            checkpoint_upload_step(U::Sent, UploadMove::Stored),
+            Ok(U::Sent)
+        );
+        assert_eq!(
+            checkpoint_upload_step(U::Waiting, UploadMove::Refused),
+            Ok(U::Refused)
+        );
+        let skip = UploadMove::Skip(UploadSkip::Superseded);
+        assert_eq!(checkpoint_upload_step(U::Waiting, skip), Ok(U::Skipped));
+        assert_eq!(checkpoint_upload_step(U::Skipped, skip), Ok(U::Skipped));
+        for (from, mv) in [
+            (U::Sent, UploadMove::Refused),
+            (U::Sent, skip),
+            (U::Refused, UploadMove::Stored),
+            (U::Skipped, UploadMove::Stored),
+            (U::Refused, skip),
+        ] {
+            assert!(checkpoint_upload_step(from, mv).is_err(), "{from:?} {mv:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_newest_checkpoint_of_a_session_is_sent() {
+        use CheckpointUpload as U;
+        assert_eq!(upload_plan(&[]), UploadPlan::default());
+        let plan = upload_plan(&[
+            (1, U::Sent),
+            (2, U::Waiting),
+            (4, U::Waiting),
+            (3, U::Waiting),
+        ]);
+        assert_eq!(plan.send, Some(4));
+        assert_eq!(plan.superseded, vec![2, 3]);
+        // The newest is already settled: the older waiting ones are never sent after it.
+        let plan = upload_plan(&[(1, U::Waiting), (2, U::Sent)]);
+        assert_eq!(plan.send, None);
+        assert_eq!(plan.superseded, vec![1]);
+        let plan = upload_plan(&[(5, U::Refused), (4, U::Waiting)]);
+        assert_eq!(
+            plan,
+            UploadPlan {
+                send: None,
+                superseded: vec![4]
+            }
+        );
+    }
+
+    #[test]
+    fn refusals_that_the_sending_loop_handles_leave_an_upload_waiting() {
+        assert!(upload_refusal_settles(Code::SessionOver));
+        assert!(upload_refusal_settles(Code::IdReused));
+        assert!(!upload_refusal_settles(Code::NotMember));
+        assert!(!upload_refusal_settles(Code::SignedOut));
+        assert!(!upload_refusal_settles(Code::UpdateRequired));
+    }
+
+    #[test]
+    fn a_deleted_checkpoint_is_withdrawn_from_the_server_once() {
+        use CheckpointUpload as U;
+        let w = UploadMove::Withdraw;
+        assert_eq!(checkpoint_upload_step(U::Sent, w), Ok(U::Withdrawing));
+        assert_eq!(checkpoint_upload_step(U::Waiting, w), Ok(U::Withdrawing));
+        assert_eq!(
+            checkpoint_upload_step(U::Withdrawing, w),
+            Ok(U::Withdrawing)
+        );
+        assert_eq!(checkpoint_upload_step(U::Skipped, w), Ok(U::Skipped));
+        assert_eq!(checkpoint_upload_step(U::Refused, w), Ok(U::Refused));
+        let done = UploadMove::Withdrawn;
+        assert_eq!(
+            checkpoint_upload_step(U::Withdrawing, done),
+            Ok(U::Withdrawn)
+        );
+        assert_eq!(checkpoint_upload_step(U::Withdrawn, done), Ok(U::Withdrawn));
+        assert!(checkpoint_upload_step(U::Sent, done).is_err());
+        // A withdrawn one is never sent again.
+        assert!(checkpoint_upload_step(U::Withdrawing, UploadMove::Stored).is_err());
+        assert!(withdraw_settles(Code::NotFound));
+        assert!(!withdraw_settles(Code::SignedOut));
     }
 }

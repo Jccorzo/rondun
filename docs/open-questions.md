@@ -13,6 +13,12 @@ decides. Add new ones at the end; when one is decided, write the decision and th
    `rules::takeover` has no expiry move. `api::views::TakeoverView` carries `offered_until`, 30
    minutes in the examples. If offers should lapse, add the move and the constant to
    `rules::takeover`, evaluated when read.
+   *Settled 2026-12-13 (commit f9ef72b):* `rules::takeover::LOCAL_OFFER_LIFETIME` (24 hours, an
+   offer made with `continue` on this machine) and `TEAM_OFFER_LIFETIME` (15 minutes, an open
+   offer on the team server blocks every other offer of the item). An offer past its time reads
+   `expired` (`TakeoverStatus`, `takeover_status`, also `rules::sql::TAKEOVER_STATUS`), computed
+   when read; `TakeoverMove::Lapse` stores it as `cancelled` to make room for the next offer.
+   `TakeoverView.state` became `status`.
 4. **The 138 combinations.** Plan 01, 3.10 counts 138 rule combinations. `rules::sql::combinations`
    checks 170 (every value of every input), plus 64 pairs of paths. The 138 reading is 12 + 56 +
    48 + 14 + 8: item status only with a claim of live, paused, expired or none, and share status
@@ -69,6 +75,9 @@ decides. Add new ones at the end; when one is decided, write the decision and th
     repository. Teammates' claimed paths aren't in `Board`, so the edit check before an edit
     doesn't see them yet: it needs a claims-with-paths read from the server, or paths in
     `ClaimView` on the board.
+    *Contract part settled 2026-12-13 (commit f9ef72b):* `api::views::HolderView.paths` (default
+    empty, so saved copies still parse) carries the held claim's paths; the server fills it on
+    `GET /board`. The store's edit check reads it.
 21. **Outbox rows.** Kinds are `join` (a `JoinRequest`), `change` (one `Change` for `/batch`) and
     `request` (`{"route", "params", "body"}` for any other machine route). Item ids are mapped to
     the team's when read, by replacing every string equal to a mapped local id.
@@ -85,6 +94,7 @@ C2. **A write that waits.** In a team repository a claim, message or answer made
     the app is recorded in the outbox and answered `202 {"share": "waiting", "outbox": n}`; the
     final answer (201, or 409 with the current state) is the row's, once the core sent it. `api`
     has no type for the 202 body yet.
+    *Settled 2026-12-13 (commit f9ef72b):* `api::requests::WaitingAnswer`.
 C3. **Checkpoint manifest and sizes.** `local_core::upload::manifest` is one line per file,
     `sha256 size name` of the file before encryption, sorted by name; its SHA-256 is
     `manifest_sha256`. The sizes sent at the begin are of the encrypted files (32 bytes more each:
@@ -97,6 +107,8 @@ C4. **TLS provider.** rustls 0.23.48 marks `crypto::ring::default_provider` depr
 C5. **The surface header.** Calls made for an agent or for the app send `agent-sync-surface:
     agent|app` (the server's name). The constant lives in `local_core::net::SURFACE_HEADER` until
     `api` names it.
+    *Settled 2026-12-13 (commit f9ef72b):* `api::SURFACE_HEADER`, with
+    `api::surface_header_value` and `api::surface_from_header`; the core uses them.
 C6. **The team server's address.** The public repository names no server. `sign-in` takes
     `--server <url>` or `AGENT_SYNC_SERVER`, and keeps it beside the database for the core.
 C7. **The copy is the whole board.** When the feed has events, the core reads `GET /board` again
@@ -107,6 +119,9 @@ C9. **Words the core answers with that `rules` doesn't list.** The socket answer
     code `no_answer` when the team server didn't answer, and `500` with `local_store` when the
     store failed (busy, a broken file). Both are `OpenWord::Unknown` today; `rules::Code` could
     name them.
+    *Settled 2026-12-13 (commit f9ef72b):* `rules::Code::NoAnswer` (503, exit 4) and
+    `Code::LocalStore` (500, exit 1), with the server's `Internal` (500) and `Unavailable` (503),
+    exit 1. `Code::is_retryable` is true for the four.
 C10. **Paths of a team claim.** `store::Store::set_paths` doesn't queue `claim_paths`; the core
     queues it right after, in a second write. A crash between the two leaves the paths only on
     this machine. The store could queue it in the same write, as it does for claims.
@@ -212,6 +227,8 @@ C4. **Confirming a takeover.** The new agent writes `.agent-sync/handoff/restate
 C5. **Offer lifetime on one machine: 24 hours** (`store::OFFER_FOR`), against question 3's 30
     minutes in the examples: the person may print the handover and start the tool later. A new
     `continue` replaces an open offer.
+    *Settled 2026-12-13 (commit f9ef72b):* the constant is `rules::takeover::LOCAL_OFFER_LIFETIME`;
+    see question 3.
 C6. **The old conversation after a takeover.** All its events are refused (`session_over`, a
     `before_edit` gets `refuse`), so a stopped agent that wakes up can't go on. Only a start
     opens a new generation, with an empty hand.
@@ -227,6 +244,32 @@ C9. **Allowed commands** in the handover come from the repository's `.claude/set
 C10. **Redaction.** Our own token shape `as[a-z]_…` is a placeholder until server-people fixes
     it. The encryption nonce is derived from the file's content, so the same file encrypts the
     same way (a retried upload is the same bytes).
+C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository carries
+    `upload.json` (`rules::checkpoint::CheckpointUpload`: waiting, sent, refused, skipped),
+    moved only by the core's pass (`local_core::transfer`) under the session's lock. Choices:
+    only the newest checkpoint of a session is sent, older waiting ones are skipped as
+    superseded (the server keeps the newest; `rules::checkpoint::kept` decides how long); the
+    mode is the repository's setting at each try, and what a try sends is written once per mode
+    (`team-facts-<mode>.json`, `conversation.json`) so a retry sends the same bytes; the
+    conversation is the whole redacted transcript each time, never parts; a refusal settles
+    except not-member, signed-out and update-required, which wait; the client doesn't compute
+    `kept`. A per-person "don't share my conversation" choice is not built. Not tried on
+    Windows yet: the locks are `std::fs::File::lock`.
+C12. **Deleting saved work deletes it on the team server too.** `agent-sync checkpoint delete`
+    deletes here at once and leaves `<seq>.withdraw.json` (`withdrawing`) for each checkpoint
+    that was sent or may be in flight; the core's next pass sends the server's delete first,
+    then uploads. It says "deleting on the team server…" until the record goes. Local
+    retention (14 days, 2 GB) deletes here only.
+C13. **`continue` in a team repository.** It offers the takeover on the server (one person's
+    other machine may offer while the claim is live; a teammate only once it is paused or
+    expired, `rules::takeover::may_offer`), records the offer in the store
+    (`takeovers.on_server`), downloads the item's newest readable checkpoint and opens it with
+    the key the server sends, and restores it in a new worktree or, with `--here`, in this
+    folder on a new branch when the folder has no changes of its own. Nobody holding the item
+    (`wrong_state`) means no takeover; the code still comes. The machine learns its own session
+    was taken over or ended from the board (`rules::session::move_from_server`), so its next
+    edit is refused here. The data key travels under TLS only, as plan 01, 6 says (server open
+    question 45).
 
 ## Desktop app
 

@@ -21,5 +21,11 @@
   },
   "server_time": 1797163200000,
   "share": "shared",
+  "touched": [
+    {
+      "at": 1797163020000,
+      "path": "src/checkout/cart.rs"
+    }
+  ],
   "word": "quiet"
 }

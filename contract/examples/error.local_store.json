@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "local_store",
+    "message": "agent-sync's store on this machine failed. Try again."
+  }
+}

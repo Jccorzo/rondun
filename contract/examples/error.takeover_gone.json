@@ -5,9 +5,9 @@
     "from_session": "5e55a1c0-0000-4000-8000-000000000001",
     "id": "7a4e0000-0000-4000-8000-000000000001",
     "item": "17e40000-0000-4000-8000-000000000042",
-    "offered_until": 1797165000000,
+    "offered_until": 1797164100000,
     "reason": "limit",
-    "state": "accepted",
+    "status": "accepted",
     "to_session": "5e55a1c0-0000-4000-8000-000000000002"
   },
   "error": {

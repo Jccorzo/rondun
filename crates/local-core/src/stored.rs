@@ -41,7 +41,7 @@ fn error_answer(e: StoreError, current: Option<Current>) -> ApiAnswer {
             500,
             &ErrorBody {
                 error: api::ErrorDetail {
-                    code: api::OpenWord::Unknown("local_store".into()),
+                    code: rules::Code::LocalStore.into(),
                     message: other.to_string(),
                 },
                 current: None,
@@ -349,6 +349,21 @@ impl Local for StoreLocal {
                 Some(Settled::Refused(body))
             }
         })
+    }
+
+    fn session_repository(&self, session: &api::SessionId) -> LocalResult<Option<RepositoryId>> {
+        match self.with(|s, now| s.session(session.as_str(), now)) {
+            Ok(row) => Ok(Some(RepositoryId::new(row.repository_id))),
+            Err(e) if e.code() == Some(Code::NotFound) => Ok(None),
+            Err(e) => Err(local_err(e)),
+        }
+    }
+
+    fn shared_item(&self, repo: &RepositoryId, item: &api::ItemId) -> LocalResult<api::ItemId> {
+        let shared = self
+            .with(|s, now| s.shared_id(repo.as_str(), item.as_str(), now))
+            .map_err(local_err)?;
+        Ok(shared.map(api::ItemId::new).unwrap_or_else(|| item.clone()))
     }
 }
 

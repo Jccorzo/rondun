@@ -16,7 +16,7 @@ use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role};
 use rules::repository::{CheckpointSetting, Home, Overlap, ShareStatus};
 use rules::session::{Agent, PauseReason, SessionState, SessionWord};
 use rules::setup::ConnectionWord;
-use rules::takeover::{TakeoverReason, TakeoverState};
+use rules::takeover::{TakeoverReason, TakeoverStatus};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -71,6 +71,20 @@ pub struct SessionView {
     pub ended_at: Option<Time>,
     pub share: OpenWord<ShareStatus>,
     pub actions: Vec<ActionView>,
+    /// The paths an open session really edited, each with when it last did, newest first; empty
+    /// for a closed session. A teammate's edit check reads them to warn before an edit; how
+    /// recent counts is decided by `rules`, when read. Missing in copies saved before it
+    /// existed: read as none.
+    #[serde(default)]
+    pub touched: Vec<TouchView>,
+}
+
+/// A path a session edited (`touches`), with the last time it did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TouchView {
+    /// A repository path with `/`, the same form as [`PathView::path`].
+    pub path: String,
+    pub at: Time,
 }
 
 /// Who holds an item now.
@@ -82,6 +96,10 @@ pub struct HolderView {
     pub person: Option<PersonRef>,
     pub claim: OpenWord<ClaimStatus>,
     pub lease_until: Time,
+    /// The paths its claim declared, so a teammate's edit check sees them before the edit.
+    /// Missing in copies saved before it existed: read as none.
+    #[serde(default)]
+    pub paths: Vec<PathView>,
 }
 
 /// A work item.
@@ -134,7 +152,8 @@ pub struct CheckpointView {
     pub base_sha: String,
     pub created_at: Time,
     pub stored_at: Option<Time>,
-    /// Past this, every reader treats it as gone.
+    /// Past this, every reader treats it as gone. Read now (`rules::checkpoint::kept`), so it
+    /// moves with the session's events, the item and the repository's settings.
     pub delete_after: Time,
     pub actions: Vec<ActionView>,
 }
@@ -147,7 +166,9 @@ pub struct TakeoverView {
     pub from_session: SessionId,
     pub to_session: Option<SessionId>,
     pub reason: OpenWord<TakeoverReason>,
-    pub state: OpenWord<TakeoverState>,
+    /// Read now (`rules::takeover::takeover_status`): an offer past `offered_until` is
+    /// `expired`, never `offered`.
+    pub status: OpenWord<TakeoverStatus>,
     pub offered_until: Time,
     /// The checkpoint it continues from, fixed when accepted.
     pub from_seq: Option<i64>,
@@ -170,6 +191,10 @@ pub struct MessageView {
     pub answered_at: Option<Time>,
     pub due_at: Option<Time>,
     pub created_at: Time,
+    /// When a hook first showed it to a session it was meant for (a receipt): "the hook showed
+    /// it", not "the agent understood it". `None` until then.
+    #[serde(default)]
+    pub shown_at: Option<Time>,
     pub actions: Vec<ActionView>,
 }
 
@@ -206,6 +231,11 @@ pub struct HandoffView {
     pub created_at: Time,
 }
 
+/// The default of `checkpoint_keep_ms`: 30 days.
+pub fn keep_default() -> i64 {
+    rules::checkpoint::KEEP_AFTER_LAST_EVENT.0
+}
+
 /// A repository's settings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsView {
@@ -214,6 +244,10 @@ pub struct SettingsView {
     pub checkpoints: OpenWord<CheckpointSetting>,
     pub lease_ms: i64,
     pub idle_lease_ms: i64,
+    /// How long checkpoints are kept after their session's last event
+    /// (`rules::repository::Settings::keep`). Missing from older servers: 30 days.
+    #[serde(default = "keep_default")]
+    pub checkpoint_keep_ms: i64,
     pub version: i64,
     /// Who saved the current version, and when: a 409 shows "Bob changed this at 14:20".
     /// `None` until someone saves.
@@ -222,6 +256,15 @@ pub struct SettingsView {
     /// The people who may change them: "Ana and Bob can change this".
     pub admins: Vec<PersonRef>,
     pub actions: Vec<ActionView>,
+}
+
+/// One read of a checkpoint's files: who, when, and whether it included the conversation. Its
+/// own person sees "Bob read this at 14:06".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckpointReadView {
+    pub person: Option<PersonRef>,
+    pub mode: OpenWord<CheckpointMode>,
+    pub at: Time,
 }
 
 /// A team member.

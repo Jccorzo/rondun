@@ -12,6 +12,34 @@ use std::fmt;
 /// The HTTP header with the client's version, on every request to the server.
 pub const VERSION_HEADER: &str = "agent-sync-version";
 
+/// The HTTP header that says for whom a machine's request is made: `agent` (a hook or an MCP
+/// tool) or `app` (the desktop app). Without it, a machine token's request is the command's, typed
+/// by a person. The local core sends it for hook and MCP traffic, so an agent can't act as its
+/// person (for example, offer a takeover of a live claim).
+pub const SURFACE_HEADER: &str = "agent-sync-surface";
+
+/// The value of [`SURFACE_HEADER`] for a surface, or `None` when the header is left out
+/// (`command`) or never sent (`browser`, which uses the cookie).
+pub fn surface_header_value(surface: rules::actions::Surface) -> Option<&'static str> {
+    use rules::actions::Surface;
+    match surface {
+        Surface::Agent => Some("agent"),
+        Surface::App => Some("app"),
+        Surface::Command | Surface::Browser => None,
+    }
+}
+
+/// The surface of a machine token's request, from its [`SURFACE_HEADER`]. Missing or unknown
+/// values read as `command`; `browser` can't be claimed with a header.
+pub fn surface_from_header(value: Option<&str>) -> rules::actions::Surface {
+    use rules::actions::Surface;
+    match value {
+        Some("agent") => Surface::Agent,
+        Some("app") => Surface::App,
+        _ => Surface::Command,
+    }
+}
+
 /// This build's version: the workspace's, which the command, the core and the app share.
 pub const THIS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -121,6 +149,21 @@ pub const MINIMUM_SERVER: Version = Version::new(0, 1, 0);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_surface_header_round_trips_and_never_says_browser() {
+        use rules::ClosedList;
+        use rules::actions::Surface;
+        for &s in Surface::ALL {
+            let sent = surface_header_value(s);
+            if let Some(v) = sent {
+                assert_eq!(v, s.as_str());
+                assert_eq!(surface_from_header(Some(v)), s);
+            }
+        }
+        assert_eq!(surface_from_header(Some("browser")), Surface::Command);
+        assert_eq!(surface_from_header(None), Surface::Command);
+    }
 
     #[test]
     fn versions_compare_by_number() {
