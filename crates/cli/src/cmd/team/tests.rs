@@ -241,3 +241,75 @@ async fn a_server_that_is_down_is_exit_4_and_the_list_waits() {
         .unwrap();
     assert_eq!(row.home, Home::Joining);
 }
+
+/// Signs in from `home`, approving the code as `who` while the command waits.
+async fn sign_in_approved(
+    fake: &FakeServer,
+    home: &Arc<TempHome>,
+    who: &testkit::server::TestPerson,
+    codes: usize,
+) -> (Exit, String) {
+    let h = home.clone();
+    let url = fake.url.clone();
+    let signing = tokio::task::spawn_blocking(move || {
+        h.run(
+            Command::SignIn {
+                server: Some(url),
+                name: Some("ana-mac".into()),
+            },
+            None,
+        )
+    });
+    let mut approved = Vec::new();
+    while approved.len() < codes && !signing.is_finished() {
+        if let Some(code) = fake.waiting_sign_in()
+            && !approved.contains(&code)
+        {
+            fake.approve_sign_in(&code, who).unwrap();
+            approved.push(code);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    signing.await.unwrap()
+}
+
+/// The server answers 409 `wrong_state` to the id of a removed machine. Before, sign-in stopped
+/// there and the machine could never sign in again; now the store makes a new id and the
+/// sign-in starts again with a new code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_machine_signs_in_again_as_a_new_one() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let home = Arc::new(TempHome::new());
+    let (exit, printed) = sign_in_approved(&fake, &home, &ana, 1).await;
+    assert_eq!(exit, Exit::Done, "{printed}");
+    let first = home.store().machine_id(system_now()).unwrap();
+
+    fake.remove_machine(&api::MachineId::new(&first));
+    let (exit, printed) = sign_in_approved(&fake, &home, &ana, 2).await;
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(printed.contains("signs in as a new machine"), "{printed}");
+    let second = home.store().machine_id(system_now()).unwrap();
+    assert_ne!(second, first);
+
+    // The new token is the new machine's, and it works.
+    let token = home.secrets.get(TOKEN_SECRET).unwrap().unwrap();
+    let server = Server::new(
+        http_client(&NetConfig::default()).unwrap(),
+        &fake.url,
+        Some(token),
+    );
+    let reply: local_core::net::Reply<api::requests::Board> = server
+        .route::<(), _>(
+            "board",
+            &[team.as_str(), &testkit::server::new_id()],
+            None,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(&reply, local_core::net::Reply::Refused { status: 404, .. }),
+        "{reply:?}"
+    );
+}

@@ -1035,13 +1035,13 @@ fn sign_in_status(w: &mut World, code: &str, now: Millis) -> Answer {
 }
 
 fn sign_in_use(w: &mut World, code: &str, req: SignInUse, now: Millis) -> Answer {
-    let Some(s) = w.sign_ins.get_mut(code) else {
+    let Some(s) = w.sign_ins.get(code) else {
         return refusal(Refusal::new(Code::NotFound));
     };
     if s.machine != req.machine {
         return refusal(Refusal::new(Code::NotAllowed));
     }
-    s.state = match rules::people::sign_in_step(
+    let next = match rules::people::sign_in_step(
         s.state,
         rules::people::SignInMove::Use,
         s.expires_at,
@@ -1052,6 +1052,20 @@ fn sign_in_use(w: &mut World, code: &str, req: SignInUse, now: Millis) -> Answer
     };
     let user = s.user.clone().expect("an approved code has its person");
     let (machine, name) = (s.machine.clone(), s.machine_name.clone());
+    // As the server: a removed machine, or another person's, keeps its row and its id can't
+    // sign in again (the code stays approved); the machine signs in as a new one.
+    if w.machines
+        .get(&machine)
+        .is_some_and(|m| m.removed || m.user != user)
+    {
+        return refusal(Refusal::with_message(
+            Code::WrongState,
+            "This machine was removed, or belongs to another person. Sign in as a new machine.",
+        ));
+    }
+    if let Some(s) = w.sign_ins.get_mut(code) {
+        s.state = next;
+    }
     let token = w.register_machine(&machine, &name, &user, now);
     (
         200,
