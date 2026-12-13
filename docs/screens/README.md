@@ -16,3 +16,9 @@ cargo build -p cli
 AGENT_SYNC_BIN=target/debug/agent-sync \
   cargo run -p desktop --features test-support,hot-ui --example real_core -- docs/screens
 ```
+
+`files-*.png`, `now-files-need-you-light.png` and `work-with-plan-light.png` are the Files
+screen's scenes (project files): up to date, many files gone from the folder, two versions
+kept, a file held back, the offer to share with a team, and a file's local history. Against
+the real core, `real_core.rs` also draws `real-files-*.png` and puts a removed folder back,
+once the core's file routes are in.
