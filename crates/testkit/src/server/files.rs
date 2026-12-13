@@ -678,7 +678,7 @@ pub(super) fn route(
                     200,
                     RepositoryProject {
                         project: w.project_view(&id),
-                        shortcuts: Vec::new(),
+                        shortcuts: w.repository_shortcuts(&repo),
                         attached_now: false,
                     },
                     now,
@@ -718,7 +718,7 @@ pub(super) fn route(
                         200,
                         RepositoryProject {
                             project: w.project_view(&current),
-                            shortcuts: Vec::new(),
+                            shortcuts: w.repository_shortcuts(&repo),
                             attached_now: false,
                         },
                         now,
@@ -741,7 +741,7 @@ pub(super) fn route(
                         200,
                         RepositoryProject {
                             project: w.project_view(&req.project),
-                            shortcuts: Vec::new(),
+                            shortcuts: w.repository_shortcuts(&repo),
                             attached_now: outcome == rules::project::SetOutcome::Attached,
                         },
                         now,

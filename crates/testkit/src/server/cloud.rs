@@ -103,6 +103,16 @@ impl World {
         }
     }
 
+    /// A repository's shortcuts, as `GET …/repositories/{r}/project` lists them.
+    pub(super) fn repository_shortcuts(&self, repository: &RepositoryId) -> Vec<ShortcutView> {
+        self.cloud
+            .shortcuts
+            .iter()
+            .filter(|s| &s.repository == repository)
+            .map(|s| self.shortcut_view(s))
+            .collect()
+    }
+
     fn key_scope(&self, key: &Key) -> CloudKeyScope {
         CloudKeyScope {
             team: key.team.clone(),
