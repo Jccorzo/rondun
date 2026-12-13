@@ -1711,6 +1711,17 @@ mod tests {
             .pulled("f-1", 3, Some("dd"), Some(&stat("dd")), T0)
             .unwrap();
         assert_eq!(again.base_version, 3);
+        // The team deletes it, and the agent makes it again: the delete goes back over it.
+        s.record_head("lib", &view("f-1", "a.md", 4, None)).unwrap();
+        let gone = s.pulled("f-1", 4, None, None, T0).unwrap();
+        assert!(gone.base_deleted);
+        let made = s
+            .record_change(&change("lib", "a.md", None, Some("ee")), T0)
+            .unwrap();
+        assert_eq!(made.held, Some(HeldBack::ReadOnly));
+        let removed = s.pulled("f-1", 4, None, None, T0).unwrap();
+        assert_eq!((removed.sync, removed.on_disk), (FileSync::Synced, false));
+        assert!(removed.base_deleted && removed.base_sha256.is_none());
     }
 
     #[test]
