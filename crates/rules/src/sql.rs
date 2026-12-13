@@ -11,6 +11,7 @@ use crate::claim::{ClaimState, ClaimStatus, claim_status, paths_overlap};
 use crate::item::{Intake, TrackerState, item_status};
 use crate::repository::{Home, UploadState, share_status};
 use crate::session::{SessionState, SessionStatus, session_status, session_word};
+use crate::takeover::{TakeoverState, takeover_status};
 
 /// The type of a rule's parameter or result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +89,15 @@ pub const PATHS_OVERLAP: Rule = Rule {
     body: include_str!("sql/paths_overlap.sql"),
 };
 
-/// Every rule, in the order migrations create them.
+pub const TAKEOVER_STATUS: Rule = Rule {
+    name: "takeover_status",
+    params: &[("state", SqlType::Text), ("offer_left", SqlType::Bool)],
+    returns: SqlType::Text,
+    body: include_str!("sql/takeover_status.sql"),
+};
+
+/// Every rule, in the order they were added. A database made before a rule was added needs a
+/// migration of its own that creates it ([`postgres_function`] is `CREATE OR REPLACE`).
 pub const RULES: &[Rule] = &[
     SESSION_STATUS,
     CLAIM_STATUS,
@@ -96,6 +105,7 @@ pub const RULES: &[Rule] = &[
     SESSION_WORD,
     SHARE_STATUS,
     PATHS_OVERLAP,
+    TAKEOVER_STATUS,
 ];
 
 /// The Postgres function for a rule, named `<schema>.r_<name>` (plan 01, 3.1).
@@ -224,7 +234,8 @@ pub const SAMPLE_PATHS: &[&str] = &["a", "a/", "a/b", "a/b/", "a/bc", "ab", "b/"
 ///
 /// Inputs that are words run over the whole list of the input's type, plus NULL where the input
 /// may be missing (`item_status`'s claim when the item has no held claim, `share_status`'s
-/// upload when the record has no outbox row). That is 12 + 56 + 72 + 14 + 16 = 170 combinations.
+/// upload when the record has no outbox row). That is 12 + 56 + 72 + 14 + 16 = 170 combinations,
+/// plus 8 of `takeover_status`.
 /// Plan 01 reports 138; it doesn't list its inputs. One reading that gives exactly 138 limits
 /// `item_status`'s claim to what a held claim can read as (`live`, `paused`, `expired`, none)
 /// and `share_status`'s home to `machine` and `team`: 12 + 56 + 48 + 14 + 8. This list is a
@@ -297,6 +308,15 @@ pub fn combinations() -> Vec<Case> {
                 rule: SHARE_STATUS,
                 args: vec![word(home), opt_word(upload)],
                 expected: word(share_status(home, upload)),
+            });
+        }
+    }
+    for &state in TakeoverState::ALL {
+        for offer_left in bools {
+            out.push(Case {
+                rule: TAKEOVER_STATUS,
+                args: vec![word(state), Value::Bool(offer_left)],
+                expected: word(takeover_status(state, offer_left)),
             });
         }
     }
@@ -399,6 +419,7 @@ mod tests {
         assert_eq!(count(ITEM_STATUS), 72);
         assert_eq!(count(SESSION_WORD), 14);
         assert_eq!(count(SHARE_STATUS), 16);
+        assert_eq!(count(TAKEOVER_STATUS), 8);
         assert_eq!(
             count(PATHS_OVERLAP),
             SAMPLE_PATHS.len() * SAMPLE_PATHS.len()

@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "no_answer",
+    "message": "The team server didn't answer. Try again when it can be reached."
+  }
+}

@@ -7,7 +7,7 @@
 use crate::common::*;
 use crate::error::ErrorDetail;
 use crate::views::*;
-use crate::word::Word;
+use crate::word::{OpenWord, Word};
 use rules::checkpoint::CheckpointMode;
 use rules::claim::PathMode;
 use rules::item::Intake;
@@ -493,12 +493,23 @@ pub struct CloudKeysAnswer {
     pub actions: Vec<ActionView>,
 }
 
-/// `GET /v0/me`, in the browser: who is signed in and their teams. 401 when signed out.
+/// `GET /v0/me`: who is signed in and their teams, for the web app's cookie or a machine token
+/// (`join` by team name reads it). 401 when signed out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MeAnswer {
     pub server_time: Time,
     pub person: PersonRef,
     pub teams: Vec<TeamView>,
+}
+
+/// `202 Accepted` from the local core: a write in a team repository was recorded in the outbox
+/// and waits to be sent. The final answer is the outbox row's, once the core sent it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitingAnswer {
+    /// Always `waiting` here.
+    pub share: OpenWord<rules::repository::ShareStatus>,
+    /// The outbox row's number.
+    pub outbox: i64,
 }
 
 /// `GET /notes`: suggested notes first, then accepted ones, with the counts.

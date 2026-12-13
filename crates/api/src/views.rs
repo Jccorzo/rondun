@@ -16,7 +16,7 @@ use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role};
 use rules::repository::{CheckpointSetting, Home, Overlap, ShareStatus};
 use rules::session::{Agent, PauseReason, SessionState, SessionWord};
 use rules::setup::ConnectionWord;
-use rules::takeover::{TakeoverReason, TakeoverState};
+use rules::takeover::{TakeoverReason, TakeoverStatus};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -71,6 +71,20 @@ pub struct SessionView {
     pub ended_at: Option<Time>,
     pub share: OpenWord<ShareStatus>,
     pub actions: Vec<ActionView>,
+    /// The paths an open session really edited, each with when it last did, newest first; empty
+    /// for a closed session. A teammate's edit check reads them to warn before an edit; how
+    /// recent counts is decided by `rules`, when read. Missing in copies saved before it
+    /// existed: read as none.
+    #[serde(default)]
+    pub touched: Vec<TouchView>,
+}
+
+/// A path a session edited (`touches`), with the last time it did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TouchView {
+    /// A repository path with `/`, the same form as [`PathView::path`].
+    pub path: String,
+    pub at: Time,
 }
 
 /// Who holds an item now.
@@ -82,6 +96,10 @@ pub struct HolderView {
     pub person: Option<PersonRef>,
     pub claim: OpenWord<ClaimStatus>,
     pub lease_until: Time,
+    /// The paths its claim declared, so a teammate's edit check sees them before the edit.
+    /// Missing in copies saved before it existed: read as none.
+    #[serde(default)]
+    pub paths: Vec<PathView>,
 }
 
 /// A work item.
@@ -148,7 +166,9 @@ pub struct TakeoverView {
     pub from_session: SessionId,
     pub to_session: Option<SessionId>,
     pub reason: OpenWord<TakeoverReason>,
-    pub state: OpenWord<TakeoverState>,
+    /// Read now (`rules::takeover::takeover_status`): an offer past `offered_until` is
+    /// `expired`, never `offered`.
+    pub status: OpenWord<TakeoverStatus>,
     pub offered_until: Time,
     /// The checkpoint it continues from, fixed when accepted.
     pub from_seq: Option<i64>,

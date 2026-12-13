@@ -24,5 +24,8 @@ pub mod word;
 pub use common::*;
 pub use error::{Current, ErrorBody, ErrorDetail};
 pub use routes::{Caller, Method, ROUTES, Route};
-pub use version::{Compat, THIS_VERSION, VERSION_HEADER, Version, compat};
+pub use version::{
+    Compat, SURFACE_HEADER, THIS_VERSION, VERSION_HEADER, Version, compat, surface_from_header,
+    surface_header_value,
+};
 pub use word::{OpenWord, Word};

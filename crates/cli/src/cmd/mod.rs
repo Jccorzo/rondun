@@ -38,12 +38,13 @@ impl Exit {
         }
     }
 
-    /// The exit for a refusal from `rules`.
+    /// The exit for a refusal or failure code from `rules`.
     pub fn for_refusal(code: rules::Code) -> Exit {
-        if code.exit_code() == 3 {
-            Exit::Conflict
-        } else {
-            Exit::WrongUse
+        match code.exit_code() {
+            1 => Exit::Unexpected,
+            3 => Exit::Conflict,
+            4 => Exit::ServerNotReached,
+            _ => Exit::WrongUse,
         }
     }
 }
@@ -62,5 +63,10 @@ mod tests {
     fn refusals_map_to_exit_codes() {
         assert_eq!(Exit::for_refusal(rules::Code::ItemTaken).code(), 3);
         assert_eq!(Exit::for_refusal(rules::Code::BadInput).code(), 2);
+        assert_eq!(Exit::for_refusal(rules::Code::NoAnswer).code(), 4);
+        assert_eq!(Exit::for_refusal(rules::Code::LocalStore).code(), 1);
+        for &code in <rules::Code as rules::ClosedList>::ALL {
+            assert_eq!(i32::from(Exit::for_refusal(code).code()), code.exit_code());
+        }
     }
 }

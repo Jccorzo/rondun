@@ -181,6 +181,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<checkpoint::CheckpointMode>(),
         info::<checkpoint::ConversationAccess>(),
         info::<takeover::TakeoverState>(),
+        info::<takeover::TakeoverStatus>(),
         info::<takeover::TakeoverReason>(),
         info::<message::MessageKind>(),
         info::<message::MessageState>(),

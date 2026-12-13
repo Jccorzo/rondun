@@ -37,6 +37,12 @@
         "claim": "live",
         "handle": "s_7f3k",
         "lease_until": 1797163860000,
+        "paths": [
+          {
+            "mode": "shared",
+            "path": "src/checkout/"
+          }
+        ],
         "person": {
           "id": "a0a00000-0000-4000-8000-000000000001",
           "name": "Ana"
@@ -184,6 +190,12 @@
         "name": "Ana"
       },
       "share": "shared",
+      "touched": [
+        {
+          "at": 1797163020000,
+          "path": "src/checkout/cart.rs"
+        }
+      ],
       "word": "working"
     },
     {
@@ -209,6 +221,12 @@
         "name": "Ana"
       },
       "share": "shared",
+      "touched": [
+        {
+          "at": 1797163020000,
+          "path": "src/checkout/cart.rs"
+        }
+      ],
       "word": "stopped"
     }
   ]
