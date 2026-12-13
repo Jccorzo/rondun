@@ -524,8 +524,9 @@ fn continue_from_team(
     use api::views::TakeoverView;
     use local_core::net::Reply;
     let now = now();
+    // An item this machine never saw comes from the copy of the team's board.
     let item = store
-        .item_by_ref(&row.id, wanted, now)
+        .team_item(&row.id, wanted, now)
         .map_err(|_| wrong(format!("no item {wanted} in this repository")))?;
     let shared = store
         .shared_id(&row.id, &item.id, now)
