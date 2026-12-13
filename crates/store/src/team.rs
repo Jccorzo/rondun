@@ -487,6 +487,7 @@ mod tests {
             last_event_at: api::Time(T0.0),
             ended_at: None,
             share: rules::repository::ShareStatus::Shared.into(),
+            touched: vec![],
             actions: vec![],
         };
         // Still working on the server: nothing changes here.
