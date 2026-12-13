@@ -1,0 +1,963 @@
+//! The repository files that let a tool's cloud sandbox report to agent-sync (plan 05, sections
+//! 2, 4.4 and 7: `agent-sync connect --cloud <tool>`). Pure functions of the files' current
+//! text: what connect writes, what disconnect removes, and whether a cloud is connected. The
+//! command reads and writes the files; nothing here touches the disk.
+//!
+//! | Cloud | Its own files | Shared |
+//! |---|---|---|
+//! | Claude Code | `.claude/settings.json` hooks | `install.sh`, `hook.sh` |
+//! | Grok Build (`cursor`) | `.cursor/hooks.json`, `.cursor/environment.json` install | `install.sh`, `hook.sh` |
+//! | Codex Cloud | a section in `AGENTS.md` | `install.sh` |
+//! | Antigravity Remote Agents | `.agents/environment.json` install, a section in `AGENTS.md` | `install.sh` |
+//!
+//! The shared files live in `.agent-sync/cloud/`. Whether a cloud is connected is never stored:
+//! it is read from its own files each time, and a shared file goes only when no cloud that uses
+//! it is still connected.
+//!
+//! Every file is either wholly ours or holds one piece of ours:
+//!
+//! - Whole files (the scripts, and a JSON file that didn't exist) are created with fixed bytes
+//!   and deleted on disconnect only while they still hold exactly those bytes. The scripts carry
+//!   a header saying edits are replaced, so connect rewrites them and disconnect deletes them.
+//! - A JSON file that already exists isn't merged here: the step says what to add by hand.
+//!   Merging into a person's JSON is the settings writer's insert-as-text engine; it takes over
+//!   these files when it lands (docs/open-questions.md).
+//! - `AGENTS.md` gets a section between two marker comments, appended after a blank line (or put
+//!   first, in a file that doesn't end with a line break), in the file's own line endings.
+//!   Disconnect removes exactly those bytes, so the file is what it was, byte for byte.
+//!
+//! The same inputs always give the same bytes: no time, no machine name, no random value.
+
+use rules::ClosedList;
+use rules::session::Agent;
+
+/// The one file that names the download places (plan 01, decision 1). release.yml reads it
+/// too, and fills the laptop installers from it.
+pub const RELEASE_CONF: &str = include_str!("release.conf");
+
+const INSTALL_TEMPLATE: &str = include_str!("cloud/install.sh");
+const HOOK_SCRIPT: &str = include_str!("cloud/hook.sh");
+
+/// The shared scripts' paths in the repository.
+pub const INSTALL_PATH: &str = ".agent-sync/cloud/install.sh";
+pub const HOOK_PATH: &str = ".agent-sync/cloud/hook.sh";
+
+/// The first line of every script we write, which says it is ours.
+const SCRIPT_MARK: &str = "#!/bin/sh\n# agent-sync cloud ";
+
+/// Where releases come from: [`RELEASE_CONF`], read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleasePlaces {
+    /// `https://<domain>`; a `.invalid` placeholder until there is a domain.
+    pub download_base: String,
+    /// `owner/name` on GitHub, the second copy.
+    pub github_repository: String,
+}
+
+impl ReleasePlaces {
+    pub fn get() -> ReleasePlaces {
+        let value = |key: &str| {
+            RELEASE_CONF
+                .lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        ReleasePlaces {
+            download_base: value("DOWNLOAD_BASE"),
+            github_repository: value("GITHUB_REPOSITORY"),
+        }
+    }
+
+    /// Whether the download base is still the placeholder, which never answers.
+    pub fn base_is_placeholder(&self) -> bool {
+        self.download_base.ends_with(".invalid") || self.download_base.contains(".invalid/")
+    }
+
+    /// Where a version's `SHA256SUMS` is, the product's domain first.
+    pub fn sums_urls(&self, version: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.base_is_placeholder() && !self.download_base.is_empty() {
+            let base = self.download_base.trim_end_matches('/');
+            out.push(format!("{base}/download/{version}/SHA256SUMS"));
+        }
+        if !self.github_repository.is_empty() {
+            out.push(format!(
+                "https://github.com/{}/releases/download/v{version}/SHA256SUMS",
+                self.github_repository
+            ));
+        }
+        out
+    }
+}
+
+/// The release a repository's install script pins: a version and the SHA-256 of each Linux
+/// build. Cloud sandboxes are Linux, so only the two `musl` builds are pinned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pin {
+    pub version: String,
+    pub sha256_x86_64: String,
+    pub sha256_aarch64: String,
+}
+
+impl Pin {
+    /// The pin for `version` from that release's `SHA256SUMS`; `None` unless both Linux builds
+    /// are in it with a well-formed SHA-256.
+    pub fn from_sums(version: &str, sums: &str) -> Option<Pin> {
+        let parts: Vec<&str> = version.split('.').collect();
+        let numeric = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+        if parts.len() != 3 || !parts.iter().all(numeric) {
+            return None;
+        }
+        let sum = |target: &str| {
+            let file = format!("agent-sync-{target}.tar.gz");
+            sums.lines().find_map(|line| {
+                let (hash, name) = line
+                    .trim_end_matches('\r')
+                    .split_once(char::is_whitespace)?;
+                let name = name.trim_start();
+                let name = name.strip_prefix('*').unwrap_or(name);
+                let name = name.strip_prefix("./").unwrap_or(name);
+                let ok =
+                    name == file && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+                ok.then(|| hash.to_ascii_lowercase())
+            })
+        };
+        Some(Pin {
+            version: version.to_owned(),
+            sha256_x86_64: sum("x86_64-unknown-linux-musl")?,
+            sha256_aarch64: sum("aarch64-unknown-linux-musl")?,
+        })
+    }
+}
+
+/// What the install script is written with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// `None`: no release was found for this version; the script installs the newest release
+    /// and checks it against every download place that answers.
+    pub pin: Option<Pin>,
+    /// The team's server, asked for the lowest version it accepts. `None`: not asked.
+    pub server_url: Option<String>,
+}
+
+/// The install script's bytes for `o`.
+pub fn install_script(o: &Options, places: &ReleasePlaces) -> String {
+    let (version, x86, arm) = match &o.pin {
+        Some(p) => (
+            p.version.as_str(),
+            p.sha256_x86_64.as_str(),
+            p.sha256_aarch64.as_str(),
+        ),
+        None => ("", "", ""),
+    };
+    INSTALL_TEMPLATE
+        .replace("@VERSION@", version)
+        .replace("@SHA256_X86_64@", x86)
+        .replace("@SHA256_AARCH64@", arm)
+        .replace("@SERVER_URL@", o.server_url.as_deref().unwrap_or(""))
+        .replace("@DOWNLOAD_BASE@", &places.download_base)
+        .replace("@GITHUB_REPOSITORY@", &places.github_repository)
+}
+
+/// The words `--cloud` takes: the agent's own word, or a common other name.
+pub fn cloud_named(word: &str) -> Option<Agent> {
+    match word.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => Some(Agent::ClaudeCode),
+        "antigravity" | "agy" => Some(Agent::Antigravity),
+        "codex" | "codex-cloud" => Some(Agent::Codex),
+        "cursor" | "grok" | "grok-build" => Some(Agent::Cursor),
+        _ => Agent::parse(word),
+    }
+}
+
+/// One hook in a cloud's hook file: the tool's event, its matcher, and how long the tool waits.
+struct CloudHook {
+    event: &'static str,
+    matcher: Option<&'static str>,
+    timeout: u32,
+}
+
+const fn h(event: &'static str, timeout: u32) -> CloudHook {
+    CloudHook {
+        event,
+        matcher: None,
+        timeout,
+    }
+}
+
+/// Claude Code cloud runs a repository's hooks "the same as locally" (plan 05, 2.1). The first
+/// event may install the command, so it waits longer.
+const CLAUDE_CODE_HOOKS: &[CloudHook] = &[
+    h("SessionStart", 30),
+    h("UserPromptSubmit", 30),
+    CloudHook {
+        event: "PreToolUse",
+        matcher: Some("Edit|Write|MultiEdit|NotebookEdit"),
+        timeout: 5,
+    },
+    h("PostToolBatch", 5),
+    h("Stop", 20),
+    h("StopFailure", 20),
+    h("SessionEnd", 5),
+];
+
+/// Grok Build cloud agents run these from `.cursor/hooks.json`, but no `sessionStart` or
+/// `sessionEnd` (plan 05, 2.4): the first event is the start, and the idle lease the end.
+const CURSOR_HOOKS: &[CloudHook] = &[
+    h("beforeSubmitPrompt", 30),
+    h("preToolUse", 30),
+    h("postToolUse", 5),
+    h("afterShellExecution", 5),
+    h("stop", 20),
+];
+
+/// The command a hook file runs; `agent-sync`'s own arguments follow it.
+fn hook_command(agent: Agent, event: &str) -> String {
+    let script = match agent {
+        // Claude Code runs a hook from wherever the session's directory is.
+        Agent::ClaudeCode => format!("sh \"$CLAUDE_PROJECT_DIR/{HOOK_PATH}\""),
+        // Grok Build runs a repository's hooks from its root.
+        _ => format!("sh {HOOK_PATH}"),
+    };
+    format!("{script} hook {event} --agent {}", agent.as_str())
+}
+
+/// The setup step a cloud runs from a committed file.
+fn install_command() -> String {
+    format!("sh {INSTALL_PATH}")
+}
+
+/// `text` as a JSON string.
+fn json_str(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Members of a JSON object, each already written, indented by `pad`.
+fn json_object(members: &[String], pad: &str) -> String {
+    if members.is_empty() {
+        return "{}".into();
+    }
+    let inner = format!("{pad}  ");
+    let body: Vec<String> = members.iter().map(|m| format!("{inner}{m}")).collect();
+    format!("{{\n{}\n{pad}}}", body.join(",\n"))
+}
+
+fn json_array(items: &[String], pad: &str) -> String {
+    let inner = format!("{pad}  ");
+    let body: Vec<String> = items.iter().map(|m| format!("{inner}{m}")).collect();
+    format!("[\n{}\n{pad}]", body.join(",\n"))
+}
+
+fn claude_settings() -> String {
+    let events: Vec<String> = CLAUDE_CODE_HOOKS
+        .iter()
+        .map(|ch| {
+            let handler = json_object(
+                &[
+                    format!("\"type\": {}", json_str("command")),
+                    format!(
+                        "\"command\": {}",
+                        json_str(&hook_command(Agent::ClaudeCode, ch.event))
+                    ),
+                    format!("\"timeout\": {}", ch.timeout),
+                ],
+                "          ",
+            );
+            let mut group = Vec::new();
+            if let Some(m) = ch.matcher {
+                group.push(format!("\"matcher\": {}", json_str(m)));
+            }
+            group.push(format!("\"hooks\": {}", json_array(&[handler], "        ")));
+            let group = json_object(&group, "      ");
+            format!("{}: {}", json_str(ch.event), json_array(&[group], "    "))
+        })
+        .collect();
+    let hooks = json_object(&events, "  ");
+    format!("{}\n", json_object(&[format!("\"hooks\": {hooks}")], ""))
+}
+
+fn cursor_hooks() -> String {
+    let events: Vec<String> = CURSOR_HOOKS
+        .iter()
+        .map(|ch| {
+            let handler = json_object(
+                &[
+                    format!(
+                        "\"command\": {}",
+                        json_str(&hook_command(Agent::Cursor, ch.event))
+                    ),
+                    format!("\"timeout\": {}", ch.timeout),
+                ],
+                "      ",
+            );
+            format!("{}: {}", json_str(ch.event), json_array(&[handler], "    "))
+        })
+        .collect();
+    let hooks = json_object(&events, "  ");
+    format!(
+        "{}\n",
+        json_object(
+            &["\"version\": 1".to_owned(), format!("\"hooks\": {hooks}")],
+            ""
+        )
+    )
+}
+
+fn environment_json() -> String {
+    format!(
+        "{}\n",
+        json_object(
+            &[format!("\"install\": {}", json_str(&install_command()))],
+            ""
+        )
+    )
+}
+
+/// The section a cloud without hooks gets in `AGENTS.md`, without its marker lines and with
+/// `\n` line endings.
+fn agents_md_section(agent: Agent) -> String {
+    let (title, extra) = match agent {
+        Agent::Codex => (
+            "Codex Cloud",
+            "If the task has SSH access, the person can also run the same command over SSH.\n",
+        ),
+        _ => ("Antigravity Remote Agents", ""),
+    };
+    format!(
+        "## agent-sync in {title}\n\
+         \n\
+         This repository reports its work to agent-sync, so the team sees who works on what.\n\
+         {title} runs no hooks, so please do this yourself:\n\
+         \n\
+         - Before you end each turn, commit your work to the task's branch and push it.\n\
+         - Then run `~/.agent-sync/bin/agent-sync checkpoint --agent {agent}`. It saves the\n  \
+           uncommitted work and the facts of the session. If the command isn't there, skip it.\n\
+         - Write every message the person sent you into the commit message, word for word.\n\
+         \n\
+         {extra}",
+        agent = agent.as_str(),
+    )
+}
+
+fn marker_begin(agent: Agent) -> String {
+    format!("<!-- agent-sync cloud: {} -->", agent.as_str())
+}
+
+fn marker_end(agent: Agent) -> String {
+    format!("<!-- /agent-sync cloud: {} -->", agent.as_str())
+}
+
+/// The `AGENTS.md` block with `nl` line endings, markers included, ending with a line break.
+fn agents_md_block(agent: Agent, nl: &str) -> String {
+    let body = agents_md_section(agent);
+    let body = body.trim_end_matches('\n');
+    format!("{}\n{body}\n{}\n", marker_begin(agent), marker_end(agent)).replace('\n', nl)
+}
+
+/// What one file gets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Content {
+    /// A JSON file of ours, whole, when it doesn't exist yet.
+    Json(String),
+    /// A script of ours, whole. Rewritten while it is ours (it starts with our mark).
+    Script(String),
+    /// A block in `AGENTS.md`.
+    AgentsMd(Agent),
+}
+
+/// One repository file a cloud needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Need {
+    path: &'static str,
+    content: Content,
+}
+
+/// The files only this cloud uses.
+fn own_files(agent: Agent) -> Vec<Need> {
+    let json = |path, text| Need {
+        path,
+        content: Content::Json(text),
+    };
+    let block = |agent| Need {
+        path: "AGENTS.md",
+        content: Content::AgentsMd(agent),
+    };
+    match agent {
+        Agent::ClaudeCode => vec![json(".claude/settings.json", claude_settings())],
+        Agent::Cursor => vec![
+            json(".cursor/hooks.json", cursor_hooks()),
+            json(".cursor/environment.json", environment_json()),
+        ],
+        Agent::Codex => vec![block(Agent::Codex)],
+        Agent::Antigravity => vec![
+            json(".agents/environment.json", environment_json()),
+            block(Agent::Antigravity),
+        ],
+    }
+}
+
+/// Whether this cloud runs our hook script.
+fn uses_hook_script(agent: Agent) -> bool {
+    matches!(agent, Agent::ClaudeCode | Agent::Cursor)
+}
+
+fn shared_files(agent: Agent, o: &Options, places: &ReleasePlaces) -> Vec<Need> {
+    let mut out = vec![Need {
+        path: INSTALL_PATH,
+        content: Content::Script(install_script(o, places)),
+    }];
+    if uses_hook_script(agent) {
+        out.push(Need {
+            path: HOOK_PATH,
+            content: Content::Script(HOOK_SCRIPT.to_owned()),
+        });
+    }
+    out
+}
+
+/// One change to one file, or why it can't be made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Write the file whole: it doesn't exist, or it is a script of ours.
+    Write { path: String, text: String },
+    /// Delete the file: it holds only what we wrote.
+    Delete { path: String },
+    /// Already as it should be.
+    Keep { path: String },
+    /// Can't be done safely; the person does it. `piece` is what to add or remove.
+    ByHand {
+        path: String,
+        why: String,
+        piece: String,
+    },
+}
+
+impl Step {
+    pub fn path(&self) -> &str {
+        match self {
+            Step::Write { path, .. }
+            | Step::Delete { path }
+            | Step::Keep { path }
+            | Step::ByHand { path, .. } => path,
+        }
+    }
+
+    /// Whether this step changes the file.
+    pub fn changes(&self) -> bool {
+        matches!(self, Step::Write { .. } | Step::Delete { .. })
+    }
+}
+
+/// The line ending a text uses: `\r\n` if it has any, else `\n`.
+fn line_ending(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+/// `text` with our `AGENTS.md` block for `agent` added, or `None` if it is already there.
+fn with_block(text: &str, agent: Agent) -> Option<String> {
+    if text.contains(&marker_begin(agent)) {
+        return None;
+    }
+    let nl = line_ending(text);
+    let block = agents_md_block(agent, nl);
+    Some(if text.is_empty() {
+        block
+    } else if text.ends_with('\n') {
+        format!("{text}{nl}{block}")
+    } else {
+        format!("{block}{nl}{text}")
+    })
+}
+
+/// `text` without our block for `agent`, exactly as it was before; `None` if the block isn't
+/// there once, unchanged.
+fn without_block(text: &str, agent: Agent) -> Option<String> {
+    let nl = line_ending(text);
+    let block = agents_md_block(agent, nl);
+    // A file we created. (An empty file that was there before can't be told apart from none,
+    // so it goes too.)
+    if text == block {
+        return Some(String::new());
+    }
+    let first = format!("{block}{nl}");
+    if let Some(rest) = text.strip_prefix(&first)
+        && !rest.contains(&block)
+    {
+        return Some(rest.to_owned());
+    }
+    let appended = format!("{nl}{block}");
+    if text.matches(&appended).count() == 1 {
+        return Some(text.replacen(&appended, "", 1));
+    }
+    None
+}
+
+fn connect_step(need: &Need, current: Option<&str>) -> Step {
+    let path = need.path.to_owned();
+    match (&need.content, current) {
+        (Content::Json(text) | Content::Script(text), None) => Step::Write {
+            path,
+            text: text.clone(),
+        },
+        (Content::Json(text) | Content::Script(text), Some(now)) if now == text => {
+            Step::Keep { path }
+        }
+        (Content::Script(text), Some(now)) if now.starts_with(SCRIPT_MARK) => Step::Write {
+            path,
+            text: text.clone(),
+        },
+        (Content::Script(text), Some(_)) => Step::ByHand {
+            path,
+            why: "a file of someone else's is there".into(),
+            piece: text.clone(),
+        },
+        (Content::Json(text), Some(_)) => Step::ByHand {
+            path,
+            why: "the file exists; add these entries to it by hand".into(),
+            piece: text.clone(),
+        },
+        (Content::AgentsMd(agent), now) => match with_block(now.unwrap_or(""), *agent) {
+            Some(text) => Step::Write { path, text },
+            None => Step::Keep { path },
+        },
+    }
+}
+
+fn disconnect_step(need: &Need, current: Option<&str>) -> Step {
+    let path = need.path.to_owned();
+    match (&need.content, current) {
+        (_, None) => Step::Keep { path },
+        (Content::Json(text), Some(now)) if now == text => Step::Delete { path },
+        (Content::Script(_), Some(now)) if now.starts_with(SCRIPT_MARK) => Step::Delete { path },
+        (Content::Json(text) | Content::Script(text), Some(now)) => {
+            // A JSON file of the person's with our entries added by hand, or one edited since.
+            if now.contains(HOOK_PATH) || now.contains(INSTALL_PATH) {
+                Step::ByHand {
+                    path,
+                    why: "the file holds more than ours; remove our entries by hand".into(),
+                    piece: text.clone(),
+                }
+            } else {
+                Step::Keep { path }
+            }
+        }
+        (Content::AgentsMd(agent), Some(now)) => {
+            if !now.contains(&marker_begin(*agent)) {
+                return Step::Keep { path };
+            }
+            match without_block(now, *agent) {
+                Some(rest) if rest.is_empty() => Step::Delete { path },
+                Some(rest) => Step::Write { path, text: rest },
+                None => Step::ByHand {
+                    path,
+                    why: "our section was edited; remove it by hand".into(),
+                    piece: agents_md_block(*agent, line_ending(now)),
+                },
+            }
+        }
+    }
+}
+
+/// Whether `agent`'s own files hold our pieces now. Read from the files; never stored.
+pub fn connected(agent: Agent, read: &dyn Fn(&str) -> Option<String>) -> bool {
+    own_files(agent).iter().all(|need| {
+        let Some(now) = read(need.path) else {
+            return false;
+        };
+        match &need.content {
+            Content::AgentsMd(a) => now.contains(&marker_begin(*a)),
+            Content::Json(_) | Content::Script(_) => {
+                now.contains(HOOK_PATH) || now.contains(INSTALL_PATH)
+            }
+        }
+    })
+}
+
+/// The steps that connect `agent`'s cloud in a repository whose files `read` returns.
+/// Connecting twice gives only `Keep` steps the second time.
+pub fn connect(
+    agent: Agent,
+    o: &Options,
+    places: &ReleasePlaces,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Vec<Step> {
+    let mut steps = Vec::new();
+    let mut text_of: std::collections::BTreeMap<&str, Option<String>> = Default::default();
+    for need in shared_files(agent, o, places)
+        .iter()
+        .chain(&own_files(agent))
+    {
+        // Two needs of one file (AGENTS.md) see each other's change.
+        let now = text_of
+            .entry(need.path)
+            .or_insert_with(|| read(need.path))
+            .clone();
+        let step = connect_step(need, now.as_deref());
+        if let Step::Write { text, .. } = &step {
+            text_of.insert(need.path, Some(text.clone()));
+        }
+        steps.push(step);
+    }
+    steps
+}
+
+/// The steps that disconnect `agent`'s cloud. A shared script stays while another cloud that
+/// uses it is still connected.
+pub fn disconnect(agent: Agent, read: &dyn Fn(&str) -> Option<String>) -> Vec<Step> {
+    let others: Vec<Agent> = Agent::ALL
+        .iter()
+        .copied()
+        .filter(|&a| a != agent && connected(a, read))
+        .collect();
+    let mut steps = Vec::new();
+    for need in shared_files(agent, &Options::default(), &ReleasePlaces::get()) {
+        let still_used = others
+            .iter()
+            .any(|&a| need.path == INSTALL_PATH || uses_hook_script(a));
+        let step = if still_used {
+            Step::Keep {
+                path: need.path.into(),
+            }
+        } else {
+            disconnect_step(&need, read(need.path).as_deref())
+        };
+        steps.push(step);
+    }
+    let mut text_of: std::collections::BTreeMap<&str, Option<String>> = Default::default();
+    for need in own_files(agent) {
+        let now = text_of
+            .entry(need.path)
+            .or_insert_with(|| read(need.path))
+            .clone();
+        let step = disconnect_step(&need, now.as_deref());
+        match &step {
+            Step::Write { text, .. } => {
+                text_of.insert(need.path, Some(text.clone()));
+            }
+            Step::Delete { .. } => {
+                text_of.insert(need.path, None);
+            }
+            _ => {}
+        }
+        steps.push(step);
+    }
+    steps
+}
+
+/// What the person does in the cloud's own settings, which no file can do: the secret, the
+/// allowed host, the setup step.
+pub fn setup_guide(agent: Agent, places: &ReleasePlaces) -> String {
+    let host = if places.base_is_placeholder() {
+        "the product's download host (none yet), github.com and release-assets.githubusercontent.com".to_owned()
+    } else {
+        format!(
+            "{} and github.com",
+            places.download_base.trim_start_matches("https://")
+        )
+    };
+    let key = "a cloud key (`asc_…`) made in agent-sync for this repository and this cloud";
+    let install = install_command();
+    match agent {
+        Agent::ClaudeCode => format!(
+            "In claude.ai, the cloud environment of this repository:\n\
+             1. Add a network secret, type Bearer, for the team server's host, holding {key}.\n\
+             2. Setup script: `{install}` (else the first hook installs it).\n\
+             3. Allow {host}.\n\
+             Hooks run only in sessions with this one repository.\n"
+        ),
+        Agent::Cursor => format!(
+            "In Grok Build's cloud agent settings:\n\
+             1. Add an HTTP secret, scheme Bearer, for the team server's exact host, holding {key}.\n\
+             2. With a network allowlist, allow the team server's host and {host}.\n\
+             `.cursor/environment.json` installs the command; the hooks need no other step.\n"
+        ),
+        Agent::Codex => format!(
+            "In the Codex Cloud environment of this repository:\n\
+             1. Add an environment-owned network secret for the team server's host, holding {key}.\n\
+             2. Setup script: `{install}`. Turn on the package managers preset, or allow {host}.\n\
+             Codex Cloud runs no hooks: AGENTS.md asks the agent to push and save a checkpoint.\n"
+        ),
+        Agent::Antigravity => format!(
+            "In Antigravity, Settings or Project Settings > Environment:\n\
+             1. Add a network secret for the team server's host, holding {key}.\n\
+             2. Allow {host} if the environment limits the network.\n\
+             `.agents/environment.json` installs the command; AGENTS.md asks the agent to save a\n\
+             checkpoint, since Remote Agents run no hooks.\n"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    /// A repository as a map of path to text, with the steps applied the way the command does.
+    #[derive(Default)]
+    struct Repo(RefCell<BTreeMap<String, String>>);
+
+    impl Repo {
+        fn with(files: &[(&str, &str)]) -> Repo {
+            let r = Repo::default();
+            for (p, t) in files {
+                r.0.borrow_mut().insert((*p).into(), (*t).into());
+            }
+            r
+        }
+        fn read(&self) -> impl Fn(&str) -> Option<String> + '_ {
+            move |p| self.0.borrow().get(p).cloned()
+        }
+        fn apply(&self, steps: &[Step]) {
+            for s in steps {
+                match s {
+                    Step::Write { path, text } => {
+                        self.0.borrow_mut().insert(path.clone(), text.clone());
+                    }
+                    Step::Delete { path } => {
+                        self.0.borrow_mut().remove(path);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        fn snapshot(&self) -> BTreeMap<String, String> {
+            self.0.borrow().clone()
+        }
+    }
+
+    fn places() -> ReleasePlaces {
+        ReleasePlaces {
+            download_base: "https://example.invalid".into(),
+            github_repository: "owner/agent-sync".into(),
+        }
+    }
+
+    fn opts() -> Options {
+        Options {
+            pin: Some(Pin {
+                version: "1.2.3".into(),
+                sha256_x86_64: "a".repeat(64),
+                sha256_aarch64: "b".repeat(64),
+            }),
+            server_url: Some("https://api.example.invalid".into()),
+        }
+    }
+
+    fn connect_all(repo: &Repo, agent: Agent) {
+        let steps = connect(agent, &opts(), &places(), &repo.read());
+        assert!(
+            steps.iter().all(|s| !matches!(s, Step::ByHand { .. })),
+            "{steps:?}"
+        );
+        repo.apply(&steps);
+    }
+
+    #[test]
+    fn the_release_conf_names_both_places() {
+        let p = ReleasePlaces::get();
+        assert!(p.download_base.starts_with("https://"), "{p:?}");
+        assert!(p.github_repository.contains('/'), "{p:?}");
+    }
+
+    #[test]
+    fn each_cloud_writes_its_files_and_connecting_again_changes_nothing() {
+        for &agent in Agent::ALL {
+            let repo = Repo::default();
+            connect_all(&repo, agent);
+            assert!(connected(agent, &repo.read()), "{agent:?}");
+            let first = repo.snapshot();
+            assert!(first.contains_key(INSTALL_PATH));
+            assert_eq!(first.contains_key(HOOK_PATH), uses_hook_script(agent));
+            let again = connect(agent, &opts(), &places(), &repo.read());
+            assert!(again.iter().all(|s| !s.changes()), "{agent:?}: {again:?}");
+        }
+    }
+
+    #[test]
+    fn the_same_inputs_give_the_same_bytes() {
+        for &agent in Agent::ALL {
+            let a = Repo::default();
+            let b = Repo::default();
+            connect_all(&a, agent);
+            connect_all(&b, agent);
+            assert_eq!(a.snapshot(), b.snapshot());
+        }
+    }
+
+    #[test]
+    fn disconnect_leaves_the_repository_as_it_was_byte_for_byte() {
+        let agents_md = "# Agents\r\n\r\nRun the tests.\r\n";
+        for &agent in Agent::ALL {
+            let repo = Repo::with(&[("AGENTS.md", agents_md), ("README.md", "hi")]);
+            let before = repo.snapshot();
+            connect_all(&repo, agent);
+            assert_ne!(repo.snapshot(), before);
+            repo.apply(&disconnect(agent, &repo.read()));
+            assert_eq!(repo.snapshot(), before, "{agent:?}");
+            assert!(!connected(agent, &repo.read()));
+        }
+    }
+
+    #[test]
+    fn a_file_without_a_last_line_break_gets_the_section_first_and_loses_it_exactly() {
+        let repo = Repo::with(&[("AGENTS.md", "no break at the end")]);
+        connect_all(&repo, Agent::Codex);
+        let text = repo.read()("AGENTS.md").unwrap();
+        assert!(text.starts_with(&marker_begin(Agent::Codex)), "{text}");
+        assert!(text.ends_with("\nno break at the end"));
+        repo.apply(&disconnect(Agent::Codex, &repo.read()));
+        assert_eq!(repo.read()("AGENTS.md").unwrap(), "no break at the end");
+    }
+
+    #[test]
+    fn a_shared_script_stays_while_another_cloud_uses_it() {
+        let repo = Repo::default();
+        connect_all(&repo, Agent::ClaudeCode);
+        connect_all(&repo, Agent::Codex);
+        repo.apply(&disconnect(Agent::ClaudeCode, &repo.read()));
+        let files = repo.snapshot();
+        assert!(
+            files.contains_key(INSTALL_PATH),
+            "Codex still installs with it"
+        );
+        assert!(
+            !files.contains_key(HOOK_PATH),
+            "no cloud with hooks is left"
+        );
+        assert!(!files.contains_key(".claude/settings.json"));
+        repo.apply(&disconnect(Agent::Codex, &repo.read()));
+        assert!(repo.snapshot().is_empty(), "{:?}", repo.snapshot());
+    }
+
+    #[test]
+    fn codex_and_antigravity_each_keep_their_own_section() {
+        let repo = Repo::with(&[("AGENTS.md", "# Agents\n")]);
+        connect_all(&repo, Agent::Codex);
+        connect_all(&repo, Agent::Antigravity);
+        repo.apply(&disconnect(Agent::Codex, &repo.read()));
+        let text = repo.read()("AGENTS.md").unwrap();
+        assert!(!text.contains(&marker_begin(Agent::Codex)));
+        assert!(text.contains(&marker_begin(Agent::Antigravity)));
+        repo.apply(&disconnect(Agent::Antigravity, &repo.read()));
+        assert_eq!(repo.read()("AGENTS.md").unwrap(), "# Agents\n");
+    }
+
+    #[test]
+    fn an_existing_json_file_is_left_to_the_person() {
+        let mine = "{\n  \"permissions\": {}\n}\n";
+        let repo = Repo::with(&[(".claude/settings.json", mine)]);
+        let steps = connect(Agent::ClaudeCode, &opts(), &places(), &repo.read());
+        let by_hand: Vec<_> = steps
+            .iter()
+            .filter(|s| matches!(s, Step::ByHand { .. }))
+            .collect();
+        assert_eq!(by_hand.len(), 1);
+        assert_eq!(by_hand[0].path(), ".claude/settings.json");
+        repo.apply(&steps);
+        assert_eq!(repo.read()(".claude/settings.json").unwrap(), mine);
+        // Not connected, and disconnect leaves the person's file alone.
+        assert!(!connected(Agent::ClaudeCode, &repo.read()));
+        let undo = disconnect(Agent::ClaudeCode, &repo.read());
+        repo.apply(&undo);
+        assert_eq!(repo.read()(".claude/settings.json").unwrap(), mine);
+    }
+
+    #[test]
+    fn an_edited_section_is_not_removed() {
+        let repo = Repo::with(&[("AGENTS.md", "# A\n")]);
+        connect_all(&repo, Agent::Codex);
+        let edited = repo.read()("AGENTS.md")
+            .unwrap()
+            .replace("Before you end", "When you end");
+        repo.0
+            .borrow_mut()
+            .insert("AGENTS.md".into(), edited.clone());
+        let steps = disconnect(Agent::Codex, &repo.read());
+        assert!(
+            steps
+                .iter()
+                .any(|s| matches!(s, Step::ByHand { path, .. } if path == "AGENTS.md"))
+        );
+        repo.apply(&steps);
+        assert_eq!(repo.read()("AGENTS.md").unwrap(), edited);
+    }
+
+    #[test]
+    fn a_script_of_ours_is_rewritten_with_a_new_pin() {
+        let repo = Repo::default();
+        connect_all(&repo, Agent::Codex);
+        let mut newer = opts();
+        newer.pin.as_mut().unwrap().version = "1.3.0".into();
+        let steps = connect(Agent::Codex, &newer, &places(), &repo.read());
+        repo.apply(&steps);
+        let script = repo.read()(INSTALL_PATH).unwrap();
+        assert!(script.contains("PIN_VERSION='1.3.0'"));
+    }
+
+    #[test]
+    fn the_install_script_has_no_placeholder_left() {
+        for o in [opts(), Options::default()] {
+            let s = install_script(&o, &places());
+            for p in [
+                "@VERSION@",
+                "@SHA256_",
+                "@SERVER_URL@",
+                "@DOWNLOAD_BASE@",
+                "@GITHUB_REPOSITORY@",
+            ] {
+                assert!(!s.contains(p), "{p}");
+            }
+            assert!(s.starts_with(SCRIPT_MARK));
+        }
+        assert!(HOOK_SCRIPT.starts_with(SCRIPT_MARK));
+    }
+
+    #[test]
+    fn a_pin_needs_both_linux_builds() {
+        let x = "1".repeat(64);
+        let a = "2".repeat(64);
+        let sums = format!(
+            "{x}  agent-sync-x86_64-unknown-linux-musl.tar.gz\n{a} *./agent-sync-aarch64-unknown-linux-musl.tar.gz\n"
+        );
+        let pin = Pin::from_sums("0.4.0", &sums).unwrap();
+        assert_eq!((pin.sha256_x86_64, pin.sha256_aarch64), (x.clone(), a));
+        assert_eq!(Pin::from_sums("0.4", &sums), None);
+        let one = format!("{x}  agent-sync-x86_64-unknown-linux-musl.tar.gz\n");
+        assert_eq!(Pin::from_sums("0.4.0", &one), None);
+    }
+
+    #[test]
+    fn hook_lines_call_the_script_with_agent_syncs_own_arguments() {
+        let s = claude_settings();
+        assert!(s.contains(r#""sh \"$CLAUDE_PROJECT_DIR/.agent-sync/cloud/hook.sh\" hook Stop --agent claude-code""#), "{s}");
+        let c = cursor_hooks();
+        assert!(
+            c.contains("\"sh .agent-sync/cloud/hook.sh hook stop --agent cursor\""),
+            "{c}"
+        );
+        assert!(
+            !c.contains("sessionStart"),
+            "Grok Build cloud runs no sessionStart"
+        );
+    }
+
+    #[test]
+    fn cloud_words() {
+        assert_eq!(cloud_named("grok"), Some(Agent::Cursor));
+        assert_eq!(cloud_named("claude-code"), Some(Agent::ClaudeCode));
+        assert_eq!(cloud_named("nope"), None);
+    }
+}

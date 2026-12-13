@@ -307,3 +307,47 @@ S8. **`connect` without a tool** connects the tools whose folder exists in the h
     It writes only with a yes on a terminal or `--yes`; without a terminal and without `--yes` it
     exits 2. `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are followed. A settings file that is a link
     stays a link: its target is replaced.
+
+## Release, install and cloud files
+
+Numbered R1, R2, … so they don't collide with the lists above.
+
+R1. **The download places** are named once, in `crates/settings-writer/src/release.conf`:
+    `DOWNLOAD_BASE` (a `.invalid` placeholder until there is a domain, which the scripts skip)
+    and `GITHUB_REPOSITORY` (a placeholder, `agent-sync/agent-sync`, until the repository is on
+    GitHub). release.yml fills them into the install scripts; `connect --cloud` writes them into
+    the cloud install script. The file sits in `settings-writer/src` because `include_str!` may
+    only read inside a crate's `src/` (xtask scopes).
+R2. **Archive names.** dist names archives after the package, `cli-<target>`; release.yml
+    renames them to `agent-sync-<target>.tar.gz` / `.zip` before checksums. If the `cli`
+    package is renamed `agent-sync`, drop that step.
+R3. **`connect --cloud` and the settings writer.** `settings_writer::cloud` writes a JSON file
+    only when it doesn't exist (`.claude/settings.json`, `.cursor/hooks.json`,
+    `.cursor/environment.json`, `.agents/environment.json`); for an existing one it shows the
+    entries to add by hand. The settings writer's insert-as-text engine should take these over
+    (a cloud line form: `sh "<repo>/.agent-sync/cloud/hook.sh" hook <event> --agent <tool>`).
+    Its cloud hook lists copy the local ones of `tools.rs` minus what each cloud doesn't run
+    (Grok Build cloud: no `sessionStart`/`sessionEnd`); one table in `adapters` should hold both.
+    Writes go through a local temp-and-rename in `cmd/cloud.rs` until `platform::replace_file`
+    lands; switch to it then.
+R4. **How a hook knows it is in a cloud.** `hook.sh` runs only when the install step ran in this
+    sandbox (`~/.agent-sync/cloud/installed`), or `CLAUDE_CODE_REMOTE=true`, or
+    `AGENT_SYNC_CLOUD` is set. So on a teammate's laptop the committed hooks do nothing and
+    nothing is counted twice. Grok Build's own cloud variable is unknown (probe 2); its
+    `.cursor/environment.json` install step leaves the mark instead.
+R5. **A committed hook on Windows without Git Bash.** Claude Code runs the cloud hook line in
+    PowerShell there, where `sh` may not exist: the hook fails (not blocking) on each event.
+    Probe 7 decides the form (05, 4.4). Until then the line stays `sh "…/hook.sh" …`.
+R6. **`agent-sync checkpoint --agent <tool>`** is what the `AGENTS.md` sections for Codex Cloud
+    and Remote Agents ask the agent to run. The checkpoint area owns that command; today it has
+    only `show` and `delete`.
+R7. **Updating the command on Windows.** `install.ps1` does the rename steps with a stamp file
+    per version (`update-<version>.stamp`). `agent-sync update` and the command's own start
+    should run the same steps (finish a crashed update, delete `agent-sync.old-*.exe` nothing
+    runs): `platform` owns that code. install.ps1 and scripts/test-install.ps1 were reviewed but
+    not run: this Mac has no PowerShell, and the PowerShell container hung under emulation. Run
+    `pwsh -File scripts/test-install.ps1` on Windows (probe 7) or add it to CI's Windows job.
+R8. **The server's lowest version, in a sandbox.** The cloud install script asks
+    `<server>/v0/version` without a key, so that route must answer without one (it is `Both`
+    in `api::ROUTES`). `connect --cloud --server <url>` names the server until the team
+    commands store it.

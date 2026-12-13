@@ -27,6 +27,16 @@ pub enum Command {
         /// Write without asking.
         #[arg(long)]
         yes: bool,
+        /// Write this repository's files for a tool's cloud sandboxes instead: claude-code,
+        /// cursor, codex or antigravity. A change to review and commit.
+        #[arg(long, value_name = "TOOL", conflicts_with = "tool")]
+        cloud: Option<String>,
+        /// With --cloud: the team server, asked for the lowest version it accepts.
+        #[arg(long, requires = "cloud", value_name = "URL")]
+        server: Option<String>,
+        /// With --cloud: pin the release from this SHA256SUMS file instead of downloading it.
+        #[arg(long, requires = "cloud", value_name = "FILE")]
+        sha256sums: Option<std::path::PathBuf>,
     },
     /// Remove exactly what `connect` added.
     Disconnect {
@@ -34,6 +44,9 @@ pub enum Command {
         /// Show what would be removed and write nothing.
         #[arg(long)]
         preview: bool,
+        /// Remove this repository's files for a tool's cloud sandboxes instead.
+        #[arg(long, value_name = "TOOL", conflicts_with = "tool")]
+        cloud: Option<String>,
     },
     /// Check the hooks, the store, the core, the server and the clock.
     Doctor,
@@ -46,6 +59,30 @@ pub enum Command {
 }
 
 pub fn run(cmd: Command) -> Exit {
+    // A repository's files for cloud sandboxes (`cmd::cloud`): a change to commit, not the
+    // person's own settings.
+    let cmd = match cmd {
+        Command::Connect {
+            cloud: Some(tool),
+            preview,
+            server,
+            sha256sums,
+            ..
+        } => {
+            return super::cloud::connect(
+                &tool,
+                super::cloud::ConnectArgs {
+                    preview,
+                    server,
+                    sha256sums,
+                },
+            );
+        }
+        Command::Disconnect {
+            cloud: Some(tool), ..
+        } => return super::cloud::disconnect(&tool),
+        cmd => cmd,
+    };
     let env = match Env::from_process() {
         Ok(env) => env,
         Err(e) => {
@@ -54,8 +91,10 @@ pub fn run(cmd: Command) -> Exit {
         }
     };
     match cmd {
-        Command::Connect { tool, preview, yes } => connect(&env, tool.as_deref(), preview, yes),
-        Command::Disconnect { tool, preview } => disconnect(&env, tool.as_deref(), preview),
+        Command::Connect {
+            tool, preview, yes, ..
+        } => connect(&env, tool.as_deref(), preview, yes),
+        Command::Disconnect { tool, preview, .. } => disconnect(&env, tool.as_deref(), preview),
         Command::Doctor => doctor(&env),
         Command::Uninstall { yes } => uninstall(&env, yes),
     }
