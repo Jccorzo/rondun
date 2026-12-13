@@ -7,13 +7,14 @@ use crate::word::OpenWord;
 use rules::actions::Action;
 use rules::checkpoint::{CheckpointMode, CheckpointState};
 use rules::claim::{ClaimStatus, PathMode};
+use rules::github::{GateSetup, GateVerdict, InstallationState};
 use rules::handoff::HandoffState;
 use rules::item::{ItemStatus, Source};
 use rules::message::{MessageKind, MessageWord};
 use rules::note::NoteWord;
 use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role};
 use rules::repository::{CheckpointSetting, Home, Overlap, ShareStatus};
-use rules::session::{Agent, PauseReason, SessionWord};
+use rules::session::{Agent, PauseReason, SessionState, SessionWord};
 use rules::setup::ConnectionWord;
 use rules::takeover::{TakeoverReason, TakeoverState};
 use schemars::JsonSchema;
@@ -298,6 +299,76 @@ pub struct ToolView {
     pub found: bool,
     /// The settings file our entry goes in.
     pub file: String,
+}
+
+/// A live claim whose exclusive paths a pull request changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GateHeldView {
+    pub claim: ClaimId,
+    pub item: ItemId,
+    /// `#42`, or the item's title when it isn't an issue.
+    pub item_name: String,
+    /// The claim's exclusive paths that the pull request changes.
+    pub paths: Vec<String>,
+    /// The person of the session that holds it; `None` for an unattended session.
+    pub holder: Option<PersonRef>,
+}
+
+/// A pull request's merge gate check at its head commit (plan 01, 7). The verdict is the one
+/// GitHub shows; `held` and `actions` are read now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GateCheckView {
+    pub repository: RepositoryId,
+    /// The pull request's number on GitHub.
+    pub number: i64,
+    pub head_sha: String,
+    /// `None` until the first check is written to GitHub.
+    pub verdict: Option<OpenWord<GateVerdict>>,
+    /// The session the head commit names in its `Agent-Sync-Session` trailer, when it is one of
+    /// this repository's, and that session's stored state.
+    pub session: Option<SessionId>,
+    pub session_state: Option<OpenWord<SessionState>>,
+    pub held: Vec<GateHeldView>,
+    /// Who let it merge at this commit, and when; `None` when nobody did or it lapsed (a new
+    /// commit, or another claim).
+    pub overridden_by: Option<PersonRef>,
+    pub overridden_at: Option<Time>,
+    /// When the verdict was last written to GitHub.
+    pub checked_at: Option<Time>,
+    pub actions: Vec<ActionView>,
+}
+
+/// A GitHub App installation on an account, as a team admin sees it when tying it to a team.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InstallationView {
+    /// GitHub's installation id.
+    pub id: i64,
+    /// The account's login on GitHub.
+    pub account: String,
+    pub state: OpenWord<InstallationState>,
+    /// The team it is tied to, if any.
+    pub team: Option<TeamId>,
+    /// The repositories it may read (`owner/name`).
+    pub repositories: Vec<String>,
+    pub actions: Vec<ActionView>,
+}
+
+/// What GitHub enforces for the merge gate on a repository, as the App can read it. `doctor`
+/// shows it, then asks GitHub with the person's own login whether their account is an admin and
+/// who may bypass each ruleset (only people who can edit a ruleset see that).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GateSetupView {
+    pub setup: OpenWord<GateSetup>,
+    /// `owner/name` on GitHub, when the App may read it.
+    pub github_repository: Option<String>,
+    pub default_branch: Option<String>,
+    /// The check's name a rule must require: `rules::github::CHECK_NAME`.
+    pub check_name: String,
+    /// The App's id, to choose as the check's source; `None` when the server has no App.
+    pub app_id: Option<String>,
+    /// The rulesets whose active rules require the check on the default branch.
+    pub rulesets: Vec<i64>,
+    pub overlap: OpenWord<Overlap>,
 }
 
 /// The server's version and the oldest client it accepts.
