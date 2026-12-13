@@ -123,6 +123,117 @@ pub fn start_needs_new_generation(latest: Option<SessionState>) -> bool {
     latest.is_some_and(|s| !s.is_open())
 }
 
+/// How many characters of the id a session's handle keeps.
+pub const HANDLE_CHARS: usize = 6;
+
+/// A session's short handle, which people and agents type (`s_f1319e`): `s_` and the first
+/// [`HANDLE_CHARS`] letters and digits of its id, lowercased. For a UUID that is its first six
+/// hex digits. Derived from the id wherever it is shown, never stored, so the store, the server
+/// and every screen show the same one.
+pub fn handle(id: &str) -> String {
+    let mut out = String::with_capacity(2 + HANDLE_CHARS);
+    out.push_str("s_");
+    out.extend(
+        id.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(HANDLE_CHARS)
+            .map(|c| c.to_ascii_lowercase()),
+    );
+    out
+}
+
+/// What a typed session name finds among a set of sessions ([`resolve_handle`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandleMatch<'a> {
+    /// Exactly one session: its id.
+    One(&'a str),
+    /// No session has this handle or id.
+    None,
+    /// Several sessions share it: their ids. Never pick one of them.
+    Ambiguous(Vec<&'a str>),
+}
+
+/// The letters and digits of an id, lowercased: what a handle is a prefix of.
+fn id_chars(id: &str) -> String {
+    id.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Finds the session that `text` names among `ids`: its full id, or `s_` and a prefix of the
+/// id's letters and digits at least [`HANDLE_CHARS`] long (`s_f1319e`, or `s_f1319e55` when two
+/// sessions share the six). Six hex digits can repeat, so the lookup never picks one of several:
+/// it answers [`HandleMatch::Ambiguous`], and [`HandleMatch::refusal`] says how to choose.
+pub fn resolve_handle<'a>(text: &str, ids: impl IntoIterator<Item = &'a str>) -> HandleMatch<'a> {
+    let text = text.trim();
+    let prefix = text
+        .strip_prefix("s_")
+        .or_else(|| text.strip_prefix("S_"))
+        .filter(|p| p.len() >= HANDLE_CHARS && p.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(str::to_ascii_lowercase);
+    let mut found: Vec<&'a str> = Vec::new();
+    for id in ids {
+        let hit = id == text
+            || prefix
+                .as_deref()
+                .is_some_and(|p| id_chars(id).starts_with(p));
+        if hit && !found.contains(&id) {
+            found.push(id);
+        }
+    }
+    match found.len() {
+        0 => HandleMatch::None,
+        1 => HandleMatch::One(found[0]),
+        _ => HandleMatch::Ambiguous(found),
+    }
+}
+
+impl<'a> HandleMatch<'a> {
+    /// The id, or the refusal to answer with: `not_found`, or `bad_input` naming longer handles
+    /// that tell the sessions apart.
+    pub fn refusal(self, text: &str) -> Result<&'a str, Refusal> {
+        match self {
+            HandleMatch::One(id) => Ok(id),
+            HandleMatch::None => Err(Refusal::with_message(
+                Code::NotFound,
+                format!("No session is called {}.", text.trim()),
+            )),
+            HandleMatch::Ambiguous(ids) => {
+                let longer = distinct_handles(&ids);
+                Err(Refusal::with_message(
+                    Code::BadInput,
+                    format!(
+                        "{} names more than one session. Use one of {}.",
+                        text.trim(),
+                        longer.join(", ")
+                    ),
+                ))
+            }
+        }
+    }
+}
+
+/// For sessions whose handles clash, the shortest longer handles that tell each apart.
+pub fn distinct_handles(ids: &[&str]) -> Vec<String> {
+    let chars: Vec<String> = ids.iter().map(|id| id_chars(id)).collect();
+    let longest = chars.iter().map(String::len).max().unwrap_or(0);
+    let mut n = HANDLE_CHARS;
+    while n < longest {
+        let mut cut: Vec<&str> = chars.iter().map(|c| &c[..n.min(c.len())]).collect();
+        cut.sort_unstable();
+        cut.dedup();
+        if cut.len() == chars.len() {
+            break;
+        }
+        n += 1;
+    }
+    chars
+        .iter()
+        .map(|c| format!("s_{}", &c[..n.min(c.len())]))
+        .collect()
+}
+
 /// What the old conversation hears after another session took its work over.
 pub const TAKEN_OVER_MESSAGE: &str = "Another session continues this work now. Stop: don't edit files, and don't start new work by yourself.";
 
@@ -220,6 +331,72 @@ pub fn session_word(session: SessionStatus, fresh: bool) -> SessionWord {
 /// Whether a session's last event is recent: within `lease` of `now`. Decided on read.
 pub fn is_fresh(last_event_at: Millis, lease: Millis, now: Millis) -> bool {
     (last_event_at + lease).is_after(now)
+}
+
+/// The move a team repository's session makes on this machine when the team server's board
+/// shows it closed. The server is the truth for a team's sessions: a session taken over on
+/// another machine, ended or revoked there is closed here too, so its next event and edit are
+/// refused. `None`: nothing to do (still open there, or already closed here).
+pub fn move_from_server(here: SessionState, on_server: SessionWord) -> Option<SessionMove> {
+    if !here.is_open() {
+        return None;
+    }
+    match on_server {
+        SessionWord::TakenOver => Some(SessionMove::TakenOver),
+        SessionWord::Ended => Some(SessionMove::End),
+        SessionWord::Working | SessionWord::Waiting | SessionWord::Stopped | SessionWord::Quiet => {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod handle_tests {
+    use super::*;
+
+    #[test]
+    fn a_handle_is_derived_from_the_id_the_same_everywhere() {
+        let id = "f1319e55-0b2c-4f2e-9b7a-1c2d3e4f5a60";
+        assert_eq!(handle(id), "s_f1319e");
+        assert_eq!(handle("F1-319E55"), "s_f1319e");
+    }
+
+    #[test]
+    fn a_handle_two_sessions_share_is_never_resolved_to_one() {
+        let a = "f1319e55-0b2c-4f2e-9b7a-1c2d3e4f5a60";
+        let b = "f1319e77-9d00-4000-8000-000000000001";
+        let c = "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60";
+        let ids = [a, b, c];
+        assert_eq!(handle(a), handle(b));
+        assert_eq!(
+            resolve_handle("s_f1319e", ids),
+            HandleMatch::Ambiguous(vec![a, b])
+        );
+        let refused = resolve_handle("s_f1319e", ids)
+            .refusal("s_f1319e")
+            .unwrap_err();
+        assert_eq!(refused.code, Code::BadInput);
+        assert_eq!(
+            refused.message,
+            "s_f1319e names more than one session. Use one of s_f1319e5, s_f1319e7."
+        );
+        // A longer prefix, or the full id, finds one.
+        assert_eq!(resolve_handle("s_f1319e5", ids), HandleMatch::One(a));
+        assert_eq!(resolve_handle(" S_F1319E77 ", ids), HandleMatch::One(b));
+        assert_eq!(resolve_handle(b, ids), HandleMatch::One(b));
+        assert_eq!(resolve_handle("s_0b8e3c", ids), HandleMatch::One(c));
+        // Too short, unknown, or not a handle at all.
+        assert_eq!(resolve_handle("s_f131", ids), HandleMatch::None);
+        assert_eq!(resolve_handle("s_dad10d", ids), HandleMatch::None);
+        assert_eq!(resolve_handle("f1319e", ids), HandleMatch::None);
+        assert_eq!(
+            resolve_handle("s_dad10d", ids)
+                .refusal("s_dad10d")
+                .unwrap_err()
+                .code,
+            Code::NotFound
+        );
+    }
 }
 
 #[cfg(test)]
@@ -367,5 +544,26 @@ mod tests {
         let now = Millis(10 * 60_000);
         assert!(is_fresh(Millis(0), Millis::minutes(15), now));
         assert!(!is_fresh(Millis(0), Millis::minutes(10), now));
+    }
+
+    #[test]
+    fn a_session_the_server_closed_closes_here() {
+        for here in SessionState::ALL.iter().copied() {
+            for word in SessionWord::ALL.iter().copied() {
+                let mv = move_from_server(here, word);
+                if !here.is_open() {
+                    assert_eq!(mv, None);
+                    continue;
+                }
+                match word {
+                    SessionWord::TakenOver => assert_eq!(mv, Some(SessionMove::TakenOver)),
+                    SessionWord::Ended => assert_eq!(mv, Some(SessionMove::End)),
+                    _ => assert_eq!(mv, None),
+                }
+                if let Some(mv) = mv {
+                    assert!(!session_step(Some(here), mv).unwrap().is_open());
+                }
+            }
+        }
     }
 }

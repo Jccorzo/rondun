@@ -166,7 +166,7 @@ async fn forward(server: &Server, req: &SocketRequest) -> (u16, serde_json::Valu
             503,
             json(&ErrorBody {
                 error: api::ErrorDetail {
-                    code: api::OpenWord::Unknown("no_answer".into()),
+                    code: Code::NoAnswer.into(),
                     message: format!("The team server didn't answer: {why}"),
                 },
                 current: None,
