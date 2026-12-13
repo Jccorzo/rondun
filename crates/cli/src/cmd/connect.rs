@@ -6,6 +6,8 @@
 //! and if it changed nothing is written.
 
 use super::Exit;
+
+pub(crate) mod gate;
 use rules::session::Agent;
 use rules::{ClosedList, Millis};
 use settings_writer::diff::{self, Line};
@@ -679,7 +681,39 @@ fn doctor(env: &Env) -> Exit {
         println!("Command: {} isn't installed there.", command.display());
     }
     println!("Data folder: {}", show(env.folders.data()));
-    println!("Store, core, server and clock: not checked by this version.");
+    println!("Merge gate:");
+    let secrets = platform::secrets::system(&env.folders);
+    let net = local_core::net::NetConfig::from_env();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let findings = match (&secrets, &net) {
+        (Ok(secrets), Ok(net)) => gate::report(
+            &env.folders,
+            secrets.as_ref(),
+            net,
+            &cwd,
+            &gate::Gh::default(),
+        ),
+        (Err(e), _) => vec![gate::Finding {
+            level: gate::Level::Fail,
+            text: e.to_string(),
+        }],
+        (_, Err(e)) => vec![gate::Finding {
+            level: gate::Level::Fail,
+            text: e.to_string(),
+        }],
+    };
+    for f in findings {
+        let mark = match f.level {
+            gate::Level::Good => "ok",
+            gate::Level::Warn => "warning",
+            gate::Level::Fail => {
+                problems += 1;
+                "problem"
+            }
+        };
+        println!("  {mark}: {}", f.text);
+    }
+    println!("Store, core and clock: not checked by this version.");
     if problems == 0 {
         Exit::Done
     } else {
