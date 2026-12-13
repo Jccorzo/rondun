@@ -1,0 +1,43 @@
+{
+  "source": "recorded",
+  "note": "agy 1.5.30 (Antigravity CLI) on macOS, recorded 2026-12-13 with `agy --mode accept-edits -p` and `.agents/hooks.json` in a throwaway repository. `CLAUDECODE` leaked in from the Claude Code that started agy: never trust it",
+  "agent_flag": "antigravity",
+  "event_arg": "PreToolUse",
+  "env": {
+    "ANTIGRAVITY_CONVERSATION_ID": "4e78def4-ee44-46ba-b126-0b5bbe1d0c84",
+    "CLAUDECODE": "1"
+  },
+  "input": {
+    "artifactDirectoryPath": "/Users/someone/.gemini/antigravity-cli/brain/4e78def4-ee44-46ba-b126-0b5bbe1d0c84",
+    "conversationId": "4e78def4-ee44-46ba-b126-0b5bbe1d0c84",
+    "cwd": "/Users/someone/work/shop",
+    "hookEventName": "PreToolUse",
+    "lastUserInput": "Create a file notes.txt containing the line 'one'. Then edit notes.txt so the line says 'two'. Then run the shell command: echo done. Reply with just OK.",
+    "modelName": "gemini-4-neon-medium",
+    "rootConversationId": "4e78def4-ee44-46ba-b126-0b5bbe1d0c84",
+    "stepIdx": 4,
+    "toolCall": {
+      "args": {
+        "Path": "/Users/someone/work/shop/notes.txt",
+        "Replacement": "two",
+        "Target": "one"
+      },
+      "id": "call_6202996304828231962",
+      "name": "edit_file"
+    },
+    "transcriptPath": "/Users/someone/.gemini/antigravity-cli/brain/4e78def4-ee44-46ba-b126-0b5bbe1d0c84/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+      "/Users/someone/work/shop"
+    ]
+  },
+  "expect": {
+    "agent": "antigravity",
+    "session": "4e78def4-ee44-46ba-b126-0b5bbe1d0c84",
+    "root": "/Users/someone/work/shop",
+    "event": "before_edit",
+    "paths": [
+      "notes.txt"
+    ],
+    "tool_call": "call_6202996304828231962"
+  }
+}

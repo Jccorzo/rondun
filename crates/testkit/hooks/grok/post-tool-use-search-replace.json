@@ -1,0 +1,55 @@
+{
+  "source": "documented",
+  "note": "Grok Build terminal hooks reference (docs.grok.com/build/features/hooks) and the docs embedded in grok 1.0.112, read 2026-12-13. Not recorded: grok runs project hooks only in a folder trusted in the person's own ~/.grok, and a temporary HOME has no sign-in",
+  "agent_flag": "cursor",
+  "event_arg": "PostToolUse",
+  "env": {
+    "GROK_HOOK_EVENT": "post_tool_use",
+    "GROK_HOOK_NAME": "agent-sync",
+    "GROK_SESSION_ID": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "GROK_WORKSPACE_ROOT": "/Users/someone/work/shop",
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop"
+  },
+  "input": {
+    "sessionId": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "session_id": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "cwd": "/Users/someone/work/shop",
+    "workspaceRoot": "/Users/someone/work/shop",
+    "timestamp": "2026-12-13T12:00:00Z",
+    "permissionMode": "default",
+    "permission_mode": "default",
+    "transcriptPath": "/Users/someone/.grok/sessions/5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b.jsonl",
+    "transcript_path": "/Users/someone/.grok/sessions/5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b.jsonl",
+    "hookEventName": "post_tool_use",
+    "hook_event_name": "PostToolUse",
+    "toolName": "search_replace",
+    "tool_name": "search_replace",
+    "toolInput": {
+      "file_path": "src/app.rs",
+      "old_string": "a",
+      "new_string": "b"
+    },
+    "tool_input": {
+      "file_path": "src/app.rs",
+      "old_string": "a",
+      "new_string": "b"
+    },
+    "toolUseId": "call_g1",
+    "tool_use_id": "call_g1",
+    "toolInputTruncated": false,
+    "resolvedPath": "/Users/someone/work/shop/src/app.rs",
+    "toolResult": "ok",
+    "tool_response": "ok",
+    "duration_ms": 9
+  },
+  "expect": {
+    "agent": "cursor",
+    "session": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "root": "/Users/someone/work/shop",
+    "event": "after_tools",
+    "paths": [
+      "src/app.rs"
+    ],
+    "tool_call": "call_g1"
+  }
+}
