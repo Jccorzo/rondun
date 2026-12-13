@@ -41,7 +41,7 @@ fn error_answer(e: StoreError, current: Option<Current>) -> ApiAnswer {
             500,
             &ErrorBody {
                 error: api::ErrorDetail {
-                    code: api::OpenWord::Unknown("local_store".into()),
+                    code: rules::Code::LocalStore.into(),
                     message: other.to_string(),
                 },
                 current: None,
