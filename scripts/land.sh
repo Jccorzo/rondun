@@ -38,7 +38,7 @@ clean() { [ -z "$(git -C "$1" status --porcelain --untracked-files=normal)" ]; }
 clean "$branch_dir" || die "$branch_dir has uncommitted changes; commit them first"
 
 # 1. The lock.
-lock="$common/agent-sync-land.lock"
+lock="$common/rondun-land.lock"
 wait_max=${LAND_LOCK_WAIT:-3600}
 waited=0
 have_lock=0

@@ -52,11 +52,11 @@ Several agents build this repository and the private one at the same time. Each 
 ### Your worktree
 
 - Branch `<area>` from the table below, in a worktree at
-  `/Users/camilo/Documents/agent-sync-rs/wt/<area>`:
-  `git -C /Users/camilo/Documents/agent-sync-rs/agent-sync worktree add ../wt/<area> -b <area> main`.
+  `/Users/camilo/Documents/rondun/wt/<area>`:
+  `git -C /Users/camilo/Documents/rondun/rondun worktree add ../wt/<area> -b <area> main`.
   Branch names are unique across both repositories (the private ones start with `server-`, or
   are `web`, `site`, `deploy`).
-- Never work in the main checkout (`agent-sync/`): `scripts/land.sh` moves `main` there.
+- Never work in the main checkout (`rondun/`): `scripts/land.sh` moves `main` there.
 - There is no remote. Don't push, and don't add one.
 
 ### Who owns what
@@ -80,7 +80,7 @@ Several agents build this repository and the private one at the same time. Each 
 | `files-desktop` | the desktop app's project files: `desktop/*` | none |
 | shared | `crates/testkit`, `crates/cli/src/main.rs` and `cmd/mod.rs`, `xtask/`, root `Cargo.toml`, `Cargo.lock`, `hushrun.yaml`, `.github/`, `scripts/`, this file | none |
 
-In the private repository (`agent-sync-server`): `server-sync`, `server-checkpoints`,
+In the private repository (`rondun-server`): `server-sync`, `server-checkpoints`,
 `server-people`, `server-github`, `web`, `site` and `deploy`; its AGENTS.md has the table.
 
 Stay inside your area. If you need a change in another area, write it as a small separate commit
@@ -98,7 +98,7 @@ before the work that uses them. A new dependency in a crate's own `Cargo.toml` c
 
 `scripts/land.sh <area>` lands your branch on `main`:
 
-1. it waits for the landing lock (`.git/agent-sync-land.lock`, released on every exit);
+1. it waits for the landing lock (`.git/rondun-land.lock`, released on every exit);
 2. merges `main` into your branch, in your worktree (a conflict stops it: fix it, commit, rerun);
 3. runs every check `hushrun ready` lists for the merged code, through hushrun, so checks this
    code already passed are skipped;
@@ -115,5 +115,5 @@ It never force-pushes, rebases or rewrites a commit. Commit everything before yo
 ### Disk
 
 Keep at least 25 GB free (`df -h /`). When you finish, delete your own worktree's `target/`
-(`rm -rf /Users/camilo/Documents/agent-sync-rs/wt/<area>/target`). Never delete anything you
+(`rm -rf /Users/camilo/Documents/rondun/wt/<area>/target`). Never delete anything you
 didn't create.

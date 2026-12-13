@@ -49,7 +49,7 @@ decides. Add new ones at the end; when one is decided, write the decision and th
 13. **Release workflow.** `release.yml` is written by hand (06, 5.4 wants it to run only on a
     `v*` tag in the `release` environment, and dist's generated file also runs on pull requests).
     `actions/download-artifact` is pinned by tag, not commit; pin it before the first release.
-14. **`repository:` in hushrun.yaml** is a placeholder, `localhost/agent-sync/agent-sync`:
+14. **`repository:` in hushrun.yaml** is a placeholder, `localhost/rondun/rondun`:
     `hushrun ready` refuses to run without one, and there is no remote yet. `backend` is written
     by `hushrun init`, the owner's step. Until then results stay on each machine and CI runs
     every check.
