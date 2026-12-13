@@ -312,12 +312,14 @@ impl<A: LocalApi> Mcp<'_, A> {
                     Err(r) => refusal(r),
                 })
             }
-            "sync_files_list" | "sync_file_read" | "sync_file_write" | "sync_file_history" => {
+            "sync_files_list" | "sync_file_read" | "sync_file_write" | "sync_file_history"
+            | "sync_files_search" => {
                 use crate::local::FilesCall;
                 let call = match tool {
                     "sync_files_list" => FilesCall::List(input(args)?),
                     "sync_file_read" => FilesCall::Read(input(args)?),
                     "sync_file_write" => FilesCall::Write(input(args)?),
+                    "sync_files_search" => FilesCall::Search(input(args)?),
                     _ => FilesCall::History(input(args)?),
                 };
                 let session = match &call {
@@ -325,6 +327,7 @@ impl<A: LocalApi> Mcp<'_, A> {
                     FilesCall::Read(i) => i.session.clone(),
                     FilesCall::Write(i) => i.session.clone(),
                     FilesCall::History(i) => i.session.clone(),
+                    FilesCall::Search(i) => i.session.clone(),
                 };
                 self.with_session(&session, |s| match self.api.files_tool(s, &call) {
                     Ok(v) => (200, v),

@@ -9,12 +9,14 @@
 //! - [`push`]: what is held back, what a write sends, and how each answer is sorted;
 //! - [`sync`]: one pass over a project: repair, the folder, scan, send, fetch;
 //! - [`local`]: a tool's write and a session's saved plan, made without the core;
-//! - [`tools`]: the four MCP tools;
+//! - [`tools`]: the MCP tools that list, read, write and show history;
+//! - [`find`]: what the line at a session's start names, and the search tool;
 //! - [`views`]: the local socket's project routes, for the desktop app;
 //! - [`cloud`]: the files of a cloud sandbox, beside its checkout.
 
 pub mod blobs;
 pub mod cloud;
+pub mod find;
 pub mod local;
 pub mod marker;
 pub mod push;

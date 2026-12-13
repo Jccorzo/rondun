@@ -97,11 +97,11 @@ pub fn run(cmd: Command) -> Exit {
 pub(crate) struct Deadline(Arc<Mutex<Instant>>);
 
 impl Deadline {
-    fn new(at: Instant) -> Deadline {
+    pub(crate) fn new(at: Instant) -> Deadline {
         Deadline(Arc::new(Mutex::new(at)))
     }
 
-    fn get(&self) -> Instant {
+    pub(crate) fn get(&self) -> Instant {
         match self.0.lock() {
             Ok(g) => *g,
             Err(poisoned) => *poisoned.into_inner(),

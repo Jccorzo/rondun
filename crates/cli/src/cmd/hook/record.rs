@@ -56,7 +56,7 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
             ..Recorded::default()
         });
     };
-    let ids = super::files::Ids {
+    let mut ids = super::files::Ids {
         session: Some(session.id.clone()),
         repository: Some(session.repository_id.clone()),
         item: answer.item.clone(),
@@ -84,7 +84,11 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
                 .ok()
                 .filter(|v| !v.is_empty())
             {
-                takeover::accept(&folders, &id, &session.id, now);
+                // The session holds the item it took over from now on: the line about the
+                // project files names that item's plan.
+                if let Some(item) = takeover::accept(&folders, &id, &session.id, now) {
+                    ids.item = Some(item);
+                }
             }
         }
         HookEvent::BeforeEdit if reply.verdict != EditVerdict::Refuse => {
@@ -244,17 +248,21 @@ mod takeover {
 
     /// At a start with `AGENT_SYNC_TAKEOVER=<id>`: `session` accepts that takeover, continuing
     /// from the old session's newest checkpoint. Accepting again is a no-op; an offer that is
-    /// gone or another session's is left alone, and the session works as a new one.
-    pub fn accept(folders: &Folders, id: &str, session: &str, now: Millis) {
-        let Some(mut store) = open(folders) else {
-            return;
-        };
+    /// gone or another session's is left alone, and the session works as a new one. The item
+    /// the session holds afterwards.
+    pub fn accept(folders: &Folders, id: &str, session: &str, now: Millis) -> Option<String> {
+        let mut store = open(folders)?;
         let from_seq = store.takeover(id, now).ok().and_then(|t| {
             checkpoint::Shelf::new(folders.checkpoints())
                 .newest(&t.from_session, now)
                 .map(|s| s.seq())
         });
         let _ = store.accept_takeover(id, session, from_seq, now);
+        store
+            .held_claim(session, now)
+            .ok()
+            .flatten()
+            .map(|c| c.item_id)
     }
 
     /// Before an edit, while the session's takeover waits for a confirm: the refusal's reason,

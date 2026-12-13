@@ -403,6 +403,104 @@ pub fn plan_path(date: &str, name: &str) -> String {
     format!("personal/plans/{date}-{name}.md")
 }
 
+/// The folder of the saved plans: every path [`plan_path`] makes starts with it.
+pub const PLANS_FOLDER: &str = "personal/plans/";
+
+// ---- Finding files (plan 07, 4.4 and 4.5) ----
+
+/// How much of a file's start is read for its first heading.
+pub const HEADING_READ_BYTES: usize = 4_096;
+
+/// The first heading of a text: its first line that isn't blank, when that line is a Markdown
+/// heading (`#` to `######`, then a space). Its text, without the `#`s.
+pub fn first_heading(text: &str) -> Option<&str> {
+    let line = text.lines().find(|l| !l.trim().is_empty())?.trim();
+    let marks = line.len() - line.trim_start_matches('#').len();
+    if !(1..=6).contains(&marks) || !line[marks..].starts_with([' ', '\t']) {
+        return None;
+    }
+    let heading = line[marks..].trim().trim_end_matches('#').trim_end();
+    (!heading.is_empty()).then_some(heading)
+}
+
+/// The words of a text, lower case, split at every character that isn't a letter or a digit,
+/// with every date (`2026-12-13`) left out first: a plan's name starts with one.
+fn words(text: &str) -> Vec<String> {
+    let lower = text.to_lowercase();
+    let b = lower.as_bytes();
+    let mut kept = String::with_capacity(lower.len());
+    let mut i = 0;
+    while i < b.len() {
+        let date = b.len() - i >= 10
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b[i..i + 10].iter().enumerate().all(|(k, c)| match k {
+                4 | 7 => *c == b'-',
+                _ => c.is_ascii_digit(),
+            })
+            && b.get(i + 10).is_none_or(|c| !c.is_ascii_alphanumeric());
+        if date {
+            kept.push(' ');
+            i += 10;
+            continue;
+        }
+        let c = lower[i..].chars().next().unwrap_or(' ');
+        kept.push(c);
+        i += c.len_utf8();
+    }
+    kept.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a file mentions a work item: its name or its first heading does (plan 07, 4.5). The
+/// one rule, for the hook, the sandbox and the tools.
+///
+/// - An item with a number (`#42`) is mentioned by that number standing alone: `42-add-csv.md`,
+///   `issue 42`, `#42`, but not `420`, `v42` or the `12` of a date such as `2026-12-13`.
+/// - Any item is mentioned by its title, cleaned by [`crate::project::name_from`], when that is
+///   at least [`TITLE_MENTION_MIN`] characters: `add-csv-export` in `notes/add-csv-export.md`
+///   or in the heading `# Add CSV export: the rollout`.
+///
+/// `path`: the file's path in its project; `heading`: [`first_heading`] of its text, if any.
+pub fn mentions_item(path: &str, heading: Option<&str>, number: Option<i64>, title: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let name = match file.rfind('.') {
+        Some(dot) if dot > 0 => &file[..dot],
+        _ => file,
+    };
+    let texts = [Some(name), heading];
+    if let Some(n) = number {
+        let n = n.to_string();
+        if texts.iter().flatten().any(|t| words(t).contains(&n)) {
+            return true;
+        }
+    }
+    let title = crate::project::name_from(title);
+    if title.len() < TITLE_MENTION_MIN {
+        return false;
+    }
+    texts.iter().flatten().any(|t| {
+        let cleaned = crate::project::name_from(t);
+        format!("-{cleaned}-").contains(&format!("-{title}-"))
+    })
+}
+
+/// The shortest cleaned title that counts as a mention: shorter ones (`fix`, `docs`) are in
+/// too many names.
+pub const TITLE_MENTION_MIN: usize = 8;
+
+/// `sync_files_search`: the most matches one answer gives, and the default.
+pub const SEARCH_MATCHES: usize = 50;
+/// The most matches one file gives, so one file doesn't fill the answer.
+pub const SEARCH_PER_FILE: usize = 10;
+/// The most bytes of a line a match shows.
+pub const SEARCH_CONTEXT_BYTES: usize = 160;
+/// The most bytes of the text to find.
+pub const SEARCH_TEXT_MAX_BYTES: usize = 200;
+/// The most bytes of content one search reads; past it the answer says `more`.
+pub const SEARCH_READ_BYTES: u64 = 32 * 1_048_576;
+
 // ---- The one write, on the server (3.5) ----
 
 /// A version row with this write's id already exists.
@@ -1645,5 +1743,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_first_heading_is_the_first_line_that_isnt_blank_when_it_is_a_heading() {
+        assert_eq!(first_heading("\n\n# Add CSV export\n\nText"), Some("Add CSV export"));
+        assert_eq!(first_heading("### Rollout #42 ###\n"), Some("Rollout #42"));
+        assert_eq!(first_heading("Text first\n# Later"), None);
+        assert_eq!(first_heading("#!/bin/sh\necho"), None);
+        assert_eq!(first_heading("####### seven\n"), None);
+        assert_eq!(first_heading(""), None);
+    }
+
+    #[test]
+    fn a_file_mentions_an_item_by_its_number_or_title_in_its_name_or_first_heading() {
+        let title = "Add CSV export";
+        let m = |path: &str, heading: Option<&str>| mentions_item(path, heading, Some(42), title);
+        // The number, standing alone, in the name or the heading.
+        assert!(m("personal/plans/2026-12-13-42-add-csv-export.md", None));
+        assert!(m("notes/issue-42.md", None));
+        assert!(m("notes/rollout.md", Some("Rollout of #42")));
+        assert!(m("notes/rollout.md", Some("Issue 42: the rollout")));
+        // Not inside another number or word, not a date's part, not in the folder's name.
+        assert!(!m("notes/420.md", None));
+        assert!(!m("notes/v42.md", None));
+        assert!(!m("notes/rollout.md", Some("Rollout #421")));
+        assert!(!m("42/notes.md", None));
+        assert!(!mentions_item("personal/plans/2026-12-13-s-ab12cd.md", None, Some(12), "Fix it"));
+        assert!(!mentions_item("notes/x.md", Some("Done on 2026-12-13"), Some(13), "Fix it"));
+        // The title, cleaned, in the name or the heading.
+        assert!(m("notes/add-csv-export-ideas.md", None));
+        assert!(m("notes/ideas.md", Some("Add CSV Export: the ideas")));
+        assert!(mentions_item("notes/work-in-shop.md", None, None, "Work in shop"));
+        // A short title is in too many names.
+        assert!(!mentions_item("notes/fix.md", None, Some(7), "Fix"));
+        // Nothing to go on.
+        assert!(!m("notes/rollout.md", None));
+        assert!(!m("notes/rollout.md", Some("Rollout")));
+    }
+
+    #[test]
+    fn search_limits_keep_an_answer_small() {
+        assert!(SEARCH_MATCHES * (SEARCH_CONTEXT_BYTES + MAX_PATH_BYTES) < 64 * 1024);
+        assert!(SEARCH_PER_FILE < SEARCH_MATCHES);
+        assert!(plan_path("2026-12-13", "x").starts_with(PLANS_FOLDER));
     }
 }

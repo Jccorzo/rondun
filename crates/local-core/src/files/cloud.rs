@@ -205,22 +205,31 @@ impl CloudState {
             .collect()
     }
 
-    /// The line the agent is told (plan 07, 4.5), from this state.
-    pub fn line(&self) -> Option<String> {
+    /// The line the agent is told (plan 07, 4.5), from this state and what was found in the
+    /// project ([`Sandbox::found`]).
+    pub fn line(&self, found: &rules::project::Found) -> Option<String> {
         let project = self.project()?;
         let read_only: Vec<String> = self
             .shortcuts()
             .into_iter()
             .map(|(source, prefix)| format!("{}{prefix}", self.place.shown(&source.name)))
             .collect();
-        Some(rules::project::briefing_line(
+        Some(rules::project::briefing(
             &self.place.shown(&project.name),
             &project.name,
             &read_only,
             false,
             true,
+            found,
         ))
     }
+}
+
+/// The line for `state`, with what the sandbox finds in its project now.
+fn line_for<S: Sandbox>(s: &mut S, state: &CloudState) -> Option<String> {
+    let project = state.project()?.clone();
+    let found = s.found(&project);
+    state.line(&found)
 }
 
 /// Why the files step stopped before its end. Said on standard error at most once per event.
@@ -273,6 +282,11 @@ pub trait Sandbox {
     fn tidy(&mut self, state: &CloudState);
     /// Says why the step stopped, on standard error.
     fn tell(&mut self, why: &str);
+    /// What the line names besides the folders: the plan of the session's work item and the
+    /// files to look at first, from what this sandbox already has. Never waits long.
+    fn found(&mut self, _project: &ProjectRef) -> rules::project::Found {
+        rules::project::Found::default()
+    }
 }
 
 /// The files step of one hook event in a sandbox (plan 07, 6.4). `started`: when the hook
@@ -307,12 +321,11 @@ pub async fn within<S: Sandbox>(
     };
     let state = s.load();
     let Some(step) = CloudStep::of(event, state.is_some()) else {
-        say_now(
-            state
-                .as_ref()
-                .filter(|_| line_due)
-                .and_then(CloudState::line),
-        );
+        let line = state
+            .as_ref()
+            .filter(|_| line_due)
+            .and_then(|st| line_for(s, st));
+        say_now(line);
         return;
     };
     let deadline = started + time.unwrap_or(step.deadline());
@@ -320,12 +333,11 @@ pub async fn within<S: Sandbox>(
     let state = if step.asks_scope(state.as_ref().map(|st| Millis::from(st.scope_at)), now) {
         if step == CloudStep::Prompt {
             // A prompt's answer never waits for the server.
-            say_now(
-                state
-                    .as_ref()
-                    .filter(|_| line_due)
-                    .and_then(CloudState::line),
-            );
+            let line = state
+                .as_ref()
+                .filter(|_| line_due)
+                .and_then(|st| line_for(s, st));
+            say_now(line);
         }
         match refresh(s, state.as_ref(), (started + SCOPE_WAIT).min(deadline)).await {
             Ok(fresh) => Some(fresh),
@@ -344,7 +356,8 @@ pub async fn within<S: Sandbox>(
         say_now(None);
         return;
     };
-    say_now(line_due.then(|| state.line()).flatten());
+    let line = line_due.then(|| line_for(s, &state)).flatten();
+    say_now(line);
     let Some(project) = state.project().cloned() else {
         return;
     };
@@ -655,6 +668,8 @@ pub struct RealSandbox<'a> {
     pub repository: String,
     /// The plan a turn's end saves, when the event names a conversation.
     pub plan: Option<PlanText<'a>>,
+    /// The store's id of the work item the event's session holds.
+    pub item: Option<String>,
     told: bool,
 }
 
@@ -673,6 +688,7 @@ impl<'a> RealSandbox<'a> {
             top,
             repository,
             plan: None,
+            item: None,
             told: false,
         }
     }
@@ -788,6 +804,16 @@ impl Sandbox for RealSandbox<'_> {
         let _ = super::save_session_plan(self.store, self.folders, &session, &text, now);
     }
 
+    fn found(&mut self, project: &ProjectRef) -> rules::project::Found {
+        super::find::found_in_time(
+            self.folders,
+            project.id.as_str(),
+            self.item.as_deref(),
+            self.now(),
+            super::find::FIND_WAIT,
+        )
+    }
+
     fn tidy(&mut self, state: &CloudState) {
         for (source, _) in state.shortcuts() {
             read_only_below(&state.place.folder(&source.name));
@@ -871,6 +897,7 @@ mod tests {
         state: Option<CloudState>,
         scope: Reply<One<CloudKeyScope>>,
         deadlines: Vec<Instant>,
+        found: rules::project::Found,
     }
 
     fn person() -> api::PersonRef {
@@ -936,6 +963,7 @@ mod tests {
                 state,
                 scope,
                 deadlines: vec![],
+                found: rules::project::Found::default(),
             }
         }
         fn note(&self, s: impl Into<String>) {
@@ -1029,6 +1057,10 @@ mod tests {
         fn tell(&mut self, why: &str) {
             self.note(format!("tell {why}"));
         }
+        fn found(&mut self, project: &ProjectRef) -> rules::project::Found {
+            self.note(format!("found {}", project.name));
+            self.found.clone()
+        }
     }
 
     /// Runs one event; the answer's line is logged where it was given.
@@ -1055,6 +1087,7 @@ mod tests {
                 "attach shop",
                 "hide",
                 "save sent_at=None",
+                "found shop",
                 "say",
                 "keep",
                 "pass shop push=false pull=true read_only=false",
@@ -1124,7 +1157,7 @@ mod tests {
         );
         let line = run(&mut f, HookEvent::Prompt, true).await;
         assert!(line.is_some());
-        assert_eq!(f.log()[..3], ["say", "scope", "hide"]);
+        assert_eq!(f.log()[..4], ["found shop", "say", "scope", "hide"]);
     }
 
     #[tokio::test]
@@ -1366,5 +1399,25 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_sandboxs_line_names_the_plan_of_the_sessions_item() {
+        let mut f = Fake::new(None, done(scope_of(None)));
+        f.found = rules::project::Found {
+            item: Some("#42".into()),
+            plan: Some("personal/plans/2026-12-13-42-add-csv-export.md".into()),
+            mentions: vec![],
+            recent: vec!["notes/rollout.md".into()],
+        };
+        let line = run(&mut f, HookEvent::Start, true).await.unwrap();
+        assert!(line.contains(
+            "\nA plan for #42 exists: personal/plans/2026-12-13-42-add-csv-export.md. Read it before you plan.\n"
+        ), "{line}");
+        assert!(line.ends_with("\nChanged lately: notes/rollout.md"), "{line}");
+        // No line due: nothing is looked for.
+        let mut g = Fake::new(f.state.clone(), done(scope_of(None)));
+        assert_eq!(run(&mut g, HookEvent::AfterTools, false).await, None);
+        assert!(!g.log().iter().any(|l| l.starts_with("found")), "{:?}", g.log());
     }
 }

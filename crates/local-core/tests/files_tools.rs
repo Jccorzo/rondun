@@ -343,3 +343,139 @@ fn a_secret_is_written_here_and_held_back_with_a_sentence() {
         "Saved on this machine. Not sent to the team: it holds a secret."
     );
 }
+
+#[test]
+fn search_finds_team_files_and_its_own_personal_files_and_nothing_it_may_not_see() {
+    let s = Setup::new();
+    let shop = s.session("shop", "c1");
+    let brand = s.session("brand", "c2");
+    let write = |h: &str, path: &str, text: &str| {
+        s.ok(
+            "sync_file_write",
+            json!({"session": h, "path": path, "text": text}),
+        )
+    };
+    write(&shop, "notes/rollout.md", "# Rollout\nExport the orders to CSV.\n");
+    write(&shop, "personal/plans/p.md", "1. Write the csv writer.\n");
+    // Held back: it holds a secret.
+    let held = write(
+        &shop,
+        "notes/keys.md",
+        "csv token ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
+    );
+    assert_eq!(held["file"]["held"], "secret");
+    // Another project: its design/ is shown to shop by a shortcut; its personal files and its
+    // other folders are not.
+    write(&brand, "design/logo.md", "The logo for the CSV page.\n");
+    write(&brand, "personal/private.md", "my csv notes\n");
+    write(&brand, "other/x.md", "csv elsewhere\n");
+    s.local.with(|st, now| {
+        let shop_repo = st
+            .repository_by_key("path:/work/shop", now)
+            .unwrap()
+            .unwrap();
+        let brand_repo = st
+            .repository_by_key("path:/work/brand", now)
+            .unwrap()
+            .unwrap();
+        let brand_project = st.project_of(&brand_repo.id).unwrap().unwrap();
+        st.put_shortcut(&new_id(), &shop_repo.id, &brand_project.id, "design/")
+            .unwrap();
+    });
+
+    let found = s.ok("sync_files_search", json!({"session": shop, "text": "CSV"}));
+    let mut got: Vec<(String, String, i64, bool)> = found["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["project"].as_str().unwrap().to_owned(),
+                m["path"].as_str().unwrap().to_owned(),
+                m["line"].as_i64().unwrap(),
+                m["read_only"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("brand".into(), "design/logo.md".into(), 1, true),
+            ("shop".into(), "notes/rollout.md".into(), 2, false),
+            ("shop".into(), "personal/plans/p.md".into(), 1, false),
+        ],
+        "{found}"
+    );
+    assert_eq!(found["more"], false);
+    let line = found["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["path"] == "notes/rollout.md")
+        .unwrap();
+    assert_eq!(line["text"], "Export the orders to CSV.");
+    // Narrowed by a prefix, or to one project.
+    let narrowed = s.ok(
+        "sync_files_search",
+        json!({"session": shop, "text": "csv", "prefix": "notes/"}),
+    );
+    assert_eq!(narrowed["matches"].as_array().unwrap().len(), 1);
+    let brand_only = s.ok(
+        "sync_files_search",
+        json!({"session": shop, "text": "csv", "project": "brand"}),
+    );
+    assert_eq!(brand_only["matches"].as_array().unwrap().len(), 1);
+    // Read only: nothing changed on disk or in the store.
+    let folder = s.folder_of("shop");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes/rollout.md")).unwrap(),
+        "# Rollout\nExport the orders to CSV.\n"
+    );
+}
+
+#[test]
+fn search_keeps_to_its_limits() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    let many: String = (0..30).map(|i| format!("csv line {i}\n")).collect();
+    s.ok(
+        "sync_file_write",
+        json!({"session": h, "path": "notes/many.md", "text": many}),
+    );
+    let long = format!("{}csv{}\n", "a".repeat(500), "b".repeat(500));
+    s.ok(
+        "sync_file_write",
+        json!({"session": h, "path": "notes/long.md", "text": long}),
+    );
+    let found = s.ok("sync_files_search", json!({"session": h, "text": "csv"}));
+    let matches = found["matches"].as_array().unwrap();
+    let in_many = matches.iter().filter(|m| m["path"] == "notes/many.md").count();
+    assert_eq!(in_many, rules::project_file::SEARCH_PER_FILE);
+    assert_eq!(found["more"], true);
+    let cut = matches.iter().find(|m| m["path"] == "notes/long.md").unwrap();
+    let text = cut["text"].as_str().unwrap();
+    assert!(text.len() <= rules::project_file::SEARCH_CONTEXT_BYTES && text.contains("csv"));
+    let one = s.ok(
+        "sync_files_search",
+        json!({"session": h, "text": "csv", "limit": 1}),
+    );
+    assert_eq!(one["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(one["more"], true);
+    for bad in [json!(""), json!("   "), json!("x".repeat(201))] {
+        let (status, body) = s
+            .call("sync_files_search", json!({"session": h, "text": bad}))
+            .unwrap();
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["code"], "bad_input");
+    }
+    let (status, _) = s
+        .call("sync_files_search", json!({"session": h, "text": "csv", "limit": 0}))
+        .unwrap();
+    assert_eq!(status, 400);
+    // A key the tool doesn't know is refused.
+    assert!(
+        s.call("sync_files_search", json!({"session": h, "text": "csv", "regex": true}))
+            .is_err()
+    );
+}

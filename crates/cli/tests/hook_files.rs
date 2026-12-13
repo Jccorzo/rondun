@@ -328,3 +328,107 @@ async fn a_second_stop_with_no_prompt_between_still_sends_the_new_file() {
         ["notes/first.md", "notes/rollout.md", "notes/second.md"]
     );
 }
+
+/// The store and folders of `w`'s home, as the binary finds them.
+fn local(w: &World) -> (store::Store, platform::Folders) {
+    let vars = platform::Vars {
+        home: Some(w.dir.join("home")),
+        agent_sync_home: Some(w.dir.join("home/.agent-sync")),
+        ..platform::Vars::default()
+    };
+    let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+    let store = store::Store::open(&folders.data().join(store::FILE_NAME)).unwrap();
+    (store, folders)
+}
+
+fn now() -> rules::Millis {
+    rules::Millis(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64,
+    )
+}
+
+/// A session of `w` started, holding issue #42, with a team note that mentions #42 in its
+/// heading and a file that doesn't. Its id.
+fn on_issue_42(w: &World, conversation: &str) -> String {
+    let start = w.send("claude-code/session-start", conversation);
+    assert!(start.out.contains(LINE), "{}", start.out);
+    let (mut store, folders) = local(w);
+    let repo = store.repositories(now()).unwrap().remove(0).id;
+    let session = store
+        .open_sessions(&repo, now())
+        .unwrap()
+        .into_iter()
+        .find(|s| s.external_id == conversation)
+        .expect("the session")
+        .id;
+    let item = store.add_issue(&repo, 42, "Add CSV export", now()).unwrap();
+    store
+        .claim(&item, &session, None, rules::actions::Surface::Agent, now())
+        .unwrap();
+    let project =
+        local_core::files::project_of_repository(&mut store, &folders, &repo, now()).unwrap();
+    for (path, text) in [
+        ("notes/rollout.md", "# Rollout\n\nOn Monday.\n"),
+        ("notes/ideas.md", "# Ideas for #42\n\nA button.\n"),
+    ] {
+        local_core::files::write_text(
+            &mut store,
+            &folders,
+            &project.id,
+            path,
+            text,
+            None,
+            rules::project_file::VersionSource::Tool,
+            Some(&session),
+            now(),
+        )
+        .unwrap();
+    }
+    session
+}
+
+#[test]
+fn an_existing_plan_of_the_sessions_item_is_named_at_the_start() {
+    let w = World::new();
+    let session = on_issue_42(&w, "conv-plan");
+    let (mut store, folders) = local(&w);
+    let saved = local_core::files::save_session_plan(
+        &mut store,
+        &folders,
+        &session,
+        "# Plan\n\n1. Write the CSV writer.\n",
+        now(),
+    )
+    .unwrap()
+    .expect("the plan is saved");
+    drop(store);
+    // A compaction starts the session again: the line names the item's plan first.
+    let again = w.send("claude-code/session-start", "conv-plan");
+    let told = again.out.replace("\\n", "\n");
+    let sentence = format!(
+        "A plan for #42 exists: {}. Read it before you plan.",
+        saved.path
+    );
+    assert!(saved.path.ends_with("-42-add-csv-export.md"), "{}", saved.path);
+    assert!(told.contains(&sentence), "{told}");
+    assert!(told.contains("Files that mention #42: notes/ideas.md"), "{told}");
+    assert!(told.contains("Changed lately: "), "{told}");
+}
+
+#[test]
+fn no_plan_means_no_plan_sentence_but_the_files_to_look_at() {
+    let w = World::new();
+    on_issue_42(&w, "conv-none");
+    let again = w.send("claude-code/session-start", "conv-none");
+    let told = again.out.replace("\\n", "\n");
+    assert!(told.contains(LINE), "{told}");
+    assert!(!told.contains("A plan for"), "{told}");
+    assert!(told.contains("Files that mention #42: notes/ideas.md"), "{told}");
+    assert!(
+        told.contains("Changed lately: notes/rollout.md") || told.contains("Changed lately: notes/ideas.md"),
+        "{told}"
+    );
+}

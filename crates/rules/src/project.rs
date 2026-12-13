@@ -619,6 +619,109 @@ pub fn briefing_line(
     line(shown)
 }
 
+/// What the line names besides the folders (plan 07, 4.5): the saved plan of the session's work
+/// item, files that mention the item, and files changed lately. Paths are in the project's
+/// folder, as the tools take them. The caller finds them; [`briefing`] says them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The session's work item, as [`item_label`] names it.
+    pub item: Option<String>,
+    /// The item's saved plan, newest first when there are several.
+    pub plan: Option<String>,
+    /// Files whose name or first heading mention the item
+    /// ([`crate::project_file::mentions_item`]), newest first.
+    pub mentions: Vec<String>,
+    /// Files changed lately, newest first.
+    pub recent: Vec<String>,
+}
+
+/// The most files each list of [`Found`] names.
+pub const FOUND_LIST_MAX: usize = 5;
+/// The most bytes [`briefing`] adds to [`briefing_line`] for what was found, whatever the paths.
+pub const FOUND_MAX: usize = 700;
+
+/// A work item as the line names it: `#42`, or its title in quotes, cut to 60 bytes.
+pub fn item_label(number: Option<i64>, title: &str) -> String {
+    if let Some(n) = number {
+        return format!("#{n}");
+    }
+    let mut end = title.len().min(60);
+    while !title.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("\"{}\"", title[..end].trim())
+}
+
+/// [`briefing_line`], then what was found: a few lines, at most [`FOUND_MAX`] bytes more.
+pub fn briefing(
+    folder: &str,
+    project: &str,
+    read_only: &[String],
+    tools: bool,
+    cloud: bool,
+    found: &Found,
+) -> String {
+    let line = briefing_line(folder, project, read_only, tools, cloud);
+    match found_lines(found) {
+        Some(more) => format!("{line}\n{more}"),
+        None => line,
+    }
+}
+
+/// The lines of [`briefing`] about what was found, or `None` when nothing was. A path is named
+/// once, in its first place: the plan, then the mentions, then the recent files. Lists lose
+/// their last paths until the whole fits [`FOUND_MAX`]; the plan goes last.
+fn found_lines(found: &Found) -> Option<String> {
+    let item = found.item.as_deref().filter(|i| !i.is_empty());
+    let plan = found.plan.as_deref().filter(|_| item.is_some());
+    let mut named: Vec<String> = plan.into_iter().map(str::to_owned).collect();
+    let pick = |list: &[String], named: &mut Vec<String>| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for p in list {
+            if out.len() == FOUND_LIST_MAX {
+                break;
+            }
+            if !named.contains(p) && !out.contains(p) {
+                out.push(p.clone());
+            }
+        }
+        named.extend(out.iter().cloned());
+        out
+    };
+    let mut mentions = if item.is_some() {
+        pick(&found.mentions, &mut named)
+    } else {
+        Vec::new()
+    };
+    let mut recent = pick(&found.recent, &mut named);
+    let text = |plan: Option<&str>, mentions: &[String], recent: &[String]| {
+        let mut lines = Vec::new();
+        if let (Some(i), Some(p)) = (item, plan) {
+            lines.push(format!("A plan for {i} exists: {p}. Read it before you plan."));
+        }
+        if let (Some(i), false) = (item, mentions.is_empty()) {
+            lines.push(format!("Files that mention {i}: {}", mentions.join(", ")));
+        }
+        if !recent.is_empty() {
+            lines.push(format!("Changed lately: {}", recent.join(", ")));
+        }
+        lines.join("\n")
+    };
+    loop {
+        let t = text(plan, &mentions, &recent);
+        if t.is_empty() {
+            return None;
+        }
+        if t.len() <= FOUND_MAX {
+            return Some(t);
+        }
+        if recent.pop().is_none() && mentions.pop().is_none() {
+            // Only the plan is left, and its path alone is too long.
+            return None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -923,5 +1026,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    const FOLDER: &str = "/Users/ana/agent-sync/projects/shop/";
+
+    #[test]
+    fn the_line_names_the_items_plan_and_says_to_read_it_first() {
+        let found = Found {
+            item: Some(item_label(Some(42), "Add CSV export")),
+            plan: Some("personal/plans/2026-12-13-42-add-csv-export.md".into()),
+            mentions: vec!["notes/csv-ideas.md".into()],
+            recent: vec!["notes/rollout.md".into(), "scripts/deploy.sh".into()],
+        };
+        let line = briefing(FOLDER, "shop", &[], true, false, &found);
+        let base = briefing_line(FOLDER, "shop", &[], true, false);
+        assert_eq!(
+            line,
+            format!(
+                "{base}\n\
+                 A plan for #42 exists: personal/plans/2026-12-13-42-add-csv-export.md. Read it before you plan.\n\
+                 Files that mention #42: notes/csv-ideas.md\n\
+                 Changed lately: notes/rollout.md, scripts/deploy.sh"
+            )
+        );
+    }
+
+    #[test]
+    fn no_plan_means_no_plan_sentence() {
+        let found = Found {
+            item: Some(item_label(None, "Work in shop")),
+            plan: None,
+            mentions: vec![],
+            recent: vec!["notes/rollout.md".into()],
+        };
+        let line = briefing(FOLDER, "shop", &[], true, false, &found);
+        assert!(!line.contains("A plan for"), "{line}");
+        assert!(line.ends_with("\nChanged lately: notes/rollout.md"), "{line}");
+        // Nothing found: the line as before.
+        assert_eq!(
+            briefing(FOLDER, "shop", &[], true, false, &Found::default()),
+            briefing_line(FOLDER, "shop", &[], true, false)
+        );
+        assert_eq!(item_label(Some(7), "x"), "#7");
+        assert_eq!(item_label(None, "Work in shop"), "\"Work in shop\"");
+        assert!(item_label(None, &"long ".repeat(40)).len() <= 62);
+    }
+
+    #[test]
+    fn what_was_found_is_at_most_five_of_each_and_never_past_its_limit() {
+        let long = |i: usize| format!("{}/{i}.md", "deep-folder-name/".repeat(20));
+        let found = Found {
+            item: Some(item_label(Some(42), "Add CSV export")),
+            plan: Some(format!("personal/plans/{}.md", "p".repeat(370))),
+            mentions: (0..9).map(long).collect(),
+            recent: (0..9).map(long).collect(),
+        };
+        let base = briefing_line(FOLDER, "shop", &[], true, false);
+        let line = briefing(FOLDER, "shop", &[], true, false, &found);
+        assert!(line.len() <= base.len() + 1 + FOUND_MAX, "{}", line.len());
+        assert!(line.contains("A plan for #42 exists"), "the plan stays: {line}");
+        // Short paths: five of each, the plan named once.
+        let found = Found {
+            item: Some("#42".into()),
+            plan: Some("personal/plans/p.md".into()),
+            mentions: (0..9).map(|i| format!("m{i}.md")).collect(),
+            recent: std::iter::once("personal/plans/p.md".to_owned())
+                .chain((0..9).map(|i| format!("r{i}.md")))
+                .collect(),
+        };
+        let line = briefing(FOLDER, "shop", &[], true, false, &found);
+        assert_eq!(line.matches("personal/plans/p.md").count(), 1, "{line}");
+        assert!(line.contains("m4.md") && !line.contains("m5.md"), "{line}");
+        assert!(line.contains("r4.md") && !line.contains("r5.md"), "{line}");
+        assert_eq!(line.lines().count(), base.lines().count() + 3);
     }
 }

@@ -909,3 +909,29 @@ PF50. **The files step of an event with no session (files-core).** A second Stop
     was skipped. In a sandbox any turn's end may be the last chance, so the hook now finds the
     repository from the checkout (`ensure_repository`) and runs the step; only the plan, which
     needs the session's transcript, is skipped.
+
+PF51. **How a work item's plan is found on another machine (files-findable).** The line names
+    "A plan for #42 exists: …" when the session's item has a saved plan. There is no column
+    from an item to its plans, so the store follows relations it already has: the sessions
+    that worked on the item (`claims`, `takeovers` from or to them, and the team board copy's
+    sessions) and the files that are their plans (`plan_of_session` on the machine that saved
+    it, or a version whose `session_id` is one of them). A version pulled from the team now
+    keeps the session the server names (`FileAuthor::session`) in that existing column; it was
+    dropped before. Only files under `personal/plans/` count. Not found: the plan of a session
+    this machine never heard of (another machine's session that never held the item through
+    the board or a takeover seen here). A server-side link (the item on each version) would
+    close that gap; it needs a server change, so it is left until it is asked for.
+
+PF52. **What the line lists, and how long it looks (files-findable).** Up to 5 files that
+    mention the item (`rules::project_file::mentions_item`: name or first heading) and up to 5
+    changed lately, from the repository's own project only, never a held-back file. "Lately"
+    is the newest version's time on this machine, so right after a first pull every pulled
+    file is equally new. The search runs on a thread with its own store connection and gets
+    at most 300 ms (less when the hook's deadline is near); late, the line goes without it.
+    A fresh cloud sandbox says the line before its first fetch, so its start line names only
+    what the sandbox already has; the next prompt or compaction sees more.
+
+PF53. **What `sync_files_search` reads (files-findable).** The content the store last recorded
+    for a file (its blob), not the folder now: what the scan saw is what was checked for
+    secrets. A file edited in the folder in the last few seconds is found by its old text
+    until the next scan. It searches text only, not file names.

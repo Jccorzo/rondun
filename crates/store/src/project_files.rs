@@ -145,6 +145,22 @@ const COLUMNS: &str = "f.id, f.project_id, f.path, f.path_key, f.personal, f.dis
 
 const FROM: &str = "project_files f JOIN temp.project_file_words w ON w.id = f.id";
 
+/// When a file last changed on this machine: the time of its newest version.
+const NEWEST: &str = "(SELECT max(v.at) FROM project_file_versions v WHERE v.file_id = f.id)";
+
+/// A `LIKE` pattern for the lower-case paths that start with `prefix`.
+fn like_prefix(prefix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + 1);
+    for c in prefix.to_lowercase().chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('%');
+    out
+}
+
 fn from_row(r: &Row<'_>) -> Result<FileRow> {
     Ok(FileRow {
         id: r.get(0)?,
@@ -797,6 +813,7 @@ fn pulled(
     version: i64,
     sha256: Option<&str>,
     on_disk: Option<&DiskStat>,
+    session: Option<&str>,
     now: Millis,
 ) -> Result<FileRow> {
     let r = get(tx, id)?;
@@ -846,7 +863,7 @@ fn pulled(
                 content: Some((sha, d.size, d.executable)),
                 at: now,
                 made_by: VersionSource::Team,
-                session: None,
+                session,
                 server_version: Some(version),
             },
         )?,
@@ -858,7 +875,7 @@ fn pulled(
                 content: None,
                 at: now,
                 made_by: VersionSource::Team,
-                session: None,
+                session,
                 server_version: Some(version),
             },
         )?,
@@ -1143,16 +1160,67 @@ impl Store {
     }
 
     /// The team's `version` is now on disk (`sha256`, `on_disk`), or the file was removed
-    /// (both `None`). Only a clean file moves: `WHERE` the disk is still its base.
+    /// (both `None`). Only a clean file moves: `WHERE` the disk is still its base. `session`:
+    /// the agent session that wrote that version, as the server says (`FileAuthor::session`).
     pub fn pulled(
         &mut self,
         id: &str,
         version: i64,
         sha256: Option<&str>,
         on_disk: Option<&DiskStat>,
+        session: Option<&str>,
         now: Millis,
     ) -> Result<FileRow> {
-        self.write(now, |tx| pulled(tx, id, version, sha256, on_disk, now))
+        self.write(now, |tx| pulled(tx, id, version, sha256, on_disk, session, now))
+    }
+
+    /// The saved plans of a work item in a project, newest first (plan 07, 4.5): files on disk
+    /// under [`rules::project_file::PLANS_FOLDER`], not held back, that are the plan of a
+    /// session that worked on the item.
+    ///
+    /// - A session worked on an item when it held a claim on it (`claims`), when the item was
+    ///   taken over from it or by it (`takeovers`), or when the team's board copy shows it on
+    ///   the item (`team_copies`: a session of another machine).
+    /// - A file is a session's plan when this machine saved it so (`plan_of_session`), or when
+    ///   one of its versions came from that session (`project_file_versions.session_id`, kept
+    ///   for versions pulled from the team too).
+    pub fn item_plans(&mut self, project: &str, item: &str) -> Result<Vec<FileRow>> {
+        const WORKED: &str = "SELECT session_id FROM claims WHERE item_id = ?2
+             UNION SELECT from_session FROM takeovers WHERE item_id = ?2
+             UNION SELECT to_session FROM takeovers WHERE item_id = ?2
+             UNION SELECT json_extract(s.value, '$.id')
+               FROM team_copies t, json_each(CASE WHEN json_valid(t.board) THEN t.board
+                                                  ELSE '{}' END, '$.sessions') s
+               WHERE json_extract(s.value, '$.item') = ?2";
+        self.read(Millis::ZERO, |tx| {
+            query(
+                tx,
+                &format!(
+                    "f.project_id = ?1 AND f.disk = 'present' AND f.held IS NULL
+                     AND f.path_key LIKE ?3 ESCAPE '\\'
+                     AND (f.plan_of_session IN ({WORKED})
+                          OR EXISTS (SELECT 1 FROM project_file_versions v
+                                     WHERE v.file_id = f.id AND v.session_id IN ({WORKED})))
+                     ORDER BY {NEWEST} DESC, f.path"
+                ),
+                params![project, item, like_prefix(rules::project_file::PLANS_FOLDER)],
+            )
+        })
+    }
+
+    /// The files of a project an agent is pointed to, changed last first: on disk, not held
+    /// back, by the time of their newest version. At most `limit`.
+    pub fn recent_files(&mut self, project: &str, limit: usize) -> Result<Vec<FileRow>> {
+        self.read(Millis::ZERO, |tx| {
+            query(
+                tx,
+                &format!(
+                    "f.project_id = ?1 AND f.disk = 'present' AND f.held IS NULL
+                     ORDER BY {NEWEST} DESC, f.path LIMIT ?2"
+                ),
+                params![project, limit as i64],
+            )
+        })
     }
 
     /// Both files of a conflict are in place (plan 07, 3.7): the copy holds the bytes that were
@@ -1683,7 +1751,7 @@ mod tests {
         };
         assert_eq!(row.held, Some(HeldBack::ReadOnly));
         let after = s
-            .pulled("f-1", 2, Some("aa"), Some(&stat("aa")), T0)
+            .pulled("f-1", 2, Some("aa"), Some(&stat("aa")), None, T0)
             .unwrap();
         assert_eq!(after.sync, FileSync::Synced);
         // Edited here: held back, never claimed.
@@ -1694,7 +1762,7 @@ mod tests {
         assert_eq!(s.claim_write("f-1", "w-1").unwrap(), None);
         // The team's version goes back over it, though the team has nothing newer.
         let back = s
-            .pulled("f-1", 2, Some("aa"), Some(&stat("aa")), T0)
+            .pulled("f-1", 2, Some("aa"), Some(&stat("aa")), None, T0)
             .unwrap();
         assert_eq!((back.sync, back.held), (FileSync::Synced, None));
         // Edited again, and the team saves a newer version: it replaces the edit.
@@ -1703,23 +1771,23 @@ mod tests {
         s.record_head("lib", &view("f-1", "a.md", 3, Some("dd")))
             .unwrap();
         let newer = s
-            .pulled("f-1", 3, Some("dd"), Some(&stat("dd")), T0)
+            .pulled("f-1", 3, Some("dd"), Some(&stat("dd")), None, T0)
             .unwrap();
         assert_eq!((newer.sync, newer.base_version), (FileSync::Synced, 3));
         // A clean file pulled again at the same version is left as it is.
         let again = s
-            .pulled("f-1", 3, Some("dd"), Some(&stat("dd")), T0)
+            .pulled("f-1", 3, Some("dd"), Some(&stat("dd")), None, T0)
             .unwrap();
         assert_eq!(again.base_version, 3);
         // The team deletes it, and the agent makes it again: the delete goes back over it.
         s.record_head("lib", &view("f-1", "a.md", 4, None)).unwrap();
-        let gone = s.pulled("f-1", 4, None, None, T0).unwrap();
+        let gone = s.pulled("f-1", 4, None, None, None, T0).unwrap();
         assert!(gone.base_deleted);
         let made = s
             .record_change(&change("lib", "a.md", None, Some("ee")), T0)
             .unwrap();
         assert_eq!(made.held, Some(HeldBack::ReadOnly));
-        let removed = s.pulled("f-1", 4, None, None, T0).unwrap();
+        let removed = s.pulled("f-1", 4, None, None, None, T0).unwrap();
         assert_eq!((removed.sync, removed.on_disk), (FileSync::Synced, false));
         assert!(removed.base_deleted && removed.base_sha256.is_none());
     }
@@ -1751,7 +1819,7 @@ mod tests {
             let id = format!("f-{path}");
             s.record_head(&p, &view(&id, path, version, Some("aa")))
                 .unwrap();
-            s.pulled(&id, version, Some("aa"), Some(&stat("aa")), T0)
+            s.pulled(&id, version, Some("aa"), Some(&stat("aa")), None, T0)
                 .unwrap();
         }
         // The person deleted one before leaving; it was never sent.
@@ -1794,7 +1862,7 @@ mod tests {
         let p = team_project(&mut s);
         s.record_head(&p, &view("f-1", "a.md", 1, Some("aa")))
             .unwrap();
-        s.pulled("f-1", 1, Some("aa"), Some(&stat("aa")), T0)
+        s.pulled("f-1", 1, Some("aa"), Some(&stat("aa")), None, T0)
             .unwrap();
         s.record_change(&change(&p, "a.md", Some("aa"), None), T0)
             .unwrap();
@@ -1817,7 +1885,7 @@ mod tests {
         let seen = s.record_head(&p, &team).unwrap();
         assert!(matches!(seen, HeadSeen::Fetch(_)), "{seen:?}");
         let back = s
-            .pulled("f-1", 2, Some("bb"), Some(&stat("bb")), T0)
+            .pulled("f-1", 2, Some("bb"), Some(&stat("bb")), None, T0)
             .unwrap();
         assert_eq!(back.disk_sha256.as_deref(), Some("bb"));
         assert_eq!(back.sync, FileSync::Synced);
@@ -1856,7 +1924,7 @@ mod tests {
         let p = team_project(&mut s);
         s.record_head(&p, &view("f-1", "a.md", 1, Some("aa")))
             .unwrap();
-        s.pulled("f-1", 1, Some("aa"), Some(&stat("aa")), T0)
+        s.pulled("f-1", 1, Some("aa"), Some(&stat("aa")), None, T0)
             .unwrap();
         let seen = s
             .record_head(&p, &view("f-1", "a.md", 2, Some("bb")))
@@ -1871,7 +1939,7 @@ mod tests {
             Some("bb".to_owned()),
             "the core compares the disk with this and calls pulled"
         );
-        s.pulled("f-1", 2, Some("bb"), Some(&stat("bb")), T0)
+        s.pulled("f-1", 2, Some("bb"), Some(&stat("bb")), None, T0)
             .unwrap();
         // A delete has no SHA-256.
         s.record_head(&p, &view("f-1", "a.md", 3, None)).unwrap();
@@ -1886,14 +1954,14 @@ mod tests {
         let p = team_project(&mut s);
         s.record_head(&p, &view("f-1", "notes/old.md", 1, Some("aa")))
             .unwrap();
-        s.pulled("f-1", 1, Some("aa"), Some(&stat("aa")), T0)
+        s.pulled("f-1", 1, Some("aa"), Some(&stat("aa")), None, T0)
             .unwrap();
         // Deleted in the browser: this machine removes it.
         let seen = s
             .record_head(&p, &view("f-1", "notes/old.md", 2, None))
             .unwrap();
         assert!(matches!(seen, HeadSeen::Remove(_)), "{seen:?}");
-        let gone = s.pulled("f-1", 2, None, None, T0).unwrap();
+        let gone = s.pulled("f-1", 2, None, None, None, T0).unwrap();
         assert_eq!((gone.sync, gone.on_disk), (FileSync::Synced, false));
         // Restored: version 3 has content again.
         let seen = s
@@ -1905,7 +1973,7 @@ mod tests {
         assert_eq!(row.word, FileWord::Incoming);
         assert_eq!(row.head_version, 3);
         let back = s
-            .pulled("f-1", 3, Some("aa"), Some(&stat("aa")), T0)
+            .pulled("f-1", 3, Some("aa"), Some(&stat("aa")), None, T0)
             .unwrap();
         assert_eq!(back.sync, FileSync::Synced);
         assert!(back.on_disk);
@@ -1951,5 +2019,124 @@ mod tests {
         assert_eq!(s.file("f-copy").unwrap().disk_sha256.as_deref(), Some("aa"));
         // Again: the same answer.
         assert_eq!(s.conflict_placed(&f.id, &copy, true).unwrap(), placed);
+    }
+
+    /// Item #42 of `repo`, and a session of this machine that holds it.
+    fn item_and_session(s: &mut Store) -> (String, String) {
+        let r = repo(s);
+        s.conn()
+            .execute_batch(&format!(
+                "INSERT INTO items (id, repository_id, source, number, title, tracker_updated_at,
+                   created_at) VALUES ('i-42', '{r}', 'github', 42, 'Add CSV export', 1, 1);
+                 INSERT INTO items (id, repository_id, source, number, title, tracker_updated_at,
+                   created_at) VALUES ('i-7', '{r}', 'github', 7, 'Other work', 1, 1);
+                 INSERT INTO sessions (id, repository_id, agent, external_id, machine_id, state,
+                   started_at, last_event_at, last_event_seq, fresh_until)
+                   VALUES ('sess-here', '{r}', 'codex', 'c-1', 'm', 'working', 1, 1, 1, 1);
+                 INSERT INTO claims (id, item_id, session_id, lease_until, created_at)
+                   VALUES ('cl-1', 'i-42', 'sess-here', 1, 1);",
+                r = r.id
+            ))
+            .unwrap();
+        ("i-42".into(), "sess-here".into())
+    }
+
+    fn paths(rows: &[FileRow]) -> Vec<&str> {
+        rows.iter().map(|f| f.path.as_str()).collect()
+    }
+
+    #[test]
+    fn a_plan_is_found_by_the_item_its_session_worked_on_here_or_on_another_machine() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        let (item, here) = item_and_session(&mut s);
+        assert_eq!(s.item_plans(&p, &item).unwrap(), vec![]);
+        // Saved here, by the session that holds the item.
+        let mine = DiskChange {
+            made_by: VersionSource::Plan,
+            session: Some(here.clone()),
+            ..change(&p, "personal/plans/2026-12-13-42-add-csv-export.md", None, Some("aa"))
+        };
+        let row = s.record_change(&mine, T0).unwrap();
+        s.set_session_plan_file(&here, &row.id).unwrap();
+        // The same session's other file isn't a plan.
+        s.record_change(
+            &DiskChange {
+                made_by: VersionSource::Tool,
+                session: Some(here.clone()),
+                ..change(&p, "notes/csv.md", None, Some("ab"))
+            },
+            T0,
+        )
+        .unwrap();
+        assert_eq!(
+            paths(&s.item_plans(&p, &item).unwrap()),
+            ["personal/plans/2026-12-13-42-add-csv-export.md"]
+        );
+        // Pulled from the team: the plan of a session of another machine. Found once this
+        // machine knows that session worked on the item: a takeover from it.
+        let theirs = view("f-b", "personal/plans/2026-12-14-42-add-csv-export.md", 1, Some("bb"));
+        assert!(matches!(s.record_head(&p, &theirs).unwrap(), HeadSeen::Fetch(_)));
+        s.pulled("f-b", 1, Some("bb"), Some(&stat("bb")), Some("sess-there"), T0 + Millis(10))
+            .unwrap();
+        assert_eq!(s.item_plans(&p, &item).unwrap().len(), 1);
+        s.conn()
+            .execute(
+                "INSERT INTO takeovers (id, item_id, from_session, on_server, reason, state,
+                   offered_at, offered_until)
+                 VALUES ('t-1', 'i-42', 'sess-there', 1, 'person', 'offered', 1, 2)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            paths(&s.item_plans(&p, &item).unwrap()),
+            [
+                "personal/plans/2026-12-14-42-add-csv-export.md",
+                "personal/plans/2026-12-13-42-add-csv-export.md"
+            ],
+            "newest first"
+        );
+        // Or the team's board shows the session on the item.
+        let board_plan = view("f-c", "personal/plans/2026-12-15-c.md", 1, Some("cc"));
+        s.record_head(&p, &board_plan).unwrap();
+        s.pulled("f-c", 1, Some("cc"), Some(&stat("cc")), Some("sess-board"), T0)
+            .unwrap();
+        assert_eq!(s.item_plans(&p, &item).unwrap().len(), 2);
+        let r = repo(&mut s);
+        s.conn()
+            .execute(
+                "INSERT INTO team_copies (repository_id, last_seq, as_of, board)
+                 VALUES (?1, 1, 1, '{\"sessions\":[{\"id\":\"sess-board\",\"item\":\"i-42\"}]}')",
+                [&r.id],
+            )
+            .unwrap();
+        assert_eq!(s.item_plans(&p, &item).unwrap().len(), 3);
+        // Another item has none of them.
+        assert_eq!(s.item_plans(&p, "i-7").unwrap(), vec![]);
+    }
+
+    #[test]
+    fn recent_files_are_the_files_on_disk_newest_first_and_never_held_back() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        for (i, path) in ["a.md", "b.md", "c.md"].iter().enumerate() {
+            s.record_change(
+                &change(&p, path, None, Some(&format!("{i}{i}"))),
+                T0 + Millis(i as i64),
+            )
+            .unwrap();
+        }
+        // A secret, held back; and a file that is gone.
+        let secret = s.record_change(&change(&p, "secret.env", None, Some("ee")), T0 + Millis(9)).unwrap();
+        s.conn()
+            .execute(
+                "UPDATE project_files SET sync = 'held_back', held = 'secret' WHERE id = ?1",
+                [&secret.id],
+            )
+            .unwrap();
+        s.record_change(&change(&p, "a.md", Some("00"), None), T0 + Millis(8))
+            .unwrap();
+        assert_eq!(paths(&s.recent_files(&p, 5).unwrap()), ["c.md", "b.md"]);
+        assert_eq!(paths(&s.recent_files(&p, 1).unwrap()), ["c.md"]);
     }
 }

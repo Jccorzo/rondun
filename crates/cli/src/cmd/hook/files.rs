@@ -14,6 +14,7 @@ use adapters::{Event, Reply};
 use local_core::files::cloud::{self, CloudStep, RealSandbox};
 use platform::Folders;
 use rules::Millis;
+use rules::project::Found;
 use rules::session::HookEvent;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -72,11 +73,32 @@ fn shown(folder: &Path) -> String {
     s
 }
 
+/// How long before the watchdog's deadline the search for what the line names gives up.
+const FIND_MARGIN: Duration = Duration::from_millis(400);
+
+/// How long the line may wait for what is found: at most `FIND_WAIT`, and never past the hook's
+/// deadline less a margin.
+fn find_wait(deadline: &Deadline) -> Duration {
+    deadline
+        .get()
+        .saturating_duration_since(Instant::now())
+        .saturating_sub(FIND_MARGIN)
+        .min(local_core::files::find::FIND_WAIT)
+}
+
 /// The line on a laptop (plan 07, 4.5): the repository's project folder and each active
-/// shortcut's folder this machine keeps. No request of any kind.
-fn laptop_line(store: &mut Store, folders: &Folders, repository: &str) -> Option<String> {
+/// shortcut's folder this machine keeps, then what `find` gives for the project (the plan of the
+/// session's work item, files that mention it, files changed lately; it never waits long). No
+/// request of any kind.
+fn laptop_line(
+    store: &mut Store,
+    folders: &Folders,
+    repository: &str,
+    find: impl FnOnce(&str) -> Found,
+) -> Option<String> {
     let project =
         local_core::files::project_of_repository(store, folders, repository, now()).ok()?;
+    let found = find(&project.id);
     let folder = local_core::files::folder_of(folders, &project);
     let scope = store.scope_of(repository).ok()?;
     let read_only: Vec<String> = scope
@@ -90,12 +112,13 @@ fn laptop_line(store: &mut Store, folders: &Folders, repository: &str) -> Option
             ))
         })
         .collect();
-    Some(rules::project::briefing_line(
+    Some(rules::project::briefing(
         &shown(&folder),
         &project.name,
         &read_only,
         true,
         false,
+        &found,
     ))
 }
 
@@ -137,7 +160,18 @@ pub fn at_event(
     let due = line_due(&mut store, ev.event, carries, ids.session.as_deref());
     if !in_sandbox(&folders, env) {
         let line = due
-            .then(|| laptop_line(&mut store, &folders, &repository))
+            .then(|| {
+                let wait = find_wait(deadline);
+                laptop_line(&mut store, &folders, &repository, |project| {
+                    local_core::files::find::found_in_time(
+                        &folders,
+                        project,
+                        ids.item.as_deref(),
+                        now(),
+                        wait,
+                    )
+                })
+            })
             .flatten();
         return say(line);
     }
@@ -169,6 +203,7 @@ pub fn at_event(
     };
     let mut sandbox = RealSandbox::new(&mut store, &folders, server, repo.root.clone(), repository);
     sandbox.plan = plan;
+    sandbox.item = ids.item.clone();
     runtime.block_on(cloud::at_event(&mut sandbox, ev.event, started, due, say));
 }
 
@@ -319,6 +354,78 @@ pub fn with_line(mut reply: Reply, line: Option<String>) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A store in a temporary home, with the repository `shop`.
+    fn home(name: &str) -> (std::path::PathBuf, Folders, Store, String) {
+        let root = std::env::temp_dir().join(format!(
+            "as-hook-line-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let vars = platform::Vars {
+            agent_sync_home: Some(root.clone()),
+            user_id: Some("test".into()),
+            ..platform::Vars::default()
+        };
+        let folders = Folders::resolve(platform::Os::current(), &vars).unwrap();
+        folders.create().unwrap();
+        let mut store = Store::open(&folders.data().join(store::FILE_NAME)).unwrap();
+        let repo = store
+            .ensure_repository(
+                &store::RepositorySpec {
+                    root_key: "path:/work/shop".into(),
+                    name: "shop".into(),
+                },
+                now(),
+            )
+            .unwrap();
+        (root, folders, store, repo.id)
+    }
+
+    #[test]
+    fn a_slow_store_gives_the_line_in_time_without_what_it_would_find() {
+        let (root, folders, mut store, repo) = home("slow");
+        let started = Instant::now();
+        let line = laptop_line(&mut store, &folders, &repo, |_| {
+            local_core::files::find::found_within(
+                || {
+                    std::thread::sleep(Duration::from_secs(5));
+                    Some(Found {
+                        item: Some("#42".into()),
+                        plan: Some("personal/plans/p.md".into()),
+                        ..Found::default()
+                    })
+                },
+                local_core::files::find::FIND_WAIT,
+            )
+        })
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(line.starts_with("Project files (not in git): "), "{line}");
+        assert!(!line.contains("A plan for"), "{line}");
+        // In time, the same call names the plan.
+        let line = laptop_line(&mut store, &folders, &repo, |_| Found {
+            item: Some("#42".into()),
+            plan: Some("personal/plans/p.md".into()),
+            ..Found::default()
+        })
+        .unwrap();
+        assert!(
+            line.contains("A plan for #42 exists: personal/plans/p.md."),
+            "{line}"
+        );
+        // Never more than the hook has left.
+        let deadline = Deadline::new(Instant::now() + Duration::from_millis(500));
+        assert!(find_wait(&deadline) <= Duration::from_millis(100));
+        let gone = Deadline::new(Instant::now());
+        assert_eq!(find_wait(&gone), Duration::ZERO);
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn the_line_goes_after_the_text_already_there() {

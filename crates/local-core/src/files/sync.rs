@@ -239,6 +239,15 @@ fn wait_refusal(w: &Wait) -> Refusal {
     }
 }
 
+/// A team version fetched for a file: its bytes, its number, whether it is executable, and the
+/// agent session that wrote it, as the server says.
+struct Pulled {
+    bytes: Vec<u8>,
+    version: i64,
+    executable: bool,
+    session: Option<String>,
+}
+
 impl Pass<'_> {
     fn late(&mut self) -> bool {
         Instant::now() >= self.options.deadline
@@ -770,6 +779,7 @@ impl Pass<'_> {
                         row.head_version,
                         disk.sha256.as_deref(),
                         Some(&stat),
+                        None,
                         now(),
                     )?;
                     self.report.fetched += 1;
@@ -1214,9 +1224,9 @@ impl Pass<'_> {
         p: &ProjectRow,
         folder: &Path,
         f: &FileRow,
-        bytes: &(Vec<u8>, i64, bool),
+        pulled: &Pulled,
     ) -> Result<(), FilesError> {
-        let (bytes, version, executable) = (&bytes.0, bytes.1, bytes.2);
+        let (bytes, version, executable) = (&pulled.bytes, pulled.version, pulled.executable);
         let _lock = lock_project(self.folders, &p.id)?;
         let f = self.store.file(&f.id)?;
         let at = disk_path(folder, &f.path);
@@ -1233,7 +1243,14 @@ impl Pass<'_> {
         }
         let stat = stat_of(&at, Some(sha.clone()), executable)?;
         self.store
-            .pulled(&f.id, version, Some(&sha), Some(&stat), now())?;
+            .pulled(
+                &f.id,
+                version,
+                Some(&sha),
+                Some(&stat),
+                pulled.session.as_deref(),
+                now(),
+            )?;
         self.report.fetched += 1;
         Ok(())
     }
@@ -1261,7 +1278,7 @@ impl Pass<'_> {
             }
         }
         self.store
-            .pulled(&f.id, f.head_version, None, None, now())?;
+            .pulled(&f.id, f.head_version, None, None, None, now())?;
         self.report.fetched += 1;
         Ok(())
     }
@@ -1294,7 +1311,7 @@ impl Pass<'_> {
         &mut self,
         p: &ProjectRow,
         f: &FileRow,
-    ) -> Result<Option<(Vec<u8>, i64, bool)>, FilesError> {
+    ) -> Result<Option<Pulled>, FilesError> {
         if let Some(sha) = &f.head_sha256 {
             let kept = self
                 .store
@@ -1305,7 +1322,12 @@ impl Pass<'_> {
                 && v.sha256.as_deref() == Some(sha.as_str())
                 && let Ok(bytes) = self.blobs.get(sha)
             {
-                return Ok(Some((bytes, f.head_version, v.executable)));
+                return Ok(Some(Pulled {
+                    bytes,
+                    version: f.head_version,
+                    executable: v.executable,
+                    session: v.session_id,
+                }));
             }
         }
         let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
@@ -1325,7 +1347,12 @@ impl Pass<'_> {
         if c.version.sha256.as_deref() != Some(sha256_hex(&bytes).as_str()) {
             return Ok(None);
         }
-        Ok(Some((bytes, c.version.version, c.version.executable)))
+        Ok(Some(Pulled {
+            bytes,
+            version: c.version.version,
+            executable: c.version.executable,
+            session: c.version.by.session.map(|s| s.as_str().to_owned()),
+        }))
     }
 
     /// The content of a team file's newest version, for a conflict's original.

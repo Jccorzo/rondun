@@ -195,7 +195,7 @@ pub trait LocalApi: Send + Sync {
     /// An item of a repository by its id or its issue number (`#42` or `42`).
     fn item_by_ref(&self, repo: &RepositoryId, text: &str) -> LocalResult<Option<api::ItemId>>;
 
-    /// One of the four project file tools (plan 07, 4.4), for this session. Only an API with
+    /// One of the project file tools (plan 07, 4.4), for this session. Only an API with
     /// a store and this machine's folders keeps project files.
     fn files_tool(
         &self,
@@ -229,6 +229,7 @@ pub enum FilesCall {
     Read(api::project::FileReadInput),
     Write(api::project::FileWriteInput),
     History(api::project::FileHistoryInput),
+    Search(api::project::FilesSearchInput),
 }
 
 /// The routes whose writes wait in the outbox of a team repository.
