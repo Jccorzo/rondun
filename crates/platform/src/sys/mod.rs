@@ -10,6 +10,8 @@ pub(crate) use unix::*;
 mod windows;
 #[cfg(windows)]
 pub(crate) use windows::*;
+#[cfg(windows)]
+mod windows_acl;
 
 #[cfg(target_os = "macos")]
 mod macos;

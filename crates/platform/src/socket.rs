@@ -2,7 +2,7 @@
 //! a named pipe open to this user only on Windows. No TCP port, so no web page can reach it.
 //!
 //! Both carry the same `api` JSON, one object per line. [`CoreListener`] and [`CoreStream`] need
-//! a tokio runtime.
+//! a tokio runtime; [`connect_blocking`] is the client for a program without one.
 
 use crate::CoreLock;
 use std::io;
@@ -56,6 +56,47 @@ pub async fn connect(address: &CoreAddress) -> io::Result<CoreStream> {
         CoreAddress::Pipe(name) => crate::sys::socket::connect_pipe(name).await,
     }
     .map(CoreStream)
+}
+
+/// Connects to the core without tokio, for the desktop app: a reader and a writer that work
+/// from two threads at once. On Windows the pipe is opened for overlapped I/O, so a read that
+/// waits for the core doesn't hold up a write; and a pipe that another user made, or that lets
+/// others in, is refused. Dropping the writer ends the connection, and a read waiting in another
+/// thread returns 0. Fails at once when no core listens.
+pub fn connect_blocking(address: &CoreAddress) -> io::Result<(CoreReader, CoreWriter)> {
+    let (r, w) = match address {
+        CoreAddress::Socket(path) => crate::sys::socket::connect_blocking(path),
+        CoreAddress::Pipe(name) => crate::sys::socket::connect_pipe_blocking(name),
+    }?;
+    Ok((CoreReader(r), CoreWriter(w)))
+}
+
+/// The reading end of [`connect_blocking`].
+pub struct CoreReader(crate::sys::socket::Blocking);
+
+impl std::io::Read for CoreReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+/// The writing end of [`connect_blocking`]. Dropping it ends the connection.
+pub struct CoreWriter(crate::sys::socket::Blocking);
+
+impl std::io::Write for CoreWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for CoreWriter {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
 }
 
 /// One connection, either end. Reads and writes bytes.
@@ -140,6 +181,101 @@ mod tests {
             reader.get_mut().write_all(b"ok\n").await.unwrap();
             assert_eq!(client.await.unwrap(), "ok\n");
         });
+    }
+
+    /// The core in a thread of its own: answers each line with "re:" and the line. Returns the
+    /// address and a way to stop it.
+    fn echo_core(dir: &TestDir) -> (CoreAddress, std::thread::JoinHandle<()>) {
+        let f = folders(dir);
+        let addr = f.core_address().clone();
+        let (ready_tx, ready) = std::sync::mpsc::channel();
+        let core = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let lock = CoreLock::try_acquire(&f).unwrap().unwrap();
+                let mut listener = CoreListener::bind(f.core_address(), &lock).unwrap();
+                ready_tx.send(()).unwrap();
+                let stream = listener.accept().await.unwrap();
+                let (r, mut w) = tokio::io::split(stream);
+                let mut lines = BufReader::new(r).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    w.write_all(format!("re:{line}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+            });
+        });
+        ready.recv().unwrap();
+        (addr, core)
+    }
+
+    /// A read waits in one thread while another thread writes: with a pipe opened for
+    /// synchronous I/O on Windows the write waits for the read, and this hangs.
+    #[test]
+    fn a_waiting_read_does_not_hold_up_a_write() {
+        use std::io::{BufRead as _, Write as _};
+        let dir = TestDir::new("block");
+        let (addr, core) = echo_core(&dir);
+        let (r, mut w) = connect_blocking(&addr).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut r = std::io::BufReader::new(r);
+            for _ in 0..50 {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                tx.send(line).unwrap();
+            }
+            r
+        });
+        // The reader is waiting before anything is written.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        for i in 0..50 {
+            w.write_all(format!("{i}\n").as_bytes()).unwrap();
+            w.flush().unwrap();
+            let got = rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the answer arrives while the reader waits");
+            assert_eq!(got, format!("re:{i}\n"));
+        }
+        let mut r = reader.join().unwrap();
+        // Dropping the writer ends the connection: the reader sees the end, the core too.
+        drop(w);
+        let mut rest = String::new();
+        assert_eq!(r.read_line(&mut rest).unwrap(), 0);
+        // On Windows the core sees the end when the last end's handle closes.
+        drop(r);
+        core.join().unwrap();
+    }
+
+    /// Dropping the writer wakes a read that waits in another thread.
+    #[test]
+    fn dropping_the_writer_ends_a_waiting_read() {
+        use std::io::Read as _;
+        let dir = TestDir::new("drop");
+        let (addr, core) = echo_core(&dir);
+        let (mut r, w) = connect_blocking(&addr).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 16];
+            tx.send(r.read(&mut buf).map_err(|e| e.kind())).unwrap();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(w);
+        let read = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the waiting read returns");
+        assert_eq!(read, Ok(0));
+        core.join().unwrap();
+    }
+
+    #[test]
+    fn no_core_fails_at_once() {
+        let dir = TestDir::new("none");
+        let f = folders(&dir);
+        assert!(connect_blocking(f.core_address()).is_err());
     }
 
     #[cfg(unix)]

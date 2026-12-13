@@ -223,8 +223,10 @@ pub fn make_private_dir(path: &Path) -> io::Result<()> {
     crate::sys::make_private(path)
 }
 
-/// Whether only this user can read `path`, for `doctor`. `None` where this can't be told
-/// (Windows, for now: plan 05, 9.1 says `doctor` checks the access list; not built).
+/// Whether only this user can read `path`, for `doctor`. Unix: no read, write or run bit for the
+/// group or others. Windows: every entry of the access list that allows something names this
+/// user, SYSTEM or Administrators (plan 05, 9.1). `None` is kept for a system where this can't
+/// be told.
 pub fn is_private(path: &Path) -> io::Result<Option<bool>> {
     crate::sys::is_private(path)
 }

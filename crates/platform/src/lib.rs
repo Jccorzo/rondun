@@ -13,17 +13,22 @@
 //! - [`socket`]: the core's Unix socket, or its named pipe open to this user only;
 //! - [`secrets`]: Keychain, Credential Manager or Secret Service, with a file in their place;
 //! - [`spawn_detached`]: a short process that outlives the hook that started it, with no window;
-//! - [`hardware_id`]: the machine's own id, to notice a cloned disk.
-//!
-//! Not here yet: the login item (the desktop app's) and replacing a running `.exe` on update.
+//! - [`hardware_id`]: the machine's own id, to notice a cloned disk;
+//! - [`login`]: starting the desktop app at login;
+//! - [`replace_program`] and [`finish_update`]: a new version of a program put in place while
+//!   copies of it run, a running `.exe` included;
+//! - [`utc_offset_minutes`]: the local wall clock's offset from UTC at a moment.
 
 mod files;
 mod folders;
+pub mod login;
 mod machine;
 mod process;
+mod program;
 pub mod secrets;
 pub mod socket;
 mod sys;
+mod time;
 
 pub use files::{
     CoreLock, FileLock, edit_file, is_busy, is_private, make_private_dir, replace_file,
@@ -32,7 +37,9 @@ pub use files::{
 pub use folders::{Folders, Os, Vars};
 pub use machine::hardware_id;
 pub use process::spawn_detached;
+pub use program::{finish_update, replace_program};
 pub use socket::CoreAddress;
+pub use time::utc_offset_minutes;
 
 /// The folder name agent-sync uses under each system's data folder.
 pub const APP_FOLDER: &str = "agent-sync";

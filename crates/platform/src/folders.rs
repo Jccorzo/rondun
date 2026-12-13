@@ -51,6 +51,8 @@ pub struct Vars {
     /// `HOME` on macOS and Linux, `USERPROFILE` on Windows.
     pub home: Option<PathBuf>,
     pub xdg_data_home: Option<PathBuf>,
+    /// `XDG_CONFIG_HOME`, for the autostart file ([`crate::login::LoginItem`]).
+    pub xdg_config_home: Option<PathBuf>,
     pub xdg_runtime_dir: Option<PathBuf>,
     pub local_app_data: Option<PathBuf>,
     /// [`crate::HOME_VARIABLE`].
@@ -74,6 +76,7 @@ impl Vars {
                 Os::MacOs | Os::Linux => var("HOME"),
             },
             xdg_data_home: var("XDG_DATA_HOME"),
+            xdg_config_home: var("XDG_CONFIG_HOME"),
             xdg_runtime_dir: var("XDG_RUNTIME_DIR"),
             local_app_data: var("LOCALAPPDATA"),
             agent_sync_home: var(crate::HOME_VARIABLE),
@@ -109,7 +112,7 @@ fn absolute(p: &Option<PathBuf>) -> Option<&Path> {
 }
 
 /// FNV-1a, 64 bits: a short stable name for a folder, used in a pipe's name.
-fn fnv(text: &str) -> u64 {
+pub(crate) fn fnv(text: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.bytes() {
         h ^= u64::from(b);

@@ -18,6 +18,11 @@ pub(crate) fn copy_mode(file: &File, meta: &Metadata) -> io::Result<()> {
     ))
 }
 
+/// Lets everyone run the file and only its owner change it: `0755`.
+pub(crate) fn make_runnable(path: &Path) -> io::Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
 /// A rename on Unix doesn't fail because another program has the file open.
 pub(crate) fn rename_may_succeed_later(_: &io::Error) -> bool {
     false
@@ -58,6 +63,56 @@ pub(crate) fn detach(cmd: &mut Command) -> io::Result<std::process::Child> {
     cmd.spawn()
 }
 
+/// The local zone's offset from UTC at `at` (seconds since the epoch), from the system's zone
+/// files. `tzset` first, so a zone changed while the program runs is read again.
+#[allow(unsafe_code)]
+mod tz {
+    // POSIX; the libc crate declares it only for Windows.
+    unsafe extern "C" {
+        pub(super) fn tzset();
+    }
+}
+
+#[allow(unsafe_code)]
+pub(crate) fn utc_offset_seconds(at: i64) -> io::Result<i32> {
+    let t = libc::time_t::try_from(at)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the moment is out of range"))?;
+    // SAFETY: `tzset` has no arguments; `localtime_r` writes only into `tm`, which lives on this
+    // stack, and is given a valid `time_t`.
+    unsafe {
+        tz::tzset();
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        i32::try_from(tm.tm_gmtoff).map_err(io::Error::other)
+    }
+}
+
+fn no_registry() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "the registry exists only on Windows",
+    )
+}
+
+pub(crate) fn user_registry_get(_key: &str, _value: &str) -> io::Result<Option<String>> {
+    Err(no_registry())
+}
+
+pub(crate) fn user_registry_set(_key: &str, _value: &str, _text: &str) -> io::Result<()> {
+    Err(no_registry())
+}
+
+pub(crate) fn user_registry_delete(_key: &str, _value: &str) -> io::Result<()> {
+    Err(no_registry())
+}
+
+#[cfg(test)]
+pub(crate) fn user_registry_delete_tree(_key: &str) -> io::Result<()> {
+    Err(no_registry())
+}
+
 pub(crate) mod socket {
     //! The Unix socket, mode `0600`, in a `0700` folder.
 
@@ -94,6 +149,49 @@ pub(crate) mod socket {
 
     pub(crate) async fn connect(path: &Path) -> io::Result<Stream> {
         UnixStream::connect(path).await
+    }
+
+    /// One end of a blocking connection. The socket's two directions are independent, so a
+    /// read waiting in one thread never holds up a write in another.
+    pub(crate) struct Blocking(std::os::unix::net::UnixStream);
+
+    pub(crate) fn connect_blocking(path: &Path) -> io::Result<(Blocking, Blocking)> {
+        let stream = std::os::unix::net::UnixStream::connect(path)?;
+        Ok((Blocking(stream.try_clone()?), Blocking(stream)))
+    }
+
+    pub(crate) fn connect_pipe_blocking(name: &str) -> io::Result<(Blocking, Blocking)> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("{name}: named pipes exist only on Windows"),
+        ))
+    }
+
+    impl Blocking {
+        /// Ends the connection for both ends: a read waiting in another thread returns 0.
+        pub(crate) fn shutdown(&self) {
+            let _ = self.0.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    impl std::io::Read for Blocking {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match (&self.0).read(buf) {
+                // After our own shutdown some systems say "not connected" rather than 0.
+                Err(e) if e.kind() == io::ErrorKind::NotConnected => Ok(0),
+                other => other,
+            }
+        }
+    }
+
+    impl std::io::Write for Blocking {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            (&self.0).write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            (&self.0).flush()
+        }
     }
 
     pub(crate) async fn connect_pipe(name: &str) -> io::Result<Stream> {
