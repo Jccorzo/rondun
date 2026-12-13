@@ -6,9 +6,15 @@
 //! `accepted`, the old session to `taken_over`, its claim ends as `taken_over`, the new session
 //! gets a claim with the same paths, and `from_seq` is fixed. From then on the old
 //! conversation's events are refused (`rules::session::closed_conversation_event`).
+//!
+//! In a team repository the team server decides (`on_server`): `agent-sync continue` makes the
+//! offer there and records it here ([`Store::record_team_offer`]); accepting and confirming
+//! move the copy here, for the hooks, and queue `takeover_accept` and `takeover_confirm` in the
+//! outbox in the same write. The old session may be on another machine: then only the server
+//! moves it.
 
 use crate::error::word;
-use crate::{Result, Store, claims, new_id, sessions};
+use crate::{Result, Store, claims, new_id, outbox, sessions};
 use rules::actions::{Actor, Surface};
 use rules::claim::{ClaimMove, ClaimState, ClaimStatus, claim_step};
 use rules::people::Role;
@@ -29,6 +35,8 @@ pub struct TakeoverRow {
     pub id: String,
     pub item_id: String,
     pub from_session: String,
+    /// The team server made the offer and decides its moves; this is its copy.
+    pub on_server: bool,
     pub reason: TakeoverReason,
     pub state: TakeoverState,
     pub to_session: Option<String>,
@@ -50,20 +58,21 @@ pub struct Restated {
     pub test_result: String,
 }
 
-const COLUMNS: &str = "id, item_id, from_session, reason, state, to_session, from_seq, restated, offered_at, offered_until";
+const COLUMNS: &str = "id, item_id, from_session, on_server, reason, state, to_session, from_seq, restated, offered_at, offered_until";
 
 fn from_row(r: &Row<'_>) -> Result<TakeoverRow> {
     Ok(TakeoverRow {
         id: r.get(0)?,
         item_id: r.get(1)?,
         from_session: r.get(2)?,
-        reason: word(&r.get::<_, String>(3)?)?,
-        state: word(&r.get::<_, String>(4)?)?,
-        to_session: r.get(5)?,
-        from_seq: r.get(6)?,
-        restated: r.get(7)?,
-        offered_at: Millis(r.get(8)?),
-        offered_until: Millis(r.get(9)?),
+        on_server: r.get(3)?,
+        reason: word(&r.get::<_, String>(4)?)?,
+        state: word(&r.get::<_, String>(5)?)?,
+        to_session: r.get(6)?,
+        from_seq: r.get(7)?,
+        restated: r.get(8)?,
+        offered_at: Millis(r.get(9)?),
+        offered_until: Millis(r.get(10)?),
     })
 }
 
@@ -161,6 +170,44 @@ impl Store {
         })
     }
 
+    /// Records an offer the team server made (`agent-sync continue` in a team repository, after
+    /// the server answered), so this machine's start hook can accept it and its edit hook can
+    /// wait for the confirmation. `item` is this machine's id of the item; `from_session` may be
+    /// a teammate's. Recording the same id again answers the row as it is; another open offer
+    /// of the item here is cancelled, as the server cancels it.
+    pub fn record_team_offer(
+        &mut self,
+        id: &str,
+        item: &str,
+        from_session: &str,
+        reason: TakeoverReason,
+        offered_until: Millis,
+        now: Millis,
+    ) -> Result<TakeoverRow> {
+        self.write(now, |tx| {
+            let known: Option<String> = tx
+                .query_row("SELECT id FROM takeovers WHERE id = ?1", [id], |r| r.get(0))
+                .optional()?;
+            if known.is_some() {
+                return get(tx, id);
+            }
+            cancel_open(tx, item)?;
+            tx.execute(
+                "INSERT INTO takeovers (id, item_id, from_session, on_server, reason, state,
+                   offered_at, offered_until) VALUES (?1, ?2, ?3, 1, ?4, 'offered', ?5, ?6)",
+                params![
+                    id,
+                    item,
+                    from_session,
+                    reason.as_str(),
+                    now.0,
+                    offered_until.0
+                ],
+            )?;
+            get(tx, id)
+        })
+    }
+
     /// The new session accepts, from its start hook. One transaction; a retry by the same
     /// session gives the same answer, any other gets `takeover_gone`. `from_seq` is the newest
     /// readable checkpoint of the old session, which the caller read from the checkpoints.
@@ -196,9 +243,14 @@ impl Store {
             if changed != 1 {
                 return Err(Refusal::new(Code::TakeoverGone).into());
             }
-            // The old session: `open → taken_over`. Already closed: it stays as it is.
-            let old = sessions::get(tx, &t.from_session)?;
-            if old.state.is_open() {
+            // The old session: `open → taken_over`. Already closed: it stays as it is. On another
+            // machine (a team's offer): the server moves it.
+            let old = if t.on_server {
+                sessions::get(tx, &t.from_session).ok()
+            } else {
+                Some(sessions::get(tx, &t.from_session)?)
+            };
+            if let Some(old) = old.filter(|o| o.state.is_open()) {
                 let next = session_step(Some(old.state), SessionMove::TakenOver)?;
                 tx.execute(
                     "UPDATE sessions SET state = ?1, pause_reason = NULL, ended_at = ?2,
@@ -219,13 +271,35 @@ impl Store {
                 )?;
                 old_claim = Some(claim);
             }
-            let taken = claims::take(tx, &t.item_id, session, None, now)?;
+            let sent = if t.on_server {
+                claims::Sent::ByTakeover
+            } else {
+                claims::Sent::AsClaim
+            };
+            let taken = claims::take_as(tx, &t.item_id, session, None, now, sent)?;
             if let Some(old) = old_claim {
                 tx.execute(
                     "INSERT INTO claim_paths (claim_id, path, mode)
                      SELECT ?1, path, mode FROM claim_paths WHERE claim_id = ?2
                      ON CONFLICT (claim_id, path) DO NOTHING",
                     params![taken.claim().id, old],
+                )?;
+            }
+            if t.on_server {
+                let repository: String = tx.query_row(
+                    "SELECT repository_id FROM items WHERE id = ?1",
+                    [&t.item_id],
+                    |r| r.get(0),
+                )?;
+                let body = serde_json::json!({"session": session, "claim": taken.claim().id});
+                outbox::enqueue_request(
+                    tx,
+                    &repository,
+                    "takeover_accept",
+                    &[id],
+                    &body,
+                    &t.item_id,
+                    now,
                 )?;
             }
             get(tx, id)
@@ -258,6 +332,24 @@ impl Store {
             )?;
             if changed != 1 {
                 return Err(Refusal::new(Code::TakeoverGone).into());
+            }
+            if t.on_server {
+                let repository: String = tx.query_row(
+                    "SELECT repository_id FROM items WHERE id = ?1",
+                    [&t.item_id],
+                    |r| r.get(0),
+                )?;
+                let mut body = serde_json::to_value(restated)?;
+                body["session"] = serde_json::json!(t.to_session);
+                outbox::enqueue_request(
+                    tx,
+                    &repository,
+                    "takeover_confirm",
+                    &[id],
+                    &body,
+                    &t.item_id,
+                    now,
+                )?;
             }
             get(tx, id)
         })
@@ -470,5 +562,112 @@ mod tests {
         let resumed = answer.session.unwrap();
         assert_eq!(resumed.generation, 2);
         assert!(s.held_claim(&resumed.id, T0).unwrap().is_none());
+    }
+
+    /// A repository joined to a team, with #42 mapped, and a new session started in it.
+    fn team_setup(s: &mut Store) -> (String, String, String) {
+        let r = repo(s);
+        let item = s.add_issue(&r.id, 42, "Login", T0).unwrap();
+        let seq = s
+            .start_join(&r.id, "team-1", std::slice::from_ref(&item), T0)
+            .unwrap();
+        let answer = api::requests::JoinAnswer {
+            server_time: api::Time(T0.0),
+            repository: api::RepositoryId::new("server-repo"),
+            items: vec![api::requests::JoinMapping {
+                local_id: api::ItemId::new(&item),
+                id: api::ItemId::new("shared-42"),
+            }],
+        };
+        s.join_answered(seq, &answer, T0).unwrap();
+        let mut n = event("new", HookEvent::Start, 1);
+        n.agent = api::Word(Agent::Codex);
+        let new = s.apply_event(&n, T0).unwrap().session.unwrap().id;
+        (r.id, item, new)
+    }
+
+    #[test]
+    fn a_team_offer_is_accepted_and_confirmed_through_the_outbox() {
+        let mut s = store();
+        let (repo_id, item, new) = team_setup(&mut s);
+        let until = T0 + Millis::minutes(15);
+        // The old session is a teammate's: this machine never saw it.
+        let offer = s
+            .record_team_offer(
+                "t-1",
+                &item,
+                "ana-session",
+                TakeoverReason::Person,
+                until,
+                T0,
+            )
+            .unwrap();
+        assert!(offer.on_server);
+        assert_eq!(offer.state, TakeoverState::Offered);
+        assert_eq!(
+            s.record_team_offer(
+                "t-1",
+                &item,
+                "ana-session",
+                TakeoverReason::Person,
+                until,
+                T0
+            )
+            .unwrap(),
+            offer,
+            "recording it again answers the same"
+        );
+        let t = s.accept_takeover("t-1", &new, None, T0).unwrap();
+        assert_eq!(t.state, TakeoverState::Accepted);
+        let claim = s.held_claim(&new, T0).unwrap().unwrap();
+        assert_eq!(claim.item_id, item);
+        // Edits wait for the confirmation.
+        assert!(rules::takeover::edits_wait_for_confirm(Some(
+            s.takeover_of_session(&new, T0).unwrap().unwrap().state
+        )));
+        let rows = s.pending(&repo_id, 50, T0).unwrap();
+        let requests: Vec<&serde_json::Value> = rows
+            .iter()
+            .filter(|r| r.kind == crate::OutboxKind::Request)
+            .map(|r| &r.body)
+            .collect();
+        assert_eq!(
+            requests.len(),
+            1,
+            "one accept, no claim of its own: {requests:?}"
+        );
+        assert_eq!(requests[0]["route"], "takeover_accept");
+        assert_eq!(requests[0]["params"][0], "t-1");
+        assert_eq!(requests[0]["body"]["session"], new.as_str());
+        assert_eq!(requests[0]["body"]["claim"], claim.id.as_str());
+
+        let r = Restated {
+            goal: "g".into(),
+            done: "d".into(),
+            failed: "f".into(),
+            next: "n".into(),
+            test_result: "t".into(),
+        };
+        let c = s.confirm_takeover("t-1", &r, T0).unwrap();
+        assert_eq!(c.state, TakeoverState::Confirmed);
+        let rows = s.pending(&repo_id, 50, T0).unwrap();
+        let confirm = rows
+            .iter()
+            .find(|r| r.body["route"] == "takeover_confirm")
+            .expect("a confirm row");
+        assert_eq!(confirm.body["body"]["session"], new.as_str());
+        assert_eq!(confirm.body["body"]["goal"], "g");
+        assert_eq!(confirm.body["body"]["test_result"], "t");
+    }
+
+    #[test]
+    fn a_machine_offer_still_needs_its_session_here() {
+        let mut s = store();
+        let (_, _, item) = setup(&mut s);
+        let offer = s
+            .offer_takeover(&item, "no-such-session", TakeoverReason::Person, T0)
+            .map(|t| t.on_server);
+        // No claim of that session holds the item: it's another session's, so refused.
+        assert!(offer.is_err());
     }
 }

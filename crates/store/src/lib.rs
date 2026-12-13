@@ -115,6 +115,9 @@ impl Store {
         if version < 2 {
             tx.execute_batch(&schema::version_2())?;
         }
+        if version < 3 {
+            tx.execute_batch(&schema::version_3())?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {}", schema::VERSION))?;
         tx.commit()?;
         Ok(())
@@ -228,5 +231,63 @@ mod tests {
             Store::setup(conn),
             Err(StoreError::NewerSchema(99))
         ));
+    }
+
+    /// A store at version 2, with realistic rows and two takeovers, keeps them through the
+    /// upgrade, as decided on this machine.
+    #[test]
+    fn version_2_takeovers_are_kept_by_the_upgrade() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(&schema::version_1()).unwrap();
+        conn.execute_batch(&schema::version_2()).unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 2;
+             INSERT INTO repositories (id, root_key, name) VALUES ('r-1', 'path:/work/app', 'app');
+             INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id,
+               state, started_at, last_event_at, last_event_seq, fresh_until, ended_at)
+               VALUES ('s-old', 'r-1', 'old-1', 'claude-code', 'conv-old', 'm-1', 'taken_over',
+                       1, 2, 2, 3, 4),
+                      ('s-new', 'r-1', 'new-1', 'codex', 'conv-new', 'm-1', 'working',
+                       3, 4, 4, 5, NULL);
+             INSERT INTO items (id, repository_id, source, title, created_at, started_by)
+               VALUES ('i-1', 'r-1', 'local', 'Add a stats command', 1, 's-old');
+             INSERT INTO takeovers (id, item_id, from_session, reason, state, to_session,
+               from_seq, restated, offered_at, offered_until)
+               VALUES ('t-1', 'i-1', 's-old', 'person', 'confirmed', 's-new', 3,
+                       '{\"goal\":\"g\"}', 3, 99),
+                      ('t-2', 'i-1', 's-old', 'limit', 'offered', NULL, NULL, NULL, 5, 99);",
+        )
+        .unwrap();
+        let mut s = Store::setup(conn).unwrap();
+        let t1 = s.takeover("t-1", Millis(10)).unwrap();
+        assert!(!t1.on_server);
+        assert_eq!(t1.to_session.as_deref(), Some("s-new"));
+        assert_eq!(t1.from_seq, Some(3));
+        assert_eq!(t1.restated.as_deref(), Some("{\"goal\":\"g\"}"));
+        let t2 = s.takeover("t-2", Millis(10)).unwrap();
+        assert_eq!(t2.state, rules::takeover::TakeoverState::Offered);
+        // The one-open-offer index came back with the table.
+        assert!(
+            s.record_team_offer(
+                "t-3",
+                "i-1",
+                "s-old",
+                rules::takeover::TakeoverReason::Person,
+                Millis(99),
+                Millis(10)
+            )
+            .is_ok(),
+            "a new offer cancels the open one"
+        );
+        assert_eq!(
+            s.takeover("t-2", Millis(10)).unwrap().state,
+            rules::takeover::TakeoverState::Cancelled
+        );
+        let v: i64 = s
+            .conn()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, schema::VERSION);
     }
 }
