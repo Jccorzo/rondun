@@ -29,6 +29,10 @@ pub enum SetupMove {
     Write { file_unchanged: bool },
     /// Remove exactly our piece. `applied → undone`, only when it is found exactly once.
     Undo { pieces_found: u32 },
+    /// Our piece is no longer in the file: the person or the tool took it out, or deleted the
+    /// file. `applied → undone`, with nothing to remove; without it, an applied row whose piece
+    /// is gone would block every later connect of that file.
+    Gone,
     /// After a crash, a `planned` row is settled by looking in the file. `planned → applied |
     /// dropped`.
     Settle { piece_in_file: bool },
@@ -65,6 +69,7 @@ pub fn setup_step(from: Option<SetupState>, mv: SetupMove) -> Result<SetupState,
             },
         ) => Ok(SetupState::Dropped),
         (Some(SetupState::Applied), SetupMove::Undo { pieces_found: 1 }) => Ok(SetupState::Undone),
+        (Some(SetupState::Applied), SetupMove::Gone) => Ok(SetupState::Undone),
         (Some(SetupState::Applied), SetupMove::Undo { .. }) => Err(Refusal::with_message(
             Code::WrongState,
             "Our piece was edited in the file. Repair it before undoing.",
@@ -191,6 +196,17 @@ mod tests {
             .code,
             Code::WrongState
         );
+    }
+
+    #[test]
+    fn a_piece_someone_else_removed_ends_the_change() {
+        assert_eq!(
+            setup_step(Some(SetupState::Applied), SetupMove::Gone),
+            Ok(SetupState::Undone)
+        );
+        for from in [None, Some(SetupState::Planned), Some(SetupState::Undone)] {
+            assert!(setup_step(from, SetupMove::Gone).is_err());
+        }
     }
 
     #[test]
