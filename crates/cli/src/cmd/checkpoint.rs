@@ -12,7 +12,7 @@ use checkpoint::facts::ItemRef;
 use checkpoint::git::Repo;
 use checkpoint::handover::{self, Handover, TAKEOVER_VAR};
 use checkpoint::redact::Redactor;
-use checkpoint::{Saved, Shelf, Take, TakeError, restore, transcript};
+use checkpoint::{Saved, Shelf, Take, TakeError, restore, session_plan, transcript};
 use rules::session::{Agent, SessionWord};
 use rules::takeover::TakeoverReason;
 use rules::{ClosedList, Millis};
@@ -289,6 +289,23 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
         title: None,
     }));
     let redactor = redactor_for(&repo.top);
+    // The session's plan, read from its tool's conversation (the one narrow exception to the
+    // tool's private folder: `checkpoint::session_plan`), as the text of `plan.md`.
+    let plan = transcript.as_deref().and_then(|path| {
+        let home = platform::Vars::from_process().ok()?.home?;
+        let plan = session_plan::capture(agent, path, &home)?;
+        let handle = rules::session::handle(session);
+        Some(session_plan::render(
+            &plan,
+            &session_plan::Header {
+                session: &handle,
+                agent,
+                item: item_ref.as_ref(),
+                at: now,
+            },
+            &redactor,
+        ))
+    });
     let saved = shelf()?.take(Take {
         session,
         agent,
@@ -299,7 +316,7 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
         transcript_path: transcript.as_deref(),
         hook_prompts: prompts,
         redactor: &redactor,
-        plan: None,
+        plan: plan.as_deref(),
     });
     match saved {
         Ok(s) => {
