@@ -7,7 +7,9 @@
 
 use crate::local::*;
 use api::requests::{Board, Change, ChangeBody, JoinAnswer, JoinItem, JoinRequest};
-use api::{ChangeId, ItemId, MachineId, RepositoryId, TeamId, Time};
+use api::{
+    ChangeId, ClaimId, ItemId, MachineId, RepositoryId, SessionHandle, SessionId, TeamId, Time,
+};
 use rules::Millis;
 use rules::repository::{Home, HomeMove, UploadState, home_step, upload_step};
 use rules::{Code, Refusal};
@@ -30,6 +32,7 @@ struct MemRepo {
 
 #[derive(Clone, Debug)]
 struct MemItem {
+    repository: RepositoryId,
     number: Option<i64>,
     title: String,
 }
@@ -49,6 +52,10 @@ struct Mem {
     mappings: HashMap<ItemId, ItemId>,
     outbox: BTreeMap<i64, Row>,
     signed_out: bool,
+    /// Sessions this machine runs: their repository and handle.
+    sessions: BTreeMap<SessionId, (RepositoryId, SessionHandle)>,
+    /// The claim each session made here, and its item.
+    claims: HashMap<SessionId, (ClaimId, ItemId)>,
 }
 
 /// A machine's local state, in memory.
@@ -95,12 +102,13 @@ impl MemoryLocal {
     }
 
     /// An item, with the id this machine makes for it.
-    pub fn add_item(&self, _repo: &RepositoryId, number: Option<i64>, title: &str) -> ItemId {
+    pub fn add_item(&self, repo: &RepositoryId, number: Option<i64>, title: &str) -> ItemId {
         let id = ItemId::new(new_id());
         self.with(|m| {
             m.items.insert(
                 id.clone(),
                 MemItem {
+                    repository: repo.clone(),
                     number,
                     title: title.to_owned(),
                 },
@@ -443,5 +451,117 @@ impl Local for MemoryLocal {
     fn signed_out(&self) -> LocalResult<()> {
         self.with(|m| m.signed_out = true);
         Ok(())
+    }
+
+    fn outcome(&self, seq: i64) -> LocalResult<Option<Settled>> {
+        Ok(self.with(|m| m.outbox.get(&seq).and_then(|r| r.answer.clone())))
+    }
+}
+
+// ---- The local API, for team repositories ----
+
+impl MemoryLocal {
+    /// A session starts, as its start hook records it. Returns its id and handle.
+    pub fn start_session(&self, repo: &RepositoryId, at: Millis) -> (SessionId, SessionHandle) {
+        let session = SessionId::new(new_id());
+        let handle = SessionHandle::new(format!("s_{}", &session.as_str()[..4]));
+        self.with(|m| {
+            m.sessions
+                .insert(session.clone(), (repo.clone(), handle.clone()))
+        });
+        self.record(
+            repo,
+            ChangeBody::SessionEvent {
+                session: session.clone(),
+                agent: api::Word(rules::session::Agent::ClaudeCode),
+                external_id: format!("conv-{session}"),
+                generation: 1,
+                attended: true,
+                event: api::Word(rules::session::HookEvent::Start),
+                reason: None,
+            },
+            at,
+        );
+        (session, handle)
+    }
+
+    fn repo_for_path(m: &Mem, team: &str, repo: &str) -> Option<RepositoryId> {
+        m.repos
+            .iter()
+            .find(|(id, r)| {
+                r.home != Home::Machine
+                    && r.team.as_ref().is_some_and(|t| t.as_str() == team)
+                    && (id.as_str() == repo
+                        || r.team_repository
+                            .as_ref()
+                            .is_some_and(|t| t.as_str() == repo))
+            })
+            .map(|(id, _)| id.clone())
+    }
+}
+
+impl LocalApi for MemoryLocal {
+    fn answer(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        let matched = api::routes::find(call.method, call.path)?;
+        let (team, repo) = (matched.param("team")?, matched.param("repository")?);
+        let repo = self.with(|m| MemoryLocal::repo_for_path(m, team, repo))?;
+        let name = matched.route.name;
+        if name == "board" {
+            let (mut board, _, as_of) = self.copy(&repo)?;
+            board.as_of = Some(as_of.into());
+            return Some(ApiAnswer {
+                status: 200,
+                body: serde_json::to_value(board).ok()?,
+            });
+        }
+        if !OUTBOX_ROUTES.contains(&name) {
+            return None;
+        }
+        let params: Vec<String> = matched.params[2..]
+            .iter()
+            .map(|p| (*p).to_owned())
+            .collect();
+        let body = call.body.cloned().unwrap_or(serde_json::Value::Null);
+        let route = matched.route.name;
+        if name == "claim"
+            && let (Some(claim), Ok(req)) = (
+                params.first(),
+                serde_json::from_value::<api::requests::ClaimRequest>(body.clone()),
+            )
+        {
+            self.with(|m| {
+                m.claims
+                    .insert(req.session, (ClaimId::new(claim.clone()), req.item))
+            });
+        }
+        let seq = self.request(&repo, route, params, body);
+        Some(waiting(seq))
+    }
+
+    fn session_by_handle(&self, handle: &SessionHandle) -> LocalResult<Option<HandleRef>> {
+        Ok(self.with(|m| {
+            let (session, (repo, _)) = m.sessions.iter().find(|(_, (_, h))| h == handle)?;
+            let r = &m.repos[repo];
+            let claim = m.claims.get(session);
+            Some(HandleRef {
+                team: r.team.as_ref()?.as_str().to_owned(),
+                repository: repo.clone(),
+                session: session.clone(),
+                item: claim.map(|c| c.1.clone()),
+                claim: claim.map(|c| c.0.clone()),
+                takeover: None,
+            })
+        }))
+    }
+
+    fn item_by_ref(&self, repo: &RepositoryId, text: &str) -> LocalResult<Option<ItemId>> {
+        let number = text.trim_start_matches('#').parse::<i64>().ok();
+        Ok(self.with(|m| {
+            m.items
+                .iter()
+                .filter(|(_, i)| &i.repository == repo)
+                .find(|(id, i)| id.as_str() == text || (number.is_some() && i.number == number))
+                .map(|(id, _)| id.clone())
+        }))
     }
 }

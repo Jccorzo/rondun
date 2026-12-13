@@ -254,6 +254,31 @@ impl FakeServer {
     }
 }
 
+/// A data key as the server sends it: 32 random bytes, in base64.
+fn data_key() -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(33);
+    bytes.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    bytes.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// A fresh UUID.
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -1819,7 +1844,7 @@ fn checkpoint_begin(
                     base_sha: req.base_sha.clone(),
                     facts: req.facts.clone(),
                     files: req.files.clone(),
-                    data_key: new_id().replace('-', ""),
+                    data_key: data_key(),
                     created_at: now,
                     stored_at: None,
                 },

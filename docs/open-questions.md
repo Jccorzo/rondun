@@ -73,6 +73,56 @@ decides. Add new ones at the end; when one is decided, write the decision and th
     `request` (`{"route", "params", "body"}` for any other machine route). Item ids are mapped to
     the team's when read, by replacing every string equal to a mapped local id.
 
+## The core (local-core)
+
+Numbered C1, C2, … so they don't collide with the list above.
+
+C1. **What the core asks the store.** `local_core::local::Local` (outbox, join, leaving, feed
+    position, the team's copy) and `LocalApi` (the socket's and the MCP tools' requests) are traits
+    in `local-core`, because `store` can't depend on `local-core`. `local_core::stored::StoreLocal`
+    implements them on `store::Store`; `local_core::memory::MemoryLocal` in memory, for tests.
+C2. **A write that waits.** In a team repository a claim, message or answer made by an agent or
+    the app is recorded in the outbox and answered `202 {"share": "waiting", "outbox": n}`; the
+    final answer (201, or 409 with the current state) is the row's, once the core sent it. `api`
+    has no type for the 202 body yet.
+C3. **Checkpoint manifest and sizes.** `local_core::upload::manifest` is one line per file,
+    `sha256 size name` of the file before encryption, sorted by name; its SHA-256 is
+    `manifest_sha256`. The sizes sent at the begin are of the encrypted files (32 bytes more each:
+    `checkpoint::crypt`'s mark, nonce and tag), which is what the server finds in the bucket; the
+    `sha256` of each file is of its content before encryption, since the key comes after the
+    begin. The server's checkpoint routes should check sizes the same way.
+C4. **TLS provider.** rustls 0.23.48 marks `crypto::ring::default_provider` deprecated (no
+    post-quantum key exchange). The only provider with it, aws-lc-rs, builds C code with cmake, so
+    the core keeps ring, like hushrun, with `#[allow(deprecated)]`.
+C5. **The surface header.** Calls made for an agent or for the app send `agent-sync-surface:
+    agent|app` (the server's name). The constant lives in `local_core::net::SURFACE_HEADER` until
+    `api` names it.
+C6. **The team server's address.** The public repository names no server. `sign-in` takes
+    `--server <url>` or `AGENT_SYNC_SERVER`, and keeps it beside the database for the core.
+C7. **The copy is the whole board.** When the feed has events, the core reads `GET /board` again
+    and saves it whole, with the feed number. Reading only the changed things is left for later.
+C8. **Cancelling a join.** `joining → machine` needs "records already sent are withdrawn", and
+    no route withdraws them, so cancelling isn't built. A join that can't finish stays `joining`.
+C9. **Words the core answers with that `rules` doesn't list.** The socket answers `503` with
+    code `no_answer` when the team server didn't answer, and `500` with `local_store` when the
+    store failed (busy, a broken file). Both are `OpenWord::Unknown` today; `rules::Code` could
+    name them.
+C10. **Paths of a team claim.** `store::Store::set_paths` doesn't queue `claim_paths`; the core
+    queues it right after, in a second write. A crash between the two leaves the paths only on
+    this machine. The store could queue it in the same write, as it does for claims.
+C11. **Accepted rows keep no answer.** The store keeps the server's answer only for a refused
+    row, so `Local::outcome` of an accepted row has no body (a takeover's `from_seq`, a
+    message's id). The checkpoint to continue is read again with `GET …/items/{item}/checkpoint`.
+C12. **A second copy on one Mac shares the Keychain.** `AGENT_SYNC_HOME` moves every folder, but
+    `platform::secrets::system` on macOS is always the login Keychain, so two copies share the
+    machine token's name. The core reads the token only once a server address is set.
+C13. **The machine's name at sign-in** is `--name`, else the `HOSTNAME` or `COMPUTERNAME`
+    variable, else "this machine". `platform` could read the system's name.
+C14. **Signing in again after a removal.** The server answers `409 wrong_state` to a sign-in
+    with the id of a removed or signed-out machine; the client then needs a new machine id. The
+    store makes a new id only for a cloned disk (`check_machine`); it needs a call to make a new
+    one on purpose.
+
 ## Hooks and adapters
 
 Numbered H1, H2, … so they don't collide with the list above.
@@ -111,3 +161,62 @@ H7. **Claude Code's attended flag.** `claude -p` sets `CLAUDE_CODE_SESSION_ATTEN
     hooks (seen in a recorded run; not documented). The adapter reads it only when the input is
     Claude Code's own, because Claude Code's variables leak into every program it starts (agy's
     recorded hooks saw `CLAUDECODE=1`).
+H8. **A warning comes after the first session's edit, not its intent.** The store warns when
+    another open session already edited the file (`touches`, written at `after_tools`). Two
+    sessions that pass `before_edit` on one file before either finishes don't hear about each
+    other. Recording the path at `before_edit` as well would close that gap, at the cost of
+    warning about edits that were then refused or failed.
+H9. **Antigravity and Grok Build's desktop app can't show text with an allowed edit.** Tested
+    with agy: a `PreToolUse` answer of `allow` with a `reason` doesn't reach the model; `deny`
+    with a reason does, and blocks. Grok Build's desktop app is documented the same way. So their
+    warning waits for the next answer they show (agy's next `PreInvocation`, Grok's next
+    `postToolUse`), which is after the edit. Refusing the first edit of a held file once, with
+    "retry if you still mean it", would warn before the edit; that is a rule for `rules`, not the
+    adapter.
+H10. **Antigravity's matcher.** Its `PreToolUse` and `PostToolUse` hooks need the
+    `{"matcher": …, "hooks": [...]}` form; both `"*"` and `".*"` match every tool (tested).
+H11. **Checkpoints from the hook run in a process of their own.** At a turn's end, and after
+    tools when one is due, the hook starts `agent-sync checkpoint save --session … --agent …
+    [--item …] [--transcript …]` detached after answering, with the repository's top folder as
+    its working folder. Prompts are not passed on the command line (other processes can read
+    it); the save reads them from the store.
+
+## Checkpoints and continue
+
+C1. **Saved work is a folder, not a table.** A checkpoint on this machine is
+    `<checkpoints>/<session>/<seq>/` (facts.json, manifest.json, code.bundle); the folder's name
+    is its state (`<seq>.partial` uploading, `<seq>` stored, `<seq>.deleting` deleting). Each
+    session has a lock file and `.last-seq`, so numbers are never reused. Kept 14 days and 2 GB.
+    The store keeps only the takeovers.
+C2. **The code bundle.** It is made with a scratch index and object folder, so the person's
+    status, index, objects and refs don't change. Its prerequisites are the remote-tracking tips,
+    or the base commit when there is no remote: restoring needs that commit. Unchanged code links
+    the previous bundle (`code_same_as`). Left out whole: `.env*`, key files, build folders, files
+    over 8 MiB, and files holding a secret of a known shape.
+C3. **Where `continue` puts the code.** In this folder when the old session is gone; in a new
+    worktree beside it (`<name>.continue-<session>-<seq>`, branch
+    `agent-sync/continue-<session>-<seq>`) when its word is Working or Waiting, or with
+    `--worktree`. `--here` forces this folder; the handover then lists what changed since the
+    checkpoint.
+C4. **Confirming a takeover.** The new agent writes `.agent-sync/handoff/restated.md` (Goal,
+    Done, Failed, Next, Tests); the edit hook refuses other edits until then and confirms when
+    it sees the file, or the agent runs `agent-sync checkpoint confirm`. `.agent-sync/` is added
+    to `.git/info/exclude`.
+C5. **Offer lifetime on one machine: 24 hours** (`store::OFFER_FOR`), against question 3's 30
+    minutes in the examples: the person may print the handover and start the tool later. A new
+    `continue` replaces an open offer.
+C6. **The old conversation after a takeover.** All its events are refused (`session_over`, a
+    `before_edit` gets `refuse`), so a stopped agent that wakes up can't go on. Only a start
+    opens a new generation, with an empty hand.
+C7. **Conversations that aren't read.** Claude Code and Codex conversation files are read;
+    Antigravity's and Grok Build's are not (their formats aren't documented), so their handover
+    has the prompts the hook stored and no conversation file. Hidden: system reminders,
+    thinking, images, and tool calls on the tools' own settings and memory files.
+C8. **Launching the next tool.** `claude <prompt>`, `codex --cd <folder> --sandbox
+    workspace-write <prompt>`, and `grok <prompt>` with its Claude-compatibility loaders off;
+    Antigravity is print-only. The interactive `grok "<prompt>"` form is not tested.
+C9. **Allowed commands** in the handover come from the repository's `.claude/settings*.json`
+    `Bash(…)` rules and the programs the old session ran; the person's own settings are not read.
+C10. **Redaction.** Our own token shape `as[a-z]_…` is a placeholder until server-people fixes
+    it. The encryption nonce is derived from the file's content, so the same file encrypts the
+    same way (a retried upload is the same bytes).
