@@ -1,0 +1,78 @@
+{
+  "actions": [
+    {
+      "action": "invite",
+      "allowed": true
+    }
+  ],
+  "invitations": [
+    {
+      "actions": [
+        {
+          "action": "revoke_invitation",
+          "allowed": true
+        }
+      ],
+      "expires_at": 1797768000000,
+      "id": "1a710000-0000-4000-8000-000000000001",
+      "role": "member",
+      "status": "open"
+    }
+  ],
+  "machines": [
+    {
+      "actions": [
+        {
+          "action": "remove_machine",
+          "allowed": true
+        }
+      ],
+      "id": "3ac40000-0000-4000-8000-000000000001",
+      "name": "Ana's MacBook",
+      "person": {
+        "id": "a0a00000-0000-4000-8000-000000000001",
+        "name": "Ana"
+      },
+      "state": "active"
+    }
+  ],
+  "members": [
+    {
+      "actions": [
+        {
+          "action": "change_role",
+          "allowed": false,
+          "reason": "Nobody changes their own role."
+        },
+        {
+          "action": "remove_member",
+          "allowed": false,
+          "reason": "A team needs an owner. Make someone else owner first."
+        }
+      ],
+      "person": {
+        "id": "a0a00000-0000-4000-8000-000000000001",
+        "name": "Ana"
+      },
+      "role": "owner"
+    },
+    {
+      "actions": [
+        {
+          "action": "change_role",
+          "allowed": true
+        },
+        {
+          "action": "remove_member",
+          "allowed": true
+        }
+      ],
+      "person": {
+        "id": "b0b00000-0000-4000-8000-000000000002",
+        "name": "Bob"
+      },
+      "role": "member"
+    }
+  ],
+  "server_time": 1797163200000
+}
