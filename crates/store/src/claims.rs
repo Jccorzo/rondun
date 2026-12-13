@@ -241,14 +241,15 @@ fn explain_taken(tx: &Transaction<'_>, item: &str, r: Refusal) -> Refusal {
     }
     let who: Option<(String, String, i64)> = tx
         .query_row(
-            "SELECT s.agent, s.handle, c.lease_until FROM claims c JOIN sessions s ON s.id = c.session_id
+            "SELECT s.agent, s.id, c.lease_until FROM claims c JOIN sessions s ON s.id = c.session_id
              WHERE c.item_id = ?1 AND c.state = 'held'",
             [item],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .ok();
     match who {
-        Some((agent, handle, _)) => {
+        Some((agent, session, _)) => {
+            let handle = rules::session::handle(&session);
             let agent = agent
                 .parse::<rules::session::Agent>()
                 .map(|a| a.label().to_owned())
@@ -345,7 +346,7 @@ pub(crate) fn edit_check(
         let theirs: Option<(String, String, String, Option<String>)> = tx
             .query_row(
                 &format!(
-                    "SELECT cp.mode, s.agent, s.handle, i.title FROM claim_paths cp
+                    "SELECT cp.mode, s.agent, s.id, i.title FROM claim_paths cp
                        JOIN temp.claim_now c ON c.id = cp.claim_id
                        JOIN sessions s ON s.id = c.session_id
                        LEFT JOIN items i ON i.id = c.item_id
@@ -360,7 +361,7 @@ pub(crate) fn edit_check(
         let touched: Option<(String, String, i64, Option<String>)> = tx
             .query_row(
                 &format!(
-                    "SELECT s.agent, s.handle, t.last_at,
+                    "SELECT s.agent, s.id, t.last_at,
                        (SELECT i.title FROM claims c JOIN items i ON i.id = c.item_id
                         WHERE c.session_id = s.id AND c.state = 'held')
                      FROM touches t JOIN sessions s ON s.id = t.session_id
@@ -394,13 +395,15 @@ pub(crate) fn edit_check(
             Some(t) => format!(", working on \"{t}\""),
             None => String::new(),
         };
-        if let Some((mode, agent, handle, title)) = &theirs {
+        if let Some((mode, agent, session, title)) = &theirs {
+            let handle = rules::session::handle(session);
             lines.push(format!(
                 "{path}: another session holds it ({mode}): {} ({handle}){}.",
                 label(agent),
                 working_on(title)
             ));
-        } else if let Some((agent, handle, last_at, title)) = &touched {
+        } else if let Some((agent, session, last_at, title)) = &touched {
+            let handle = rules::session::handle(session);
             let minutes = (now.0 - last_at).max(0) / 60_000;
             lines.push(format!(
                 "{path}: another session edited it {} ago: {} ({handle}){}.",

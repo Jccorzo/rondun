@@ -270,7 +270,10 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, schema::VERSION);
-        assert_eq!(s.session("s", Millis(1)).unwrap().handle, "brisk-otter");
+        assert_eq!(
+            s.session("s", Millis(1)).unwrap().handle,
+            rules::session::handle("s")
+        );
         assert!(s.setup_changes(Millis(1)).unwrap().is_empty());
         drop(s);
         std::fs::remove_dir_all(&dir).unwrap();

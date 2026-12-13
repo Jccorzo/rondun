@@ -479,7 +479,7 @@ impl MemoryLocal {
     /// A session starts, as its start hook records it. Returns its id and handle.
     pub fn start_session(&self, repo: &RepositoryId, at: Millis) -> (SessionId, SessionHandle) {
         let session = SessionId::new(new_id());
-        let handle = SessionHandle::new(format!("s_{}", &session.as_str()[..4]));
+        let handle = SessionHandle::new(rules::session::handle(session.as_str()));
         self.with(|m| {
             m.sessions
                 .insert(session.clone(), (repo.clone(), handle.clone()))
@@ -555,7 +555,13 @@ impl LocalApi for MemoryLocal {
 
     fn session_by_handle(&self, handle: &SessionHandle) -> LocalResult<Option<HandleRef>> {
         Ok(self.with(|m| {
-            let (session, (repo, _)) = m.sessions.iter().find(|(_, (_, h))| h == handle)?;
+            let ids = m.sessions.keys().map(SessionId::as_str);
+            let rules::session::HandleMatch::One(id) =
+                rules::session::resolve_handle(handle.as_str(), ids)
+            else {
+                return None;
+            };
+            let (session, (repo, _)) = m.sessions.iter().find(|(s, _)| s.as_str() == id)?;
             let r = &m.repos[repo];
             let claim = m.claims.get(session);
             Some(HandleRef {

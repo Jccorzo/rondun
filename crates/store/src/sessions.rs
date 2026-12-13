@@ -162,30 +162,32 @@ pub struct SessionRow {
     pub share: ShareStatus,
 }
 
-pub(crate) const COLUMNS: &str = "id, repository_id, handle, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share";
+pub(crate) const COLUMNS: &str = "id, repository_id, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share";
 
 pub(crate) fn from_row(r: &Row<'_>) -> Result<SessionRow> {
+    let id: String = r.get(0)?;
     Ok(SessionRow {
-        id: r.get(0)?,
+        // Derived from the id, as the server derives it: never stored.
+        handle: rules::session::handle(&id),
+        id,
         repository_id: r.get(1)?,
-        handle: r.get(2)?,
-        agent: word(&r.get::<_, String>(3)?)?,
-        external_id: r.get(4)?,
-        machine_id: r.get(5)?,
-        generation: r.get(6)?,
-        attended: r.get::<_, i64>(7)? == 1,
-        state: word(&r.get::<_, String>(8)?)?,
+        agent: word(&r.get::<_, String>(2)?)?,
+        external_id: r.get(3)?,
+        machine_id: r.get(4)?,
+        generation: r.get(5)?,
+        attended: r.get::<_, i64>(6)? == 1,
+        state: word(&r.get::<_, String>(7)?)?,
         pause_reason: r
-            .get::<_, Option<String>>(9)?
+            .get::<_, Option<String>>(8)?
             .map(|w| word(&w))
             .transpose()?,
-        started_at: Millis(r.get(10)?),
-        last_event_at: Millis(r.get(11)?),
-        last_event_seq: r.get(12)?,
-        ended_at: r.get::<_, Option<i64>>(13)?.map(Millis),
-        status: word(&r.get::<_, String>(14)?)?,
-        word: word(&r.get::<_, String>(15)?)?,
-        share: word(&r.get::<_, String>(16)?)?,
+        started_at: Millis(r.get(9)?),
+        last_event_at: Millis(r.get(10)?),
+        last_event_seq: r.get(11)?,
+        ended_at: r.get::<_, Option<i64>>(12)?.map(Millis),
+        status: word(&r.get::<_, String>(13)?)?,
+        word: word(&r.get::<_, String>(14)?)?,
+        share: word(&r.get::<_, String>(15)?)?,
     })
 }
 
@@ -200,20 +202,39 @@ pub(crate) fn get(tx: &Transaction<'_>, id: &str) -> Result<SessionRow> {
     }
 }
 
-/// A session by its id or its handle.
+/// A session by its id or its handle, as typed (`rules::session::resolve_handle`: `s_` and six
+/// or more of the id's letters and digits). A handle two sessions share is refused, naming the
+/// longer handles; it never picks one.
 pub(crate) fn find(tx: &Transaction<'_>, id_or_handle: &str) -> Result<SessionRow> {
-    let mut stmt = tx.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM temp.session_now WHERE id = ?1 OR handle = ?1"
-    ))?;
-    let mut rows = stmt.query([id_or_handle])?;
-    match rows.next()? {
-        Some(r) => from_row(r),
-        None => Err(Refusal::with_message(
-            Code::NotFound,
-            format!("No session `{id_or_handle}` on this machine."),
+    let exact: Option<String> = tx
+        .query_row(
+            "SELECT id FROM sessions WHERE id = ?1",
+            [id_or_handle],
+            |r| r.get(0),
         )
-        .into()),
-    }
+        .optional()?;
+    let id = match exact {
+        Some(id) => id,
+        None => {
+            let mut stmt = tx.prepare_cached("SELECT id FROM sessions")?;
+            let ids = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            let found =
+                rules::session::resolve_handle(id_or_handle, ids.iter().map(String::as_str));
+            match found {
+                rules::session::HandleMatch::None => {
+                    return Err(Refusal::with_message(
+                        Code::NotFound,
+                        format!("No session `{}` on this machine.", id_or_handle.trim()),
+                    )
+                    .into());
+                }
+                other => other.refusal(id_or_handle)?.to_owned(),
+            }
+        }
+    };
+    get(tx, &id)
 }
 
 fn open_states() -> String {
@@ -237,19 +258,15 @@ fn start(
     let state = session_step(None, SessionMove::Start)?;
     let length = lease_length(state, e.attended(), repo.lease, repo.idle_lease);
     let id = new_id();
-    // The handle is short; on the rare clash, try another.
-    for _ in 0..8 {
-        let handle = format!("s_{}", &new_id()[..6]);
-        let n = tx.execute(
-            "INSERT INTO sessions (id, repository_id, handle, attended, agent, external_id,
+    {
+        tx.execute(
+            "INSERT INTO sessions (id, repository_id, attended, agent, external_id,
                machine_id, generation, state, started_at, last_event_at, last_event_seq,
                fresh_until, parent_external_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)
-             ON CONFLICT (handle) DO NOTHING",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12)",
             params![
                 id,
                 repo.id,
-                handle,
                 e.attended() as i64,
                 e.agent.0.as_str(),
                 e.external_id,
@@ -263,11 +280,8 @@ fn start(
                 e.parent_id,
             ],
         )?;
-        if n == 1 {
-            return Ok(id);
-        }
     }
-    Err(Refusal::with_message(Code::WrongState, "no free session handle").into())
+    Ok(id)
 }
 
 /// Applies one event inside a write. Used by [`Store::apply_event`] and by the spool.

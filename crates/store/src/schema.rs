@@ -468,9 +468,9 @@ mod tests {
         let closed = !state.is_open();
         s.conn()
             .execute(
-                "INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id,
+                "INSERT INTO sessions (id, repository_id, agent, external_id, machine_id,
                    state, pause_reason, started_at, last_event_at, last_event_seq, fresh_until, ended_at)
-                 VALUES (?1, 'r', ?1, 'claude-code', ?1, 'm', ?2, ?3, 0, 0, 0, ?4, ?5)",
+                 VALUES (?1, 'r', 'claude-code', ?1, 'm', ?2, ?3, 0, 0, 0, ?4, ?5)",
                 params![
                     id,
                     state.as_str(),
@@ -676,17 +676,17 @@ mod tests {
         let s = store();
         let bad = [
             // A paused session without its reason.
-            "INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+            "INSERT INTO sessions (id, repository_id, agent, external_id, machine_id, state,
                started_at, last_event_at, last_event_seq, fresh_until) VALUES
-               ('x', 'r', 'x', 'claude-code', 'x', 'm', 'paused', 0, 0, 0, 0)",
+               ('x', 'r', 'claude-code', 'x', 'm', 'paused', 0, 0, 0, 0)",
             // An ended session without its end time.
-            "INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+            "INSERT INTO sessions (id, repository_id, agent, external_id, machine_id, state,
                started_at, last_event_at, last_event_seq, fresh_until) VALUES
-               ('x', 'r', 'x', 'claude-code', 'x', 'm', 'ended', 0, 0, 0, 0)",
+               ('x', 'r', 'claude-code', 'x', 'm', 'ended', 0, 0, 0, 0)",
             // A word the rules don't know.
-            "INSERT INTO sessions (id, repository_id, handle, agent, external_id, machine_id, state,
+            "INSERT INTO sessions (id, repository_id, agent, external_id, machine_id, state,
                started_at, last_event_at, last_event_seq, fresh_until) VALUES
-               ('x', 'r', 'x', 'claude-code', 'x', 'm', 'sleeping', 0, 0, 0, 0)",
+               ('x', 'r', 'claude-code', 'x', 'm', 'sleeping', 0, 0, 0, 0)",
             // A team home without a team.
             "INSERT INTO repositories (id, root_key, name, home) VALUES ('r2', 'k2', 'n', 'team')",
             // A GitHub item without its number.
