@@ -255,6 +255,74 @@ impl StoreLocal {
     }
 }
 
+fn takeover_view(t: &store::TakeoverRow, now: Millis) -> api::views::TakeoverView {
+    api::views::TakeoverView {
+        id: api::TakeoverId::new(&t.id),
+        item: api::ItemId::new(&t.item_id),
+        from_session: api::SessionId::new(&t.from_session),
+        to_session: t.to_session.as_deref().map(api::SessionId::new),
+        reason: t.reason.into(),
+        status: rules::takeover::takeover_status_at(t.state, t.offered_until, now).into(),
+        offered_until: api::Time(t.offered_until.0),
+        from_seq: t.from_seq,
+    }
+}
+
+impl StoreLocal {
+    /// `sync_confirm`: the session that accepted the takeover restates the work. The same
+    /// write as the edit hook's (`Store::confirm_takeover`): the takeover is confirmed here,
+    /// and for a team's it is queued for the server, whose refusal comes back as the session's
+    /// warning. A team's answer is `waiting` until the server has it.
+    fn confirm_takeover(&self, repo: &RepositoryRow, id: &str, call: &ApiCall<'_>) -> ApiAnswer {
+        let Some(Ok(body)) = call
+            .body
+            .cloned()
+            .map(serde_json::from_value::<api::requests::TakeoverConfirm>)
+        else {
+            return bad_input("The body is a TakeoverConfirm.");
+        };
+        let restated = store::Restated {
+            goal: body.goal,
+            done: body.done,
+            failed: body.failed,
+            next: body.next,
+            test_result: body.test_result,
+            plan: body.plan,
+        };
+        let done = self.with(|s, now| {
+            let t = s.takeover(id, now)?;
+            if t.to_session.as_deref() != Some(body.session.as_str()) {
+                return Err(StoreError::Refused(Refusal::with_message(
+                    Code::NotAllowed,
+                    "Only the session that took the work over confirms it.",
+                )));
+            }
+            let t = s.confirm_takeover(id, &restated, now)?;
+            let queued = if t.on_server {
+                s.pending(&repo.id, 1000, now)?
+                    .into_iter()
+                    .rev()
+                    .find(|r| r.body["route"] == "takeover_confirm" && r.body["params"][0] == id)
+                    .map(|r| r.seq)
+            } else {
+                None
+            };
+            Ok((t, queued, now))
+        });
+        match done {
+            Ok((_, Some(seq), _)) => waiting(seq),
+            Ok((t, None, now)) => json(
+                200,
+                &One {
+                    server_time: api::Time(now.0),
+                    view: takeover_view(&t, now),
+                },
+            ),
+            Err(e) => error_answer(e, None),
+        }
+    }
+}
+
 fn bad_input(message: &str) -> ApiAnswer {
     error_answer(
         StoreError::Refused(Refusal::with_message(Code::BadInput, message)),
@@ -455,6 +523,9 @@ impl crate::local::LocalApi for StoreLocal {
             "claim" => Some(self.claim(&repo, matched.param("claim")?, call)),
             "claim_release" => Some(self.release(call)),
             "claim_paths" => Some(self.paths(call)),
+            "takeover_confirm" => {
+                Some(self.confirm_takeover(&repo, matched.param("takeover")?, call))
+            }
             _ if repo.home != Home::Machine && OUTBOX_ROUTES.contains(&name) => {
                 // What the team would refuse is refused now, with its words, not after a
                 // "waiting" the asker takes for a success.
@@ -547,9 +618,14 @@ impl crate::local::LocalApi for StoreLocal {
             };
             let repo = s.repository(&session.repository_id, now)?;
             let claim = s.held_claim(&session.id, now)?;
-            Ok(Some((session, repo, claim)))
+            // The takeover it accepted and hasn't confirmed: the rule the edit hook asks too.
+            let takeover = s
+                .takeover_of_session(&session.id, now)?
+                .filter(|t| rules::takeover::edits_wait_for_confirm(Some(t.state)))
+                .map(|t| api::TakeoverId::new(t.id));
+            Ok(Some((session, repo, claim, takeover)))
         });
-        let Some((session, repo, claim)) = found.map_err(local_err)? else {
+        let Some((session, repo, claim, takeover)) = found.map_err(local_err)? else {
             return Ok(None);
         };
         Ok(Some(HandleRef {
@@ -561,7 +637,7 @@ impl crate::local::LocalApi for StoreLocal {
             session: api::SessionId::new(&session.id),
             item: claim.as_ref().map(|c| api::ItemId::new(&c.item_id)),
             claim: claim.as_ref().map(|c| api::ClaimId::new(&c.id)),
-            takeover: None,
+            takeover,
         }))
     }
 

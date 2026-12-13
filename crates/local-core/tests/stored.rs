@@ -352,3 +352,145 @@ async fn a_write_by_a_session_that_is_over_is_refused_at_once() {
     }
     assert_eq!(ana.pending(), before, "nothing queued");
 }
+
+/// `sync_confirm` through MCP, in a repository at home on this machine: the session that
+/// accepted a takeover confirms it; a session that took nothing over is told so.
+#[test]
+fn sync_confirm_confirms_the_takeover_the_session_accepted() {
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .ensure_repository(
+            &RepositorySpec {
+                root_key: "path:/shop".into(),
+                name: "shop".into(),
+            },
+            now(),
+        )
+        .unwrap();
+    let event = |conversation: &str, kind: HookEvent, seq: i64, paths: Vec<String>| Event {
+        root_key: "path:/shop".into(),
+        repository_name: "shop".into(),
+        agent: Word(Agent::ClaudeCode),
+        external_id: conversation.into(),
+        parent_id: None,
+        event: Word(kind),
+        reason: None,
+        attended: None,
+        at: now().0,
+        seq,
+        paths,
+        title: None,
+        repeat_key: None,
+        ran_shell: false,
+        carries_context: true,
+        transcript_path: None,
+        prompt: None,
+        folder: None,
+    };
+    let old = store
+        .apply_event(&event("old", HookEvent::Start, 1, vec![]), now())
+        .unwrap()
+        .session
+        .unwrap();
+    let item = store
+        .apply_event(
+            &event("old", HookEvent::AfterTools, 2, vec!["src/login.rs".into()]),
+            now(),
+        )
+        .unwrap()
+        .item
+        .unwrap();
+    let new = store
+        .apply_event(&event("new", HookEvent::Start, 3, vec![]), now())
+        .unwrap()
+        .session
+        .unwrap();
+    let other = store
+        .apply_event(&event("other", HookEvent::Start, 4, vec![]), now())
+        .unwrap()
+        .session
+        .unwrap();
+    let offer = store
+        .offer_takeover(
+            &item,
+            &old.id,
+            rules::takeover::TakeoverReason::Person,
+            now(),
+        )
+        .unwrap();
+    store
+        .accept_takeover(&offer.id, &new.id, None, now())
+        .unwrap();
+    let local = StoreLocal::new(store, now);
+    let mcp = Mcp {
+        api: &local,
+        now,
+        new_id: || "id-1".into(),
+        folder: None,
+    };
+    let restated = |handle: &str| {
+        serde_json::json!({"session": handle, "goal": "Fix the login page.",
+            "done": "Edited src/login.rs.", "failed": "", "next": "Run the tests.",
+            "test_result": "not run yet"})
+    };
+    // Nothing taken over: said so, and nothing changes.
+    let (status, answer) = mcp
+        .call("sync_confirm", restated(other.handle.as_str()))
+        .unwrap();
+    assert_eq!(status, 409, "{answer}");
+    assert_eq!(
+        answer["error"]["message"], "This session took nothing over.",
+        "{answer}"
+    );
+    // The session that accepted confirms its takeover.
+    let (status, answer) = mcp
+        .call("sync_confirm", restated(new.handle.as_str()))
+        .unwrap();
+    assert_eq!(status, 200, "{answer}");
+    let t = local.with(|s, now| s.takeover(&offer.id, now)).unwrap();
+    assert_eq!(t.state, rules::takeover::TakeoverState::Confirmed);
+    assert!(t.restated.is_some());
+}
+
+/// In a team's repository, `sync_confirm` confirms the takeover here as the edit hook does
+/// (so edits go on), queues it for the server, and answers `waiting`.
+#[tokio::test]
+async fn sync_confirm_in_a_team_confirms_here_and_waits_for_the_server() {
+    let fake = FakeServer::start().await;
+    CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let m = Machine::new(&fake, &ana, &team, "ana-mac");
+    m.core().round().await.unwrap();
+    let new = m.event("new", HookEvent::Start, 1).session.unwrap();
+    m.local
+        .with(|s, now| {
+            s.record_team_offer(
+                "t-1",
+                &m.issue,
+                "bob-session",
+                rules::takeover::TakeoverReason::Person,
+                now + Millis::minutes(15),
+                now,
+            )?;
+            s.accept_takeover("t-1", &new.id, None, now)
+        })
+        .unwrap();
+    let mcp = Mcp {
+        api: m.local.as_ref(),
+        now,
+        new_id: || "id-1".into(),
+        folder: None,
+    };
+    let (status, answer) = mcp
+        .call(
+            "sync_confirm",
+            serde_json::json!({"session": new.handle.as_str(), "goal": "g", "done": "d",
+                "failed": "", "next": "n", "test_result": "t"}),
+        )
+        .unwrap();
+    assert_eq!(status, 202, "{answer}");
+    let t = m.local.with(|s, now| s.takeover("t-1", now)).unwrap();
+    assert_eq!(t.state, rules::takeover::TakeoverState::Confirmed);
+    assert!(!rules::takeover::edits_wait_for_confirm(Some(t.state)));
+}

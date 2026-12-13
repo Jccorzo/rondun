@@ -795,6 +795,12 @@ PF38. **Who checks the restated plan.** `checkpoint::handover::read_restated` as
     `MemoryLocal`) always give `takeover: None`, so `sync_confirm` answers "This session took
     nothing over." for every session today; a takeover is confirmed through restated.md. An
     owner for local-core.
+    **Settled** by files-core in the commit "Give sync_confirm the takeover the session
+    accepted". `StoreLocal` gives the takeover from `Store::takeover_of_session`, filtered by
+    `rules::takeover::edits_wait_for_confirm`. `takeover_confirm` is answered with
+    `Store::confirm_takeover`, the edit hook's write: here, at once; for a team, `waiting`
+    until the server has it. Only the session that accepted may confirm. `MemoryLocal` keeps
+    no takeovers, so it still gives none.
 
 PF39. **The plan's time.** `plan.md`'s header says when the plan last changed (the newest of
     the plan's call or file and its step calls), not when the checkpoint was taken, so the same
