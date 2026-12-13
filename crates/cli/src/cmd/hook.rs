@@ -4,11 +4,16 @@
 //! It reads the event on stdin, turns it into the common event (`adapters`), records it in the
 //! local store in one short transaction, and answers the tool. No network, and no running core.
 //!
+//! In a cloud sandbox it also moves the project files (`files`, plan 07, section 6): after the
+//! tool has its answer, except at a session's start, where the answer carries the line that
+//! says where the files are. That step has its own deadline, inside the time the tool gives.
+//!
 //! It fails open: whatever goes wrong (no input, an input it can't read, no repository, a busy or
 //! broken store, a panic, or no answer in time), it prints the tool's "nothing to say" answer
 //! and exits 0, so the tool works as if agent-sync weren't there. It never exits with a code a
 //! tool reads as "block"; a refused edit is said in JSON.
 
+mod files;
 mod git;
 mod input;
 mod record;
@@ -63,13 +68,16 @@ pub fn run(cmd: Command) -> Exit {
     let quiet = adapters::quiet(dialect, &event);
     let budget = if is_end(&event) { END_BUDGET } else { BUDGET };
     let answer = Answer::new();
+    let deadline = Deadline::new(started + budget);
 
-    // The watchdog: whatever still runs at the end of the budget, the tool gets its answer.
+    // The watchdog: whatever still runs at the deadline, the tool gets its answer and the hook
+    // ends.
     {
         let answer = answer.clone();
         let quiet = quiet.clone();
+        let deadline = deadline.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(budget.saturating_sub(started.elapsed()));
+            deadline.wait();
             answer.give(&quiet);
             std::process::exit(0);
         });
@@ -77,19 +85,51 @@ pub fn run(cmd: Command) -> Exit {
 
     // Nothing the hook does may reach the tool as an error.
     std::panic::set_hook(Box::new(|_| {}));
-    let done = std::panic::catch_unwind(|| handle(flag, &event, started, budget))
-        .ok()
-        .flatten();
-    let (out, then) = match done {
-        Some((out, then)) => (out, then),
-        None => (quiet, None),
-    };
-    answer.give(&out);
-    // After the answer: the tool goes on while a checkpoint is saved by a process of its own.
-    if let Some(save) = then {
-        let _ = std::panic::catch_unwind(|| save.start());
-    }
+    let _ = std::panic::catch_unwind(|| handle(flag, &event, started, budget, &answer, &deadline));
+    // Whatever happened, the tool has its answer.
+    answer.give(&quiet);
     Exit::Done
+}
+
+/// When the watchdog answers for the hook and ends it. It starts at the hook's budget and moves
+/// later only for a sandbox's files step, which has a deadline of its own.
+#[derive(Clone)]
+pub(crate) struct Deadline(Arc<Mutex<Instant>>);
+
+impl Deadline {
+    fn new(at: Instant) -> Deadline {
+        Deadline(Arc::new(Mutex::new(at)))
+    }
+
+    fn get(&self) -> Instant {
+        match self.0.lock() {
+            Ok(g) => *g,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
+
+    /// Moves the deadline to `at`, never earlier than it is.
+    pub(crate) fn extend_to(&self, at: Instant) {
+        let mut g = match self.0.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if at > *g {
+            *g = at;
+        }
+    }
+
+    /// Returns once the deadline, as it is then, has passed.
+    fn wait(&self) {
+        loop {
+            let now = Instant::now();
+            let at = self.get();
+            if now >= at {
+                return;
+            }
+            std::thread::sleep(at - now);
+        }
+    }
 }
 
 /// The answer, printed once: by the hook, or by the watchdog when the hook is late.
@@ -120,14 +160,17 @@ fn is_end(event: &str) -> bool {
     matches!(event, "SessionEnd" | "sessionEnd" | "end")
 }
 
-/// Reads, records and answers one event, and says what to do after answering. `None`: say
-/// nothing.
+/// Reads, records and answers one event, then does what comes after the answer: a checkpoint
+/// saved by a process of its own, and in a sandbox the project files. Returns early, without
+/// answering, when there is nothing to say; the caller then gives the quiet answer.
 fn handle(
     flag: Agent,
     event: &str,
     started: Instant,
     budget: Duration,
-) -> Option<(Output, Option<record::SaveCheckpoint>)> {
+    answer: &Answer,
+    deadline: &Deadline,
+) -> Option<()> {
     let bytes = input::read(READ_WAIT.min(budget.saturating_sub(started.elapsed())))?;
     let vars: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
@@ -146,8 +189,25 @@ fn handle(
     }
     let carries = adapters::carries_context(ev.agent, ev.dialect, &ev.tool_event);
     let done = record::record(&ev, &repo, &paths, carries).unwrap_or_default();
-    let out = adapters::answer(ev.agent, ev.dialect, &ev.tool_event, &done.reply);
-    Some((out, done.then))
+    let record::Recorded { reply, then } = done;
+    // The answer, with the project files' line when there is one, then the checkpoint. The
+    // files step says when: as early as it can.
+    let say = |line: Option<String>| {
+        let reply = files::with_line(reply, line);
+        answer.give(&adapters::answer(
+            ev.agent,
+            ev.dialect,
+            &ev.tool_event,
+            &reply,
+        ));
+        // After the answer: the tool goes on while a checkpoint is saved by a process of its
+        // own.
+        if let Some(save) = then {
+            let _ = std::panic::catch_unwind(|| save.start());
+        }
+    };
+    files::at_event(&ev, &repo, carries, started, deadline, say);
+    Some(())
 }
 
 #[cfg(test)]
