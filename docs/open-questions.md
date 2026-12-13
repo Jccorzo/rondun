@@ -51,3 +51,6 @@ decides. Add new ones at the end; when one is decided, write the decision and th
 16. **The answer to a question.** The request is `AnswerRequest` (route `message_answer`), so
     that `MessageAnswer` isn't confused with the `One<MessageView>` answer, which is named
     `MessageViewAnswer`.
+17. **Action paths.** Plan 01, 4.1 writes actions as `{claim}:release`. Axum (matchit) matches
+    one parameter per segment and no text after it, so actions are their own segment:
+    `/claims/{claim}/release`. A test in `api::routes` keeps every path that way.

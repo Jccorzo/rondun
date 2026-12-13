@@ -5239,7 +5239,7 @@
       "caller": "both",
       "method": "POST",
       "name": "session_revoke",
-      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}:revoke",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/revoke",
       "request": null
     },
     {
@@ -5271,7 +5271,7 @@
       "caller": "both",
       "method": "POST",
       "name": "claim_release",
-      "path": "/v0/teams/{team}/repositories/{repository}/claims/{claim}:release",
+      "path": "/v0/teams/{team}/repositories/{repository}/claims/{claim}/release",
       "request": "ReleaseRequest"
     },
     {
@@ -5287,7 +5287,7 @@
       "caller": "browser",
       "method": "POST",
       "name": "item_intake",
-      "path": "/v0/teams/{team}/repositories/{repository}/items/{item}:intake",
+      "path": "/v0/teams/{team}/repositories/{repository}/items/{item}/intake",
       "request": "IntakeRequest"
     },
     {
@@ -5295,7 +5295,7 @@
       "caller": "both",
       "method": "POST",
       "name": "item_close",
-      "path": "/v0/teams/{team}/repositories/{repository}/items/{item}:close",
+      "path": "/v0/teams/{team}/repositories/{repository}/items/{item}/close",
       "request": null
     },
     {
@@ -5311,7 +5311,7 @@
       "caller": "machine",
       "method": "POST",
       "name": "checkpoint_commit",
-      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}:commit",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}/commit",
       "request": "CheckpointCommit"
     },
     {
@@ -5319,7 +5319,7 @@
       "caller": "both",
       "method": "POST",
       "name": "checkpoint_delete",
-      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}:delete",
+      "path": "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}/delete",
       "request": null
     },
     {
@@ -5343,7 +5343,7 @@
       "caller": "machine",
       "method": "POST",
       "name": "takeover_accept",
-      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}:accept",
+      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/accept",
       "request": "TakeoverAccept"
     },
     {
@@ -5351,7 +5351,7 @@
       "caller": "machine",
       "method": "POST",
       "name": "takeover_confirm",
-      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}:confirm",
+      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/confirm",
       "request": "TakeoverConfirm"
     },
     {
@@ -5359,7 +5359,7 @@
       "caller": "both",
       "method": "POST",
       "name": "takeover_cancel",
-      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}:cancel",
+      "path": "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/cancel",
       "request": null
     },
     {
@@ -5375,7 +5375,7 @@
       "caller": "both",
       "method": "POST",
       "name": "message_answer",
-      "path": "/v0/teams/{team}/repositories/{repository}/messages/{message}:answer",
+      "path": "/v0/teams/{team}/repositories/{repository}/messages/{message}/answer",
       "request": "AnswerRequest"
     },
     {
@@ -5383,7 +5383,7 @@
       "caller": "both",
       "method": "POST",
       "name": "message_withdraw",
-      "path": "/v0/teams/{team}/repositories/{repository}/messages/{message}:withdraw",
+      "path": "/v0/teams/{team}/repositories/{repository}/messages/{message}/withdraw",
       "request": null
     },
     {
@@ -5399,7 +5399,7 @@
       "caller": "browser",
       "method": "POST",
       "name": "note_accept",
-      "path": "/v0/teams/{team}/repositories/{repository}/notes/{note}:accept",
+      "path": "/v0/teams/{team}/repositories/{repository}/notes/{note}/accept",
       "request": "NoteDecision"
     },
     {
@@ -5407,7 +5407,7 @@
       "caller": "browser",
       "method": "POST",
       "name": "note_reject",
-      "path": "/v0/teams/{team}/repositories/{repository}/notes/{note}:reject",
+      "path": "/v0/teams/{team}/repositories/{repository}/notes/{note}/reject",
       "request": "NoteDecision"
     },
     {
@@ -5415,7 +5415,7 @@
       "caller": "browser",
       "method": "POST",
       "name": "note_retire",
-      "path": "/v0/teams/{team}/repositories/{repository}/notes/{note}:retire",
+      "path": "/v0/teams/{team}/repositories/{repository}/notes/{note}/retire",
       "request": null
     },
     {
@@ -5471,7 +5471,7 @@
       "caller": "machine",
       "method": "POST",
       "name": "sign_in_use",
-      "path": "/v0/sign-ins/{code}:use",
+      "path": "/v0/sign-ins/{code}/use",
       "request": "SignInUse"
     },
     {
@@ -5495,7 +5495,7 @@
       "caller": "browser",
       "method": "POST",
       "name": "member_remove",
-      "path": "/v0/teams/{team}/members/{user}:remove",
+      "path": "/v0/teams/{team}/members/{user}/remove",
       "request": null
     },
     {
@@ -5503,7 +5503,7 @@
       "caller": "browser",
       "method": "POST",
       "name": "machine_remove",
-      "path": "/v0/teams/{team}/machines/{machine}:remove",
+      "path": "/v0/teams/{team}/machines/{machine}/remove",
       "request": null
     },
     {
@@ -5519,7 +5519,7 @@
       "caller": "browser",
       "method": "POST",
       "name": "invitation_accept",
-      "path": "/v0/invitations/{invitation}:accept",
+      "path": "/v0/invitations/{invitation}/accept",
       "request": "InvitationAccept"
     },
     {
@@ -5527,7 +5527,7 @@
       "caller": "browser",
       "method": "POST",
       "name": "invitation_revoke",
-      "path": "/v0/invitations/{invitation}:revoke",
+      "path": "/v0/invitations/{invitation}/revoke",
       "request": null
     },
     {

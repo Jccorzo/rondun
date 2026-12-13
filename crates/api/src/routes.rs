@@ -68,43 +68,43 @@ routes! {
     "version"            Get  "/v0/version" - => "VersionView" Both,
     "join"               Post "/v0/teams/{team}/repositories/{repository}/join" "JoinRequest" => "JoinAnswer" Machine,
     "batch"              Post "/v0/teams/{team}/repositories/{repository}/batch" "BatchRequest" => "BatchAnswer" Machine,
-    "session_revoke"     Post "/v0/teams/{team}/repositories/{repository}/sessions/{session}:revoke" - => "SessionViewAnswer" Both,
+    "session_revoke"     Post "/v0/teams/{team}/repositories/{repository}/sessions/{session}/revoke" - => "SessionViewAnswer" Both,
     "board"              Get  "/v0/teams/{team}/repositories/{repository}/board" - => "Board" Both,
     "briefing"           Get  "/v0/teams/{team}/repositories/{repository}/briefing" - => "Briefing" Machine,
     "claim"              Put  "/v0/teams/{team}/repositories/{repository}/claims/{claim}" "ClaimRequest" => "ClaimAnswer" Machine,
-    "claim_release"      Post "/v0/teams/{team}/repositories/{repository}/claims/{claim}:release" "ReleaseRequest" => "ClaimViewAnswer" Both,
+    "claim_release"      Post "/v0/teams/{team}/repositories/{repository}/claims/{claim}/release" "ReleaseRequest" => "ClaimViewAnswer" Both,
     "claim_paths"        Put  "/v0/teams/{team}/repositories/{repository}/claims/{claim}/paths" "PathsRequest" => "ClaimViewAnswer" Machine,
-    "item_intake"        Post "/v0/teams/{team}/repositories/{repository}/items/{item}:intake" "IntakeRequest" => "ItemViewAnswer" Browser,
-    "item_close"         Post "/v0/teams/{team}/repositories/{repository}/items/{item}:close" - => "ItemViewAnswer" Both,
+    "item_intake"        Post "/v0/teams/{team}/repositories/{repository}/items/{item}/intake" "IntakeRequest" => "ItemViewAnswer" Browser,
+    "item_close"         Post "/v0/teams/{team}/repositories/{repository}/items/{item}/close" - => "ItemViewAnswer" Both,
     "checkpoint_begin"   Put  "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}" "CheckpointBegin" => "CheckpointBeginAnswer" Machine,
-    "checkpoint_commit"  Post "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}:commit" "CheckpointCommit" => "CheckpointViewAnswer" Machine,
-    "checkpoint_delete"  Post "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}:delete" - => "CheckpointViewAnswer" Both,
+    "checkpoint_commit"  Post "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}/commit" "CheckpointCommit" => "CheckpointViewAnswer" Machine,
+    "checkpoint_delete"  Post "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}/delete" - => "CheckpointViewAnswer" Both,
     "item_checkpoint"    Get  "/v0/teams/{team}/repositories/{repository}/items/{item}/checkpoint" - => "ItemCheckpointAnswer" Machine,
     "takeover_offer"     Put  "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}" "TakeoverOffer" => "TakeoverViewAnswer" Both,
-    "takeover_accept"    Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}:accept" "TakeoverAccept" => "TakeoverAcceptAnswer" Machine,
-    "takeover_confirm"   Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}:confirm" "TakeoverConfirm" => "TakeoverViewAnswer" Machine,
-    "takeover_cancel"    Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}:cancel" - => "TakeoverViewAnswer" Both,
+    "takeover_accept"    Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/accept" "TakeoverAccept" => "TakeoverAcceptAnswer" Machine,
+    "takeover_confirm"   Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/confirm" "TakeoverConfirm" => "TakeoverViewAnswer" Machine,
+    "takeover_cancel"    Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/cancel" - => "TakeoverViewAnswer" Both,
     "message"            Put  "/v0/teams/{team}/repositories/{repository}/messages/{message}" "MessagePut" => "MessageViewAnswer" Both,
-    "message_answer"     Post "/v0/teams/{team}/repositories/{repository}/messages/{message}:answer" "AnswerRequest" => "MessageViewAnswer" Both,
-    "message_withdraw"   Post "/v0/teams/{team}/repositories/{repository}/messages/{message}:withdraw" - => "MessageViewAnswer" Both,
+    "message_answer"     Post "/v0/teams/{team}/repositories/{repository}/messages/{message}/answer" "AnswerRequest" => "MessageViewAnswer" Both,
+    "message_withdraw"   Post "/v0/teams/{team}/repositories/{repository}/messages/{message}/withdraw" - => "MessageViewAnswer" Both,
     "note"               Put  "/v0/teams/{team}/repositories/{repository}/notes/{note}" "NotePut" => "NoteViewAnswer" Machine,
-    "note_accept"        Post "/v0/teams/{team}/repositories/{repository}/notes/{note}:accept" "NoteDecision" => "NoteViewAnswer" Browser,
-    "note_reject"        Post "/v0/teams/{team}/repositories/{repository}/notes/{note}:reject" "NoteDecision" => "NoteViewAnswer" Browser,
-    "note_retire"        Post "/v0/teams/{team}/repositories/{repository}/notes/{note}:retire" - => "NoteViewAnswer" Browser,
+    "note_accept"        Post "/v0/teams/{team}/repositories/{repository}/notes/{note}/accept" "NoteDecision" => "NoteViewAnswer" Browser,
+    "note_reject"        Post "/v0/teams/{team}/repositories/{repository}/notes/{note}/reject" "NoteDecision" => "NoteViewAnswer" Browser,
+    "note_retire"        Post "/v0/teams/{team}/repositories/{repository}/notes/{note}/retire" - => "NoteViewAnswer" Browser,
     "handoff"            Put  "/v0/teams/{team}/repositories/{repository}/handoffs/{handoff}" "HandoffPut" => "HandoffViewAnswer" Machine,
     "feed"               Get  "/v0/teams/{team}/repositories/{repository}/feed" - => "FeedAnswer" Both,
     "settings"           Get  "/v0/teams/{team}/repositories/{repository}/settings" - => "SettingsViewAnswer" Both,
     "settings_save"      Put  "/v0/teams/{team}/repositories/{repository}/settings" "SettingsSave" => "SettingsViewAnswer" Browser,
     "sign_in_start"      Post "/v0/sign-ins" "SignInStart" => "SignInAnswer" Machine,
     "sign_in_status"     Get  "/v0/sign-ins/{code}" - => "SignInStatusAnswer" Machine,
-    "sign_in_use"        Post "/v0/sign-ins/{code}:use" "SignInUse" => "MachineToken" Machine,
+    "sign_in_use"        Post "/v0/sign-ins/{code}/use" "SignInUse" => "MachineToken" Machine,
     "members"            Get  "/v0/teams/{team}/members" - => "MembersAnswer" Browser,
     "member_change"      Put  "/v0/teams/{team}/members/{user}" "MemberChange" => "MemberViewAnswer" Browser,
-    "member_remove"      Post "/v0/teams/{team}/members/{user}:remove" - => "MemberViewAnswer" Browser,
-    "machine_remove"     Post "/v0/teams/{team}/machines/{machine}:remove" - => "MachineViewAnswer" Browser,
+    "member_remove"      Post "/v0/teams/{team}/members/{user}/remove" - => "MemberViewAnswer" Browser,
+    "machine_remove"     Post "/v0/teams/{team}/machines/{machine}/remove" - => "MachineViewAnswer" Browser,
     "invitation_create"  Post "/v0/teams/{team}/invitations" "InvitationCreate" => "InvitationViewAnswer" Browser,
-    "invitation_accept"  Post "/v0/invitations/{invitation}:accept" "InvitationAccept" => "MemberViewAnswer" Browser,
-    "invitation_revoke"  Post "/v0/invitations/{invitation}:revoke" - => "InvitationViewAnswer" Browser,
+    "invitation_accept"  Post "/v0/invitations/{invitation}/accept" "InvitationAccept" => "MemberViewAnswer" Browser,
+    "invitation_revoke"  Post "/v0/invitations/{invitation}/revoke" - => "InvitationViewAnswer" Browser,
     "local_tools"        Get  "/v0/local/tools" - => "ToolsAnswer" Local,
 }
 
@@ -163,5 +163,21 @@ mod tests {
             fill(claim.path, &["local", "r1", "c1"]),
             "/v0/teams/local/repositories/r1/claims/c1"
         );
+    }
+
+    #[test]
+    fn each_path_segment_is_one_parameter_or_plain_text() {
+        // Axum, like most routers, can't match `{id}:action`: actions are their own segment.
+        for r in ROUTES {
+            for segment in r.path.split('/') {
+                let braces = segment.matches('{').count();
+                assert!(
+                    braces == 0
+                        || (segment.starts_with('{') && segment.ends_with('}') && braces == 1),
+                    "{}: {segment}",
+                    r.name
+                );
+            }
+        }
     }
 }
