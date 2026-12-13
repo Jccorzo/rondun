@@ -932,3 +932,4 @@ PF52. **A held-back secret's kind reads oddly, and the samples show a kind the c
 
 PF53. **The command copies a word.** `cli/src/cmd/files.rs` writes "Only on this machine" as
     a literal for `Home::Machine`; it should use `FileWord::OnlyHere.label()` (files-core).
+    **Settled**: it does now.

@@ -452,7 +452,9 @@ fn status(c: &mut Ctx) -> Result<(), Stop> {
     }
     for p in all.projects {
         let home = match p.home.known() {
-            Some(rules::repository::Home::Machine) => "Only on this machine".to_owned(),
+            Some(rules::repository::Home::Machine) => {
+                rules::project_file::FileWord::OnlyHere.label().to_owned()
+            }
             _ => word(&p.home),
         };
         println!(
