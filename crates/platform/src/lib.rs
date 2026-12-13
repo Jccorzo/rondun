@@ -8,7 +8,7 @@
 //!
 //! - [`Folders`]: where the store, the command, the socket and the locks live on each system;
 //! - [`replace_file`], [`edit_file`] and [`FileLock`]: files written whole, under a lock, with
-//!   the Windows retry for a busy file;
+//!   the Windows retry for a busy file; [`long_path`] for paths past Windows' old limit;
 //! - [`CoreLock`]: one core per person;
 //! - [`socket`]: the core's Unix socket, or its named pipe open to this user only;
 //! - [`secrets`]: Keychain, Credential Manager or Secret Service, with a file in their place;
@@ -31,7 +31,7 @@ mod sys;
 mod time;
 
 pub use files::{
-    CoreLock, FileLock, edit_file, is_busy, is_private, make_private_dir, make_runnable,
+    CoreLock, FileLock, edit_file, is_busy, is_private, long_path, make_private_dir, make_runnable,
     replace_file, replace_private_file,
 };
 pub use folders::{Folders, Os, Vars};
