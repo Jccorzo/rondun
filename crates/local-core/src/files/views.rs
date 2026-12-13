@@ -160,6 +160,7 @@ pub fn project_view(
         share_to,
         actions: action_views(local_project_actions(
             p.follow,
+            p.home,
             p.folder_state,
             &actor(surface),
         )),

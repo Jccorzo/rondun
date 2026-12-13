@@ -855,7 +855,12 @@ fn local_project(folder: rules::project::FolderState) -> LocalProjectView {
         last_sync_at: Some(at(-1)),
         stopped: None,
         share_to: None,
-        actions: action_views(local_project_actions(Follow::On, folder, &reader())),
+        actions: action_views(local_project_actions(
+            Follow::On,
+            Home::Team,
+            folder,
+            &reader(),
+        )),
     }
 }
 
@@ -1022,6 +1027,12 @@ fn project_examples(out: &mut Vec<Example>) {
         let mut offer = local_project(rules::project::FolderState::Ok);
         offer.home = Home::Machine.into();
         offer.team = None;
+        offer.actions = action_views(rules::project::local_project_actions(
+            rules::project::Follow::On,
+            Home::Machine,
+            rules::project::FolderState::Ok,
+            &reader(),
+        ));
         offer.share_to = Some(crate::project::TeamRef {
             id: TeamId::new(TEAM),
             name: "Acme".into(),

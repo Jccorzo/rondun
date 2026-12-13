@@ -502,9 +502,15 @@ pub fn many_missing(tracked: usize, gone_unmatched: usize) -> bool {
 
 // ---- 3.9 Following ----
 
-/// The one function that turns following a project on or off. Both moves are allowed, from a
-/// person.
-pub fn follow_step(from: Follow, to: Follow, actor: &Actor) -> Result<Follow, Refusal> {
+/// Why a project whose home is this machine has no follow switch: it is always synced here, and
+/// a person who doesn't want it any more deletes the project.
+pub const ONLY_ON_THIS_MACHINE: &str = "These files are only on this machine.";
+
+/// The one function that turns following a project on or off, from a person. A project whose
+/// home is this machine is never turned off: its files are nowhere else, so turning it off
+/// would only stop recording them. Turning one on is allowed, so a project that came back from
+/// a team turned off can be synced again.
+pub fn follow_step(from: Follow, to: Follow, home: Home, actor: &Actor) -> Result<Follow, Refusal> {
     let _ = from;
     if !actor.surface.is_person() {
         return Err(Refusal::with_message(
@@ -512,12 +518,24 @@ pub fn follow_step(from: Follow, to: Follow, actor: &Actor) -> Result<Follow, Re
             "Ask your person to run this.",
         ));
     }
+    if home == Home::Machine && to == Follow::Off {
+        return Err(Refusal::with_message(
+            Code::NotAllowed,
+            ONLY_ON_THIS_MACHINE,
+        ));
+    }
     Ok(to)
 }
 
 /// The buttons of a project on this machine: follow or not, and the person's decision on a
-/// missing folder.
-pub fn local_project_actions(follow: Follow, folder: FolderState, actor: &Actor) -> Vec<Allowed> {
+/// missing folder. A project whose home is this machine has neither follow button while it is
+/// synced ([`follow_step`]).
+pub fn local_project_actions(
+    follow: Follow,
+    home: Home,
+    folder: FolderState,
+    actor: &Actor,
+) -> Vec<Allowed> {
     let person = |a: Action, ok: Result<(), &'static str>| match ok {
         _ if !actor.surface.is_person() => no(a, NOT_FOR_AGENTS),
         Ok(()) => yes(a),
@@ -528,18 +546,21 @@ pub fn local_project_actions(follow: Follow, folder: FolderState, actor: &Actor)
     } else {
         Ok(())
     };
+    let machine = home == Home::Machine;
     vec![
         person(
             Action::FollowProject,
-            if follow == Follow::On {
-                Err("It is synced here already.")
-            } else {
-                Ok(())
+            match follow {
+                Follow::On if machine => Err(ONLY_ON_THIS_MACHINE),
+                Follow::On => Err("It is synced here already."),
+                Follow::Off => Ok(()),
             },
         ),
         person(
             Action::UnfollowProject,
-            if follow == Follow::Off {
+            if machine {
+                Err(ONLY_ON_THIS_MACHINE)
+            } else if follow == Follow::Off {
                 Err("It isn't synced here.")
             } else {
                 Ok(())
@@ -772,15 +793,44 @@ mod tests {
         assert!(folder_step(S::Missing, M::ManyGone).is_err());
         let agent = actor(Surface::Agent, Some(Role::Owner));
         assert!(
-            local_project_actions(Follow::On, S::Missing, &agent)
+            local_project_actions(Follow::On, Home::Team, S::Missing, &agent)
                 .iter()
                 .all(|a| !a.allowed)
         );
         let me = actor(Surface::App, Some(Role::Owner));
-        let acts = local_project_actions(Follow::On, S::Missing, &me);
+        let acts = local_project_actions(Follow::On, Home::Team, S::Missing, &me);
         assert_eq!(acts.iter().filter(|a| a.allowed).count(), 3);
-        assert!(follow_step(Follow::On, Follow::Off, &agent).is_err());
-        assert_eq!(follow_step(Follow::On, Follow::Off, &me), Ok(Follow::Off));
+        assert!(follow_step(Follow::On, Follow::Off, Home::Team, &agent).is_err());
+        assert_eq!(
+            follow_step(Follow::On, Follow::Off, Home::Team, &me),
+            Ok(Follow::Off)
+        );
+    }
+
+    #[test]
+    fn a_project_only_on_this_machine_is_never_turned_off() {
+        let me = actor(Surface::App, Some(Role::Owner));
+        let r = follow_step(Follow::On, Follow::Off, Home::Machine, &me).unwrap_err();
+        assert_eq!(r.code, Code::NotAllowed);
+        assert_eq!(r.message, ONLY_ON_THIS_MACHINE);
+        // One that came back from a team turned off can be synced again.
+        assert_eq!(
+            follow_step(Follow::Off, Follow::On, Home::Machine, &me),
+            Ok(Follow::On)
+        );
+        let follow_buttons = |f: Follow, h: Home| {
+            local_project_actions(f, h, FolderState::Ok, &me)
+                .into_iter()
+                .filter(|a| {
+                    a.allowed && matches!(a.action, Action::FollowProject | Action::UnfollowProject)
+                })
+                .count()
+        };
+        assert_eq!(follow_buttons(Follow::On, Home::Machine), 0);
+        assert_eq!(follow_buttons(Follow::Off, Home::Machine), 1);
+        for h in [Home::Joining, Home::Team, Home::Leaving] {
+            assert_eq!(follow_buttons(Follow::On, h), 1, "{h:?}");
+        }
     }
 
     #[test]
@@ -913,8 +963,10 @@ mod tests {
                     }
                 }
                 for f in Follow::ALL {
-                    for fs in FolderState::ALL {
-                        all.extend(local_project_actions(*f, *fs, &a));
+                    for h in Home::ALL {
+                        for fs in FolderState::ALL {
+                            all.extend(local_project_actions(*f, *h, *fs, &a));
+                        }
                     }
                 }
                 all.extend(repository_project_actions(&a));

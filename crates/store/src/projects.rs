@@ -502,7 +502,7 @@ impl Store {
     pub fn set_follow(&mut self, id: &str, to: Follow) -> Result<ProjectRow> {
         self.write(Millis::ZERO, |tx| {
             let p = get(tx, id)?;
-            let to = follow_step(p.follow, to, &person())?;
+            let to = follow_step(p.follow, to, p.home, &person())?;
             tx.execute(
                 "UPDATE projects SET follow = ?3 WHERE id = ?1 AND follow = ?2",
                 params![id, p.follow.as_str(), to.as_str()],

@@ -185,11 +185,6 @@ fn each_local_files_route_answers() {
     );
     answered.push("local_project_file_restore");
 
-    let (status, body) = s.ask("local_project_follow", &[p], Some(json!({"follow": "off"})));
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["follow"], "off");
-    answered.push("local_project_follow");
-
     let (status, body) = s.ask("local_project_sync", &[p], None);
     assert_eq!(status, 200, "{body}");
     answered.push("local_project_sync");
@@ -207,6 +202,12 @@ fn each_local_files_route_answers() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["home"], "joining");
     answered.push("local_project_share");
+
+    // On its way to a team, the project can stop being synced here.
+    let (status, body) = s.ask("local_project_follow", &[p], Some(json!({"follow": "off"})));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["follow"], "off");
+    answered.push("local_project_follow");
 
     let other = new_id();
     let (status, body) = s.ask(

@@ -504,6 +504,7 @@ impl Pass<'_> {
             for id in reached_before.difference(&reached_now) {
                 if let Ok(source) = self.store.project(id)
                     && source.follow == Follow::On
+                    && source.home != Home::Machine
                     && self.store.project_repositories(id)?.is_empty()
                 {
                     self.store.set_follow(id, Follow::Off)?;

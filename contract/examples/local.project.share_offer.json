@@ -3,11 +3,12 @@
     {
       "action": "follow_project",
       "allowed": false,
-      "reason": "It is synced here already."
+      "reason": "These files are only on this machine."
     },
     {
       "action": "unfollow_project",
-      "allowed": true
+      "allowed": false,
+      "reason": "These files are only on this machine."
     },
     {
       "action": "put_back",
