@@ -205,7 +205,8 @@ pub(crate) fn take(
                     "item": item,
                     "session": session,
                 });
-                outbox::enqueue_request(tx, &repository, "claim", &[&id], &body, &id, now)?;
+                // About the item, so the item reads "waiting" until the team answers.
+                outbox::enqueue_request(tx, &repository, "claim", &[&id], &body, item, now)?;
             }
             Ok(Taken::Created(get(tx, &id)?))
         }
@@ -291,7 +292,7 @@ pub(crate) fn release(
     )?;
     if word::<Home>(&home)? != Home::Machine {
         let body = serde_json::json!({ "session": session });
-        outbox::enqueue_request(tx, &repo, "claim_release", &[&id], &body, &id, now)?;
+        outbox::enqueue_request(tx, &repo, "claim_release", &[&id], &body, &row.item_id, now)?;
     }
     Ok(Some(row))
 }
@@ -681,6 +682,30 @@ mod tests {
             .set_paths(&a, &[("../x".into(), PathMode::Shared)], 2, T0)
             .unwrap_err();
         assert_eq!(err.code(), Some(Code::BadInput));
+    }
+
+    #[test]
+    fn an_item_taken_in_a_team_repository_waits_for_the_team() {
+        use rules::repository::{HomeMove, ShareStatus, UploadState};
+        let mut s = store();
+        let (a, _b, item) = two_sessions(&mut s);
+        let repo = s.session(&a, T0).unwrap().repository_id;
+        s.move_home(&repo, HomeMove::ConfirmJoin, Some(("t", "tr")), T0)
+            .unwrap();
+        s.move_home(
+            &repo,
+            HomeMove::JoinAnswered {
+                pending_from_join: 0,
+            },
+            None,
+            T0,
+        )
+        .unwrap();
+        s.claim(&item, &a, None, T0).unwrap();
+        assert_eq!(s.item(&item, T0).unwrap().share, ShareStatus::Waiting);
+        let row = s.pending(&repo, 10, T0).unwrap().pop().unwrap();
+        s.settle(row.seq, UploadState::Accepted, None, T0).unwrap();
+        assert_eq!(s.item(&item, T0).unwrap().share, ShareStatus::Shared);
     }
 
     #[test]
