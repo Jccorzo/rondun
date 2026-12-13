@@ -394,6 +394,7 @@ mod tests {
     use super::*;
     use crate::test_support::*;
     use api::requests::JoinMapping;
+    use rules::claim::{ClaimStatus, EditVerdict, PathMode};
 
     fn board(repo: &RepositoryRow, n: i64) -> Board {
         Board {
@@ -604,6 +605,135 @@ mod tests {
             s.team_item(&r.id, "43", T0).unwrap_err().code(),
             Some(Code::NotFound)
         );
+    }
+
+    /// Ana's session on another machine, as the team's copy shows it: it holds #42 with
+    /// `paths` until `lease_until`, and edited `touched`.
+    fn anas_session(
+        r: &RepositoryRow,
+        paths: &[(&str, PathMode)],
+        lease_until: Millis,
+        touched: &[(&str, Millis)],
+    ) -> Board {
+        let mut b = board(r, 1);
+        let ana_id = "a7a00000-0000-4000-8000-0000000000aa";
+        let mut item = item_view("shared-42", Some(42), "Fix the login page");
+        item.holder = Some(api::views::HolderView {
+            session: api::SessionId::new(ana_id),
+            handle: api::SessionHandle::new(rules::session::handle(ana_id)),
+            agent: rules::session::Agent::ClaudeCode.into(),
+            person: Some(api::PersonRef {
+                id: api::UserId::new("u-ana"),
+                name: "Ana".into(),
+            }),
+            claim: ClaimStatus::Live.into(),
+            lease_until: lease_until.into(),
+            paths: paths
+                .iter()
+                .map(|(p, m)| api::views::PathView {
+                    path: (*p).into(),
+                    mode: (*m).into(),
+                })
+                .collect(),
+        });
+        b.items = vec![item];
+        let mut session = api::examples::session(rules::session::SessionWord::Working);
+        session.id = api::SessionId::new(ana_id);
+        session.handle = api::SessionHandle::new(rules::session::handle(ana_id));
+        session.item = Some(api::ItemId::new("shared-42"));
+        session.touched = touched
+            .iter()
+            .map(|(p, at)| api::views::TouchView {
+                path: (*p).into(),
+                at: (*at).into(),
+            })
+            .collect();
+        b.sessions = vec![session];
+        b
+    }
+
+    fn before_edit(s: &mut Store, path: &str, seq: i64, now: Millis) -> (EditVerdict, String) {
+        let mut e = crate::sessions::tests::event(rules::session::HookEvent::BeforeEdit, seq);
+        e.paths = vec![path.into()];
+        e.at = now.0;
+        let a = s.apply_event(&e, now).unwrap();
+        (a.verdict.unwrap(), a.context.unwrap_or_default())
+    }
+
+    /// Ben's agent is about to edit a file Ana's session edited on her machine: he is warned,
+    /// and told who and how old the team's copy is. Before, the check read only this machine's
+    /// tables, so nothing was said (e2e: the second editor is warned and told who).
+    #[test]
+    fn the_second_editor_is_warned_about_a_teammates_edit() {
+        let mut s = store();
+        let r = team_repo(&mut s);
+        s.apply_event(
+            &crate::sessions::tests::event(rules::session::HookEvent::Start, 1),
+            T0,
+        )
+        .unwrap();
+        let b = anas_session(&r, &[], T0 + Millis::minutes(30), &[("notes.txt", T0)]);
+        s.save_copy(&r.id, &b, 3, T0, T0).unwrap();
+        let later = T0 + Millis::minutes(2);
+        let (verdict, said) = before_edit(&mut s, "notes.txt", 2, later);
+        assert_eq!(verdict, EditVerdict::Warn, "{said}");
+        assert!(said.contains("Ana's Claude Code (s_a7a000)"), "{said}");
+        assert!(said.contains("edited it 2 min ago"), "{said}");
+        assert!(said.contains("the team's copy is from 2 min ago"), "{said}");
+        // Another file: nothing.
+        let (verdict, _) = before_edit(&mut s, "README.md", 3, later);
+        assert_eq!(verdict, EditVerdict::Allow);
+    }
+
+    /// Ana's claim holds `src/login/` exclusively: in a repository that blocks, Ben's edit is
+    /// refused; once her lease ran out, as the copy itself says, it is allowed, however old
+    /// the copy is.
+    #[test]
+    fn a_teammates_claimed_paths_count_until_the_lease_runs_out() {
+        let mut s = store();
+        let r = team_repo(&mut s);
+        s.conn()
+            .execute(
+                "UPDATE repositories SET overlap = 'block' WHERE id = ?1",
+                [&r.id],
+            )
+            .unwrap();
+        s.apply_event(
+            &crate::sessions::tests::event(rules::session::HookEvent::Start, 1),
+            T0,
+        )
+        .unwrap();
+        let lease = T0 + Millis::minutes(10);
+        let b = anas_session(&r, &[("src/login/", PathMode::Exclusive)], lease, &[]);
+        s.save_copy(&r.id, &b, 3, T0, T0).unwrap();
+        let (verdict, said) = before_edit(&mut s, "src/login/form.rs", 2, T0 + Millis::minutes(1));
+        assert_eq!(verdict, EditVerdict::Refuse, "{said}");
+        assert!(said.contains("Ana's Claude Code"), "{said}");
+        assert!(said.contains("holds it (exclusive)"), "{said}");
+        assert!(said.contains("working on \"Fix the login page\""), "{said}");
+        let (verdict, said) = before_edit(&mut s, "src/login/form.rs", 3, lease + Millis(1));
+        assert_eq!(verdict, EditVerdict::Allow, "{said}");
+    }
+
+    /// This machine's own session, as the team's copy shows it, isn't a teammate: the local
+    /// tables answer for it.
+    #[test]
+    fn a_session_of_this_machine_in_the_copy_is_not_a_teammate() {
+        let mut s = store();
+        let r = team_repo(&mut s);
+        let mine = s
+            .apply_event(
+                &crate::sessions::tests::event(rules::session::HookEvent::Start, 1),
+                T0,
+            )
+            .unwrap()
+            .session
+            .unwrap();
+        let mut b = anas_session(&r, &[], T0 + Millis::minutes(30), &[("notes.txt", T0)]);
+        b.sessions[0].id = api::SessionId::new(&mine.id);
+        s.save_copy(&r.id, &b, 3, T0, T0).unwrap();
+        let (verdict, said) = before_edit(&mut s, "notes.txt", 2, T0);
+        assert_eq!(verdict, EditVerdict::Allow, "{said}");
     }
 
     #[test]

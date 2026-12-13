@@ -11,11 +11,11 @@ use api::requests::{PathRequest, PathsRequest};
 use rules::actions::Surface;
 use rules::claim::{
     ClaimMove, ClaimState, ClaimStatus, EditVerdict, Holder, PathMode, TakeFacts, TakeOutcome,
-    claim_step, edit_verdict, lease_length, renewed_until,
+    claim_status, claim_step, edit_verdict, lease_length, renewed_until,
 };
 use rules::item::TrackerState;
 use rules::repository::Home;
-use rules::session::SessionState;
+use rules::session::{SessionState, SessionStatus};
 use rules::sql::{PATHS_OVERLAP, inline};
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
@@ -320,6 +320,124 @@ pub(crate) fn release(
     Ok(Some(row))
 }
 
+/// What teammates' sessions are on, from the copy of the team's board (plan 01, 2: "the check
+/// before an edit reads that copy"): the paths their live claims hold and the files they
+/// edited, with the copy's `as_of`. Sessions of this machine are left out: its own tables are
+/// newer. A claim's word in the copy was the server's at `as_of`; it is evaluated again now
+/// (`rules::claim::claim_status`), so a lease that ran out since doesn't count, however old the
+/// copy is. Every line says how old the copy is.
+struct TeamCopy {
+    claimed: Vec<TeamPath>,
+    touched: Vec<TeamTouch>,
+    as_of: Millis,
+}
+
+struct TeamPath {
+    path: String,
+    mode: PathMode,
+    who: String,
+    title: Option<String>,
+}
+
+struct TeamTouch {
+    path: String,
+    at: Millis,
+    who: String,
+    title: Option<String>,
+}
+
+fn team_copy(tx: &Transaction<'_>, repo: &RepositoryRow, now: Millis) -> Result<Option<TeamCopy>> {
+    if repo.home == Home::Machine {
+        return Ok(None);
+    }
+    let copy: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT as_of, board FROM team_copies WHERE repository_id = ?1",
+            [&repo.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((as_of, board)) = copy else {
+        return Ok(None);
+    };
+    let board: api::requests::Board = serde_json::from_str(&board)?;
+    let local: std::collections::HashSet<String> = {
+        let mut stmt = tx.prepare_cached("SELECT id FROM sessions WHERE repository_id = ?1")?;
+        stmt.query_map([&repo.id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let who = |person: &Option<api::PersonRef>,
+               agent: &api::OpenWord<rules::session::Agent>,
+               handle: &str| {
+        let agent = agent
+            .known()
+            .map(|a| a.label().to_owned())
+            .unwrap_or_else(|| "agent".to_owned());
+        match person {
+            Some(p) => format!("{}'s {agent} ({handle})", p.name),
+            None => format!("a teammate's {agent} ({handle})"),
+        }
+    };
+    let title_of = |item: Option<&api::ItemId>| {
+        item.and_then(|id| board.items.iter().find(|i| &i.id == id))
+            .map(|i| i.title.clone())
+    };
+    let mut claimed = Vec::new();
+    for item in &board.items {
+        let Some(h) = &item.holder else { continue };
+        if local.contains(h.session.as_str()) {
+            continue;
+        }
+        let session = match h.claim.known() {
+            Some(ClaimStatus::Live) => SessionStatus::Working,
+            Some(ClaimStatus::Paused) => SessionStatus::Paused,
+            _ => continue,
+        };
+        let status = claim_status(ClaimState::Held, h.lease_until.0 > now.0, session);
+        if !matches!(status, ClaimStatus::Live | ClaimStatus::Paused) {
+            continue;
+        }
+        for p in &h.paths {
+            claimed.push(TeamPath {
+                path: p.path.clone(),
+                // A mode this version doesn't know warns, and never refuses.
+                mode: p.mode.known().unwrap_or(PathMode::Shared),
+                who: who(&h.person, &h.agent, h.handle.as_str()),
+                title: Some(item.title.clone()),
+            });
+        }
+    }
+    let mut touched = Vec::new();
+    for v in &board.sessions {
+        if local.contains(v.id.as_str()) {
+            continue;
+        }
+        for t in &v.touched {
+            touched.push(TeamTouch {
+                path: t.path.clone(),
+                at: Millis(t.at.0),
+                who: who(&v.person, &v.agent, v.handle.as_str()),
+                title: title_of(v.item.as_ref()),
+            });
+        }
+    }
+    Ok(Some(TeamCopy {
+        claimed,
+        touched,
+        as_of: Millis(as_of),
+    }))
+}
+
+/// "3 min ago", or "less than a minute ago".
+fn ago(at: Millis, now: Millis) -> String {
+    let minutes = (now.0 - at.0).max(0) / 60_000;
+    if minutes == 0 {
+        "less than a minute ago".to_owned()
+    } else {
+        format!("{minutes} min ago")
+    }
+}
+
 /// The edit hook's verdict for `paths`, and the sentence that says who else is on them.
 pub(crate) fn edit_check(
     tx: &Transaction<'_>,
@@ -340,9 +458,22 @@ pub(crate) fn edit_check(
         .join(",");
     let claimed_overlap = inline(&PATHS_OVERLAP, &["cp.path", "?3"]);
     let touched_overlap = inline(&PATHS_OVERLAP, &["t.path", "?3"]);
+    let team = team_copy(tx, repo, now)?;
     let mut verdict = EditVerdict::Allow;
     let mut lines = Vec::new();
     for path in paths {
+        // The strongest overlapping path of a teammate's claim, exclusive first, and the
+        // teammate's latest edit of an overlapping file.
+        let teammate = team
+            .iter()
+            .flat_map(|c| &c.claimed)
+            .filter(|t| rules::claim::paths_overlap(&t.path, path))
+            .max_by_key(|t| t.mode == PathMode::Exclusive);
+        let teammate_edit = team
+            .iter()
+            .flat_map(|c| &c.touched)
+            .filter(|t| rules::claim::paths_overlap(&t.path, path))
+            .max_by_key(|t| t.at.0);
         let theirs: Option<(String, String, String, Option<String>)> = tx
             .query_row(
                 &format!(
@@ -374,11 +505,19 @@ pub(crate) fn edit_check(
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let mode = theirs
+        let local_mode = theirs
             .as_ref()
             .map(|t| word::<PathMode>(&t.0))
             .transpose()?;
-        let v = edit_verdict(repo.overlap, mode, touched.is_some());
+        let mode = [local_mode, teammate.map(|t| t.mode)]
+            .into_iter()
+            .flatten()
+            .max_by_key(|m| *m == PathMode::Exclusive);
+        let v = edit_verdict(
+            repo.overlap,
+            mode,
+            touched.is_some() || teammate_edit.is_some(),
+        );
         if rank(v) > rank(verdict) {
             verdict = v;
         }
@@ -395,6 +534,27 @@ pub(crate) fn edit_check(
             Some(t) => format!(", working on \"{t}\""),
             None => String::new(),
         };
+        let copy_age = team
+            .as_ref()
+            .map(|c| format!(" (the team's copy is from {})", ago(c.as_of, now)))
+            .unwrap_or_default();
+        if let Some(t) = teammate {
+            lines.push(format!(
+                "{path}: {} holds it ({}){}{copy_age}.",
+                t.who,
+                t.mode.as_str(),
+                working_on(&t.title)
+            ));
+        } else if theirs.is_none()
+            && let Some(t) = teammate_edit
+        {
+            lines.push(format!(
+                "{path}: {} edited it {}{}{copy_age}.",
+                t.who,
+                ago(t.at, now),
+                working_on(&t.title)
+            ));
+        }
         if let Some((mode, agent, session, title)) = &theirs {
             let handle = rules::session::handle(session);
             lines.push(format!(
@@ -402,7 +562,10 @@ pub(crate) fn edit_check(
                 label(agent),
                 working_on(title)
             ));
-        } else if let Some((agent, session, last_at, title)) = &touched {
+        } else if teammate.is_none()
+            && teammate_edit.is_none()
+            && let Some((agent, session, last_at, title)) = &touched
+        {
             let handle = rules::session::handle(session);
             let minutes = (now.0 - last_at).max(0) / 60_000;
             lines.push(format!(
