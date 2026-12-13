@@ -49,20 +49,24 @@ The unsigned pieces are in `desktop/packaging/` and build on any machine
 ### The updater's signing key (all systems)
 
 The updater reads a signed list of versions from the product's domain, downloads, checks the
-signature and the hash, then puts the program in place (`desktop/app/src/updater.rs`;
-docs/open-questions.md, D8). Its tests use a key made in the test. Before it ships:
+signature and the hash, then puts the program in place (`crates/update`, used by
+`agent-sync update` and the desktop app; docs/open-questions.md, D8 and R7). Its tests use a
+key made in the test. Until both steps 2 and 4 are done, `agent-sync update` says there is
+nothing to update from and changes nothing. Before it ships:
 
 1. Make an ed25519 key pair on an offline machine (for example
    `openssl genpkey -algorithm ed25519 -out updates.pem`; the public key is the last 32 bytes
    of `openssl pkey -in updates.pem -pubout -outform DER`).
-2. Put the **public** key in the app's source (a `[u8; 32]` constant in `desktop/app`, given
-   to `updater::Feed`); keep the private key out of the repository and out of CI logs, in a
-   password manager or a hardware token.
+2. Put the **public** key in `PUBLIC_KEY` in `crates/update/src/lib.rs` (a `[u8; 32]`, all
+   zeros now); keep the private key out of the repository and out of CI logs, in a password
+   manager or a hardware token.
 3. For each release, publish `versions.json` with one entry per program and target:
    `{"versions":[{"version":"0.2.0","program":"agent-sync","target":"aarch64-apple-darwin",
    "url":"https://<domain>/…","size":123,"sha256":"<hex>","signature":"<hex>"}]}`, where
    `signature` is the ed25519 signature of the file. Then sign the exact bytes of
-   `versions.json` and publish the signature, as hex text, at `versions.json.sig`.
+   `versions.json` and publish the signature, as hex text, at `versions.json.sig`. Both go at
+   `<DOWNLOAD_BASE>/download/versions.json` and `.sig` (release.conf's `DOWNLOAD_BASE`).
+   release.yml doesn't write them yet.
 4. Decide the product's domain; the updater's address and the bundle ids wait for it.
 
 ## Releases

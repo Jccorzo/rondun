@@ -357,6 +357,13 @@ D8. **The updater.** The model has its states (only a checked signature reaches 
     machine. Not wired to a schedule or a button yet: there is no domain and no key
     (docs/owner-steps.md). It updates the command (`~/.agent-sync/bin/agent-sync`); the app
     itself still hands over to the system's installer, not built.
+    Moved 2026-12-13 (30b9b14, cb8ce1f): the updater is the `update` crate, shared with
+    `agent-sync update`, and its state is `rules::update::Update` (moved out of
+    `desktop-model`). It now downloads into a part file beside the program and checks the file
+    itself, every step under the update lock; a second run ends as `busy`. Still open: the app
+    has no way to read release.conf's `DOWNLOAD_BASE` (it lives in `settings-writer`, which the
+    desktop crates may not depend on, and `include_str!` may not reach it). When the app gets a
+    button, it can ask the core for the address, or the file can move to a crate both may use.
 D9. **Local time.** The app reads its UTC offset once at start with `date +%z` (Unix); on
     Windows it shows UTC until `platform` offers the offset. A change of time zone while the app
     runs shows after a restart.
@@ -484,6 +491,16 @@ R7. **Updating the command on Windows.** `install.ps1` does the rename steps wit
     should), and `agent-sync update` doesn't download: the one updater is the desktop app's, and
     a release source and signing key don't exist yet. Plan 01's "copy the database before an
     update" isn't done either; it needs SQLite's backup from the store, not a file copy.
+    Settled 2026-12-13 (f223fea, 0926302): `agent-sync update` downloads through the shared
+    `update` crate from `<DOWNLOAD_BASE>/download/versions.json`, checked with
+    `update::PUBLIC_KEY`; until the domain and the key exist it says so and changes nothing.
+    The database copy is taken by the store, not the updater: when a newer program first opens
+    a store at an older schema, it copies it with SQLite's backup API under the migration's
+    write lock, before any step runs, into `backups/local-<n>-v<version>.db`; the newest 3
+    stay (plan 01 names no number). So every way a new version arrives (the updater, the
+    installer, a package) is covered, and an update that changes no schema takes no copy.
+    Putting a copy back is by hand for now (stop the core, move the copy to `local.db`); an
+    older program refuses a newer store and spools, as plan 01 says.
 R8. **The server's lowest version, in a sandbox.** The cloud install script asks
     `<server>/v0/version` without a key, so that route must answer without one (it is `Both`
     in `api::ROUTES`). `connect --cloud --server <url>` names the server until the team
