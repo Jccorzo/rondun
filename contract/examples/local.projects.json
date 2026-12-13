@@ -5,7 +5,7 @@
         {
           "action": "follow_project",
           "allowed": false,
-          "reason": "It is kept here already."
+          "reason": "It is synced here already."
         },
         {
           "action": "unfollow_project",

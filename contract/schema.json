@@ -56,7 +56,7 @@
         "delete_checkpoint": "Delete saved work",
         "delete_file": "Delete",
         "delete_project": "Delete project",
-        "follow_project": "Keep on this machine",
+        "follow_project": "Sync on this machine",
         "hold_back": "Hold back",
         "invite": "Invite someone",
         "keep_both": "Keep both",
@@ -78,7 +78,7 @@
         "share_file": "Share with the team",
         "take_over": "Take over",
         "tie_installation": "Connect to this team",
-        "unfollow_project": "Stop keeping on this machine",
+        "unfollow_project": "Stop syncing on this machine",
         "use_copy": "Use this version",
         "withdraw": "Withdraw",
         "write_file": "Save"
@@ -6300,8 +6300,8 @@
       ],
       "type": "string",
       "x-labels": {
-        "off": "Not kept on this machine",
-        "on": "Kept on this machine"
+        "off": "Not synced on this machine",
+        "on": "Synced on this machine"
       }
     },
     "ProjectFollowOrUnknown": {
@@ -9537,11 +9537,11 @@
           "word": "remove_shortcut"
         },
         {
-          "label": "Keep on this machine",
+          "label": "Sync on this machine",
           "word": "follow_project"
         },
         {
-          "label": "Stop keeping on this machine",
+          "label": "Stop syncing on this machine",
           "word": "unfollow_project"
         },
         {
@@ -9773,11 +9773,11 @@
       "type": "ProjectFollow",
       "words": [
         {
-          "label": "Kept on this machine",
+          "label": "Synced on this machine",
           "word": "on"
         },
         {
-          "label": "Not kept on this machine",
+          "label": "Not synced on this machine",
           "word": "off"
         }
       ]

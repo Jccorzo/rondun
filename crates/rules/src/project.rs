@@ -67,8 +67,8 @@ closed_list! {
     /// Whether a project is synced to this machine. A row never disappears by itself: this
     /// column decides, never "is there a row".
     pub enum Follow("project_follow") {
-        On = "on", "Kept on this machine",
-        Off = "off", "Not kept on this machine",
+        On = "on", "Synced on this machine",
+        Off = "off", "Not synced on this machine",
     }
 }
 
@@ -532,7 +532,7 @@ pub fn local_project_actions(follow: Follow, folder: FolderState, actor: &Actor)
         person(
             Action::FollowProject,
             if follow == Follow::On {
-                Err("It is kept here already.")
+                Err("It is synced here already.")
             } else {
                 Ok(())
             },
@@ -540,7 +540,7 @@ pub fn local_project_actions(follow: Follow, folder: FolderState, actor: &Actor)
         person(
             Action::UnfollowProject,
             if follow == Follow::Off {
-                Err("It isn't kept here.")
+                Err("It isn't synced here.")
             } else {
                 Ok(())
             },
