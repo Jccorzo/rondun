@@ -1,0 +1,742 @@
+//! Agent sessions and the hook events that move them (plan 01, 3.4 and section 5).
+//!
+//! One event is one write transaction: find or start the session, apply the move `rules`
+//! decides with the old state in the `WHERE`, renew its claim, record what it edited, give
+//! work without a ticket its item, and, for a team repository, add the change to the outbox.
+
+use crate::claims;
+use crate::error::word;
+use crate::outbox;
+use crate::repositories::{self, RepositorySpec};
+use crate::{Result, Store, new_id};
+use api::Word;
+use rules::claim::{ClaimMove, ClaimState, EditVerdict, claim_step, lease_length};
+use rules::repository::{Home, ShareStatus, Watching};
+use rules::session::{
+    Agent, HookEvent, PauseReason, SessionMove, SessionState, SessionStatus, SessionWord,
+    hook_move, session_step,
+};
+use rules::{ClosedList, Code, Millis, Refusal};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
+
+/// One hook event, as the hook gives it to the store, and as it is written to `spool/`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    /// The cleaned origin address, else `path:<root>`: decided by the hook.
+    pub root_key: String,
+    pub repository_name: String,
+    pub agent: Word<Agent>,
+    /// The tool's own conversation id.
+    pub external_id: String,
+    /// The conversation this one belongs to, when the tool says (Antigravity's
+    /// `rootConversationId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    pub event: Word<HookEvent>,
+    /// For `turn_failed`: why, as the adapter read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Word<PauseReason>>,
+    /// `Some(false)` for an agent nobody watches (release 3); `None` when the tool doesn't say,
+    /// which counts as attended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attended: Option<bool>,
+    /// When the event happened, by the machine's clock.
+    pub at: i64,
+    /// The machine's number for the event: it grows with time (the hook uses nanoseconds), so a
+    /// late event, such as one read back from the spool, never undoes a newer one.
+    pub seq: i64,
+    /// Repository paths with `/` that the tool edited (`after_tools`) or is about to edit
+    /// (`before_edit`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// On `prompt`: the prompt's title, shortened and with secrets hidden by the adapter. The
+    /// first one names work without a ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The same event delivered more than once (Grok's terminal runs the hook from 2 or 3 files)
+    /// carries the same key; only the first is applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_key: Option<String>,
+    /// The turn ran a shell command.
+    #[serde(default)]
+    pub ran_shell: bool,
+    /// Whether the tool shows text the hook answers with for this event. Antigravity can't at
+    /// `before_edit`: a warning then waits for the session's next event that can.
+    #[serde(default = "yes")]
+    pub carries_context: bool,
+    /// On `start`: the tool's own transcript file (Claude Code's `transcript_path`), kept for
+    /// checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
+    /// On `prompt`: the person's message word for word. It stays on this machine; a checkpoint
+    /// redacts it before anything leaves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Event {
+    pub fn repository(&self) -> RepositorySpec {
+        RepositorySpec {
+            root_key: self.root_key.clone(),
+            name: self.repository_name.clone(),
+        }
+    }
+
+    fn attended(&self) -> bool {
+        self.attended.unwrap_or(true)
+    }
+}
+
+/// What one event did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventOutcome {
+    /// The session after the event.
+    Applied,
+    /// Older than an event already applied to the session: nothing changed.
+    Late,
+    /// Its repeat key was applied before: nothing changed.
+    Repeated,
+    /// The repository isn't watched, or an end arrived for a session never seen.
+    Ignored,
+}
+
+/// The store's answer to one event: what the hook tells the tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventAnswer {
+    pub outcome: EventOutcome,
+    /// The session after the event (`None` when ignored).
+    pub session: Option<SessionRow>,
+    /// The item the session holds after the event.
+    pub item: Option<String>,
+    /// For `before_edit`: allow, warn or refuse.
+    pub verdict: Option<EditVerdict>,
+    /// Text for the agent now: the verdict's reason, or a warning that waited for an event that
+    /// carries context.
+    pub context: Option<String>,
+}
+
+impl EventAnswer {
+    fn nothing(outcome: EventOutcome, session: Option<SessionRow>) -> EventAnswer {
+        EventAnswer {
+            outcome,
+            session,
+            item: None,
+            verdict: None,
+            context: None,
+        }
+    }
+}
+
+/// A session, read with its derived status, word and share status.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionRow {
+    pub id: String,
+    pub repository_id: String,
+    pub handle: String,
+    pub agent: Agent,
+    pub external_id: String,
+    pub machine_id: String,
+    pub generation: i64,
+    pub attended: bool,
+    pub state: SessionState,
+    pub pause_reason: Option<PauseReason>,
+    pub started_at: Millis,
+    pub last_event_at: Millis,
+    pub last_event_seq: i64,
+    pub ended_at: Option<Millis>,
+    pub status: SessionStatus,
+    pub word: SessionWord,
+    pub share: ShareStatus,
+}
+
+pub(crate) const COLUMNS: &str = "id, repository_id, handle, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share";
+
+pub(crate) fn from_row(r: &Row<'_>) -> Result<SessionRow> {
+    Ok(SessionRow {
+        id: r.get(0)?,
+        repository_id: r.get(1)?,
+        handle: r.get(2)?,
+        agent: word(&r.get::<_, String>(3)?)?,
+        external_id: r.get(4)?,
+        machine_id: r.get(5)?,
+        generation: r.get(6)?,
+        attended: r.get::<_, i64>(7)? == 1,
+        state: word(&r.get::<_, String>(8)?)?,
+        pause_reason: r
+            .get::<_, Option<String>>(9)?
+            .map(|w| word(&w))
+            .transpose()?,
+        started_at: Millis(r.get(10)?),
+        last_event_at: Millis(r.get(11)?),
+        last_event_seq: r.get(12)?,
+        ended_at: r.get::<_, Option<i64>>(13)?.map(Millis),
+        status: word(&r.get::<_, String>(14)?)?,
+        word: word(&r.get::<_, String>(15)?)?,
+        share: word(&r.get::<_, String>(16)?)?,
+    })
+}
+
+pub(crate) fn get(tx: &Transaction<'_>, id: &str) -> Result<SessionRow> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM temp.session_now WHERE id = ?1"
+    ))?;
+    let mut rows = stmt.query([id])?;
+    match rows.next()? {
+        Some(r) => from_row(r),
+        None => Err(Refusal::new(Code::NotFound).into()),
+    }
+}
+
+/// A session by its id or its handle.
+pub(crate) fn find(tx: &Transaction<'_>, id_or_handle: &str) -> Result<SessionRow> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM temp.session_now WHERE id = ?1 OR handle = ?1"
+    ))?;
+    let mut rows = stmt.query([id_or_handle])?;
+    match rows.next()? {
+        Some(r) => from_row(r),
+        None => Err(Refusal::with_message(
+            Code::NotFound,
+            format!("No session `{id_or_handle}` on this machine."),
+        )
+        .into()),
+    }
+}
+
+fn open_states() -> String {
+    SessionState::ALL
+        .iter()
+        .filter(|s| s.is_open())
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Starts a session row: `none → working`, with the next generation if the conversation ran
+/// before.
+fn start(
+    tx: &Transaction<'_>,
+    repo: &repositories::RepositoryRow,
+    machine: &str,
+    e: &Event,
+    generation: i64,
+) -> Result<String> {
+    let state = session_step(None, SessionMove::Start)?;
+    let length = lease_length(state, e.attended(), repo.lease, repo.idle_lease);
+    let id = new_id();
+    // The handle is short; on the rare clash, try another.
+    for _ in 0..8 {
+        let handle = format!("s_{}", &new_id()[..6]);
+        let n = tx.execute(
+            "INSERT INTO sessions (id, repository_id, handle, attended, agent, external_id,
+               machine_id, generation, state, started_at, last_event_at, last_event_seq,
+               fresh_until, parent_external_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)
+             ON CONFLICT (handle) DO NOTHING",
+            params![
+                id,
+                repo.id,
+                handle,
+                e.attended() as i64,
+                e.agent.0.as_str(),
+                e.external_id,
+                machine,
+                generation,
+                state.as_str(),
+                e.at,
+                // One less than the event, so the event that starts it applies.
+                e.seq - 1,
+                (Millis(e.at) + length).0,
+                e.parent_id,
+            ],
+        )?;
+        if n == 1 {
+            return Ok(id);
+        }
+    }
+    Err(Refusal::with_message(Code::WrongState, "no free session handle").into())
+}
+
+/// Applies one event inside a write. Used by [`Store::apply_event`] and by the spool.
+pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<EventAnswer> {
+    let repo = repositories::ensure(tx, &e.repository())?;
+    if repo.watching == Watching::Off {
+        return Ok(EventAnswer::nothing(EventOutcome::Ignored, None));
+    }
+    if let Some(key) = &e.repeat_key {
+        let fresh = tx.execute(
+            "INSERT INTO applied_keys (key, at) VALUES (?1, ?2) ON CONFLICT (key) DO NOTHING",
+            params![key, e.at],
+        )?;
+        if fresh == 0 {
+            return Ok(EventAnswer::nothing(EventOutcome::Repeated, None));
+        }
+    }
+    let machine = crate::machine::id(tx)?;
+    let open: Option<(String, i64)> = tx
+        .query_row(
+            &format!(
+                "SELECT id, last_event_seq FROM sessions WHERE repository_id = ?1 AND agent = ?2
+                 AND machine_id = ?3 AND external_id = ?4 AND state IN ({})",
+                open_states()
+            ),
+            params![repo.id, e.agent.0.as_str(), machine, e.external_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (id, fresh_start) = match open {
+        Some((id, last)) => {
+            if !rules::session::event_applies(Some(last), e.seq) {
+                return Ok(EventAnswer::nothing(
+                    EventOutcome::Late,
+                    Some(get(tx, &id)?),
+                ));
+            }
+            (id, false)
+        }
+        None => {
+            let latest: Option<(i64, String, i64)> = tx
+                .query_row(
+                    "SELECT generation, state, last_event_seq FROM sessions WHERE repository_id = ?1
+                     AND agent = ?2 AND machine_id = ?3 AND external_id = ?4
+                     ORDER BY generation DESC LIMIT 1",
+                    params![repo.id, e.agent.0.as_str(), machine, e.external_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            // A late event of a closed session doesn't start a new one.
+            if let Some((_, _, last)) = &latest
+                && !rules::session::event_applies(Some(*last), e.seq)
+            {
+                return Ok(EventAnswer::nothing(EventOutcome::Late, None));
+            }
+            // An end for a conversation never seen, or already ended, changes nothing.
+            if e.event.0 == HookEvent::End {
+                return Ok(EventAnswer::nothing(EventOutcome::Ignored, None));
+            }
+            let latest_state = latest
+                .as_ref()
+                .map(|(_, s, _)| word::<SessionState>(s))
+                .transpose()?;
+            let generation = match &latest {
+                Some((g, _, _)) if rules::session::start_needs_new_generation(latest_state) => {
+                    g + 1
+                }
+                Some((g, _, _)) => *g,
+                None => 1,
+            };
+            // Tools don't always send a start (agent-sync connected mid-conversation): the
+            // first event of any kind starts the session.
+            (start(tx, &repo, &machine, e, generation)?, true)
+        }
+    };
+    let before = get(tx, &id)?;
+    let mv = hook_move(e.event.0, e.reason.map(|r| r.0));
+    let to = match mv {
+        // The start that made the row is already applied.
+        Some(SessionMove::Start) if fresh_start => before.state,
+        Some(mv) => session_step(Some(before.state), mv)?,
+        None => before.state,
+    };
+    let pause_reason = match (to, mv) {
+        (SessionState::Paused, Some(SessionMove::Pause(r))) => Some(r.as_str()),
+        (SessionState::Paused, _) => before.pause_reason.map(|r| r.as_str()),
+        _ => None,
+    };
+    let ended_at = (!to.is_open()).then_some(now.0);
+    let length = lease_length(to, e.attended(), repo.lease, repo.idle_lease);
+    let title = match (e.event.0, &e.title) {
+        (HookEvent::Prompt, Some(t)) if rules::item::check_title(t).is_ok() => Some(t.as_str()),
+        _ => None,
+    };
+    let changed = tx.execute(
+        "UPDATE sessions SET state = ?1, pause_reason = ?2, ended_at = ?3,
+           last_event_at = max(last_event_at, ?4), last_event_seq = ?5, fresh_until = ?6,
+           title = coalesce(title, ?9), transcript_path = coalesce(?10, transcript_path)
+         WHERE id = ?7 AND state = ?8 AND last_event_seq < ?5",
+        params![
+            to.as_str(),
+            pause_reason,
+            ended_at,
+            e.at,
+            e.seq,
+            (Millis(e.at) + length).0,
+            id,
+            before.state.as_str(),
+            title,
+            e.transcript_path,
+        ],
+    )?;
+    if changed != 1 {
+        return Err(Refusal::new(Code::Stale).into());
+    }
+    if let (HookEvent::Prompt, Some(text)) = (e.event.0, &e.prompt) {
+        tx.execute(
+            "INSERT INTO prompts (session_id, seq, at, text) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (session_id, seq) DO NOTHING",
+            params![id, e.seq, e.at, text],
+        )?;
+    }
+
+    let mut item = claims::held_item(tx, &id)?;
+    if !to.is_open() {
+        // The end hook releases its claim in the same write (plan 01, 3.4).
+        if item.is_some() {
+            let next = claim_step(
+                ClaimState::Held,
+                ClaimMove::Release {
+                    by_its_session_or_person: true,
+                },
+            )?;
+            tx.execute(
+                "UPDATE claims SET state = ?1, ended_at = ?2 WHERE session_id = ?3 AND state = 'held'",
+                params![next.as_str(), now.0, id],
+            )?;
+            item = None;
+        }
+    } else if item.is_some() {
+        claims::renew(tx, &id, length, now)?;
+    }
+
+    if e.event.0 == HookEvent::AfterTools && !e.paths.is_empty() && to.is_open() {
+        for path in &e.paths {
+            tx.execute(
+                "INSERT INTO touches (session_id, path, first_at, last_at) VALUES (?1, ?2, ?3, ?3)
+                 ON CONFLICT (session_id, path) DO UPDATE SET last_at = max(last_at, excluded.last_at)",
+                params![id, path, e.at],
+            )?;
+        }
+        // A session that edits files gets a work item by itself (plan 01, "Work without a
+        // ticket").
+        if item.is_none() {
+            let stored: Option<String> =
+                tx.query_row("SELECT title FROM sessions WHERE id = ?1", [&id], |r| {
+                    r.get(0)
+                })?;
+            let title = stored.unwrap_or_else(|| format!("Work in {}", repo.name));
+            let new_item = crate::items::create_local(tx, &repo.id, &title, Some(&id), now)?;
+            claims::take(tx, &new_item, &id, None, now)?;
+            item = Some(new_item);
+        }
+    }
+
+    let mut verdict = None;
+    let mut context = None;
+    if e.event.0 == HookEvent::BeforeEdit && !e.paths.is_empty() {
+        let (v, reason) = claims::edit_check(tx, &repo, &id, &e.paths, now)?;
+        verdict = Some(v);
+        if let Some(reason) = reason {
+            if e.carries_context {
+                context = Some(reason);
+            } else {
+                tx.execute(
+                    "UPDATE sessions SET pending_warning = ?1 WHERE id = ?2",
+                    params![reason, id],
+                )?;
+            }
+        }
+    }
+    if e.carries_context && context.is_none() {
+        // A warning that waited for an event whose answer the tool shows.
+        let waiting: Option<String> = tx.query_row(
+            "SELECT pending_warning FROM sessions WHERE id = ?1",
+            [&id],
+            |r| r.get(0),
+        )?;
+        if waiting.is_some() {
+            tx.execute(
+                "UPDATE sessions SET pending_warning = NULL WHERE id = ?1",
+                [&id],
+            )?;
+            context = waiting;
+        }
+    }
+
+    if repo.home != Home::Machine {
+        let body = api::requests::ChangeBody::SessionEvent {
+            session: api::SessionId::new(&id),
+            agent: e.agent,
+            external_id: e.external_id.clone(),
+            generation: before.generation as i32,
+            attended: e.attended(),
+            event: e.event,
+            reason: e.reason,
+        };
+        outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
+    }
+
+    Ok(EventAnswer {
+        outcome: EventOutcome::Applied,
+        session: Some(get(tx, &id)?),
+        item,
+        verdict,
+        context,
+    })
+}
+
+impl Store {
+    /// Applies one hook event in one write transaction. [`crate::StoreError::Busy`] when the
+    /// write lock isn't free within [`crate::LOCK_WAIT`]: the hook then spools the event
+    /// ([`crate::spool::write`]).
+    pub fn apply_event(&mut self, event: &Event, now: Millis) -> Result<EventAnswer> {
+        self.write(now, |tx| apply(tx, event, now))
+    }
+
+    /// A session by its id or its handle.
+    pub fn session(&mut self, id_or_handle: &str, now: Millis) -> Result<SessionRow> {
+        self.read(now, |tx| find(tx, id_or_handle))
+    }
+
+    /// The open sessions of a repository on this machine, newest first.
+    pub fn open_sessions(&mut self, repository: &str, now: Millis) -> Result<Vec<SessionRow>> {
+        self.read(now, |tx| {
+            let machine: Option<String> = tx
+                .query_row("SELECT id FROM machine WHERE one = 1", [], |r| r.get(0))
+                .optional()?;
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {COLUMNS} FROM temp.session_now WHERE repository_id = ?1
+                 AND machine_id = ?2 AND state IN ({}) ORDER BY last_event_at DESC, id",
+                open_states()
+            ))?;
+            let mut rows = stmt.query(params![repository, machine])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(from_row(r)?);
+            }
+            Ok(out)
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::test_support::*;
+
+    pub fn event(kind: HookEvent, seq: i64) -> Event {
+        Event {
+            root_key: "path:/work/app".into(),
+            repository_name: "app".into(),
+            agent: Word(Agent::ClaudeCode),
+            external_id: "conv-1".into(),
+            parent_id: None,
+            event: Word(kind),
+            reason: None,
+            attended: None,
+            at: T0.0 + seq,
+            seq,
+            paths: vec![],
+            title: None,
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: true,
+            transcript_path: None,
+            prompt: None,
+        }
+    }
+
+    fn session(a: EventAnswer) -> SessionRow {
+        a.session.expect("a session")
+    }
+
+    #[test]
+    fn events_move_the_session_and_a_late_one_changes_nothing() {
+        let mut s = store();
+        let a = session(s.apply_event(&event(HookEvent::Start, 1), T0).unwrap());
+        assert_eq!(a.state, SessionState::Working);
+        assert_eq!(a.word, SessionWord::Working);
+        assert_eq!(a.share, ShareStatus::OnlyHere);
+        let b = session(s.apply_event(&event(HookEvent::TurnDone, 3), T0).unwrap());
+        assert_eq!(b.id, a.id);
+        assert_eq!(b.state, SessionState::Idle);
+        assert_eq!(b.word, SessionWord::Waiting);
+        // A prompt from before the turn ended, read back late from the spool.
+        let late = s.apply_event(&event(HookEvent::Prompt, 2), T0).unwrap();
+        assert_eq!(late.outcome, EventOutcome::Late);
+        assert_eq!(s.session(&a.id, T0).unwrap().state, SessionState::Idle);
+    }
+
+    #[test]
+    fn the_transcript_path_and_every_prompt_are_kept() {
+        let mut s = store();
+        let mut st = event(HookEvent::Start, 1);
+        st.transcript_path = Some("/home/ana/.claude/projects/x/conv-1.jsonl".into());
+        let id = session(s.apply_event(&st, T0).unwrap()).id;
+        for (seq, text) in [(2, "first, word for word"), (3, "second")] {
+            let mut p = event(HookEvent::Prompt, seq);
+            p.prompt = Some(text.into());
+            s.apply_event(&p, T0).unwrap();
+        }
+        let path: Option<String> = s
+            .conn()
+            .query_row(
+                "SELECT transcript_path FROM sessions WHERE id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            path.as_deref(),
+            Some("/home/ana/.claude/projects/x/conv-1.jsonl")
+        );
+        let texts: Vec<String> = s
+            .conn()
+            .prepare("SELECT text FROM prompts WHERE session_id = ?1 ORDER BY seq")
+            .unwrap()
+            .query_map([&id], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(texts, ["first, word for word", "second"]);
+    }
+
+    #[test]
+    fn a_repeated_event_is_applied_once() {
+        let mut s = store();
+        let mut e = event(HookEvent::Prompt, 1);
+        e.repeat_key = Some("k1".into());
+        assert_eq!(
+            s.apply_event(&e, T0).unwrap().outcome,
+            EventOutcome::Applied
+        );
+        e.seq = 2;
+        assert_eq!(
+            s.apply_event(&e, T0).unwrap().outcome,
+            EventOutcome::Repeated
+        );
+    }
+
+    #[test]
+    fn a_pause_keeps_its_reason_and_any_later_event_works_again() {
+        let mut s = store();
+        let mut e = event(HookEvent::TurnFailed, 1);
+        e.reason = Some(Word(PauseReason::RateLimit));
+        let p = session(s.apply_event(&e, T0).unwrap());
+        assert_eq!(p.state, SessionState::Paused);
+        assert_eq!(p.pause_reason, Some(PauseReason::RateLimit));
+        assert_eq!(p.word, SessionWord::Stopped);
+        let w = session(s.apply_event(&event(HookEvent::Prompt, 2), T0).unwrap());
+        assert_eq!(w.state, SessionState::Working);
+        assert_eq!(w.pause_reason, None);
+    }
+
+    #[test]
+    fn a_session_goes_quiet_when_read_after_its_lease() {
+        let mut s = store();
+        let a = session(s.apply_event(&event(HookEvent::Prompt, 1), T0).unwrap());
+        let later = T0 + rules::repository::LEASE_DEFAULT + Millis::MINUTE;
+        assert_eq!(s.session(&a.id, later).unwrap().word, SessionWord::Quiet);
+        // Nothing was written: read again at the old time, it is working.
+        assert_eq!(s.session(&a.id, T0).unwrap().word, SessionWord::Working);
+    }
+
+    #[test]
+    fn an_ended_conversation_starts_again_as_a_new_generation() {
+        let mut s = store();
+        let a = session(s.apply_event(&event(HookEvent::Start, 1), T0).unwrap());
+        let ended = session(s.apply_event(&event(HookEvent::End, 2), T0).unwrap());
+        assert_eq!(ended.state, SessionState::Ended);
+        assert_eq!(ended.word, SessionWord::Ended);
+        assert!(ended.ended_at.is_some());
+        // A second end changes nothing.
+        assert_eq!(
+            s.apply_event(&event(HookEvent::End, 3), T0)
+                .unwrap()
+                .outcome,
+            EventOutcome::Ignored
+        );
+        let b = session(s.apply_event(&event(HookEvent::Start, 4), T0).unwrap());
+        assert_ne!(b.id, a.id);
+        assert_eq!(b.generation, 2);
+        // A late prompt of the old one starts nothing.
+        assert_eq!(
+            s.apply_event(&event(HookEvent::Prompt, 1), T0)
+                .unwrap()
+                .outcome,
+            EventOutcome::Late
+        );
+    }
+
+    #[test]
+    fn editing_files_gives_work_without_a_ticket_its_item() {
+        let mut s = store();
+        let mut p = event(HookEvent::Prompt, 1);
+        p.title = Some("Fix the login page".into());
+        s.apply_event(&p, T0).unwrap();
+        let mut e = event(HookEvent::AfterTools, 2);
+        e.paths = vec!["src/main.rs".into()];
+        let a = s.apply_event(&e, T0).unwrap();
+        let item = a.item.expect("an item");
+        let row = s.item(&item, T0).unwrap();
+        assert_eq!(row.title, "Fix the login page");
+        assert_eq!(row.holder.as_deref(), Some(a.session.unwrap().id.as_str()));
+        assert_eq!(row.status, rules::item::ItemStatus::InProgress);
+        // The end releases it in the same write.
+        s.apply_event(&event(HookEvent::End, 3), T0).unwrap();
+        let row = s.item(&item, T0).unwrap();
+        assert_eq!(row.holder, None);
+        assert_eq!(row.status, rules::item::ItemStatus::Ready);
+    }
+
+    #[test]
+    fn an_unwatched_repository_records_nothing() {
+        let mut s = store();
+        let r = repo(&mut s);
+        s.set_watching(&r.id, Watching::Off, T0).unwrap();
+        assert_eq!(
+            s.apply_event(&event(HookEvent::Start, 1), T0)
+                .unwrap()
+                .outcome,
+            EventOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn the_second_session_hears_about_the_first_before_it_edits_the_same_file() {
+        let mut s = store();
+        let mut a = event(HookEvent::AfterTools, 1);
+        a.paths = vec!["src/lib.rs".into()];
+        s.apply_event(&a, T0).unwrap();
+        let mut b = event(HookEvent::BeforeEdit, 2);
+        b.external_id = "conv-2".into();
+        b.paths = vec!["src/lib.rs".into()];
+        let answer = s.apply_event(&b, T0).unwrap();
+        assert_eq!(answer.verdict, Some(EditVerdict::Warn));
+        assert!(answer.context.unwrap().contains("src/lib.rs"));
+        // Another file: allowed, nothing to say.
+        b.seq = 3;
+        b.paths = vec!["README.md".into()];
+        let answer = s.apply_event(&b, T0).unwrap();
+        assert_eq!(answer.verdict, Some(EditVerdict::Allow));
+        assert_eq!(answer.context, None);
+    }
+
+    #[test]
+    fn a_warning_waits_for_an_event_that_carries_context() {
+        let mut s = store();
+        let mut a = event(HookEvent::AfterTools, 1);
+        a.paths = vec!["src/lib.rs".into()];
+        s.apply_event(&a, T0).unwrap();
+        let mut b = event(HookEvent::BeforeEdit, 2);
+        b.agent = Word(Agent::Antigravity);
+        b.external_id = "agy-1".into();
+        b.paths = vec!["src/lib.rs".into()];
+        b.carries_context = false;
+        let answer = s.apply_event(&b, T0).unwrap();
+        assert_eq!(answer.verdict, Some(EditVerdict::Warn));
+        assert_eq!(answer.context, None);
+        let mut next = event(HookEvent::AfterTools, 3);
+        next.agent = Word(Agent::Antigravity);
+        next.external_id = "agy-1".into();
+        let answer = s.apply_event(&next, T0).unwrap();
+        assert!(answer.context.unwrap().contains("src/lib.rs"));
+        // Said once.
+        next.seq = 4;
+        assert_eq!(s.apply_event(&next, T0).unwrap().context, None);
+    }
+}
