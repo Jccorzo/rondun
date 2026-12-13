@@ -3,6 +3,7 @@
 //! app and the IDE on a private socket with `api`'s JSON. One core per person, held by a file
 //! lock.
 //!
+//! - [`daemon`]: `agent-sync core` and `agent-sync mcp`, on the store in the data folder;
 //! - [`config`]: where the team server is, and the machine's token;
 //! - [`net`]: the HTTPS client (rustls, the system's trust store, proxies from the environment);
 //! - [`backoff`]: when to ask the server again;
@@ -13,10 +14,12 @@
 //! - [`mcp`]: the MCP server's protocol and tools;
 //! - [`signin`]: connecting this machine with a code approved in the browser;
 //! - [`upload`]: sending a checkpoint encrypted, and opening a teammate's;
-//! - [`memory`]: an in-memory store for tests, until `store` implements [`local::Local`].
+//! - [`stored`]: [`local::Local`] and [`local::LocalApi`] on the real store;
+//! - [`memory`]: the same in memory, for tests that need no file.
 
 pub mod backoff;
 pub mod config;
+pub mod daemon;
 pub mod local;
 pub mod mcp;
 pub mod memory;
@@ -24,11 +27,11 @@ pub mod net;
 pub mod run;
 pub mod signin;
 pub mod socket;
+pub mod stored;
 pub mod sync;
 pub mod upload;
 
 // Dependency edges of the crate map, used by the code to come.
-use store as _;
 use tokio as _;
 
 /// How long the core waits before it sends the outbox again, at most (plan 01, 4.4).

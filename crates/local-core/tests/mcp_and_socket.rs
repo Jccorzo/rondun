@@ -299,7 +299,7 @@ async fn write(w: &mut (impl AsyncWriteExt + Unpin), v: &impl serde::Serialize) 
 
 #[tokio::test]
 async fn the_socket_answers_from_the_store_and_asks_the_server_for_the_rest() {
-    let (_fake, team, ana, _bob) = two_machines().await;
+    let (fake, team, ana, _bob) = two_machines().await;
     let (session, _) = ana.local.start_session(&ana.repo, testkit::NOW.into());
     ana.round().await;
     let (events_tx, events) = tokio::sync::broadcast::channel(16);
@@ -365,6 +365,25 @@ async fn the_socket_answers_from_the_store_and_asks_the_server_for_the_rest() {
     };
     assert_eq!((a.id, a.status), (2, 200), "{}", a.body);
     assert_eq!(a.body["session"]["id"], session.as_str());
+
+    // A repository of this machine that the store doesn't know: not found here, never asked
+    // of the server.
+    let asked = fake.count("board");
+    write(
+        &mut w,
+        &SocketRequest {
+            id: 3,
+            method: Method::Get,
+            path: format!("/v0/teams/{}/repositories/nope/board", api::LOCAL_TEAM),
+            body: None,
+        },
+    )
+    .await;
+    let SocketMessage::Answer(a) = serde_json::from_value(line(&mut r).await).unwrap() else {
+        panic!("an answer")
+    };
+    assert_eq!((a.id, a.status), (3, 404), "{}", a.body);
+    assert_eq!(fake.count("board"), asked);
 
     // A feed event reaches the app.
     events_tx

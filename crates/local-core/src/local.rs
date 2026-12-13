@@ -197,3 +197,27 @@ pub trait LocalApi: Send + Sync {
         ))
     }
 }
+
+/// The routes whose writes wait in the outbox of a team repository.
+pub const OUTBOX_ROUTES: &[&str] = &[
+    "claim",
+    "claim_release",
+    "claim_paths",
+    "message",
+    "message_answer",
+    "message_withdraw",
+    "takeover_offer",
+    "takeover_accept",
+    "takeover_confirm",
+    "takeover_cancel",
+    "handoff",
+    "note",
+];
+
+/// The answer to a write that waits in the outbox: the row's number and `waiting`.
+pub fn waiting(seq: i64) -> ApiAnswer {
+    ApiAnswer {
+        status: 202,
+        body: serde_json::json!({"share": "waiting", "outbox": seq}),
+    }
+}

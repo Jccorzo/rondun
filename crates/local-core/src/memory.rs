@@ -460,22 +460,6 @@ impl Local for MemoryLocal {
 
 // ---- The local API, for team repositories ----
 
-/// Routes whose writes go into the outbox in a team repository.
-const OUTBOX_ROUTES: &[&str] = &[
-    "claim",
-    "claim_release",
-    "claim_paths",
-    "message",
-    "message_answer",
-    "message_withdraw",
-    "takeover_offer",
-    "takeover_accept",
-    "takeover_confirm",
-    "takeover_cancel",
-    "handoff",
-    "note",
-];
-
 impl MemoryLocal {
     /// A session starts, as its start hook records it. Returns its id and handle.
     pub fn start_session(&self, repo: &RepositoryId, at: Millis) -> (SessionId, SessionHandle) {
@@ -513,14 +497,6 @@ impl MemoryLocal {
                             .is_some_and(|t| t.as_str() == repo))
             })
             .map(|(id, _)| id.clone())
-    }
-}
-
-/// The answer to a write that waits in the outbox: the row's number and `waiting`.
-pub fn waiting(seq: i64) -> ApiAnswer {
-    ApiAnswer {
-        status: 202,
-        body: serde_json::json!({"share": "waiting", "outbox": seq}),
     }
 }
 
