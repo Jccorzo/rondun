@@ -131,6 +131,12 @@ impl CloudStep {
         matches!(self, CloudStep::Start | CloudStep::Prompt)
     }
 
+    /// Whether no step may come after this one: the agent stopped, so its last writes, however
+    /// new, are read and sent now (`PassOptions.last`).
+    pub fn last(self) -> bool {
+        matches!(self, CloudStep::TurnEnd | CloudStep::End)
+    }
+
     /// Whether the step saves the session's plan before sending.
     pub fn saves_plan(self) -> bool {
         matches!(self, CloudStep::TurnEnd)
@@ -250,13 +256,15 @@ pub trait Sandbox {
     fn keep(&mut self, state: &CloudState) -> Result<(), String>;
     /// One files pass of one project: `push` and `pull` as the step says, plans first, no
     /// delete ever recorded. `read_only`: a shortcut's source (never sent; the team's version
-    /// wins). Stops starting new work at `deadline`.
+    /// wins). `last`: the step is the last chance ([`CloudStep::last`]). Stops starting new work
+    /// at `deadline`.
     async fn pass(
         &mut self,
         project: &ProjectRef,
         push: bool,
         pull: bool,
         read_only: bool,
+        last: bool,
         deadline: Instant,
     ) -> Result<(), Stopped>;
     /// Saves the session's plan into the repository's project, as `personal/plans/…`.
@@ -349,7 +357,10 @@ pub async fn within<S: Sandbox>(
     let push = step.sends_now(state.sent_at.map(Millis::from), now);
     let pull = step.pull();
     if push || pull {
-        match s.pass(&project, push, pull, false, deadline).await {
+        match s
+            .pass(&project, push, pull, false, step.last(), deadline)
+            .await
+        {
             Err(Stopped::NoKey) => {
                 s.tell(NO_KEY);
                 return;
@@ -373,7 +384,7 @@ pub async fn within<S: Sandbox>(
             if Instant::now() >= deadline {
                 break;
             }
-            if s.pass(&source, false, true, true, deadline).await == Err(Stopped::NoKey) {
+            if s.pass(&source, false, true, true, false, deadline).await == Err(Stopped::NoKey) {
                 s.tell(NO_KEY);
                 return;
             }
@@ -742,6 +753,7 @@ impl Sandbox for RealSandbox<'_> {
         push: bool,
         pull: bool,
         read_only: bool,
+        last: bool,
         deadline: Instant,
     ) -> Result<(), Stopped> {
         let options = super::PassOptions {
@@ -751,6 +763,7 @@ impl Sandbox for RealSandbox<'_> {
             pull,
             first: Some(PLANS_FIRST.to_owned()),
             read_only,
+            last,
         };
         let report = super::pass(
             self.store,
@@ -997,6 +1010,7 @@ mod tests {
             push: bool,
             pull: bool,
             read_only: bool,
+            _last: bool,
             deadline: Instant,
         ) -> Result<(), Stopped> {
             self.note(format!(

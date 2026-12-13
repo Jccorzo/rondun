@@ -438,3 +438,27 @@ async fn the_files_step_stops_at_its_deadline_and_the_next_event_finishes_it() {
         ["notes/late.md", "notes/rollout.md"]
     );
 }
+
+/// The agent's last write lands a moment before its turn ends, or before the session ends: the
+/// step is the last chance in a sandbox, so it reads every file, however new, and sends it.
+#[tokio::test]
+async fn a_file_written_just_before_the_turn_ends_is_sent() {
+    let t = team().await;
+    let mut s = Sandbox::new(&t.fake, Some(t.key.clone()));
+    s.at(HookEvent::Start, Duration::ZERO).await;
+    // Written now, not dated back: changed less than 2 seconds ago.
+    let at = s.files().join("shop/notes/idea.md");
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(&at, "an idea").unwrap();
+    s.at(HookEvent::TurnDone, Duration::ZERO).await;
+    assert_eq!(
+        server_paths(&t.fake, &t.shop),
+        ["notes/idea.md", "notes/rollout.md"]
+    );
+    std::fs::write(s.files().join("shop/notes/last.md"), "the last").unwrap();
+    s.at(HookEvent::End, Duration::ZERO).await;
+    assert_eq!(
+        server_paths(&t.fake, &t.shop),
+        ["notes/idea.md", "notes/last.md", "notes/rollout.md"]
+    );
+}

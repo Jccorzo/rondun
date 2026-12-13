@@ -174,11 +174,14 @@ pub struct Scanned {
 }
 
 /// How a scan reads the disk: by size and time (`Quick`), or every file's bytes (`Full`, once an
-/// hour, because an edit can keep both).
+/// hour, because an edit can keep both). `Last`: every file's bytes, even a file changed a
+/// moment ago, which the other two leave for the next scan; for a pass after which none may
+/// come (a sandbox's turn or session end).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Depth {
     Quick,
     Full,
+    Last,
 }
 
 fn ns_to_millis(ns: i64) -> Millis {
@@ -275,7 +278,7 @@ pub fn scan(
         if same_stat && depth == Depth::Quick {
             continue;
         }
-        if !pf::settled(ns_to_millis(f.mtime_ns), now) {
+        if depth != Depth::Last && !pf::settled(ns_to_millis(f.mtime_ns), now) {
             out.unsettled += 1;
             continue;
         }

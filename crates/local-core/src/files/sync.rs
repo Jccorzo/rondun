@@ -38,6 +38,10 @@ pub struct PassOptions {
     /// This machine only reads the project (a sandbox whose key reaches it through a shortcut):
     /// its files are fetched, and every change here is held back as `read_only`.
     pub read_only: bool,
+    /// No pass may come after this one (a sandbox's turn or session end: the agent stopped):
+    /// every file is read, even one changed a moment ago, which a pass otherwise leaves for the
+    /// next.
+    pub last: bool,
 }
 
 impl PassOptions {
@@ -50,6 +54,7 @@ impl PassOptions {
             pull: true,
             first: None,
             read_only: false,
+            last: false,
         }
     }
 }
@@ -548,7 +553,9 @@ impl Pass<'_> {
                 .flatten(),
             })
             .collect();
-        let depth = if due(&FULL_SCANS, &p.id, pf::FULL_SCAN_EVERY) {
+        let depth = if self.options.last {
+            Depth::Last
+        } else if due(&FULL_SCANS, &p.id, pf::FULL_SCAN_EVERY) {
             Depth::Full
         } else {
             Depth::Quick
