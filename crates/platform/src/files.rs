@@ -66,6 +66,7 @@ fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
+        crate::sys::before_replace(path)?;
         let start = Instant::now();
         loop {
             match fs::rename(&tmp, path) {
@@ -414,6 +415,23 @@ mod tests {
         }
         let top = fs::symlink_metadata(dir.path()).unwrap();
         assert_eq!(device_of(&top), device_of(&meta()));
+    }
+
+    #[test]
+    fn a_read_only_file_is_replaced_and_stays_read_only() {
+        let dir = TestDir::new("readonly");
+        let file = dir.path().join("shared.md");
+        fs::write(&file, b"old").unwrap();
+        let mut p = fs::metadata(&file).unwrap().permissions();
+        p.set_readonly(true);
+        fs::set_permissions(&file, p).unwrap();
+        replace_file(&file, b"new").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+        let mut p = fs::metadata(&file).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        fs::set_permissions(&file, p).unwrap();
     }
 
     #[test]

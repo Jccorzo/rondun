@@ -23,7 +23,6 @@ pub(crate) fn make_runnable(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
-/// A rename on Unix doesn't fail because another program has the file open.
 pub(crate) fn device_of(meta: &Metadata) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     Some(meta.dev())
@@ -53,6 +52,12 @@ pub(crate) fn make_link(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// A rename on Unix replaces a read-only file: only the folder's mode counts.
+pub(crate) fn before_replace(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// A rename on Unix doesn't fail because another program has the file open.
 pub(crate) fn rename_may_succeed_later(_: &io::Error) -> bool {
     false
 }

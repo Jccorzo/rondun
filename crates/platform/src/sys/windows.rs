@@ -71,8 +71,6 @@ pub(crate) fn make_runnable(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Access denied (5), sharing violation (32) and lock violation (33): another program has the
-/// file open for a moment.
 /// Windows gives no stable volume number without unstable APIs; a mount point inside a folder
 /// is a reparse point, which the walk already treats as a link.
 pub(crate) fn device_of(_: &Metadata) -> Option<u64> {
@@ -96,6 +94,22 @@ pub(crate) fn make_link(target: &Path, link: &Path) -> io::Result<()> {
     }
 }
 
+/// A rename over a read-only file fails on Windows, so the old file's read-only flag is cleared
+/// first. The new file already has it ([`copy_mode`]), so the replaced file stays read-only.
+pub(crate) fn before_replace(path: &Path) -> io::Result<()> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.permissions().readonly() => {
+            let mut p = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            p.set_readonly(false);
+            std::fs::set_permissions(path, p)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Access denied (5), sharing violation (32) and lock violation (33): another program has the
+/// file open for a moment.
 pub(crate) fn rename_may_succeed_later(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
