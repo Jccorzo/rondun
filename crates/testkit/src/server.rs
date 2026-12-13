@@ -13,6 +13,8 @@
 //!   machine's number is higher than the last one applied to that session;
 //! - claims, takeovers, messages and checkpoints move only by `rules`' step functions;
 //! - every change adds a numbered feed event;
+//! - project files: a write says the version it saw; a late one becomes a conflict copy, and
+//!   the answer is 409 `stale` (`files`);
 //! - 401 for an unknown token, 403 `not_member` for someone not in the team.
 //!
 //! Tests can also stop answering ([`FakeServer::set_reachable`]): connections are then closed
@@ -41,6 +43,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+mod files;
+pub use files::ServerFile;
 
 /// A running test server. Dropping it stops it.
 pub struct FakeServer {
@@ -462,6 +467,10 @@ struct World {
     /// The answer to each change, by machine and change id.
     changes: HashMap<(MachineId, ChangeId), ChangeResult>,
     counts: HashMap<String, usize>,
+    /// Projects and their files.
+    files: files::Files,
+    /// Every request body, in order, so a test can say a content was never sent.
+    bodies: Vec<Vec<u8>>,
 }
 
 /// Who calls: the machine and its person.
@@ -521,6 +530,8 @@ impl World {
             bucket: HashMap::new(),
             changes: HashMap::new(),
             counts: HashMap::new(),
+            files: files::Files::default(),
+            bodies: Vec::new(),
         }
     }
 
@@ -907,6 +918,7 @@ async fn serve(
                     refusal(Refusal::new(Code::UpdateRequired))
                 }
                 Some(matched) => {
+                    w.bodies.push(body.to_vec());
                     *w.counts.entry(matched.route.name.to_owned()).or_default() += 1;
                     w.surfaces
                         .push((matched.route.name.to_owned(), surface.clone()));
@@ -1045,6 +1057,9 @@ fn route(
     };
     if w.role(&team, &caller.user).is_none() {
         return refusal(Refusal::new(Code::NotMember));
+    }
+    if let Some(answer) = files::route(w, &caller, &team, m, body, now) {
+        return answer;
     }
     let repo = RepositoryId::new(m.param("repository").unwrap_or(""));
     if name == "join" {

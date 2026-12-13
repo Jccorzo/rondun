@@ -59,6 +59,9 @@ pub struct Core<L: Local + LocalApi + 'static> {
     refused_token: Mutex<Option<String>>,
     pub poke: Arc<Notify>,
     pub events: broadcast::Sender<SocketEvent>,
+    /// Projects whose files changed on this machine (a scan, a send or a fetch settled):
+    /// every open socket says so to its client.
+    pub files_changed: broadcast::Sender<api::ProjectId>,
     pub now: fn() -> Millis,
     /// Set once per round, when it ends: `core.health.borrow()` reads it, `subscribe()` waits
     /// for the next round's end.
@@ -90,6 +93,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             refused_token: Mutex::new(None),
             poke: Arc::new(Notify::new()),
             events: broadcast::channel(256).0,
+            files_changed: broadcast::channel(256).0,
             now,
             health: watch::Sender::new(Health::default()),
             shelf: std::sync::OnceLock::new(),
@@ -208,6 +212,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                         now: self.now,
                         poke: Some(self.poke.clone()),
                         routes: self.routes.clone(),
+                        files: Some(self.files_changed.subscribe()),
                     };
                     tokio::spawn(async move {
                         let _ = serve(stream, c).await;

@@ -17,6 +17,7 @@
 //! - [`signin`]: connecting this machine with a code approved in the browser;
 //! - [`upload`]: sending a checkpoint encrypted, and opening a teammate's;
 //! - [`transfer`]: the checkpoint outbox: each checkpoint saved for a team, uploaded once;
+//! - [`files`]: project files: the folder, its history, and the pass that syncs it;
 //! - [`stored`]: [`local::Local`] and [`local::LocalApi`] on the real store;
 //! - [`memory`]: the same in memory, for tests that need no file.
 
