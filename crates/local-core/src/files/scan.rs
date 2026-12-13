@@ -4,7 +4,7 @@
 
 use crate::files::blobs::{Blobs, sha256_hex};
 use rules::Millis;
-use rules::project_file::{self as pf, HeldBack, MARKER};
+use rules::project_file::{self as pf, MARKER};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -121,58 +121,46 @@ pub struct Known {
     pub present: bool,
     pub size: Option<i64>,
     pub mtime_ns: Option<i64>,
-    /// The SHA-256 of what the last scan found; `None` for a file held back unread.
+    /// The SHA-256 of what the last scan found; `None` for a file over 1 MiB, never read.
     pub sha256: Option<String>,
     pub executable: bool,
-    pub held: Option<HeldBack>,
     /// The SHA-256 of a newer team version this machine is putting in place, if any: bytes on
     /// disk equal to it are a fetch cut short after the file was replaced.
     pub incoming_sha256: Option<String>,
 }
 
-/// One thing the scan found. The caller records each in one transaction (`Changed`, `Gone` and
-/// `Held` move the sync by `rules::project_file::file_sync_step`).
+/// What a file on disk holds now. `sha256: None` for a file over 1 MiB: its bytes aren't read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnDisk {
+    pub sha256: Option<String>,
+    pub size: i64,
+    pub mtime_ns: i64,
+    pub executable: bool,
+}
+
+/// One thing the scan found. Whether a file is held back (too large, a bad name, a second name
+/// that differs only by case) is the store's to decide when it records the change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Finding {
-    /// The same content; only the stored size, time or letter case of the path moved.
-    Touched {
-        id: String,
-        path: String,
-        size: i64,
-        mtime_ns: i64,
-    },
-    /// New content (or a new file, `id: None`), already kept in the blob folder.
+    /// A file whose content, size, time or run bit may have moved: `seen` is what the store
+    /// had for it (`None`: no file there). Content that was read is in the blob folder now.
     Changed {
-        id: Option<String>,
         path: String,
-        sha256: String,
-        size: i64,
-        mtime_ns: i64,
-        executable: bool,
+        seen: Option<String>,
+        disk: OnDisk,
     },
     /// The bytes on disk are the team's version this machine was putting in place: finish the
     /// fetch (`Pulled`) instead of sending them back.
-    FinishPull {
-        id: String,
-        sha256: String,
-        size: i64,
-        mtime_ns: i64,
-    },
-    /// Not read, or not sendable: over 1 MiB, or a name other systems can't use.
-    Held {
-        id: Option<String>,
-        path: String,
-        size: i64,
-        mtime_ns: i64,
-        reason: HeldBack,
-    },
+    FinishPull { id: String, disk: OnDisk },
     /// The file isn't in the folder any more.
-    Gone { id: String },
+    Gone { id: String, path: String },
 }
 
 /// What one scan found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scanned {
+    /// Files found gone come first, so a name that came back in other letters isn't taken for
+    /// a twin of the old one.
     pub findings: Vec<Finding>,
     /// Never tracked: ignored names, links, sockets, other filesystems.
     pub skipped: usize,
@@ -181,7 +169,7 @@ pub struct Scanned {
     /// So many files are gone at once that it may be a mistake (`rules::project::many_missing`):
     /// no `Gone` is in `findings`, and the folder should move to `many_missing`.
     pub many_gone: bool,
-    /// The paths of the files found gone, for the person's question (at most 20 are shown).
+    /// The paths of the files found gone.
     pub gone_paths: Vec<String>,
 }
 
@@ -218,9 +206,9 @@ fn read_still(path: &Path, found: &Found) -> io::Result<Option<Vec<u8>>> {
     Ok(same.then_some(bytes))
 }
 
-/// Scans the project folder at `root` against what the store knows. Contents that are new are
-/// put in the blob folder before they are returned, so the caller's row always points to bytes
-/// that are kept (invariant I1). Nothing in the folder is changed.
+/// Scans the project folder at `root` against what the store knows. Content that is read is put
+/// in the blob folder before it is returned, so a row always points to bytes that are kept
+/// (invariant I1). Nothing in the folder is changed.
 pub fn scan(
     root: &Path,
     known: &[Known],
@@ -233,86 +221,58 @@ pub fn scan(
         skipped: walked.skipped,
         ..Scanned::default()
     };
-    // The row of each path key, among files on disk; a row of a name held back as `bad_name`
-    // because of its letter case is looked up by its exact path.
+    let by_path: HashMap<&str, &Known> = known
+        .iter()
+        .filter(|k| k.present)
+        .map(|k| (k.path.as_str(), k))
+        .collect();
+    let on_disk: HashSet<&str> = walked.files.iter().map(|f| f.path.as_str()).collect();
+    // A row whose path isn't found exactly, but a file with the same name in other letters is:
+    // on a disk that ignores case that is the same file, renamed in its case only. It keeps
+    // its path here (plan 07, 5.7: not worth a version).
     let mut by_key: HashMap<String, &Known> = HashMap::new();
-    let mut by_path: HashMap<&str, &Known> = HashMap::new();
-    for k in known {
-        by_path.insert(k.path.as_str(), k);
-        let key = pf::path_key(&k.path);
-        let case_twin = k.held == Some(HeldBack::BadName) && pf::check_path(&k.path).is_ok();
-        if !case_twin {
-            by_key.entry(key).or_insert(k);
+    for k in known.iter().filter(|k| k.present) {
+        if !on_disk.contains(k.path.as_str()) && root.join(&k.path).exists() {
+            by_key.insert(pf::path_key(&k.path), k);
         }
     }
-    // Which found file has each key: the one whose row has exactly its path, else the first.
-    let mut owner_of_key: HashMap<String, &str> = HashMap::new();
-    for f in &walked.files {
-        let key = pf::path_key(&f.path);
-        if by_key.get(&key).is_some_and(|k| k.path == f.path) {
-            owner_of_key.insert(key, f.path.as_str());
-        } else {
-            owner_of_key.entry(key).or_insert(f.path.as_str());
-        }
-    }
-    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut accounted: HashSet<&str> = HashSet::new();
+    let mut changed: Vec<Finding> = Vec::new();
     let mut new_shas: HashSet<String> = HashSet::new();
     for f in &walked.files {
-        let key = pf::path_key(&f.path);
-        let size = i64::try_from(f.size).unwrap_or(i64::MAX);
-        let is_owner = owner_of_key.get(&key) == Some(&f.path.as_str());
-        let row = if is_owner {
-            seen_keys.insert(key.clone());
-            by_key.get(&key).copied()
-        } else {
-            by_path.get(f.path.as_str()).copied()
-        };
-        if !is_owner || pf::check_path(&f.path).is_err() {
-            if row.is_some_and(|k| {
-                k.held == Some(HeldBack::BadName)
-                    && k.size == Some(size)
-                    && k.mtime_ns == Some(f.mtime_ns)
-                    && k.path == f.path
-            }) {
-                continue;
-            }
-            out.findings.push(Finding::Held {
-                id: row.map(|k| k.id.clone()),
-                path: f.path.clone(),
-                size,
-                mtime_ns: f.mtime_ns,
-                reason: HeldBack::BadName,
-            });
-            continue;
+        let row = by_path
+            .get(f.path.as_str())
+            .or_else(|| by_key.get(&pf::path_key(&f.path)))
+            .copied();
+        let path = row.map_or(f.path.clone(), |k| k.path.clone());
+        if let Some(k) = row {
+            accounted.insert(k.path.as_str());
         }
+        let size = i64::try_from(f.size).unwrap_or(i64::MAX);
         let executable = f
             .executable
             .unwrap_or_else(|| row.is_some_and(|k| k.executable));
-        if let Some(k) = row
-            && k.present
-            && depth == Depth::Quick
-            && k.size == Some(size)
-            && k.mtime_ns == Some(f.mtime_ns)
-            && k.executable == executable
-            && k.path == f.path
-        {
+        let same_stat = row.is_some_and(|k| {
+            k.size == Some(size) && k.mtime_ns == Some(f.mtime_ns) && k.executable == executable
+        });
+        let seen = row.and_then(|k| k.sha256.clone());
+        if f.size > pf::MAX_FILE_BYTES as u64 {
+            // Never read, never kept: the core never replaces such a file.
+            if !(same_stat && row.is_some_and(|k| k.sha256.is_none())) {
+                changed.push(Finding::Changed {
+                    path,
+                    seen,
+                    disk: OnDisk {
+                        sha256: None,
+                        size,
+                        mtime_ns: f.mtime_ns,
+                        executable,
+                    },
+                });
+            }
             continue;
         }
-        if f.size > pf::MAX_FILE_BYTES as u64 {
-            if row.is_some_and(|k| {
-                k.held == Some(HeldBack::TooLarge)
-                    && k.size == Some(size)
-                    && k.mtime_ns == Some(f.mtime_ns)
-            }) {
-                continue;
-            }
-            out.findings.push(Finding::Held {
-                id: row.map(|k| k.id.clone()),
-                path: f.path.clone(),
-                size,
-                mtime_ns: f.mtime_ns,
-                reason: HeldBack::TooLarge,
-            });
+        if same_stat && depth == Depth::Quick {
             continue;
         }
         if !pf::settled(ns_to_millis(f.mtime_ns), now) {
@@ -324,43 +284,34 @@ pub fn scan(
             continue;
         };
         let sha = sha256_hex(&bytes);
-        match row {
-            Some(k) if k.sha256.as_deref() == Some(sha.as_str()) && k.executable == executable => {
-                out.findings.push(Finding::Touched {
-                    id: k.id.clone(),
-                    path: f.path.clone(),
-                    size,
-                    mtime_ns: f.mtime_ns,
-                });
-            }
-            Some(k) if k.incoming_sha256.as_deref() == Some(sha.as_str()) => {
-                out.findings.push(Finding::FinishPull {
-                    id: k.id.clone(),
-                    sha256: sha,
-                    size,
-                    mtime_ns: f.mtime_ns,
-                });
-            }
-            _ => {
-                blobs.put(&bytes)?;
-                new_shas.insert(sha.clone());
-                out.findings.push(Finding::Changed {
-                    id: row.map(|k| k.id.clone()),
-                    path: f.path.clone(),
-                    sha256: sha,
-                    size,
-                    mtime_ns: f.mtime_ns,
-                    executable,
-                });
-            }
+        let disk = OnDisk {
+            sha256: Some(sha.clone()),
+            size,
+            mtime_ns: f.mtime_ns,
+            executable,
+        };
+        if let Some(k) = row
+            && k.sha256.as_deref() != Some(sha.as_str())
+            && k.incoming_sha256.as_deref() == Some(sha.as_str())
+        {
+            changed.push(Finding::FinishPull {
+                id: k.id.clone(),
+                disk,
+            });
+            continue;
         }
+        if row.is_some_and(|k| k.sha256.as_deref() == Some(sha.as_str())) && same_stat {
+            continue;
+        }
+        blobs.put(&bytes)?;
+        new_shas.insert(sha);
+        changed.push(Finding::Changed { path, seen, disk });
     }
     // Files gone from the folder. One whose content reappeared under another path is a rename:
     // it doesn't count towards the many-files-gone guard.
     let gone: Vec<&Known> = known
         .iter()
-        .filter(|k| k.present && !seen_keys.contains(&pf::path_key(&k.path)))
-        .filter(|k| !walked.files.iter().any(|f| f.path == k.path))
+        .filter(|k| k.present && !accounted.contains(k.path.as_str()))
         .collect();
     let tracked = known.iter().filter(|k| k.present).count();
     let unmatched = gone
@@ -371,9 +322,12 @@ pub fn scan(
     if rules::project::many_missing(tracked, unmatched) {
         out.many_gone = true;
     } else {
-        out.findings
-            .extend(gone.iter().map(|k| Finding::Gone { id: k.id.clone() }));
+        out.findings.extend(gone.iter().map(|k| Finding::Gone {
+            id: k.id.clone(),
+            path: k.path.clone(),
+        }));
     }
+    out.findings.extend(changed);
     Ok(out)
 }
 
@@ -453,70 +407,69 @@ mod tests {
         crate::daemon::system_now() + Millis(10_000)
     }
 
+    /// What the store would know after recording these findings.
     fn known_of(w: &Scanned) -> Vec<Known> {
         w.findings
             .iter()
             .filter_map(|f| match f {
-                Finding::Changed {
-                    id,
-                    path,
-                    sha256,
-                    size,
-                    mtime_ns,
-                    executable,
-                } => Some(Known {
-                    id: id.clone().unwrap_or_else(|| path.clone()),
+                Finding::Changed { path, disk, .. } => Some(Known {
+                    id: path.clone(),
                     path: path.clone(),
                     present: true,
-                    size: Some(*size),
-                    mtime_ns: Some(*mtime_ns),
-                    sha256: Some(sha256.clone()),
-                    executable: *executable,
-                    ..Known::default()
+                    size: Some(disk.size),
+                    mtime_ns: Some(disk.mtime_ns),
+                    sha256: disk.sha256.clone(),
+                    executable: disk.executable,
+                    incoming_sha256: None,
                 }),
                 _ => None,
             })
             .collect()
     }
 
-    #[test]
-    fn a_new_file_is_kept_in_the_blob_folder_and_an_untouched_one_is_not_read_again() {
-        let d = Dir::new("new");
-        let blobs = Blobs::at(
-            d.0.join("..")
-                .join(format!("blobs-new-{}", std::process::id())),
-        );
+    fn setup(name: &str) -> (Dir, Blobs, PathBuf) {
+        let d = Dir::new(name);
+        let blobs = Blobs::at(d.0.join(".blobs"));
         let project = d.0.join("p");
         std::fs::create_dir_all(&project).unwrap();
+        (d, blobs, project)
+    }
+
+    #[test]
+    fn a_new_file_is_kept_in_the_blob_folder_and_an_untouched_one_is_not_read_again() {
+        let (_d, blobs, project) = setup("new");
         std::fs::write(project.join("plan.md"), b"step 1").unwrap();
         let first = scan(&project, &[], &blobs, Depth::Quick, later()).unwrap();
         let [
             Finding::Changed {
-                id: None, sha256, ..
+                seen: None, disk, ..
             },
         ] = first.findings.as_slice()
         else {
             panic!("{first:?}");
         };
-        assert_eq!(blobs.get(sha256).unwrap(), b"step 1");
+        assert_eq!(
+            blobs.get(disk.sha256.as_deref().unwrap()).unwrap(),
+            b"step 1"
+        );
         let known = known_of(&first);
         let again = scan(&project, &known, &blobs, Depth::Quick, later()).unwrap();
         assert!(again.findings.is_empty(), "{again:?}");
-        // A full scan reads it, and finds the same content: nothing changes.
+        // A full scan reads it, and finds the same content: nothing to record.
         let full = scan(&project, &known, &blobs, Depth::Full, later()).unwrap();
-        assert!(
-            matches!(full.findings.as_slice(), [Finding::Touched { .. }]),
-            "{full:?}"
-        );
-        let _ = std::fs::remove_dir_all(blobs.root());
+        assert!(full.findings.is_empty(), "{full:?}");
+        // An edit is recorded against what the store had.
+        std::fs::write(project.join("plan.md"), b"step 1, step 2").unwrap();
+        let edited = scan(&project, &known, &blobs, Depth::Quick, later()).unwrap();
+        let [Finding::Changed { seen, .. }] = edited.findings.as_slice() else {
+            panic!("{edited:?}");
+        };
+        assert_eq!(seen, &known[0].sha256);
     }
 
     #[test]
     fn a_file_still_being_written_waits_for_the_next_scan() {
-        let d = Dir::new("settle");
-        let blobs = Blobs::at(d.0.join(".blobs"));
-        let project = d.0.join("p");
-        std::fs::create_dir_all(&project).unwrap();
+        let (_d, blobs, project) = setup("settle");
         std::fs::write(project.join("draft.md"), b"half").unwrap();
         let now = crate::daemon::system_now();
         let first = scan(&project, &[], &blobs, Depth::Quick, now).unwrap();
@@ -527,77 +480,49 @@ mod tests {
     }
 
     #[test]
-    fn a_file_over_one_mebibyte_is_held_back_unread() {
-        let d = Dir::new("large");
-        let blobs = Blobs::at(d.0.join(".blobs"));
-        let project = d.0.join("p");
-        std::fs::create_dir_all(&project).unwrap();
+    fn a_file_over_one_mebibyte_is_never_read_or_kept() {
+        let (_d, blobs, project) = setup("large");
         std::fs::write(project.join("big.bin"), vec![7u8; pf::MAX_FILE_BYTES + 1]).unwrap();
         let s = scan(&project, &[], &blobs, Depth::Full, later()).unwrap();
-        let [Finding::Held { reason, .. }] = s.findings.as_slice() else {
+        let [Finding::Changed { disk, .. }] = s.findings.as_slice() else {
             panic!("{s:?}");
         };
-        assert_eq!(*reason, HeldBack::TooLarge);
+        assert_eq!(disk.sha256, None);
         assert!(!blobs.root().exists(), "its bytes are never kept");
+        let again = scan(&project, &known_of(&s), &blobs, Depth::Full, later()).unwrap();
+        assert!(again.findings.is_empty(), "{again:?}");
     }
 
     #[test]
-    fn a_device_name_is_held_back() {
-        let d = Dir::new("device");
-        let blobs = Blobs::at(d.0.join(".blobs"));
-        let project = d.0.join("p");
-        std::fs::create_dir_all(&project).unwrap();
-        if std::fs::write(project.join("aux.md"), b"x").is_err() {
-            // Windows can't make such a name at all.
-            return;
-        }
-        let s = scan(&project, &[], &blobs, Depth::Quick, later()).unwrap();
-        let [Finding::Held { reason, path, .. }] = s.findings.as_slice() else {
-            panic!("{s:?}");
-        };
-        assert_eq!((*reason, path.as_str()), (HeldBack::BadName, "aux.md"));
-    }
-
-    #[test]
-    fn two_names_that_differ_by_case_are_one_file() {
-        let d = Dir::new("case");
-        let blobs = Blobs::at(d.0.join(".blobs"));
-        let project = d.0.join("p");
-        std::fs::create_dir_all(&project).unwrap();
+    fn a_name_in_other_letters_on_a_disk_that_ignores_case_keeps_its_path() {
+        let (_d, blobs, project) = setup("case");
         std::fs::write(project.join("notes.md"), b"one").unwrap();
-        let first = scan(&project, &[], &blobs, Depth::Quick, later()).unwrap();
-        let known = known_of(&first);
-        std::fs::write(project.join("Notes.md"), b"two").unwrap();
-        let names = std::fs::read_dir(&project).unwrap().count();
+        let known = known_of(&scan(&project, &[], &blobs, Depth::Quick, later()).unwrap());
+        std::fs::rename(project.join("notes.md"), project.join("Notes.md")).unwrap();
         let s = scan(&project, &known, &blobs, Depth::Full, later()).unwrap();
-        if names == 1 {
-            // A disk that ignores case: the same file, with new content.
+        if project.join("notes.md").exists() {
+            // The same file: nothing is gone, and the path stays.
             assert!(
-                matches!(
-                    s.findings.as_slice(),
-                    [Finding::Changed { id: Some(_), .. }]
-                ),
+                s.findings
+                    .iter()
+                    .all(|f| !matches!(f, Finding::Gone { .. })),
+                "{s:?}"
+            );
+            assert!(
+                s.findings
+                    .iter()
+                    .all(|f| !matches!(f, Finding::Changed { path, .. } if path == "Notes.md")),
                 "{s:?}"
             );
         } else {
-            // A disk that keeps both: the second name is held back.
-            let held: Vec<_> = s
-                .findings
-                .iter()
-                .filter(|f| {
-                    matches!(f, Finding::Held { reason: HeldBack::BadName, path, .. } if path == "Notes.md")
-                })
-                .collect();
-            assert_eq!(held.len(), 1, "{s:?}");
+            // A disk that keeps case: the old name is gone, before the new one is found.
+            assert!(matches!(s.findings[0], Finding::Gone { .. }), "{s:?}");
         }
     }
 
     #[test]
     fn the_teams_bytes_found_on_disk_finish_a_fetch_instead_of_being_sent() {
-        let d = Dir::new("finish");
-        let blobs = Blobs::at(d.0.join(".blobs"));
-        let project = d.0.join("p");
-        std::fs::create_dir_all(&project).unwrap();
+        let (_d, blobs, project) = setup("finish");
         std::fs::write(project.join("plan.md"), b"old").unwrap();
         let mut known = known_of(&scan(&project, &[], &blobs, Depth::Quick, later()).unwrap());
         known[0].incoming_sha256 = Some(sha256_hex(b"team's"));
@@ -611,9 +536,7 @@ mod tests {
 
     #[test]
     fn many_files_gone_is_held_and_a_renamed_folder_is_not() {
-        let d = Dir::new("gone");
-        let blobs = Blobs::at(d.0.join(".blobs"));
-        let project = d.0.join("p");
+        let (d, blobs, project) = setup("gone");
         for n in 0..12 {
             d.write(&format!("p/docs/{n}.md"), format!("doc {n}").as_bytes());
         }
