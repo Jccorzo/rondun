@@ -12,7 +12,7 @@ use rules::session::Agent;
 use rules::{ClosedList, Millis};
 use settings_writer::diff::{self, Line};
 use settings_writer::{
-    Applied, Error, FileJournal, FilePreview, Machine, RealDisk, Undone, Writer, agent_named,
+    Applied, Change, Error, FilePreview, Journal, Machine, RealDisk, Undone, Writer, agent_named,
 };
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -107,7 +107,7 @@ struct Env {
     folders: platform::Folders,
     machine: Machine,
     disk: RealDisk,
-    journal: FileJournal,
+    journal: StoreJournal,
 }
 
 impl Env {
@@ -129,14 +129,14 @@ impl Env {
             codex_home: var("CODEX_HOME"),
             claude_config_dir: var("CLAUDE_CONFIG_DIR"),
         };
+        let store_path = folders.data().join(store::FILE_NAME);
+        // The rows kept in the old journal file move into the store first, once.
+        import_old_journal(&folders, &store_path, &|from, to| std::fs::rename(from, to))?;
         Ok(Env {
             disk: RealDisk {
                 locks: folders.locks(),
             },
-            journal: FileJournal {
-                path: folders.data().join("setup-changes.json"),
-                lock: folders.locks().join("setup-changes.lock"),
-            },
+            journal: StoreJournal { path: store_path },
             machine,
             folders,
         })
@@ -151,6 +151,104 @@ impl Env {
         }
     }
 }
+
+/// The settings changes in the local store's `setup_changes` table. Each call opens the store and
+/// does its load, change and save in one write that holds the store's lock.
+pub struct StoreJournal {
+    pub path: PathBuf,
+}
+
+/// How long `connect` keeps trying a busy store (hooks hold its lock for milliseconds).
+const JOURNAL_TRIES: u32 = 10;
+
+fn to_row(c: &Change) -> store::SetupChangeRow {
+    store::SetupChangeRow {
+        id: c.id.clone(),
+        tool: c.tool.clone(),
+        file: c.file.clone(),
+        sha_before: c.sha_before.clone(),
+        pieces: c.pieces.clone(),
+        created: c.created.clone(),
+        created_file: c.created_file,
+        backup: c.backup.clone(),
+        state: c.state,
+        changed_ms: c.changed_ms,
+    }
+}
+
+fn from_row(r: &store::SetupChangeRow) -> Change {
+    Change {
+        id: r.id.clone(),
+        tool: r.tool.clone(),
+        file: r.file.clone(),
+        sha_before: r.sha_before.clone(),
+        pieces: r.pieces.clone(),
+        created: r.created.clone(),
+        created_file: r.created_file,
+        backup: r.backup.clone(),
+        state: r.state,
+        changed_ms: r.changed_ms,
+    }
+}
+
+impl Journal for StoreJournal {
+    fn update(&self, f: &mut dyn FnMut(&mut Vec<Change>)) -> std::io::Result<()> {
+        let mut store = store::Store::open(&self.path).map_err(std::io::Error::other)?;
+        let mut tries = 0;
+        loop {
+            let result = store.update_setup_changes(now(), &mut |rows| {
+                let mut changes: Vec<Change> = rows.iter().map(from_row).collect();
+                f(&mut changes);
+                *rows = changes.iter().map(to_row).collect();
+            });
+            match result {
+                Err(store::StoreError::Busy) if tries < JOURNAL_TRIES => tries += 1,
+                other => return other.map_err(std::io::Error::other),
+            }
+        }
+    }
+}
+
+/// Moves the rows of the settings writer's old file, `<data>/setup-changes.json`, into the
+/// store, once. Under the file's old lock: read it, add its rows in one write (a row already in
+/// the store is left as it is), and only after that write commits, rename the file to
+/// `setup-changes.imported-<ms>.json`. A crash before the rename imports the same rows again
+/// next time, which adds nothing. Returns how many rows were added.
+pub fn import_old_journal(
+    folders: &platform::Folders,
+    store_path: &Path,
+    rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<usize> {
+    let file = folders.data().join(OLD_JOURNAL);
+    if !file.exists() {
+        return Ok(0);
+    }
+    let _held = platform::FileLock::acquire(
+        &folders.locks().join("setup-changes.lock"),
+        std::time::Duration::from_secs(5),
+    )?;
+    let bytes = match std::fs::read(&file) {
+        Ok(b) => b,
+        // Another process imported it while this one waited for the lock.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let rows: Vec<store::SetupChangeRow> = settings_writer::journal::decode(&bytes)?
+        .iter()
+        .map(to_row)
+        .collect();
+    let added = store::Store::open(store_path)
+        .and_then(|mut s| s.import_setup_changes(&rows, now()))
+        .map_err(std::io::Error::other)?;
+    let done = folders
+        .data()
+        .join(format!("setup-changes.imported-{}.json", now().0));
+    rename(&file, &done)?;
+    Ok(added)
+}
+
+/// The settings writer's old journal file, read once by [`import_old_journal`].
+const OLD_JOURNAL: &str = "setup-changes.json";
 
 fn now() -> Millis {
     let ms = std::time::SystemTime::now()
@@ -545,5 +643,205 @@ fn show(p: &Path) -> String {
         p.display().to_string()
     } else {
         format!("{} (not created yet)", p.display())
+    }
+}
+
+#[cfg(test)]
+mod store_journal {
+    use super::*;
+    use rules::setup::SetupState;
+
+    struct Temp {
+        dir: PathBuf,
+        folders: platform::Folders,
+    }
+
+    impl Temp {
+        fn new() -> Temp {
+            let dir = std::env::temp_dir().join(format!("as-journal-{}", store::new_id()));
+            let vars = platform::Vars {
+                agent_sync_home: Some(dir.join("as")),
+                home: Some(dir.clone()),
+                ..platform::Vars::default()
+            };
+            let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+            folders.create().unwrap();
+            Temp { dir, folders }
+        }
+
+        fn store_path(&self) -> PathBuf {
+            self.folders.data().join(store::FILE_NAME)
+        }
+
+        fn old_file(&self) -> PathBuf {
+            self.folders.data().join(OLD_JOURNAL)
+        }
+
+        fn rows(&self) -> Vec<Change> {
+            StoreJournal {
+                path: self.store_path(),
+            }
+            .rows()
+            .unwrap()
+        }
+
+        fn imported_files(&self) -> usize {
+            std::fs::read_dir(self.folders.data())
+                .unwrap()
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("setup-changes.imported-")
+                })
+                .count()
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn change(id: &str, tool: &str, state: SetupState) -> Change {
+        Change {
+            id: id.into(),
+            tool: tool.into(),
+            file: format!("/home/ana/.{tool}/settings.json"),
+            sha_before: "b".repeat(64),
+            pieces: vec![",\n  \"hooks\": {}".into()],
+            created: vec![vec!["hooks".into()]],
+            created_file: false,
+            backup: (state == SetupState::Applied).then(|| format!("/backups/{id}.bak")),
+            state,
+            changed_ms: Millis(1_800_000_000_000),
+        }
+    }
+
+    fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::rename(from, to)
+    }
+
+    /// The process stops after the import's write and before the rename: the next run finds
+    /// the file again, adds nothing, and renames it.
+    #[test]
+    fn a_crash_before_the_rename_imports_once() {
+        let t = Temp::new();
+        let old = vec![
+            change("a", "claude-code", SetupState::Applied),
+            change("b", "codex", SetupState::Undone),
+        ];
+        std::fs::write(t.old_file(), settings_writer::journal::encode(&old)).unwrap();
+        let crash = |_: &Path, _: &Path| Err(std::io::Error::other("killed"));
+        assert!(import_old_journal(&t.folders, &t.store_path(), &crash).is_err());
+        assert_eq!(t.rows(), old);
+        assert!(t.old_file().exists());
+        // Meanwhile a change moves; the old file must not move it back.
+        StoreJournal {
+            path: t.store_path(),
+        }
+        .update(&mut |rows| rows[0].state = SetupState::Undone)
+        .unwrap();
+        assert_eq!(
+            import_old_journal(&t.folders, &t.store_path(), &rename).unwrap(),
+            0
+        );
+        assert!(!t.old_file().exists());
+        assert_eq!(t.imported_files(), 1);
+        let states: Vec<SetupState> = t.rows().iter().map(|r| r.state).collect();
+        assert_eq!(states, vec![SetupState::Undone, SetupState::Undone]);
+        // Nothing left to import.
+        assert_eq!(
+            import_old_journal(&t.folders, &t.store_path(), &rename).unwrap(),
+            0
+        );
+    }
+
+    /// The import stops half way, on a row the table refuses: nothing is kept and the file
+    /// stays where it is, for the next run.
+    #[test]
+    fn a_failed_import_keeps_nothing_and_leaves_the_file() {
+        let t = Temp::new();
+        let mut bad = change("c", "notepad", SetupState::Applied);
+        bad.backup = None;
+        let old = vec![change("a", "claude-code", SetupState::Applied), bad];
+        std::fs::write(t.old_file(), settings_writer::journal::encode(&old)).unwrap();
+        assert!(import_old_journal(&t.folders, &t.store_path(), &rename).is_err());
+        assert!(t.rows().is_empty());
+        assert!(t.old_file().exists());
+        assert_eq!(t.imported_files(), 0);
+    }
+
+    #[test]
+    fn the_writer_moves_rows_in_the_store() {
+        let t = Temp::new();
+        let j = StoreJournal {
+            path: t.store_path(),
+        };
+        j.update(&mut |rows| rows.push(change("a", "claude-code", SetupState::Planned)))
+            .unwrap();
+        j.update(&mut |rows| rows[0].state = SetupState::Dropped)
+            .unwrap();
+        assert_eq!(j.rows().unwrap()[0].state, SetupState::Dropped);
+        // A move rules::setup has not is refused, and the row stays.
+        assert!(
+            j.update(&mut |rows| rows[0].state = SetupState::Applied)
+                .is_err()
+        );
+        assert_eq!(j.rows().unwrap()[0].state, SetupState::Dropped);
+    }
+}
+
+#[cfg(test)]
+mod cloud_agents_md {
+    use clap::Parser;
+    use rules::ClosedList;
+    use rules::session::Agent;
+    use settings_writer::cloud::{self, Options, ReleasePlaces, SESSION_FROM_BRANCH, Step};
+
+    /// The command between backticks after "Then run" in the `AGENTS.md` that `connect --cloud`
+    /// writes. Before, it was `checkpoint --agent <tool>`, which this command line refuses.
+    fn command_in_agents_md(agent: Agent) -> String {
+        let options = Options {
+            pin: None,
+            server_url: None,
+        };
+        let steps = cloud::connect(agent, &options, &ReleasePlaces::get(), &|_| None);
+        let text = steps
+            .iter()
+            .find_map(|s| match s {
+                Step::Write { path, text } if path == "AGENTS.md" => Some(text.clone()),
+                _ => None,
+            })
+            .expect("an AGENTS.md section");
+        let after = text.split("Then run `").nth(1).expect("a command to run");
+        after[..after.find('`').unwrap()].to_owned()
+    }
+
+    #[test]
+    fn clouds_without_hooks_are_told_a_command_that_exists() {
+        for agent in [Agent::Codex, Agent::Antigravity] {
+            let line = command_in_agents_md(agent);
+            // The shell fills in the branch; any branch name will do here.
+            let line = line.replace(SESSION_FROM_BRANCH, "codex/fix-login");
+            let args: Vec<&str> = line.split(' ').collect();
+            assert_eq!(args[0], "~/.agent-sync/bin/agent-sync", "{line}");
+            let parsed = crate::Cli::try_parse_from(
+                std::iter::once("agent-sync").chain(args[1..].iter().copied()),
+            )
+            .unwrap_or_else(|e| panic!("`{line}` doesn't parse: {e}"));
+            let crate::Command::Checkpoint(crate::cmd::checkpoint::Command::Checkpoint(
+                crate::cmd::checkpoint::CheckpointCommand::Save {
+                    session, agent: a, ..
+                },
+            )) = parsed.command
+            else {
+                panic!("`{line}` isn't checkpoint save");
+            };
+            assert_eq!(session, "codex/fix-login");
+            assert_eq!(a, agent.as_str());
+        }
     }
 }

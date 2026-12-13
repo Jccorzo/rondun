@@ -242,6 +242,149 @@ async fn a_server_that_is_down_is_exit_4_and_the_list_waits() {
     assert_eq!(row.home, Home::Joining);
 }
 
+/// Signs in from `home`, approving the code as `who` while the command waits.
+async fn sign_in_approved(
+    fake: &FakeServer,
+    home: &Arc<TempHome>,
+    who: &testkit::server::TestPerson,
+    codes: usize,
+) -> (Exit, String) {
+    let h = home.clone();
+    let url = fake.url.clone();
+    let signing = tokio::task::spawn_blocking(move || {
+        h.run(
+            Command::SignIn {
+                server: Some(url),
+                name: Some("ana-mac".into()),
+            },
+            None,
+        )
+    });
+    let mut approved = Vec::new();
+    while approved.len() < codes && !signing.is_finished() {
+        if let Some(code) = fake.waiting_sign_in()
+            && !approved.contains(&code)
+        {
+            fake.approve_sign_in(&code, who).unwrap();
+            approved.push(code);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    signing.await.unwrap()
+}
+
+/// The server answers 409 `wrong_state` to the id of a removed machine. Before, sign-in stopped
+/// there and the machine could never sign in again; now the store makes a new id and the
+/// sign-in starts again with a new code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_machine_signs_in_again_as_a_new_one() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let home = Arc::new(TempHome::new());
+    let (exit, printed) = sign_in_approved(&fake, &home, &ana, 1).await;
+    assert_eq!(exit, Exit::Done, "{printed}");
+    let first = home.store().machine_id(system_now()).unwrap();
+
+    fake.remove_machine(&api::MachineId::new(&first));
+    let (exit, printed) = sign_in_approved(&fake, &home, &ana, 2).await;
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(printed.contains("signs in as a new machine"), "{printed}");
+    let second = home.store().machine_id(system_now()).unwrap();
+    assert_ne!(second, first);
+
+    // The new token is the new machine's, and it works.
+    let token = home.secrets.get(TOKEN_SECRET).unwrap().unwrap();
+    let server = Server::new(
+        http_client(&NetConfig::default()).unwrap(),
+        &fake.url,
+        Some(token),
+    );
+    let reply: local_core::net::Reply<api::requests::Board> = server
+        .route::<(), _>(
+            "board",
+            &[team.as_str(), &testkit::server::new_id()],
+            None,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(&reply, local_core::net::Reply::Refused { status: 404, .. }),
+        "{reply:?}"
+    );
+}
+
+/// The server answers 426 to this version. Before, `join` printed "Joining: the rest goes out
+/// with the core." and exited 0, though nothing would go out until an update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_client_is_told_to_update_when_it_joins() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let home = TempHome::new();
+    let machine = home.store().machine_id(system_now()).unwrap();
+    let token = fake.add_machine(&ana, &api::MachineId::new(&machine), "mac");
+    home.secrets.set(TOKEN_SECRET, &token).unwrap();
+    config::save_server_url(&home.folders, &fake.url).unwrap();
+    fake.require_client(api::Version::new(999, 0, 0));
+    let h = Arc::new(home);
+    let h2 = h.clone();
+    let team_id = team.as_str().to_owned();
+    let (exit, printed) = tokio::task::spawn_blocking(move || {
+        h2.run(
+            Command::Join {
+                team: team_id,
+                yes: true,
+            },
+            None,
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(exit, Exit::WrongUse, "{printed}");
+    assert!(printed.contains("once agent-sync is updated"), "{printed}");
+    assert!(!printed.contains("goes out with the core"), "{printed}");
+    let row = h
+        .store()
+        .repository_by_key(&repo::find(&h.repo).unwrap().root_key, system_now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.home, Home::Joining);
+}
+
+/// `join` takes the team's name, as people know it, and finds its id through `GET /v0/me`; a
+/// name the person has no team by is refused with their teams' names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn join_takes_the_teams_name() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    fake.name_team(&team, "Shop team");
+    let home = TempHome::new();
+    let machine = home.store().machine_id(system_now()).unwrap();
+    let token = fake.add_machine(&ana, &api::MachineId::new(&machine), "mac");
+    home.secrets.set(TOKEN_SECRET, &token).unwrap();
+    config::save_server_url(&home.folders, &fake.url).unwrap();
+    let h = Arc::new(home);
+    let run = |team: &str| {
+        let h = h.clone();
+        let team = team.to_owned();
+        tokio::task::spawn_blocking(move || h.run(Command::Join { team, yes: true }, None))
+    };
+    let (exit, printed) = run("Billing").await.unwrap();
+    assert_eq!(exit, Exit::WrongUse, "{printed}");
+    let (exit, printed) = run("Shop team").await.unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(printed.contains("to team Shop team"), "{printed}");
+    let row = h
+        .store()
+        .repository_by_key(&repo::find(&h.repo).unwrap().root_key, system_now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.home, Home::Team);
+    assert_eq!(row.team_id.as_deref(), Some(team.as_str()));
+}
+
 /// `doctor`'s merge-gate section reads the gate setup of this repository from the team server,
 /// then asks `gh` (a fake one here) with the person's own login.
 #[cfg(unix)]
