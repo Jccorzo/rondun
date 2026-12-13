@@ -11,6 +11,8 @@ use platform as _;
 
 pub use rules::setup::{ConnectionWord, SetupState};
 
+pub mod cloud;
+
 #[cfg(test)]
 mod tests {
     use rules::ClosedList;
