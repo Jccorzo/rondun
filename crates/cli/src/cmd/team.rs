@@ -43,7 +43,7 @@ pub enum Command {
     },
     /// Sign this machine out.
     SignOut,
-    /// Move this repository's home to a team (its id, from the web app).
+    /// Move this repository's home to a team: its name, or its id from the web app.
     Join {
         team: String,
         /// Share the list without asking.
@@ -272,8 +272,62 @@ fn signed_in(env: &Env<'_>) -> Result<Server, (Exit, String)> {
         })
 }
 
+/// The id of the team `given` names: one of the person's teams (`GET /v0/me`) by its id or
+/// its name. Two teams with that name are refused, with their ids. A server that doesn't answer
+/// leaves `given` as the id: the join waits in the outbox, and the team decides.
+fn team_id(server: &Server, given: &str) -> Result<String, (Exit, String)> {
+    let reply: local_core::net::Reply<api::requests::MeAnswer> =
+        runtime()?.block_on(server.route::<(), _>("me", &[], None, None));
+    let me = match reply {
+        local_core::net::Reply::Done { answer, .. } => answer,
+        local_core::net::Reply::SignedOut => {
+            return Err((
+                Exit::WrongUse,
+                "the server says this machine is signed out: agent-sync sign-in".to_owned(),
+            ));
+        }
+        _ => return Ok(given.to_owned()),
+    };
+    if let Some(t) = me.teams.iter().find(|t| t.id.as_str() == given) {
+        return Ok(t.id.as_str().to_owned());
+    }
+    let named: Vec<_> = me.teams.iter().filter(|t| t.name == given).collect();
+    match named.as_slice() {
+        [one] => Ok(one.id.as_str().to_owned()),
+        [] => Err((
+            Exit::WrongUse,
+            if me.teams.is_empty() {
+                format!("you aren't in a team called {given}; you aren't in any team yet")
+            } else {
+                format!(
+                    "you aren't in a team called {given}; your teams: {}",
+                    me.teams
+                        .iter()
+                        .map(|t| t.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            },
+        )),
+        many => Err((
+            Exit::WrongUse,
+            format!(
+                "{given} names {} teams; give its id: {}",
+                many.len(),
+                many.iter()
+                    .map(|t| t.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
+}
+
 fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
     let server = signed_in(env)?;
+    let team_id = team_id(&server, team)?;
+    let shown = team.to_owned();
+    let team = team_id.as_str();
     let mut store = open_store(env.folders)?;
     let repo = this_repository(env, &mut store)?;
     if repo.home != Home::Machine {
@@ -288,7 +342,7 @@ fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
         .collect();
     let _ = writeln!(
         env.out,
-        "Joining {} to team {team} shares {} open item{}:",
+        "Joining {} to team {shown} shares {} open item{}:",
         repo.name,
         chosen.len(),
         if chosen.len() == 1 { "" } else { "s" }

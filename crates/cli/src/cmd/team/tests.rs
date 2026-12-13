@@ -351,3 +351,36 @@ async fn an_old_client_is_told_to_update_when_it_joins() {
         .unwrap();
     assert_eq!(row.home, Home::Joining);
 }
+
+/// `join` takes the team's name, as people know it, and finds its id through `GET /v0/me`; a
+/// name the person has no team by is refused with their teams' names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn join_takes_the_teams_name() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    fake.name_team(&team, "Shop team");
+    let home = TempHome::new();
+    let machine = home.store().machine_id(system_now()).unwrap();
+    let token = fake.add_machine(&ana, &api::MachineId::new(&machine), "mac");
+    home.secrets.set(TOKEN_SECRET, &token).unwrap();
+    config::save_server_url(&home.folders, &fake.url).unwrap();
+    let h = Arc::new(home);
+    let run = |team: &str| {
+        let h = h.clone();
+        let team = team.to_owned();
+        tokio::task::spawn_blocking(move || h.run(Command::Join { team, yes: true }, None))
+    };
+    let (exit, printed) = run("Billing").await.unwrap();
+    assert_eq!(exit, Exit::WrongUse, "{printed}");
+    let (exit, printed) = run("Shop team").await.unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(printed.contains("to team Shop team"), "{printed}");
+    let row = h
+        .store()
+        .repository_by_key(&repo::find(&h.repo).unwrap().root_key, system_now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.home, Home::Team);
+    assert_eq!(row.team_id.as_deref(), Some(team.as_str()));
+}
