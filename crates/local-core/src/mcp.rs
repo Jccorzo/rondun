@@ -313,10 +313,23 @@ impl<A: LocalApi> Mcp<'_, A> {
                 })
             }
             "sync_files_list" | "sync_file_read" | "sync_file_write" | "sync_file_history" => {
-                refusal(Refusal::with_message(
-                    Code::Unavailable,
-                    "Project files aren't built in this version yet.",
-                ))
+                use crate::local::FilesCall;
+                let call = match tool {
+                    "sync_files_list" => FilesCall::List(input(args)?),
+                    "sync_file_read" => FilesCall::Read(input(args)?),
+                    "sync_file_write" => FilesCall::Write(input(args)?),
+                    _ => FilesCall::History(input(args)?),
+                };
+                let session = match &call {
+                    FilesCall::List(i) => i.session.clone(),
+                    FilesCall::Read(i) => i.session.clone(),
+                    FilesCall::Write(i) => i.session.clone(),
+                    FilesCall::History(i) => i.session.clone(),
+                };
+                self.with_session(&session, |s| match self.api.files_tool(s, &call) {
+                    Ok(v) => (200, v),
+                    Err(r) => refusal(r),
+                })
             }
             _ => return Err(format!("unknown tool {tool}")),
         })

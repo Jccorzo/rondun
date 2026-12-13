@@ -49,6 +49,9 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         .check_machine(&hardware, system_now())
         .map_err(|e| e.to_string())?;
     let local = Arc::new(StoreLocal::new(store, system_now));
+    local.keep_files_in(folders.clone());
+    // Project files get their own connection: a pass holds it while it waits on the network.
+    let files_store = open_store(folders)?;
     let secrets: Arc<dyn platform::secrets::Secrets + Send + Sync> =
         Arc::from(platform::secrets::system(folders).map_err(|e| e.to_string())?);
     let net = NetConfig::from_env().map_err(|e| e.to_string())?;
@@ -71,6 +74,9 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         let _ = core
             .shelf
             .set(checkpoint::Shelf::new(folders.checkpoints()));
+        let _ = core
+            .files
+            .set(crate::run::FilesCtx::new(files_store, folders.clone()));
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let stopped = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
             let _ = rx.wait_for(|s| *s).await;
@@ -106,6 +112,7 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
 pub fn run_mcp(folders: &Folders) -> Result<(), String> {
     let store = open_store(folders)?;
     let local = StoreLocal::new(store, system_now);
+    local.keep_files_in(folders.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

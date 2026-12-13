@@ -1,0 +1,916 @@
+//! One pass over a project folder against the test team server (plan 07, 5 and 11.3): what the
+//! scan finds is sent, what a teammate saves is fetched, and the guards hold.
+
+use api::project::Projects;
+use api::requests::One;
+use api::{MachineId, ProjectId, TeamId};
+use local_core::files::blobs::sha256_hex;
+use local_core::files::{PassOptions, PassReport, folder_of, pass};
+use local_core::net::{NetConfig, Reply, Server, http_client};
+use rules::project::FolderState;
+use rules::project_file::{FileSync, HeldBack};
+use rules::repository::Home;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+use store::Store;
+use testkit::server::{FakeServer, TestPerson, new_id};
+
+/// A temporary folder, removed at the end.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Temp {
+        let p = std::env::temp_dir().join(format!("as-files-pass-{}", new_id()));
+        std::fs::create_dir_all(&p).unwrap();
+        Temp(p)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One machine of a person: its own folders and store, signed in to the test server.
+struct Machine {
+    _home: Temp,
+    folders: platform::Folders,
+    store: Store,
+    server: Server,
+    project: String,
+}
+
+fn folders(root: &Path) -> platform::Folders {
+    let vars = platform::Vars {
+        agent_sync_home: Some(root.to_path_buf()),
+        user_id: Some("test".into()),
+        ..platform::Vars::default()
+    };
+    platform::Folders::resolve(platform::Os::current(), &vars).unwrap()
+}
+
+fn open_store(folders: &platform::Folders) -> Store {
+    std::fs::create_dir_all(folders.data()).unwrap();
+    Store::open(&folders.data().join(store::FILE_NAME)).unwrap()
+}
+
+impl Machine {
+    /// A machine of `person` that keeps `project` of `team`, as the server lists it.
+    async fn of(
+        fake: &FakeServer,
+        person: &TestPerson,
+        team: &TeamId,
+        project: &ProjectId,
+    ) -> Machine {
+        let home = Temp::new();
+        let folders = folders(&home.0);
+        let mut store = open_store(&folders);
+        let token = fake.add_machine(person, &MachineId::new(new_id()), "anas-mac");
+        let server = Server::new(
+            http_client(&NetConfig::default()).unwrap(),
+            &fake.url,
+            Some(token),
+        );
+        let Reply::Done { answer, .. } = server
+            .route::<(), One<Projects>>("projects", &[team.as_str()], None, None)
+            .await
+        else {
+            panic!("the team's projects are listed");
+        };
+        let view = answer
+            .view
+            .projects
+            .into_iter()
+            .find(|p| p.id == *project)
+            .expect("the project is listed");
+        let p = store.seen_project(&view, &|n: &str| n.to_owned()).unwrap();
+        Machine {
+            _home: home,
+            folders,
+            store,
+            server,
+            project: p.id,
+        }
+    }
+
+    fn folder(&mut self) -> PathBuf {
+        let p = self.store.project(&self.project).unwrap();
+        folder_of(&self.folders, &p)
+    }
+
+    /// Writes a file as an editor would, dated a little in the past, so the scan takes it at
+    /// once (a file changed in the last 2 seconds waits).
+    fn put(&mut self, path: &str, bytes: &[u8]) {
+        let at = self.folder().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, bytes).unwrap();
+        settle(&at);
+    }
+
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.folder().join(path)).ok()
+    }
+
+    fn remove(&mut self, path: &str) {
+        std::fs::remove_file(self.folder().join(path)).unwrap();
+    }
+
+    async fn pass(&mut self) -> PassReport {
+        self.pass_with(&options()).await
+    }
+
+    async fn pass_with(&mut self, o: &PassOptions) -> PassReport {
+        let project = self.project.clone();
+        pass(
+            &mut self.store,
+            &self.folders,
+            &project,
+            Some(&self.server),
+            o,
+        )
+        .await
+    }
+
+    fn row(&mut self, path: &str) -> store::FileRow {
+        self.store
+            .file_at(&self.project, path)
+            .unwrap()
+            .unwrap_or_else(|| panic!("a row for {path}"))
+    }
+}
+
+/// Dates a file 10 seconds back.
+fn settle(at: &Path) {
+    let f = std::fs::File::options().write(true).open(at).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(10))
+        .unwrap();
+}
+
+fn options() -> PassOptions {
+    PassOptions::core(Duration::from_secs(30))
+}
+
+fn sandbox() -> PassOptions {
+    PassOptions {
+        record_deletes: false,
+        ..options()
+    }
+}
+
+/// A team with one project and its owner.
+async fn team(fake: &FakeServer) -> (TestPerson, TeamId, ProjectId) {
+    let ana = fake.add_person("ana");
+    let team = fake.add_team(&ana);
+    let project = fake.add_project(&team, "shop");
+    (ana, team, project)
+}
+
+fn on_server(
+    fake: &FakeServer,
+    project: &ProjectId,
+    path: &str,
+) -> Option<testkit::server::ServerFile> {
+    fake.project_files(project)
+        .into_iter()
+        .find(|f| f.path == path)
+}
+
+#[tokio::test]
+async fn a_new_file_in_the_folder_is_found_and_sent() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    assert!(
+        m.folder().join(".agent-sync-project").is_file(),
+        "the folder is made"
+    );
+    m.put("plans/rollout.md", b"step 1");
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None);
+    assert_eq!((r.changed, r.sent), (1, 1), "{r:?}");
+    let f = on_server(&fake, &project, "plans/rollout.md").expect("sent");
+    assert_eq!(f.content.as_deref(), Some(&b"step 1"[..]));
+    assert_eq!(m.row("plans/rollout.md").sync, FileSync::Synced);
+    // Nothing new: nothing sent.
+    let again = m.pass().await;
+    assert_eq!((again.changed, again.sent), (0, 0), "{again:?}");
+}
+
+#[tokio::test]
+async fn a_file_still_being_written_waits_for_the_next_scan() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let at = m.folder().join("draft.md");
+    std::fs::write(&at, b"half").unwrap();
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0);
+    assert!(on_server(&fake, &project, "draft.md").is_none());
+    settle(&at);
+    let r = m.pass().await;
+    assert_eq!(r.sent, 1, "{r:?}");
+}
+
+#[tokio::test]
+async fn an_edit_made_while_the_core_was_down_is_found_at_start() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.put("b.md", b"bee");
+    m.pass().await;
+    // The core stops; the person edits, adds and removes; the core starts again.
+    let path = m.folders.data().join(store::FILE_NAME);
+    m.put("a.md", b"two");
+    m.put("c.md", b"sea");
+    m.remove("b.md");
+    m.store = Store::open(&path).unwrap();
+    let r = m.pass().await;
+    assert_eq!(r.sent, 3, "{r:?}");
+    assert_eq!(
+        on_server(&fake, &project, "a.md")
+            .unwrap()
+            .content
+            .as_deref(),
+        Some(&b"two"[..])
+    );
+    assert!(on_server(&fake, &project, "c.md").is_some());
+    assert_eq!(
+        on_server(&fake, &project, "b.md").unwrap().state,
+        rules::project_file::FileState::Deleted
+    );
+}
+
+#[tokio::test]
+async fn a_removed_file_is_sent_as_a_delete_and_a_sandbox_pass_never_does() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.put("b.md", b"two");
+    m.pass().await;
+    // In a sandbox a missing file is put back, never deleted.
+    m.remove("a.md");
+    let r = m.pass_with(&sandbox()).await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"one"[..]));
+    assert_eq!(
+        on_server(&fake, &project, "a.md").unwrap().state,
+        rules::project_file::FileState::Live
+    );
+    // On a laptop it is a delete.
+    m.remove("a.md");
+    let r = m.pass().await;
+    assert_eq!(r.sent, 1, "{r:?}");
+    assert_eq!(
+        on_server(&fake, &project, "a.md").unwrap().state,
+        rules::project_file::FileState::Deleted
+    );
+}
+
+#[tokio::test]
+async fn a_missing_folder_sends_no_deletes() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.pass().await;
+    let folder = m.folder();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0);
+    assert!(r.stopped.is_some());
+    let p = m.store.project(&m.project).unwrap();
+    assert_eq!(p.folder_state, FolderState::Missing);
+    assert_eq!(
+        on_server(&fake, &project, "a.md").unwrap().state,
+        rules::project_file::FileState::Live
+    );
+    // The disk comes back: syncing goes on by itself.
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".agent-sync-project"), marker_of(&m)).unwrap();
+    std::fs::write(folder.join("a.md"), b"one").unwrap();
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    let p = m.store.project(&m.project).unwrap();
+    assert_eq!(p.folder_state, FolderState::Ok);
+}
+
+fn marker_of(m: &Machine) -> String {
+    serde_json::json!({"project": m.project, "name": "shop"}).to_string()
+}
+
+#[tokio::test]
+async fn most_files_gone_sends_no_deletes_until_a_person_says_so() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    for n in 0..12 {
+        m.put(&format!("docs/{n}.md"), format!("doc {n}").as_bytes());
+    }
+    m.pass().await;
+    std::fs::remove_dir_all(m.folder().join("docs")).unwrap();
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    assert_eq!(
+        m.store.project(&m.project).unwrap().folder_state,
+        FolderState::ManyMissing
+    );
+    assert!(
+        fake.project_files(&project)
+            .iter()
+            .all(|f| f.state == rules::project_file::FileState::Live)
+    );
+    // The person says they are deleted: the deletes go.
+    local_core::files::views::folder_decision(
+        &mut m.store,
+        &m.folders,
+        &m.project.clone(),
+        &api::project::FolderDecision {
+            decision: api::Word(rules::project::FolderChoice::DeleteThem),
+            seen: api::Word(FolderState::ManyMissing),
+        },
+        rules::actions::Surface::App,
+        rules::Millis(1),
+    )
+    .unwrap();
+    let r = m.pass().await;
+    assert_eq!(r.sent, 12, "{r:?}");
+}
+
+#[tokio::test]
+async fn put_back_writes_every_file_again() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    for n in 0..12 {
+        m.put(&format!("docs/{n}.md"), format!("doc {n}").as_bytes());
+    }
+    m.pass().await;
+    let folder = m.folder();
+    std::fs::remove_dir_all(&folder).unwrap();
+    m.pass().await;
+    assert_eq!(
+        m.store.project(&m.project).unwrap().folder_state,
+        FolderState::Missing
+    );
+    // An old decision is refused: the person saw another state.
+    let stale = local_core::files::views::folder_decision(
+        &mut m.store,
+        &m.folders,
+        &m.project.clone(),
+        &api::project::FolderDecision {
+            decision: api::Word(rules::project::FolderChoice::PutBack),
+            seen: api::Word(FolderState::ManyMissing),
+        },
+        rules::actions::Surface::App,
+        rules::Millis(1),
+    );
+    assert!(matches!(&stale, Err(e) if e.refusal().code == rules::Code::Stale));
+    local_core::files::views::folder_decision(
+        &mut m.store,
+        &m.folders,
+        &m.project.clone(),
+        &api::project::FolderDecision {
+            decision: api::Word(rules::project::FolderChoice::PutBack),
+            seen: api::Word(FolderState::Missing),
+        },
+        rules::actions::Surface::App,
+        rules::Millis(1),
+    )
+    .unwrap();
+    for n in 0..12 {
+        assert_eq!(
+            m.read(&format!("docs/{n}.md")),
+            Some(format!("doc {n}").into_bytes())
+        );
+    }
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.stopped.clone()), (0, None), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_renamed_folder_is_deletes_and_creates_and_does_not_trip_the_guard() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    for n in 0..12 {
+        m.put(&format!("docs/{n}.md"), format!("doc {n}").as_bytes());
+    }
+    m.pass().await;
+    let folder = m.folder();
+    std::fs::rename(folder.join("docs"), folder.join("notes")).unwrap();
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert_eq!(r.sent, 24, "{r:?}");
+    assert_eq!(
+        m.store.project(&m.project).unwrap().folder_state,
+        FolderState::Ok
+    );
+}
+
+#[tokio::test]
+async fn ignored_names_are_never_tracked() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put(".DS_Store", b"x");
+    m.put("notes.md.swp", b"x");
+    m.put("node_modules/a/index.js", b"x");
+    m.put("notes.md", b"kept");
+    m.pass().await;
+    let paths: Vec<String> = m
+        .store
+        .files(&m.project)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    assert_eq!(paths, ["notes.md"]);
+}
+
+#[tokio::test]
+async fn a_file_over_one_mebibyte_is_held_back_and_never_replaced() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let big = vec![b'a'; rules::project_file::MAX_FILE_BYTES + 1];
+    m.put("big.txt", &big);
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0);
+    let row = m.row("big.txt");
+    assert_eq!(row.held, Some(HeldBack::TooLarge));
+    assert!(on_server(&fake, &project, "big.txt").is_none());
+    assert_eq!(m.read("big.txt"), Some(big));
+}
+
+#[tokio::test]
+async fn a_file_with_a_secret_is_held_back_and_its_bytes_are_never_sent() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    m.put("notes.md", format!("token = {secret}\n").as_bytes());
+    m.put(".env", b"PASSWORD=hunter2\n");
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    assert_eq!(m.row("notes.md").held, Some(HeldBack::Secret));
+    assert_eq!(m.row(".env").held, Some(HeldBack::SecretFile));
+    assert!(!fake.any_body_holds(secret.as_bytes()));
+    assert!(!fake.any_body_holds(b"hunter2"));
+    // Taken out, the file goes.
+    m.put("notes.md", b"token = (in the keychain)\n");
+    let r = m.pass().await;
+    assert_eq!(r.sent, 1, "{r:?}");
+}
+
+#[tokio::test]
+async fn a_teammates_save_is_fetched_into_the_folder() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    let (status, _) = fake.save_project_file(&bob, &project, "plans/next.md", b"bob's plan", 0);
+    assert_eq!(status, 200);
+    let r = m.pass().await;
+    assert_eq!(r.fetched, 1, "{r:?}");
+    assert_eq!(m.read("plans/next.md").as_deref(), Some(&b"bob's plan"[..]));
+    assert_eq!(m.row("plans/next.md").sync, FileSync::Synced);
+    // Bob deletes it: it goes from the folder, and so does the empty folder.
+    let id = on_server(&fake, &project, "plans/next.md").unwrap().id;
+    fake.delete_project_file(&bob, &id);
+    let r = m.pass().await;
+    assert_eq!(r.fetched, 1, "{r:?}");
+    assert_eq!(m.read("plans/next.md"), None);
+    assert!(!m.folder().join("plans").exists());
+}
+
+#[tokio::test]
+async fn a_fetch_never_replaces_a_file_edited_since_the_scan() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.pass().await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    fake.save_project_file(&bob, &project, "a.md", b"bob's", 1);
+    // Ana edits after the scan of the next pass would run: simulated by editing with a fresh
+    // time, which the scan leaves for the next pass (still being written).
+    let at = m.folder().join("a.md");
+    std::fs::write(&at, b"ana's").unwrap();
+    m.pass().await;
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"ana's"[..]));
+    // Once still, it is sent on its old base and the server keeps both.
+    settle(&at);
+    let r = m.pass().await;
+    assert_eq!(r.conflicts, 1, "{r:?}");
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"bob's"[..]));
+    let copy = fake
+        .project_files(&project)
+        .into_iter()
+        .find(|f| f.conflict_of.is_some())
+        .expect("a conflict copy");
+    assert_eq!(m.read(&copy.path).as_deref(), Some(&b"ana's"[..]));
+}
+
+#[tokio::test]
+async fn a_stale_send_puts_both_files_in_the_folder() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.pass().await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    fake.save_project_file(&bob, &project, "a.md", b"bob's", 1);
+    m.put("a.md", b"ana's");
+    let r = m.pass().await;
+    assert_eq!(r.conflicts, 1, "{r:?}");
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"bob's"[..]));
+    let copy = m
+        .store
+        .files(&m.project)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.conflict_of.is_some())
+        .expect("the copy has a row");
+    assert_eq!(m.read(&copy.path).as_deref(), Some(&b"ana's"[..]));
+    assert_eq!(m.row("a.md").sync, FileSync::Synced);
+    assert_eq!(copy.sync, FileSync::Synced);
+    // Nothing more to do.
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.conflicts, r.fetched), (0, 0, 0), "{r:?}");
+}
+
+#[tokio::test]
+async fn an_answer_that_was_lost_is_asked_again_with_the_same_write_id() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.md", b"one");
+    // The write is claimed, and the server can't be reached.
+    fake.set_reachable(false);
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0);
+    let row = m.row("a.md");
+    let write = row.write_id.clone().expect("the write is claimed");
+    // The request had arrived after all: the server stored it, and its answer was lost.
+    fake.set_reachable(true);
+    let body =
+        local_core::files::push::write_body("a.md", 0, b"one", &sha256_hex(b"one"), false, None);
+    let Reply::Done { .. } = m
+        .server
+        .route::<_, One<api::project::ProjectFileWritten>>(
+            "project_file_write",
+            &[team.as_str(), project.as_str(), &row.id, &write],
+            None,
+            Some(&body),
+        )
+        .await
+    else {
+        panic!("stored");
+    };
+    // The next pass sends the same write again, and the server answers as before.
+    let r = m.pass().await;
+    assert_eq!(r.sent, 1, "{r:?}");
+    let f = on_server(&fake, &project, "a.md").unwrap();
+    assert_eq!(f.version, 1, "one version, not two");
+    assert_eq!(m.row("a.md").sync, FileSync::Synced);
+}
+
+#[tokio::test]
+async fn a_delete_that_meets_a_newer_edit_brings_the_file_back() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.pass().await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    fake.save_project_file(&bob, &project, "a.md", b"bob's", 1);
+    m.remove("a.md");
+    m.pass().await;
+    // The delete is dropped and the team's newer file comes back.
+    assert_eq!(
+        on_server(&fake, &project, "a.md").unwrap().state,
+        rules::project_file::FileState::Live
+    );
+    if m.read("a.md").is_none() {
+        m.pass().await;
+    }
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"bob's"[..]));
+    assert_eq!(m.row("a.md").sync, FileSync::Synced);
+}
+
+#[tokio::test]
+async fn not_member_moves_the_project_to_leaving_and_keeps_personal_files_and_unsent_edits() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("ana");
+    let bob = fake.add_person("bob");
+    let team = fake.add_team(&ana);
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    let project = fake.add_project(&team, "shop");
+    let mut m = Machine::of(&fake, &bob, &team, &project).await;
+    m.put("shared.md", b"team");
+    m.put("edited.md", b"v1");
+    m.put("personal/mine.md", b"bob's own");
+    m.pass().await;
+    // An edit not sent yet, then bob leaves the team.
+    fake.set_reachable(false);
+    m.put("edited.md", b"v2, never sent");
+    m.pass().await;
+    fake.set_reachable(true);
+    fake.remove_member(&team, &bob);
+    m.pass().await;
+    let p = m.store.project(&m.project).unwrap();
+    assert_eq!(p.home, Home::Machine, "left, then cleared");
+    assert_eq!(
+        m.read("shared.md"),
+        None,
+        "a clean copy of the team's file goes"
+    );
+    assert_eq!(m.read("edited.md").as_deref(), Some(&b"v2, never sent"[..]));
+    assert_eq!(
+        m.read("personal/mine.md").as_deref(),
+        Some(&b"bob's own"[..])
+    );
+}
+
+#[tokio::test]
+async fn a_project_of_this_machine_sends_nothing() {
+    let fake = FakeServer::start().await;
+    let home = Temp::new();
+    let folders = folders(&home.0);
+    let mut store = open_store(&folders);
+    let p = store.create_project(&new_id(), "notes", "notes").unwrap();
+    let folder = folder_of(&folders, &p);
+    let server = Server::new(http_client(&NetConfig::default()).unwrap(), &fake.url, None);
+    pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    std::fs::write(folder.join("a.md"), b"local").unwrap();
+    settle(&folder.join("a.md"));
+    let r = pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    assert_eq!((r.changed, r.sent), (1, 0), "{r:?}");
+    assert_eq!(fake.count("project_file_write"), 0);
+    assert_eq!(
+        store.file_at(&p.id, "a.md").unwrap().unwrap().sync,
+        FileSync::Pending
+    );
+}
+
+#[tokio::test]
+async fn a_fetch_cut_short_after_the_file_was_replaced_finishes_without_a_conflict() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.pass().await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    fake.save_project_file(&bob, &project, "a.md", b"bob's", 1);
+    // The fetch recorded the head and replaced the file, then the process died before the row
+    // was moved.
+    let Reply::Done { answer, .. } = m
+        .server
+        .route::<(), One<api::project::ProjectChanges>>(
+            "project_changes",
+            &[team.as_str(), project.as_str()],
+            Some("after=0&limit=500"),
+            None,
+        )
+        .await
+    else {
+        panic!("changes");
+    };
+    for v in &answer.view.files {
+        m.store.record_head(&m.project, v).unwrap();
+    }
+    m.put("a.md", b"bob's");
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.conflicts), (0, 0), "{r:?}");
+    assert_eq!(r.fetched, 1, "{r:?}");
+    assert_eq!(m.row("a.md").sync, FileSync::Synced);
+    assert!(
+        fake.project_files(&project)
+            .iter()
+            .all(|f| f.conflict_of.is_none())
+    );
+}
+
+/// Up to where a late save got before the process died.
+#[derive(Clone, Copy, Debug)]
+enum CrashAfter {
+    Answer,
+    Copy,
+    Original,
+}
+
+async fn stale_send_cut_short(at: CrashAfter) {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.pass().await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    fake.save_project_file(&bob, &project, "a.md", b"bob's", 1);
+    m.put("a.md", b"ana's");
+    // The scan records the edit; the send is made by hand, so the crash can come anywhere.
+    m.pass_with(&PassOptions {
+        push: false,
+        pull: false,
+        ..options()
+    })
+    .await;
+    let row = m.row("a.md");
+    let write = m
+        .store
+        .claim_write(&row.id, &new_id())
+        .unwrap()
+        .expect("a write");
+    let body = local_core::files::push::write_body(
+        "a.md",
+        write.base_version,
+        b"ana's",
+        write.sha256.as_deref().unwrap(),
+        false,
+        None,
+    );
+    let sent = local_core::files::push::sort_write(
+        m.server
+            .route(
+                "project_file_write",
+                &[team.as_str(), project.as_str(), &row.id, &write.write_id],
+                None,
+                Some(&body),
+            )
+            .await,
+    );
+    let local_core::files::push::Sent::Stale {
+        body,
+        copy: Some(copy),
+        ..
+    } = sent
+    else {
+        panic!("a late save is stale: {sent:?}");
+    };
+    m.store
+        .settle_write(
+            &write.write_id,
+            rules::project_file::SyncMove::Stale,
+            &store::WriteAnswer::Refused(body),
+        )
+        .unwrap();
+    if matches!(at, CrashAfter::Copy | CrashAfter::Original) {
+        m.put(&copy.path, b"ana's");
+    }
+    if matches!(at, CrashAfter::Original) {
+        m.put("a.md", b"bob's");
+    }
+    // The core starts again.
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{at:?}: {r:?}");
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"bob's"[..]), "{at:?}");
+    assert_eq!(m.read(&copy.path).as_deref(), Some(&b"ana's"[..]), "{at:?}");
+    assert_eq!(m.row("a.md").sync, FileSync::Synced, "{at:?}");
+    assert_eq!(m.row(&copy.path).sync, FileSync::Synced, "{at:?}");
+    let copies = fake
+        .project_files(&project)
+        .into_iter()
+        .filter(|f| f.conflict_of.is_some())
+        .count();
+    assert_eq!(copies, 1, "{at:?}");
+    let again = m.pass().await;
+    assert_eq!((again.sent, again.conflicts), (0, 0), "{at:?}: {again:?}");
+}
+
+#[tokio::test]
+async fn a_stale_send_cut_short_after_the_answer_finishes() {
+    stale_send_cut_short(CrashAfter::Answer).await;
+}
+
+#[tokio::test]
+async fn a_stale_send_cut_short_after_the_copy_finishes() {
+    stale_send_cut_short(CrashAfter::Copy).await;
+}
+
+#[tokio::test]
+async fn a_stale_send_cut_short_after_the_original_finishes() {
+    stale_send_cut_short(CrashAfter::Original).await;
+}
+
+#[tokio::test]
+async fn the_cores_round_passes_over_each_followed_project_and_says_which_changed() {
+    let home = Temp::new();
+    let folders = folders(&home.0);
+    let mut store = open_store(&folders);
+    let p = store.create_project(&new_id(), "notes", "notes").unwrap();
+    let local = std::sync::Arc::new(local_core::stored::StoreLocal::new(
+        open_store(&folders),
+        local_core::daemon::system_now,
+    ));
+    let core = local_core::run::Core::new(local, Box::new(|| None), local_core::daemon::system_now);
+    let _ = core
+        .files
+        .set(local_core::run::FilesCtx::new(store, folders.clone()));
+    let mut changed = core.files_changed.subscribe();
+    core.files_round().await;
+    let folder = folders.projects().join("notes");
+    assert!(folder.join(".agent-sync-project").is_file());
+    std::fs::write(folder.join("a.md"), b"one").unwrap();
+    settle(&folder.join("a.md"));
+    core.files_round().await;
+    assert_eq!(changed.try_recv().unwrap().as_str(), p.id);
+}
+
+#[tokio::test]
+async fn a_device_name_is_held_back() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let at = m.folder().join("aux.md");
+    // Windows can't make such a file at all: nothing to hold back there.
+    if std::fs::write(&at, b"x").is_err() {
+        return;
+    }
+    settle(&at);
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    assert_eq!(m.row("aux.md").held, Some(HeldBack::BadName));
+    assert!(on_server(&fake, &project, "aux.md").is_none());
+}
+
+#[tokio::test]
+async fn two_names_that_differ_by_case_are_one_file() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("Notes.md", b"one");
+    m.pass().await;
+    let folder = m.folder();
+    std::fs::write(folder.join("notes.md"), b"two").unwrap();
+    settle(&folder.join("notes.md"));
+    let ignores_case = std::fs::read(folder.join("Notes.md")).unwrap() == b"two";
+    let r = m.pass().await;
+    if ignores_case {
+        // One file, which keeps its name: the edit is sent as Notes.md.
+        assert_eq!(r.sent, 1, "{r:?}");
+        let files = fake.project_files(&project);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "Notes.md");
+        assert_eq!(files[0].content.as_deref(), Some(&b"two"[..]));
+    } else {
+        // Two files on this disk: the second is held back, never sent.
+        assert_eq!(r.sent, 0, "{r:?}");
+        assert_eq!(m.row("notes.md").held, Some(HeldBack::BadName));
+        assert_eq!(fake.project_files(&project).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_shared_project_joins_its_team_and_then_sends_its_files() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("ana");
+    let team = fake.add_team(&ana);
+    let home = Temp::new();
+    let folders = folders(&home.0);
+    let mut store = open_store(&folders);
+    let token = fake.add_machine(&ana, &MachineId::new(new_id()), "anas-mac");
+    let server = Server::new(
+        http_client(&NetConfig::default()).unwrap(),
+        &fake.url,
+        Some(token),
+    );
+    let p = store.create_project(&new_id(), "notes", "notes").unwrap();
+    pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    let at = folder_of(&folders, &p).join("a.md");
+    std::fs::write(&at, b"made alone").unwrap();
+    settle(&at);
+    let r = pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    assert_eq!(r.sent, 0, "a project of this machine sends nothing");
+    local_core::files::views::share(
+        &mut store,
+        &folders,
+        &p.id,
+        &api::project::ProjectShare { team: team.clone() },
+        rules::actions::Surface::App,
+    )
+    .unwrap();
+    let r = pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    let now = store.project(&p.id).unwrap();
+    assert_eq!(now.home, Home::Team);
+    assert_eq!(r.sent, 1, "{r:?}");
+    let pid = ProjectId::new(&p.id);
+    assert_eq!(
+        on_server(&fake, &pid, "a.md").unwrap().content.as_deref(),
+        Some(&b"made alone"[..])
+    );
+}

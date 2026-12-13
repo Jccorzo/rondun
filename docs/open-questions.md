@@ -715,6 +715,37 @@ PF5. **The desktop's Files screen (files-desktop).** Decided while building it; 
        (`LocalFileView.plan_of`). The app can't see whether a checkpoint holds `plan.md`; the
        saved file is the same plan.
 
+PF22. **`share_to` names the team by its id (files-core).** The store keeps no team names, so
+    `LocalProjectView.share_to` has `name` equal to the team's id until a name is kept on this
+    machine. The desktop app may show the id, or look the name up from the server.
+
+PF23. **Names that aren't UTF-8 are skipped (files-core).** The walk never tracks a file or folder
+    whose name isn't valid UTF-8 (possible on Linux): a path in rows and on the wire is text.
+    It counts among the skipped names `files status` could show.
+
+PF24. **What a machine sends with (files-core).** Writes and deletes go with the machine's token,
+    whose surface is `command`, a person's. A delete found by the scan is the person's: the
+    person removed the file. An agent's write through the tools goes the same way, attributed
+    to its session in the version row (`session`).
+
+PF25. **No cross-process poke after a tool's write (files-core).** The MCP server and
+    `agent-sync files` don't wake the core: its pass runs every 5 seconds (`POLL_EVERY_MS`), so a
+    tool's write reaches the team within about 5 seconds, not 1 or 2. The desktop's routes do
+    wake it (the socket pokes after any request that isn't a GET).
+
+PF26. **`files pull` and `files push` for tools without hooks in the cloud (6.5).** Not in
+    `cmd/files.rs` yet: they are the sandbox's session-start and turn-end steps, which
+    `local_core::files::cloud::at_event` runs. The files-hook area wires them, or asks files-core
+    to add the two subcommands calling it.
+
+PF27. **Putting back a file over 1 MiB (files-core).** Its bytes are never kept, so "Put the files
+    back" can't write it again from this machine; it stays gone, and `files status` keeps
+    counting it as missing until a person deletes it or puts it back by hand.
+
+PF28. **A secret's sentence in `sync_file_write`'s answer (files-core).** The answer is
+    `FileWritten` with one more key, `message`: "Saved on this machine. Not sent to the team: it
+    holds a secret." `FileWritten` has no field for it; the contract could add one.
+
 ### The session plan (files-plan)
 
 PF31. **Where the plan samples come from.** The builders may not read the real `~/.claude` or

@@ -71,7 +71,32 @@ pub struct Core<L: Local + LocalApi + 'static> {
     /// This machine's checkpoints: each round uploads those due (`crate::transfer`). Unset in
     /// tests that don't need it.
     pub shelf: std::sync::OnceLock<checkpoint::Shelf>,
+    /// Project files (plan 07, 5): each round runs one pass per followed project. Unset in tests
+    /// that don't need it.
+    pub files: std::sync::OnceLock<FilesCtx>,
 }
+
+/// What the core's passes over project files use: their own connection to the store, held
+/// for a whole pass (a pass waits on the network with it), and this machine's folders.
+pub struct FilesCtx {
+    pub store: tokio::sync::Mutex<store::Store>,
+    pub folders: platform::Folders,
+    /// When local history was last pruned (5.8): at start, then once a day.
+    pruned: Mutex<Option<std::time::Instant>>,
+}
+
+impl FilesCtx {
+    pub fn new(store: store::Store, folders: platform::Folders) -> FilesCtx {
+        FilesCtx {
+            store: tokio::sync::Mutex::new(store),
+            folders,
+            pruned: Mutex::new(None),
+        }
+    }
+}
+
+/// How long one project's pass may start new work.
+const FILES_PASS_BUDGET: Duration = Duration::from_secs(20);
 
 impl<L: Local + LocalApi + 'static> Core<L> {
     pub fn new(local: Arc<L>, find_server: FindServer, now: fn() -> Millis) -> Arc<Core<L>> {
@@ -97,6 +122,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             now,
             health: watch::Sender::new(Health::default()),
             shelf: std::sync::OnceLock::new(),
+            files: std::sync::OnceLock::new(),
         })
     }
 
@@ -167,6 +193,45 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         }
     }
 
+    /// One pass over each followed project's files, signed in or not: a project of this
+    /// machine is scanned all the same. Each project whose files moved is said on the socket.
+    pub async fn files_round(&self) {
+        let Some(ctx) = self.files.get() else {
+            return;
+        };
+        let server = self.server();
+        let mut store = ctx.store.lock().await;
+        let Ok(projects) = store.projects() else {
+            return;
+        };
+        for p in projects
+            .into_iter()
+            .filter(|p| p.follow == rules::project::Follow::On)
+        {
+            let options = crate::files::PassOptions::core(FILES_PASS_BUDGET);
+            let r = crate::files::pass(&mut store, &ctx.folders, &p.id, server.as_ref(), &options)
+                .await;
+            if r.changed + r.sent + r.fetched + r.conflicts + r.held_back > 0 {
+                // Nobody listening is fine.
+                let _ = self.files_changed.send(api::ProjectId::new(&p.id));
+            }
+        }
+        let due = {
+            let mut last = ctx.pruned.lock().unwrap_or_else(|e| e.into_inner());
+            let due = last.is_none_or(|at| at.elapsed() >= Duration::from_secs(86_400));
+            if due {
+                *last = Some(std::time::Instant::now());
+            }
+            due
+        };
+        if due && let Ok(freed) = store.prune_file_history((self.now)()) {
+            let blobs = crate::files::blobs::Blobs::new(&ctx.folders);
+            for sha in freed {
+                let _ = blobs.remove(&sha);
+            }
+        }
+    }
+
     /// Sends and reads until `stop` resolves. Signed out, it looks for a new token at each
     /// poll, which costs no request; after 426 it waits for a poke (a new version restarts it).
     pub async fn sync_loop(self: Arc<Self>, stop: impl Future<Output = ()>) {
@@ -179,6 +244,9 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                 && let Some(Stop::UpdateRequired(_)) = self.round(&mut backoff).await
             {
                 only_poke = true;
+            }
+            if !only_poke {
+                self.files_round().await;
             }
             let poll = Duration::from_millis(api::feed::POLL_EVERY_MS as u64);
             let wait = backoff
