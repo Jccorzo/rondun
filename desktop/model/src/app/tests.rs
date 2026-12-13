@@ -1,0 +1,309 @@
+use super::*;
+use crate::load::Look;
+
+const T0: Millis = Millis(1_797_163_200_000);
+
+fn asks(out: &[Out]) -> Vec<Ask> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Ask(a) => Some(a.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ask_for(out: &[Out], path_end: &str) -> Ask {
+    asks(out)
+        .into_iter()
+        .find(|a| a.path.ends_with(path_end))
+        .unwrap_or_else(|| panic!("no request for {path_end} in {out:?}"))
+}
+
+fn answer(m: &mut AppModel, a: &Ask, body: serde_json::Value) -> Vec<Out> {
+    m.update(Msg::Answer {
+        id: a.id,
+        status: 200,
+        body,
+        now: T0,
+    })
+}
+
+fn board_with(words: &[(&str, &str)]) -> serde_json::Value {
+    let mut b = testkit::example("board");
+    let repo = testkit::example("local.repositories")["repositories"][0]["repository"].clone();
+    b["repository"] = repo;
+    b["sessions"] = words
+        .iter()
+        .map(|(word, id)| {
+            let mut s = testkit::example(&format!("session.{word}"));
+            s.as_object_mut().unwrap().remove("server_time");
+            s["id"] = (*id).into();
+            s
+        })
+        .collect();
+    b
+}
+
+/// A model connected to the core, with one repository whose board holds `words`.
+fn connected(words: &[(&str, &str)]) -> AppModel {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/tools"),
+        testkit::example("tool.connected"),
+    );
+    let out = answer(
+        &mut m,
+        &ask_for(&out, "/local/repositories"),
+        testkit::example("local.repositories"),
+    );
+    answer(&mut m, &ask_for(&out, "/board"), board_with(words));
+    m
+}
+
+#[test]
+fn connecting_reads_tools_repositories_then_each_board() {
+    let m = connected(&[("working", "a"), ("stopped", "b")]);
+    assert_eq!(m.rows().len(), 2);
+    assert_eq!(m.pending(), 0);
+    assert_eq!(m.needs_you(), 2, "the core's count, not ours");
+    assert!(!m.is_first_open());
+}
+
+#[test]
+fn an_old_board_answer_never_replaces_a_newer_one() {
+    let mut m = connected(&[("working", "a")]);
+    let repo = m.boards.keys().next().unwrap().clone();
+    let first = m.update(Msg::Event {
+        repository: repo.clone(),
+        kind: FeedKind::Session.into(),
+        entity: "a".into(),
+        now: T0,
+    });
+    let second = m.update(Msg::Event {
+        repository: repo,
+        kind: FeedKind::Session.into(),
+        entity: "a".into(),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&second, "/board"),
+        board_with(&[("stopped", "a")]),
+    );
+    answer(
+        &mut m,
+        &ask_for(&first, "/board"),
+        board_with(&[("working", "a")]),
+    );
+    assert_eq!(
+        m.rows()[0].session_view.word.known(),
+        Some(SessionWord::Stopped)
+    );
+}
+
+#[test]
+fn a_stop_notifies_once_and_a_first_read_never_does() {
+    let mut m = connected(&[("stopped", "old"), ("working", "a")]);
+    let repo = m.boards.keys().next().unwrap().clone();
+    let mut notes = 0;
+    for _ in 0..2 {
+        let out = m.update(Msg::Event {
+            repository: repo.clone(),
+            kind: FeedKind::Session.into(),
+            entity: "a".into(),
+            now: T0,
+        });
+        let out = answer(
+            &mut m,
+            &ask_for(&out, "/board"),
+            board_with(&[("stopped", "old"), ("stopped", "a")]),
+        );
+        notes += out
+            .iter()
+            .filter(|o| matches!(o, Out::Notify { tag, .. } if tag == "a"))
+            .count();
+    }
+    assert_eq!(notes, 1);
+}
+
+#[test]
+fn losing_the_core_fails_what_waits_and_turns_writes_off() {
+    let mut m = connected(&[]);
+    let out = m.update(Msg::Connect {
+        tool: Agent::ClaudeCode,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/preview"),
+        testkit::example("preview.connect"),
+    );
+    m.update(Msg::Apply { now: T0 });
+    assert!(matches!(&m.screen, Screen::Review(r) if r.busy()));
+    m.update(Msg::Disconnected { now: T0 });
+    // Not busy forever, and never "done".
+    assert!(matches!(&m.screen, Screen::Review(Review::Failed { .. })));
+    assert_eq!(m.pending(), 0);
+    assert!(!m.connection.may_write());
+    // Data stays on screen, and turns stale when read later.
+    assert_eq!(m.tools.data().map(|t| t.tools.len()), Some(1));
+    assert!(matches!(
+        m.tools.look(T0 + Millis(31_000)),
+        Look::Stale { .. }
+    ));
+}
+
+#[test]
+fn an_applied_connection_leads_to_the_first_steps_and_reads_the_tools_again() {
+    let mut m = connected(&[]);
+    let out = m.update(Msg::Connect {
+        tool: Agent::ClaudeCode,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/preview"),
+        testkit::example("preview.connect"),
+    );
+    let out = m.update(Msg::Apply { now: T0 });
+    let apply = ask_for(&out, "/apply");
+    let body: SetupApply = serde_json::from_value(apply.body.clone().unwrap()).unwrap();
+    assert_eq!(
+        body.seen_sha256,
+        Some("5f0c".repeat(16)),
+        "sends what the person saw"
+    );
+    let mut tool = testkit::example("tool.waiting_first_event")["tools"][0].clone();
+    tool["server_time"] = T0.0.into();
+    let out = answer(&mut m, &apply, tool);
+    assert_eq!(
+        m.screen,
+        Screen::FirstSteps {
+            tool: Agent::ClaudeCode
+        }
+    );
+    let tools = ask_for(&out, "/local/tools");
+    answer(&mut m, &tools, testkit::example("tool.waiting_first_event"));
+    let steps = m.first_steps(Agent::ClaudeCode);
+    assert!(steps.written && !steps.first_event && !steps.first_turn);
+}
+
+#[test]
+fn a_refused_apply_shows_the_new_preview() {
+    let mut m = connected(&[]);
+    let out = m.update(Msg::Connect {
+        tool: Agent::ClaudeCode,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/preview"),
+        testkit::example("preview.connect"),
+    );
+    let out = m.update(Msg::Apply { now: T0 });
+    m.update(Msg::Answer {
+        id: ask_for(&out, "/apply").id,
+        status: 409,
+        body: testkit::example("error.stale"),
+        now: T0,
+    });
+    assert!(matches!(&m.screen, Screen::Review(Review::Dropped { .. })));
+}
+
+#[test]
+fn continue_offers_a_takeover_and_waits_for_the_real_start() {
+    let mut m = connected(&[("stopped", "5e55a1c0-0000-4000-8000-000000000001")]);
+    m.update(Msg::OpenWork {
+        session: SessionId::new("5e55a1c0-0000-4000-8000-000000000001"),
+    });
+    m.update(Msg::OpenContinue);
+    m.update(Msg::PickTool(Agent::Antigravity));
+    let t = testkit::example("takeover.offered");
+    let id = TakeoverId::new(t["id"].as_str().unwrap());
+    let out = m.update(Msg::Continue {
+        takeover: id.clone(),
+        now: T0,
+    });
+    let offer = ask_for(&out, id.as_str());
+    assert_eq!(offer.method, Method::Put);
+    let body: TakeoverOffer = serde_json::from_value(offer.body.clone().unwrap()).unwrap();
+    assert_eq!(
+        body.reason.0,
+        TakeoverReason::Limit,
+        "stopped by a usage limit"
+    );
+    answer(&mut m, &offer, t);
+    let out = m.update(Msg::OpenTerminal);
+    assert!(out.iter().any(|o| matches!(o,
+        Out::OpenTerminal { folder, command }
+            if folder == "/Users/ana/code/shop" && command.ends_with("--with antigravity"))));
+    // The feed says the takeover changed: it is read, and only its answer moves the panel.
+    let repo = m.boards.keys().next().unwrap().clone();
+    let out = m.update(Msg::Event {
+        repository: repo,
+        kind: FeedKind::Takeover.into(),
+        entity: id.0.clone(),
+        now: T0,
+    });
+    let read = ask_for(&out, id.as_str());
+    assert_eq!(read.method, Method::Get);
+    assert!(matches!(&m.screen, Screen::Work(w) if matches!(w.cont, Continue::Waiting { .. })));
+    answer(&mut m, &read, testkit::example("takeover.accepted"));
+    assert!(matches!(&m.screen, Screen::Work(w) if matches!(w.cont, Continue::Continued { .. })));
+}
+
+#[test]
+fn an_answer_for_a_request_nobody_waits_for_is_dropped() {
+    let mut m = connected(&[]);
+    let before = m.clone();
+    m.update(Msg::Answer {
+        id: 999,
+        status: 200,
+        body: testkit::example("tool.connected"),
+        now: T0,
+    });
+    assert_eq!(m, before);
+}
+
+#[test]
+fn first_open_is_read_from_the_core() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/tools"),
+        testkit::example("tool.not_connected"),
+    );
+    m.welcome_if_first_open();
+    assert_eq!(m.screen, Screen::Welcome);
+    let out = m.update(Msg::LookForTools { now: T0 });
+    assert_eq!(m.screen, Screen::Section(Section::Tools));
+    assert_eq!(asks(&out).len(), 1);
+}
+
+#[test]
+fn a_too_old_app_asks_for_nothing() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "9.0.0".into(),
+        compatible: false,
+        now: T0,
+    });
+    assert!(out.is_empty());
+    assert!(
+        m.connection
+            .banner(Offset(0))
+            .unwrap()
+            .contains("Update the app")
+    );
+}

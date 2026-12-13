@@ -1,0 +1,253 @@
+//! The rows of Now and History, built from the boards the core sent (desktop/experience.md,
+//! sections 3 and 10). Every word and count comes from the answers; this only groups and orders.
+
+use api::requests::Board;
+use api::views::{ItemView, SessionView};
+use api::{ItemId, RepositoryId, SessionId};
+use hot_ui::HotValue;
+use rules::ClosedList;
+use rules::Millis;
+use rules::words::SessionWord;
+
+use crate::clock::{Offset, hh_mm, length};
+use crate::style::{StateFacts, StateStyle, state_style};
+
+/// The groups of Now, in the order they show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, HotValue)]
+pub enum Group {
+    /// Stopped or no news.
+    NeedsYou,
+    Working,
+    /// The agent finished its turn and waits for the next message.
+    YourTurn,
+    /// A word this version doesn't know.
+    Other,
+    /// Ended or continued elsewhere: History, not Now.
+    Ended,
+}
+
+impl Group {
+    pub fn title(self) -> &'static str {
+        match self {
+            Group::NeedsYou => "Needs you",
+            Group::Working => "Working",
+            Group::YourTurn => "Your turn",
+            Group::Other => "Other",
+            Group::Ended => "Ended",
+        }
+    }
+
+    fn of(word: Option<SessionWord>) -> Group {
+        match word {
+            Some(SessionWord::Stopped | SessionWord::Quiet) => Group::NeedsYou,
+            Some(SessionWord::Working) => Group::Working,
+            Some(SessionWord::Waiting) => Group::YourTurn,
+            Some(SessionWord::TakenOver | SessionWord::Ended) => Group::Ended,
+            None => Group::Other,
+        }
+    }
+}
+
+/// The order switch of Now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
+pub enum Order {
+    #[default]
+    NeedsYouFirst,
+    ByProject,
+}
+
+/// One piece of work: a session, its item and its repository.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub session: SessionId,
+    pub repository: RepositoryId,
+    pub item: Option<ItemId>,
+    pub title: String,
+    /// The tool's name, from `rules`.
+    pub tool: String,
+    pub project: String,
+    pub style: StateStyle,
+    pub group: Group,
+    pub last_event_at: Millis,
+    pub ended_at: Option<Millis>,
+    /// The claim's word on the item, such as `live` or `paused`, when this session holds it.
+    pub claim: Option<String>,
+    /// The item's actions, as the core sent them.
+    pub item_view: Option<ItemView>,
+    pub session_view: SessionView,
+}
+
+impl Row {
+    /// The line a screen reader reads: state, work, tool, time.
+    pub fn spoken(&self, offset: Offset) -> String {
+        format!(
+            "{}, {}, {}, last event {}",
+            self.style.word,
+            self.title,
+            self.tool,
+            hh_mm(self.last_event_at, offset)
+        )
+    }
+
+    /// "for 12 min", from the last event to `now`.
+    pub fn since(&self, now: Millis) -> String {
+        length(now - self.last_event_at)
+    }
+}
+
+/// The title when a session holds no item yet.
+pub const NO_TITLE: &str = "Work without a title yet";
+
+/// Every session of every board, as rows.
+pub fn rows<'a>(boards: impl IntoIterator<Item = &'a Board>, offset: Offset) -> Vec<Row> {
+    let mut out = Vec::new();
+    for board in boards {
+        for s in &board.sessions {
+            let item = s
+                .item
+                .as_ref()
+                .and_then(|id| {
+                    board
+                        .items
+                        .iter()
+                        .find(|i| &i.id == id && held_by(i, &s.id))
+                })
+                .or_else(|| {
+                    s.item
+                        .as_ref()
+                        .and_then(|id| board.items.iter().find(|i| &i.id == id))
+                });
+            let style = state_style(StateFacts {
+                word: &s.word,
+                pause_reason: s.pause_reason.as_ref(),
+                last_event_at: s.last_event_at.into(),
+                offset,
+            });
+            out.push(Row {
+                session: s.id.clone(),
+                repository: board.repository.id.clone(),
+                item: s.item.clone(),
+                title: item.map_or_else(|| NO_TITLE.to_owned(), |i| i.title.clone()),
+                tool: agent_name(&s.agent),
+                project: board.repository.name.clone(),
+                group: Group::of(s.word.known()),
+                style,
+                last_event_at: s.last_event_at.into(),
+                ended_at: s.ended_at.map(Into::into),
+                claim: item
+                    .and_then(|i| i.holder.as_ref())
+                    .filter(|h| h.session == s.id)
+                    .map(|h| h.claim.as_str().to_owned()),
+                item_view: item.cloned(),
+                session_view: s.clone(),
+            });
+        }
+    }
+    out
+}
+
+fn held_by(item: &ItemView, session: &SessionId) -> bool {
+    item.holder.as_ref().is_some_and(|h| &h.session == session)
+}
+
+/// A tool's name: its label from `rules`, or the word as it is.
+pub fn agent_name(agent: &api::OpenWord<rules::session::Agent>) -> String {
+    agent
+        .known()
+        .map_or_else(|| agent.as_str().to_owned(), |a| a.label().to_owned())
+}
+
+/// The rows of Now (not ended), grouped and ordered.
+pub fn now_rows(mut rows: Vec<Row>, order: Order) -> Vec<Row> {
+    rows.retain(|r| r.group != Group::Ended);
+    match order {
+        Order::NeedsYouFirst => rows.sort_by(|a, b| {
+            (a.group, std::cmp::Reverse(a.last_event_at), &a.session.0).cmp(&(
+                b.group,
+                std::cmp::Reverse(b.last_event_at),
+                &b.session.0,
+            ))
+        }),
+        Order::ByProject => rows.sort_by(|a, b| {
+            (&a.project, a.group, std::cmp::Reverse(a.last_event_at)).cmp(&(
+                &b.project,
+                b.group,
+                std::cmp::Reverse(b.last_event_at),
+            ))
+        }),
+    }
+    rows
+}
+
+/// The rows of History: ended work, newest first.
+pub fn history_rows(mut rows: Vec<Row>) -> Vec<Row> {
+    rows.retain(|r| r.group == Group::Ended);
+    rows.sort_by_key(|r| std::cmp::Reverse(r.ended_at.unwrap_or(r.last_event_at)));
+    rows
+}
+
+/// The "needs you" count: the sum of the counts the core sent, one per board. The app never
+/// counts a list itself (plan 02, 2.2 rule 3).
+pub fn needs_you<'a>(boards: impl IntoIterator<Item = &'a Board>) -> u32 {
+    boards.into_iter().map(|b| b.counts.needs_you).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board() -> Board {
+        serde_json::from_value(testkit::example("board")).unwrap()
+    }
+
+    fn with_session(word: &str, id: &str, at: i64) -> SessionView {
+        let mut s: SessionView = serde_json::from_value(
+            testkit::example(&format!("session.{word}"))
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .filter(|(k, _)| k != "server_time")
+                .collect(),
+        )
+        .unwrap();
+        s.id = SessionId::new(id);
+        s.last_event_at = api::Time(at);
+        s
+    }
+
+    #[test]
+    fn needs_you_comes_first_and_ended_work_goes_to_history() {
+        let mut b = board();
+        b.sessions = vec![
+            with_session("working", "a", 3),
+            with_session("stopped", "b", 1),
+            with_session("waiting", "c", 2),
+            with_session("ended", "d", 4),
+            with_session("quiet", "e", 0),
+        ];
+        let all = rows([&b], Offset(0));
+        let now: Vec<_> = now_rows(all.clone(), Order::NeedsYouFirst)
+            .into_iter()
+            .map(|r| r.session.0)
+            .collect();
+        assert_eq!(now, ["b", "e", "a", "c"]);
+        let hist: Vec<_> = history_rows(all).into_iter().map(|r| r.session.0).collect();
+        assert_eq!(hist, ["d"]);
+        assert_eq!(needs_you([&b]), b.counts.needs_you);
+    }
+
+    #[test]
+    fn a_row_reads_as_state_work_tool_time() {
+        let mut b = board();
+        b.sessions = vec![with_session("stopped", "b", 1_797_163_200_000)];
+        let r = &rows([&b], Offset(0))[0];
+        assert_eq!(
+            r.spoken(Offset(0)),
+            format!(
+                "{}, {}, Claude Code, last event 12:00",
+                r.style.word, r.title
+            )
+        );
+    }
+}

@@ -1630,6 +1630,7 @@ dependencies = [
  "api",
  "hot-ui",
  "rules",
+ "serde",
  "serde_json",
  "testkit",
 ]

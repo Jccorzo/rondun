@@ -12,9 +12,10 @@ rules.workspace = true
 api.workspace = true
 # The props and actions derives only: without features hot-ui depends on no GPUI crate.
 hot-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 testkit.workspace = true
 
 [lints]
