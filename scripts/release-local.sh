@@ -97,6 +97,7 @@ app="$work/app/rondun.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$desktop_bin" "$app/Contents/MacOS/rondun-desktop"
 sed "s/@VERSION@/$version/g" "$root/desktop/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
+cp "$root/desktop/packaging/macos/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
 COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$stage/rondun.app-$mac.tar.gz" -C "$work/app" rondun.app
