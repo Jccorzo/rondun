@@ -82,7 +82,13 @@ pub fn run(cmd: Command) -> Exit {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_default();
-    let secrets = platform::secrets::system(&folders);
+    let secrets = match platform::secrets::system(&folders) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("agent-sync: {e}");
+            return Exit::Unexpected;
+        }
+    };
     let mut stdout = std::io::stdout();
     let mut ask = |question: &str| -> Option<bool> {
         use std::io::IsTerminal;

@@ -1,0 +1,38 @@
+{
+  "current": {
+    "about": "gate_check",
+    "actions": [
+      {
+        "action": "override_gate",
+        "allowed": true
+      }
+    ],
+    "checked_at": 1797163140000,
+    "head_sha": "9fceb02d0ae598e95dc970b74767f19372d61af8",
+    "held": [
+      {
+        "claim": "c1a10000-0000-4000-8000-000000000001",
+        "holder": {
+          "id": "a0a00000-0000-4000-8000-000000000001",
+          "name": "Ana"
+        },
+        "item": "17e40000-0000-4000-8000-000000000042",
+        "item_name": "#42",
+        "paths": [
+          "src/retry.ts"
+        ]
+      }
+    ],
+    "number": 57,
+    "overridden_at": null,
+    "overridden_by": null,
+    "repository": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+    "session": "5e55a1c0-0000-4000-8000-000000000002",
+    "session_state": "working",
+    "verdict": "needs_person"
+  },
+  "error": {
+    "code": "stale",
+    "message": "This changed since you read it. Nothing was saved."
+  }
+}
