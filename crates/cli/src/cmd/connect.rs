@@ -759,3 +759,55 @@ mod store_journal {
         assert_eq!(j.rows().unwrap()[0].state, SetupState::Dropped);
     }
 }
+
+#[cfg(test)]
+mod cloud_agents_md {
+    use clap::Parser;
+    use rules::ClosedList;
+    use rules::session::Agent;
+    use settings_writer::cloud::{self, Options, ReleasePlaces, SESSION_FROM_BRANCH, Step};
+
+    /// The command between backticks after "Then run" in the `AGENTS.md` that `connect --cloud`
+    /// writes. Before, it was `checkpoint --agent <tool>`, which this command line refuses.
+    fn command_in_agents_md(agent: Agent) -> String {
+        let options = Options {
+            pin: None,
+            server_url: None,
+        };
+        let steps = cloud::connect(agent, &options, &ReleasePlaces::get(), &|_| None);
+        let text = steps
+            .iter()
+            .find_map(|s| match s {
+                Step::Write { path, text } if path == "AGENTS.md" => Some(text.clone()),
+                _ => None,
+            })
+            .expect("an AGENTS.md section");
+        let after = text.split("Then run `").nth(1).expect("a command to run");
+        after[..after.find('`').unwrap()].to_owned()
+    }
+
+    #[test]
+    fn clouds_without_hooks_are_told_a_command_that_exists() {
+        for agent in [Agent::Codex, Agent::Antigravity] {
+            let line = command_in_agents_md(agent);
+            // The shell fills in the branch; any branch name will do here.
+            let line = line.replace(SESSION_FROM_BRANCH, "codex/fix-login");
+            let args: Vec<&str> = line.split(' ').collect();
+            assert_eq!(args[0], "~/.agent-sync/bin/agent-sync", "{line}");
+            let parsed = crate::Cli::try_parse_from(
+                std::iter::once("agent-sync").chain(args[1..].iter().copied()),
+            )
+            .unwrap_or_else(|e| panic!("`{line}` doesn't parse: {e}"));
+            let crate::Command::Checkpoint(crate::cmd::checkpoint::Command::Checkpoint(
+                crate::cmd::checkpoint::CheckpointCommand::Save {
+                    session, agent: a, ..
+                },
+            )) = parsed.command
+            else {
+                panic!("`{line}` isn't checkpoint save");
+            };
+            assert_eq!(session, "codex/fix-login");
+            assert_eq!(a, agent.as_str());
+        }
+    }
+}
