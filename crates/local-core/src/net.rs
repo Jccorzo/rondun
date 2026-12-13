@@ -21,16 +21,7 @@ use std::time::Duration;
 /// contract names it.)
 pub const SURFACE_HEADER: &str = "agent-sync-surface";
 
-/// Who a call is made for, as the server's actions see it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Surface {
-    /// The `agent-sync` command, run by a person: no header.
-    Command,
-    /// An agent, through MCP or a hook.
-    Agent,
-    /// The desktop app, through the core's socket.
-    App,
-}
+pub use crate::local::Surface;
 
 /// How long one request may take before it counts as "no answer".
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -207,6 +198,18 @@ impl Server {
     ) -> Reply<T> {
         let route = api::routes::route(name).unwrap_or_else(|| panic!("no route {name}"));
         self.call(route, params, query, body).await
+    }
+
+    /// Calls a filled path with its query string, as the core's socket received it, and
+    /// returns the answer's JSON as it is.
+    pub async fn raw(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Reply<serde_json::Value> {
+        let url = format!("{}{}", self.base, path_and_query);
+        self.send(method, &url, body).await
     }
 
     async fn send<B: Serialize, T: DeserializeOwned>(

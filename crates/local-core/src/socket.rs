@@ -1,0 +1,166 @@
+//! The core's private socket (plan 01, 2 and 4.1): the desktop app and the IDE send `api`'s
+//! paths and JSON, one object per line, and hear the live feed's events.
+//!
+//! The listening side (a Unix socket with mode `0600`, or a named pipe open to this user only)
+//! comes from `platform`; this module serves one connection on any byte stream, so its tests
+//! run on every system.
+//!
+//! A connection's states: `hello` (waiting for the client's [`api::socket::Hello`]), then `open`
+//! (answering requests and pushing events), then closed. A client too old for this core gets
+//! `compatible: false` and the connection closes.
+
+use crate::local::{ApiCall, LocalApi};
+use crate::net::{Reply, Server, Surface};
+use api::socket::{Hello, HelloAnswer, SocketAnswer, SocketEvent, SocketMessage, SocketRequest};
+use api::{ErrorBody, Version};
+use rules::{Code, Millis, Refusal};
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::broadcast;
+
+/// The oldest desktop app or IDE panel this core talks to.
+pub const MINIMUM_CLIENT: Version = Version::new(0, 1, 0);
+
+/// The longest line a client may send: a request with its body.
+pub const MAX_LINE: usize = 1 << 20;
+
+/// What a connection needs besides its stream.
+pub struct Connection<A: LocalApi> {
+    pub api: Arc<A>,
+    /// Requests the store doesn't answer (a team's settings, members, a teammate's checkpoint)
+    /// go to the server, when the machine is signed in.
+    pub server: Option<Server>,
+    pub events: broadcast::Receiver<SocketEvent>,
+    pub now: fn() -> Millis,
+}
+
+/// Serves one connection until the client closes it or sends something unreadable.
+pub async fn serve<S, A>(stream: S, mut c: Connection<A>) -> std::io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    A: LocalApi + 'static,
+{
+    let (read, mut write) = tokio::io::split(stream);
+    let mut lines = BufReader::new(read);
+    let mut line = String::new();
+
+    // State `hello`.
+    if read_line(&mut lines, &mut line).await? == 0 {
+        return Ok(());
+    }
+    let Ok(hello) = serde_json::from_str::<Hello>(&line) else {
+        return Ok(());
+    };
+    let compat = api::compat(
+        hello.client_version,
+        MINIMUM_CLIENT,
+        Version::this(),
+        Version::this(),
+    );
+    let answer = HelloAnswer::new(Version::this(), compat, (c.now)().into());
+    send(&mut write, &answer).await?;
+    if !answer.compatible {
+        return Ok(());
+    }
+
+    // State `open`.
+    loop {
+        line.clear();
+        tokio::select! {
+            n = read_line(&mut lines, &mut line) => {
+                if n? == 0 {
+                    return Ok(());
+                }
+                let Ok(req) = serde_json::from_str::<SocketRequest>(&line) else {
+                    return Ok(());
+                };
+                let answer = respond(&c, &req).await;
+                send(&mut write, &SocketMessage::Answer(answer)).await?;
+            }
+            event = c.events.recv() => match event {
+                Ok(e) => send(&mut write, &SocketMessage::Event(e)).await?,
+                // A slow client missed events: it reads again on its own; carry on.
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return Ok(()),
+            },
+        }
+    }
+}
+
+async fn read_line<R: AsyncBufReadExt + Unpin>(
+    r: &mut R,
+    line: &mut String,
+) -> std::io::Result<usize> {
+    let n = r.read_line(line).await?;
+    if line.len() > MAX_LINE {
+        return Err(std::io::Error::other("line too long"));
+    }
+    Ok(n)
+}
+
+async fn send<W: AsyncWrite + Unpin, T: serde::Serialize>(
+    w: &mut W,
+    msg: &T,
+) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
+    bytes.push(b'\n');
+    w.write_all(&bytes).await?;
+    w.flush().await
+}
+
+/// The answer to one request: the store's, or the server's for what the store doesn't keep.
+async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketAnswer {
+    let call = ApiCall {
+        method: req.method,
+        path: &req.path,
+        body: req.body.as_ref(),
+        surface: Surface::App,
+    };
+    let local = c.api.answer(&call);
+    let (status, body) = match (local, &c.server) {
+        (Some(a), _) => (a.status, a.body),
+        (None, Some(server)) => forward(server, req).await,
+        (None, None) => refused(Refusal::new(Code::SignedOut)),
+    };
+    SocketAnswer {
+        id: req.id,
+        status,
+        body,
+    }
+}
+
+async fn forward(server: &Server, req: &SocketRequest) -> (u16, serde_json::Value) {
+    if api::routes::find(req.method, &req.path).is_none() {
+        return refused(Refusal::new(Code::NotFound));
+    }
+    match server
+        .for_surface(Surface::App)
+        .raw(req.method, &req.path, req.body.as_ref())
+        .await
+    {
+        Reply::Done { status, answer } => (status, answer),
+        Reply::Refused { status, body } => (status, json(&body)),
+        Reply::SignedOut => refused(Refusal::new(Code::SignedOut)),
+        Reply::NotMember(body) | Reply::UpdateRequired(body) => (body.http_status(), json(&body)),
+        // The server didn't answer: the app shows the time of its last answer.
+        Reply::NoAnswer(why) => (
+            503,
+            json(&ErrorBody {
+                error: api::ErrorDetail {
+                    code: api::OpenWord::Unknown("no_answer".into()),
+                    message: format!("The team server didn't answer: {why}"),
+                },
+                current: None,
+            }),
+        ),
+    }
+}
+
+fn refused(r: Refusal) -> (u16, serde_json::Value) {
+    let body = ErrorBody::from_refusal(&r, None);
+    (body.http_status(), json(&body))
+}
+
+fn json<T: serde::Serialize>(t: &T) -> serde_json::Value {
+    serde_json::to_value(t).unwrap_or(serde_json::Value::Null)
+}

@@ -7,12 +7,18 @@
 //! - [`backoff`]: when to ask the server again;
 //! - [`local`]: what the core needs from the local store, as a trait;
 //! - [`sync`]: sending the outbox and reading the feed into the store's copy;
+//! - [`socket`]: the private socket's protocol, on any byte stream;
+//! - [`mcp`]: the MCP server's protocol and tools;
+//! - [`signin`]: connecting this machine with a code approved in the browser;
 //! - [`memory`]: an in-memory store for tests, until `store` implements [`local::Local`].
 
 pub mod backoff;
 pub mod local;
+pub mod mcp;
 pub mod memory;
 pub mod net;
+pub mod signin;
+pub mod socket;
 pub mod sync;
 
 // Dependency edges of the crate map, used by the code to come.
