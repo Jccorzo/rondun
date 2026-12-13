@@ -89,7 +89,7 @@ fn sha_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn one<T: serde::Serialize>(status: u16, view: T, now: Millis) -> Answer {
+pub(super) fn one<T: serde::Serialize>(status: u16, view: T, now: Millis) -> Answer {
     (
         status,
         json(&One {
@@ -249,6 +249,16 @@ impl World {
     /// Whether the caller may see the file: a team file, or its own personal one.
     fn sees(&self, user: &UserId, f: &File) -> bool {
         f.owner.as_ref().is_none_or(|o| o == user)
+    }
+
+    /// Whether `caller` may read the file: [`Self::sees`], and for a cloud key, its scope
+    /// reaches the path (`rules::project::agent_reach`).
+    fn reaches(&self, caller: &Caller, f: &File) -> bool {
+        self.sees(&caller.user, f)
+            && caller.scope.as_ref().is_none_or(|s| {
+                rules::project::agent_reach(s, f.project.as_str(), &f.path)
+                    != rules::project::Reach::None
+            })
     }
 
     /// The live file of a project at a path, for an audience.
@@ -772,7 +782,7 @@ pub(super) fn route(
         w.files
             .files
             .get(id)
-            .is_some_and(|f| f.project == project && w.sees(&caller.user, f))
+            .is_some_and(|f| f.project == project && w.reaches(caller, f))
     };
     Some(match name {
         "project_changes" => {
@@ -793,7 +803,7 @@ pub(super) fn route(
                 .files
                 .iter()
                 .filter(|(_, f)| f.project == project && f.seq > after)
-                .filter(|(_, f)| w.sees(&caller.user, f))
+                .filter(|(_, f)| w.reaches(caller, f))
                 .map(|(id, f)| (f.seq, id.clone()))
                 .collect();
             changed.sort();
@@ -830,7 +840,7 @@ pub(super) fn route(
                     f.project == project
                         && f.state == FileState::Live
                         && f.path.starts_with(&prefix)
-                        && w.sees(&caller.user, f)
+                        && w.reaches(caller, f)
                 })
                 .map(|(id, _)| id.clone())
                 .collect();

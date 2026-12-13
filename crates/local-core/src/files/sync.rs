@@ -1,0 +1,1105 @@
+//! One pass over a project (plan 07, 5.2): repair what a crash left, check the folder, scan it,
+//! send what changed, fetch what the team changed. The project's lock is held per step and per
+//! file, never across a network call; after each call the row and the disk are checked again
+//! before anything changes.
+
+use super::blobs::{Blobs, sha256_hex};
+use super::push::{self, Sent, Wait};
+use super::scan::{self, Depth, Finding, Known};
+use super::{FilesError, folder_of, lock_project};
+use crate::net::{Reply, Server};
+use api::project::{ProjectChanges, ProjectFileContent, ProjectFileView, Projects};
+use api::requests::One;
+use api::{Current, ErrorBody};
+use base64::Engine as _;
+use rules::project::{FolderMove, FolderState, Follow, ProjectHomeMove};
+use rules::project_file::{self as pf, FileSync, HeldBack, SyncMove, VersionSource};
+use rules::repository::Home;
+use rules::{Code, Millis, Refusal};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Instant;
+use store::{DiskChange, DiskStat, FileRow, HeadSeen, ProjectRow, Store, WriteAnswer};
+
+/// What one pass may do.
+#[derive(Clone, Debug)]
+pub struct PassOptions {
+    /// Stop starting new work after this. What isn't done waits for the next pass.
+    pub deadline: Instant,
+    /// Whether a file missing from the folder is recorded as deleted. `false` in a sandbox:
+    /// missing files are put back, and a missing folder is made again, with no person asked.
+    pub record_deletes: bool,
+    /// Whether to send, fetch, or both.
+    pub push: bool,
+    pub pull: bool,
+    /// Files whose path starts with this go first when sending (`personal/plans/`).
+    pub first: Option<String>,
+    /// This machine only reads the project (a sandbox whose key reaches it through a shortcut):
+    /// its files are fetched, and every change here is held back as `read_only`.
+    pub read_only: bool,
+}
+
+impl PassOptions {
+    /// The core's pass: everything, with `budget` to spend.
+    pub fn core(budget: std::time::Duration) -> PassOptions {
+        PassOptions {
+            deadline: Instant::now() + budget,
+            record_deletes: true,
+            push: true,
+            pull: true,
+            first: None,
+            read_only: false,
+        }
+    }
+}
+
+/// What one pass did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PassReport {
+    /// Files the scan looked at.
+    pub scanned: usize,
+    /// Changes the scan recorded.
+    pub changed: usize,
+    /// Writes and deletes the server stored.
+    pub sent: usize,
+    /// Files put in place (or removed) from the team's versions.
+    pub fetched: usize,
+    /// Conflict copies put in the folder.
+    pub conflicts: usize,
+    /// Files held back in this pass.
+    pub held_back: usize,
+    /// Work left for the next pass: the deadline came, or a file waits.
+    pub left: usize,
+    /// Why the pass stopped early, or sending stopped for the whole project.
+    pub stopped: Option<Refusal>,
+}
+
+/// When each project last had a scan that read every file (once an hour, 5.3). Kept in memory:
+/// after a start the first scan reads everything anyway.
+static FULL_SCANS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+/// When a project whose sending stopped (`quota_full`) last tried again.
+static STOPPED_TRIES: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+fn due(map: &Mutex<Option<HashMap<String, Instant>>>, project: &str, every: Millis) -> bool {
+    let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
+    let m = m.get_or_insert_with(HashMap::new);
+    let every = std::time::Duration::from_millis(every.0.max(0) as u64);
+    match m.get(project) {
+        Some(at) if at.elapsed() < every => false,
+        _ => {
+            m.insert(project.to_owned(), Instant::now());
+            true
+        }
+    }
+}
+
+/// Runs one pass over `project`. Never fails: what went wrong is in `stopped`, and the next
+/// pass starts again from what is recorded.
+pub async fn pass(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    server: Option<&Server>,
+    options: &PassOptions,
+) -> PassReport {
+    let mut report = PassReport::default();
+    let mut p = Pass {
+        store,
+        folders,
+        server,
+        options,
+        report: &mut report,
+        blobs: Blobs::new(folders),
+        seq: None,
+    };
+    if let Err(e) = p.run(project).await {
+        p.report.stopped = Some(e.refusal());
+    }
+    report
+}
+
+struct Pass<'a> {
+    store: &'a mut Store,
+    folders: &'a platform::Folders,
+    server: Option<&'a Server>,
+    options: &'a PassOptions,
+    report: &'a mut PassReport,
+    blobs: Blobs,
+    /// The project's newest change number, from the team's list of projects.
+    seq: Option<i64>,
+}
+
+fn now() -> Millis {
+    crate::daemon::system_now()
+}
+
+/// The file at `path` in `folder`, as the system wants it.
+fn disk_path(folder: &Path, path: &str) -> PathBuf {
+    platform::long_path(&folder.join(path))
+}
+
+/// The SHA-256 of a plain file on disk, `None` when there is none.
+fn disk_sha(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => Ok(Some(sha256_hex(&std::fs::read(path)?))),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn stat_of(path: &Path, sha: Option<String>, executable: bool) -> std::io::Result<DiskStat> {
+    let m = std::fs::symlink_metadata(path)?;
+    Ok(DiskStat {
+        sha256: sha,
+        size: m.len() as i64,
+        mtime_ns: scan::mtime_ns(&m),
+        executable: platform::is_executable(&m).unwrap_or(executable),
+    })
+}
+
+fn refusal_of(body: &ErrorBody) -> Refusal {
+    let code = body.error.code.known().unwrap_or(Code::Internal);
+    Refusal::with_message(code, body.error.message.clone())
+}
+
+fn wait_refusal(w: &Wait) -> Refusal {
+    match w {
+        Wait::SignedOut => Refusal::new(Code::SignedOut),
+        Wait::UpdateRequired(b) => refusal_of(b),
+        Wait::NoAnswer(m) => Refusal::with_message(Code::NoAnswer, m.clone()),
+    }
+}
+
+impl Pass<'_> {
+    fn late(&mut self) -> bool {
+        Instant::now() >= self.options.deadline
+    }
+
+    async fn run(&mut self, project: &str) -> Result<(), FilesError> {
+        let p = self.store.project(project)?;
+        if p.follow == Follow::Off {
+            return Ok(());
+        }
+        let folder = folder_of(self.folders, &p);
+        // 1. Repair.
+        self.remove_stray_temps(&folder);
+        let p = self.join(p).await?;
+        let p = self.leave_if_gone(p).await?;
+        if p.home == Home::Leaving {
+            self.clear_leaving(&p, &folder)?;
+        }
+        // Joining may have given the project the team's id.
+        let project = p.id.clone();
+        let p = self.store.project(&project)?;
+        // 2. The folder.
+        if !self.check_folder(&p, &folder)? {
+            return Ok(());
+        }
+        let p = self.store.project(&project)?;
+        let team = matches!(p.home, Home::Team) && self.server.is_some();
+        if team {
+            self.place_conflicts(&p, &folder).await?;
+        }
+        // 3. Scan.
+        if !self.scan(&p, &folder)? {
+            return Ok(());
+        }
+        // 4. Send.
+        if team && self.options.push {
+            self.send(&p, &folder).await?;
+        }
+        // 5. Fetch.
+        if team && self.options.pull {
+            self.fetch(&p, &folder).await?;
+        }
+        if team {
+            self.store.set_project_times(&p.id, None, Some(now()))?;
+        }
+        Ok(())
+    }
+
+    // ---- 1. Repair ----
+
+    /// Temporary files of `platform::replace_file` (`.<name>.<pid>-<n>.tmp`) older than a minute:
+    /// a write that died half way. The file they were meant to replace is whole.
+    fn remove_stray_temps(&mut self, folder: &Path) {
+        fn is_temp(name: &str) -> bool {
+            let Some(rest) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp")) else {
+                return false;
+            };
+            let Some((_, tail)) = rest.rsplit_once('.') else {
+                return false;
+            };
+            let Some((pid, n)) = tail.split_once('-') else {
+                return false;
+            };
+            !pid.is_empty()
+                && !n.is_empty()
+                && pid.bytes().all(|b| b.is_ascii_digit())
+                && n.bytes().all(|b| b.is_ascii_digit())
+        }
+        fn walk(dir: &Path, depth: usize) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in entries.flatten() {
+                let Ok(meta) = e.path().symlink_metadata() else {
+                    continue;
+                };
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                if meta.is_dir() && depth < 64 && !pf::ignored(&format!("{name}/")) {
+                    walk(&e.path(), depth + 1);
+                } else if meta.is_file()
+                    && is_temp(&name)
+                    && meta
+                        .modified()
+                        .ok()
+                        .and_then(|m| m.elapsed().ok())
+                        .is_some_and(|age| age.as_secs() >= 60)
+                {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        walk(folder, 0);
+    }
+
+    /// A project on its way to a team (`joining`): the server is asked to keep it, through each
+    /// of its repositories, or by itself when it has none. The answer may be a project a
+    /// teammate made first: this machine's files then move to that id.
+    async fn join(&mut self, p: ProjectRow) -> Result<ProjectRow, FilesError> {
+        let (Home::Joining, Some(team), Some(server)) = (p.home, p.team_id.clone(), self.server)
+        else {
+            return Ok(p);
+        };
+        let refused = |code: Option<Code>| matches!(code, Some(Code::NameTaken | Code::NotAllowed));
+        let repositories = self.store.project_repositories(&p.id)?;
+        for repository in &repositories {
+            let r = self.store.repository(repository, now())?;
+            // A repository still joining its team: asked once it has the team's id.
+            let Some(team_repository) = r.team_repository_id else {
+                continue;
+            };
+            let body = api::project::RepositoryProjectSet {
+                project: api::ProjectId::new(&p.id),
+                name: Some(p.name.clone()),
+                seen: None,
+            };
+            let reply: Reply<One<api::project::RepositoryProject>> = server
+                .route(
+                    "repository_project_set",
+                    &[&team, &team_repository],
+                    None,
+                    Some(&body),
+                )
+                .await;
+            match reply {
+                Reply::Done { answer, .. } => {
+                    return Ok(self.store.project_joined(&p.id, &answer.view)?);
+                }
+                Reply::Refused { body, .. } if refused(body.error.code.known()) => {
+                    self.report.stopped = Some(refusal_of(&body));
+                    return Ok(self.store.project_home(
+                        &p.id,
+                        ProjectHomeMove::JoinRefused,
+                        None,
+                    )?);
+                }
+                _ => return Ok(p),
+            }
+        }
+        if !repositories.is_empty() {
+            return Ok(p);
+        }
+        let body = api::project::ProjectPut {
+            name: p.name.clone(),
+        };
+        let reply: Reply<One<api::project::ProjectView>> = server
+            .route("project", &[&team, &p.id], None, Some(&body))
+            .await;
+        match reply {
+            Reply::Done { answer, .. } => {
+                let joined = api::project::RepositoryProject {
+                    project: answer.view,
+                    shortcuts: Vec::new(),
+                    attached_now: true,
+                };
+                Ok(self.store.project_joined(&p.id, &joined)?)
+            }
+            Reply::Refused { body, .. } if refused(body.error.code.known()) => {
+                self.report.stopped = Some(refusal_of(&body));
+                Ok(self
+                    .store
+                    .project_home(&p.id, ProjectHomeMove::JoinRefused, None)?)
+            }
+            _ => Ok(p),
+        }
+    }
+
+    /// The team no longer lists the project (it was deleted, or this person left): it moves to
+    /// `leaving` (3.2).
+    async fn leave_if_gone(&mut self, p: ProjectRow) -> Result<ProjectRow, FilesError> {
+        let (Home::Team, Some(team), Some(server)) = (p.home, p.team_id.clone(), self.server)
+        else {
+            return Ok(p);
+        };
+        let reply: Reply<One<Projects>> = server
+            .route::<(), _>("projects", &[&team], None, None)
+            .await;
+        match reply {
+            Reply::Done { answer, .. } => {
+                if let Some(v) = answer.view.projects.iter().find(|v| v.id.as_str() == p.id) {
+                    self.seq = Some(v.seq);
+                    Ok(p)
+                } else {
+                    Ok(self
+                        .store
+                        .project_home(&p.id, ProjectHomeMove::Leave, None)?)
+                }
+            }
+            Reply::NotMember(_) => {
+                Ok(self
+                    .store
+                    .project_home(&p.id, ProjectHomeMove::Leave, None)?)
+            }
+            _ => Ok(p),
+        }
+    }
+
+    /// Leaving, exactly (3.2): a team file whose bytes are a version this machine had from the
+    /// team is removed from disk; an edit never sent and every personal file stay. Then the
+    /// project is this machine's. Safe to repeat.
+    fn clear_leaving(&mut self, p: &ProjectRow, folder: &Path) -> Result<(), FilesError> {
+        let _lock = lock_project(self.folders, &p.id)?;
+        for f in self.store.files(&p.id)? {
+            if f.personal || !f.on_disk || f.sync != FileSync::Synced {
+                continue;
+            }
+            let at = disk_path(folder, &f.path);
+            let now_sha = disk_sha(&at)?;
+            if now_sha.is_some() && now_sha == f.base_sha256 {
+                std::fs::remove_file(&at)?;
+                remove_empty_parents(folder, &at);
+                self.store.record_change(
+                    &DiskChange {
+                        project: p.id.clone(),
+                        path: f.path.clone(),
+                        new_id: uuid::Uuid::new_v4().to_string(),
+                        content: None,
+                        seen: f.disk_sha256.clone(),
+                        made_by: VersionSource::Team,
+                        session: None,
+                    },
+                    now(),
+                )?;
+            }
+        }
+        self.store
+            .project_home(&p.id, ProjectHomeMove::LeftCleared, None)?;
+        Ok(())
+    }
+
+    // ---- 2. The folder (3.8) ----
+
+    /// Whether the pass goes on. A folder never made is made now; a folder that went away
+    /// stops the pass until a person decides, except in a sandbox, where it is put back.
+    fn check_folder(&mut self, p: &ProjectRow, folder: &Path) -> Result<bool, FilesError> {
+        let _lock = lock_project(self.folders, &p.id)?;
+        let look = super::look(self.store, p, folder)?;
+        match (p.folder_state, look) {
+            (FolderState::Ok, super::Look::Ours) => Ok(true),
+            (FolderState::Ok, super::Look::Absent) => {
+                super::make_folder(p, folder)?;
+                Ok(true)
+            }
+            (FolderState::Missing, super::Look::Ours) => {
+                self.store
+                    .folder_move(&p.id, FolderMove::FoundAgain, FolderState::Missing)?;
+                Ok(true)
+            }
+            (_, super::Look::Taken) => {
+                if p.folder_state == FolderState::Ok {
+                    self.store
+                        .folder_move(&p.id, FolderMove::NotFound, FolderState::Ok)?;
+                }
+                self.report.stopped = Some(folder_refusal());
+                Ok(false)
+            }
+            (state, _) if !self.options.record_deletes => {
+                // A sandbox: nobody to ask, and nothing is ever deleted from here.
+                super::make_folder(p, folder)?;
+                let rows = self.store.files(&p.id)?;
+                self.put_back(&rows, folder)?;
+                if state != FolderState::Ok {
+                    self.store.folder_move(&p.id, FolderMove::PutBack, state)?;
+                }
+                Ok(true)
+            }
+            (FolderState::Ok, _) => {
+                self.store
+                    .folder_move(&p.id, FolderMove::NotFound, FolderState::Ok)?;
+                self.report.stopped = Some(folder_refusal());
+                Ok(false)
+            }
+            _ => {
+                self.report.stopped = Some(folder_refusal());
+                Ok(false)
+            }
+        }
+    }
+
+    fn put_back(&mut self, rows: &[FileRow], folder: &Path) -> Result<usize, FilesError> {
+        super::put_back(self.store, &self.blobs, rows, folder, now())
+    }
+
+    // ---- 3. Scan (5.3) ----
+
+    fn scan(&mut self, p: &ProjectRow, folder: &Path) -> Result<bool, FilesError> {
+        let _lock = lock_project(self.folders, &p.id)?;
+        let rows = self.store.files(&p.id)?;
+        let known: Vec<Known> = rows
+            .iter()
+            .filter(|f| f.on_disk)
+            .map(|f| Known {
+                id: f.id.clone(),
+                path: f.path.clone(),
+                present: true,
+                size: f.disk_size,
+                mtime_ns: f.disk_mtime_ns,
+                sha256: f.disk_sha256.clone(),
+                executable: f.executable,
+                // A newer team version this machine is putting in place: finding its bytes on
+                // disk finishes a fetch cut short after the file was replaced.
+                // Only a clean file is fetched; any other goes to the server, which decides.
+                incoming_sha256: (f.head_version > f.base_version
+                    && !f.head_deleted
+                    && (f.sync == FileSync::Synced
+                        || (f.sync == FileSync::HeldBack && f.held == Some(HeldBack::ReadOnly))))
+                .then(|| f.head_sha256.clone())
+                .flatten(),
+            })
+            .collect();
+        let depth = if due(&FULL_SCANS, &p.id, pf::FULL_SCAN_EVERY) {
+            Depth::Full
+        } else {
+            Depth::Quick
+        };
+        let found = scan::scan(folder, &known, &self.blobs, depth, now())?;
+        self.report.scanned += known.len().max(found.findings.len());
+        if found.many_gone {
+            if self.options.record_deletes {
+                self.store
+                    .folder_move(&p.id, FolderMove::ManyGone, FolderState::Ok)?;
+                self.report.stopped = Some(folder_refusal());
+                return Ok(false);
+            }
+            self.put_back(&rows, folder)?;
+        }
+        for finding in found.findings {
+            let change = match finding {
+                Finding::Changed { path, seen, disk } => DiskChange {
+                    project: p.id.clone(),
+                    path,
+                    new_id: uuid::Uuid::new_v4().to_string(),
+                    content: Some(DiskStat {
+                        sha256: disk.sha256,
+                        size: disk.size,
+                        mtime_ns: disk.mtime_ns,
+                        executable: disk.executable,
+                    }),
+                    seen,
+                    made_by: VersionSource::Folder,
+                    session: None,
+                },
+                Finding::Gone { id, path } => {
+                    let Some(row) = rows.iter().find(|r| r.id == id) else {
+                        continue;
+                    };
+                    if !self.options.record_deletes {
+                        self.put_back(std::slice::from_ref(row), folder)?;
+                        continue;
+                    }
+                    DiskChange {
+                        project: p.id.clone(),
+                        path,
+                        new_id: uuid::Uuid::new_v4().to_string(),
+                        content: None,
+                        seen: row.disk_sha256.clone(),
+                        made_by: VersionSource::Folder,
+                        session: None,
+                    }
+                }
+                Finding::FinishPull { id, disk } => {
+                    let row = self.store.file(&id)?;
+                    let stat = DiskStat {
+                        sha256: disk.sha256.clone(),
+                        size: disk.size,
+                        mtime_ns: disk.mtime_ns,
+                        executable: disk.executable,
+                    };
+                    self.store.pulled(
+                        &id,
+                        row.head_version,
+                        disk.sha256.as_deref(),
+                        Some(&stat),
+                        now(),
+                    )?;
+                    self.report.fetched += 1;
+                    continue;
+                }
+            };
+            match self.store.record_change(&change, now()) {
+                Ok(row) => {
+                    self.report.changed += 1;
+                    if row.sync == FileSync::HeldBack {
+                        self.report.held_back += 1;
+                    }
+                }
+                // A tool wrote the file since the rows were read: the next scan sees it.
+                Err(store::StoreError::Refused(r)) if r.code == Code::Stale => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        self.store.set_project_times(&p.id, Some(now()), None)?;
+        Ok(true)
+    }
+
+    // ---- 4. Send (5.5) ----
+
+    async fn send(&mut self, p: &ProjectRow, folder: &Path) -> Result<(), FilesError> {
+        let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
+            return Ok(());
+        };
+        if p.stopped.is_some() && !due(&STOPPED_TRIES, &p.id, Millis::HOUR) {
+            return Ok(());
+        }
+        let mut todo: Vec<FileRow> = self
+            .store
+            .files(&p.id)?
+            .into_iter()
+            .filter(|f| {
+                f.sync == FileSync::Pending
+                    || (f.write_id.is_some() && f.sync != FileSync::Conflict)
+            })
+            .collect();
+        let first = self.options.first.clone();
+        todo.sort_by_key(|f| {
+            let later = !first.as_deref().is_some_and(|pre| f.path.starts_with(pre));
+            (f.write_id.is_none(), later, f.changed_at)
+        });
+        let mut sent = 0;
+        for f in todo {
+            if sent >= pf::SEND_PER_PASS || self.late() {
+                self.report.left += 1;
+                continue;
+            }
+            let Some(write) = self.claim(p, &f)? else {
+                continue;
+            };
+            sent += 1;
+            let answer = match &write.sha256 {
+                Some(sha) => {
+                    let bytes = self.blobs.get(sha)?;
+                    let session = self
+                        .store
+                        .versions(&write.file_id)?
+                        .into_iter()
+                        .find(|v| v.sha256.as_deref() == Some(sha.as_str()))
+                        .and_then(|v| v.session_id);
+                    let body = push::write_body(
+                        &write.path,
+                        write.base_version,
+                        &bytes,
+                        sha,
+                        write.executable,
+                        session.as_deref(),
+                    );
+                    push::sort_write(
+                        server
+                            .route(
+                                "project_file_write",
+                                &[&team, &p.id, &write.file_id, &write.write_id],
+                                None,
+                                Some(&body),
+                            )
+                            .await,
+                    )
+                }
+                None => {
+                    let body = push::delete_body(&write.write_id, write.base_version);
+                    push::sort_delete(
+                        server
+                            .route(
+                                "project_file_delete",
+                                &[&team, &p.id, &write.file_id],
+                                None,
+                                Some(&body),
+                            )
+                            .await,
+                    )
+                }
+            };
+            if !self.settle(p, folder, &write, answer).await? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks a pending file before its first send and claims its write. A write already
+    /// claimed is returned as it is, to be sent again byte for byte.
+    fn claim(
+        &mut self,
+        p: &ProjectRow,
+        f: &FileRow,
+    ) -> Result<Option<store::PendingWrite>, FilesError> {
+        let _lock = lock_project(self.folders, &p.id)?;
+        let f = self.store.file(&f.id)?;
+        if f.write_id.is_none() && f.sync == FileSync::Pending {
+            if self.options.read_only {
+                self.store.hold(&f.id, HeldBack::ReadOnly)?;
+                self.report.held_back += 1;
+                return Ok(None);
+            }
+            if let Some(sha) = &f.disk_sha256 {
+                let bytes = self.blobs.get(sha)?;
+                if let Some(why) = push::hold_back(&f.path, &bytes, false) {
+                    self.store.hold(&f.id, why)?;
+                    self.report.held_back += 1;
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(self
+            .store
+            .claim_write(&f.id, &uuid::Uuid::new_v4().to_string())?)
+    }
+
+    /// Applies one answer. Returns whether sending goes on for this project.
+    async fn settle(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        write: &store::PendingWrite,
+        answer: Sent,
+    ) -> Result<bool, FilesError> {
+        match answer {
+            Sent::Stored(view) => {
+                self.store.settle_write(
+                    &write.write_id,
+                    SyncMove::Accepted {
+                        disk_is_what_was_sent: true,
+                    },
+                    &WriteAnswer::Stored(view),
+                )?;
+                self.report.sent += 1;
+                if p.stopped.is_some() {
+                    self.store.set_stopped(&p.id, None)?;
+                }
+            }
+            Sent::Stale {
+                body,
+                copy: Some(_),
+                ..
+            } => {
+                self.store.settle_write(
+                    &write.write_id,
+                    SyncMove::Stale,
+                    &WriteAnswer::Refused(body),
+                )?;
+                let row = self.store.file(&write.file_id)?;
+                self.place_conflict(p, folder, &row).await?;
+            }
+            // A delete that met a newer edit: dropped; the fetch brings the team's file back.
+            Sent::Stale {
+                body, copy: None, ..
+            } => {
+                self.store.settle_write(
+                    &write.write_id,
+                    SyncMove::DeleteDropped {
+                        disk_is_what_was_sent: true,
+                    },
+                    &WriteAnswer::Refused(body),
+                )?;
+            }
+            Sent::FileGone => {
+                self.store
+                    .reissue_file(&write.file_id, &uuid::Uuid::new_v4().to_string())?;
+            }
+            Sent::QuotaFull(body) => {
+                self.store.settle_write(
+                    &write.write_id,
+                    SyncMove::Refused,
+                    &WriteAnswer::Refused(body.clone()),
+                )?;
+                let why = refusal_of(&body);
+                self.store.set_stopped(&p.id, Some(&why))?;
+                self.report.stopped = Some(why);
+                return Ok(false);
+            }
+            Sent::Refused(body) => {
+                self.store.settle_write(
+                    &write.write_id,
+                    SyncMove::Refused,
+                    &WriteAnswer::Refused(body),
+                )?;
+            }
+            Sent::NotMember(body) => {
+                self.store
+                    .project_home(&p.id, ProjectHomeMove::Leave, None)?;
+                self.report.stopped = Some(refusal_of(&body));
+                return Ok(false);
+            }
+            Sent::Wait(w) => {
+                self.report.stopped = Some(wait_refusal(&w));
+                self.report.left += 1;
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    // ---- Conflicts (3.7) ----
+
+    async fn place_conflicts(&mut self, p: &ProjectRow, folder: &Path) -> Result<(), FilesError> {
+        for f in self.store.files(&p.id)? {
+            if f.sync == FileSync::Conflict {
+                self.place_conflict(p, folder, &f).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The steps of 3.7, each from the blob folder, each safe to repeat: the copy with the bytes
+    /// that were sent, then the original with the team's head, unless the person edited again.
+    async fn place_conflict(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        f: &FileRow,
+    ) -> Result<(), FilesError> {
+        let Some(body) = f
+            .answer
+            .as_deref()
+            .and_then(|a| serde_json::from_str::<ErrorBody>(a).ok())
+        else {
+            return Ok(());
+        };
+        let Some(Current::ProjectFile(now_file)) = body.current else {
+            return Ok(());
+        };
+        let (Some(copy), Some(sent)) = (now_file.conflict_copy.clone(), f.write_sha256.clone())
+        else {
+            return Ok(());
+        };
+        // 1. The copy.
+        {
+            let _lock = lock_project(self.folders, &p.id)?;
+            let at = disk_path(folder, &copy.path);
+            if disk_sha(&at)?.as_deref() != Some(sent.as_str()) && at.symlink_metadata().is_err() {
+                let bytes = self.blobs.get(&sent)?;
+                write_whole(&at, &bytes, f.write_executable.unwrap_or(false))?;
+            }
+        }
+        // 2. or 3. The original: the team's head, fetched before the lock is taken again.
+        let head = &now_file.file;
+        let head_bytes = match &head.sha256 {
+            Some(sha) if !self.blobs.has(sha) => Some(self.content(p, head).await?),
+            Some(sha) => Some(self.blobs.get(sha)?),
+            None => None,
+        };
+        let _lock = lock_project(self.folders, &p.id)?;
+        let at = disk_path(folder, &f.path);
+        let on_disk = disk_sha(&at)?;
+        let untouched = on_disk.as_deref() == Some(sent.as_str());
+        // The head is already there: an earlier try replaced the file and stopped before the
+        // row moved. That is step 2 done, not a new edit.
+        let replaced = on_disk.is_some()
+            && on_disk == head.sha256
+            && f.disk_sha256.as_deref() == Some(sent.as_str());
+        if untouched {
+            match &head_bytes {
+                Some(bytes) => write_whole(&at, bytes, head.executable)?,
+                None => {
+                    std::fs::remove_file(&at)?;
+                    remove_empty_parents(folder, &at);
+                }
+            }
+        }
+        self.store
+            .conflict_placed(&f.id, &copy, untouched || replaced)?;
+        self.report.conflicts += 1;
+        Ok(())
+    }
+
+    // ---- 5. Fetch (5.6) ----
+
+    async fn fetch(&mut self, p: &ProjectRow, folder: &Path) -> Result<(), FilesError> {
+        let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
+            return Ok(());
+        };
+        let mut cursor = p.cursor;
+        if self.seq.is_none_or(|seq| seq > cursor) {
+            loop {
+                if self.late() {
+                    self.report.left += 1;
+                    break;
+                }
+                let query = format!("after={cursor}&limit={}", pf::LIST_LIMIT);
+                let reply: Reply<One<ProjectChanges>> = server
+                    .route::<(), _>("project_changes", &[&team, &p.id], Some(&query), None)
+                    .await;
+                let page = match reply {
+                    Reply::Done { answer, .. } => answer.view,
+                    Reply::NotMember(_) => {
+                        self.store
+                            .project_home(&p.id, ProjectHomeMove::Leave, None)?;
+                        return Ok(());
+                    }
+                    _ => return Ok(()),
+                };
+                if page.reset {
+                    self.store.reset_cursor(&p.id)?;
+                    if cursor == 0 {
+                        break;
+                    }
+                    cursor = 0;
+                    continue;
+                }
+                let mut whole = true;
+                for view in &page.files {
+                    if !self.record_head(p, folder, view)? {
+                        whole = false;
+                    }
+                }
+                if !whole {
+                    break;
+                }
+                self.store.set_cursor(&p.id, page.next_after)?;
+                cursor = page.next_after;
+                if !page.more {
+                    break;
+                }
+            }
+        }
+        self.put_heads_in_place(p, folder).await
+    }
+
+    /// Records one change of the team's. A file of this machine, never sent, at the same path
+    /// is moved aside first if it is held back (a rename loses no bytes). Returns whether the
+    /// change is recorded.
+    fn record_head(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        view: &ProjectFileView,
+    ) -> Result<bool, FilesError> {
+        let _lock = lock_project(self.folders, &p.id)?;
+        match self.store.record_head(&p.id, view)? {
+            HeadSeen::PathTaken(local) => {
+                if local.sync != FileSync::HeldBack || local.base_version != 0 {
+                    // Pending: its send gets `stale` and a conflict copy.
+                    return Ok(true);
+                }
+                let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
+                let aside = pf::conflict_path(&local.path, "this machine", now(), taken);
+                let from = disk_path(folder, &local.path);
+                let to = disk_path(folder, &aside);
+                if from.symlink_metadata().is_ok() {
+                    std::fs::rename(&from, &to)?;
+                }
+                self.store.move_aside(&local.id, &aside)?;
+                Ok(!matches!(
+                    self.store.record_head(&p.id, view)?,
+                    HeadSeen::PathTaken(_)
+                ))
+            }
+            _ => Ok(true),
+        }
+    }
+
+    /// Every clean file whose team version is newer than the disk's: fetched and put in place,
+    /// or removed. Each is checked against the disk again, under the lock, just before.
+    async fn put_heads_in_place(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+    ) -> Result<(), FilesError> {
+        let todo: Vec<FileRow> = self
+            .store
+            .files(&p.id)?
+            .into_iter()
+            .filter(|f| {
+                f.head_version > f.base_version
+                    && (f.sync == FileSync::Synced
+                        || (f.sync == FileSync::HeldBack && f.held == Some(HeldBack::ReadOnly)))
+            })
+            .collect();
+        for f in todo {
+            if self.late() {
+                self.report.left += 1;
+                continue;
+            }
+            if f.head_deleted {
+                self.remove_pulled(p, folder, &f)?;
+                continue;
+            }
+            let bytes = match self.content_of(p, &f).await {
+                Ok(Some(b)) => b,
+                // No answer, or bytes that don't match: tried again next pass.
+                Ok(None) | Err(_) => {
+                    self.report.left += 1;
+                    continue;
+                }
+            };
+            self.replace_pulled(p, folder, &f, &bytes)?;
+        }
+        Ok(())
+    }
+
+    fn replace_pulled(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        f: &FileRow,
+        bytes: &(Vec<u8>, i64, bool),
+    ) -> Result<(), FilesError> {
+        let (bytes, version, executable) = (&bytes.0, bytes.1, bytes.2);
+        let _lock = lock_project(self.folders, &p.id)?;
+        let f = self.store.file(&f.id)?;
+        let at = disk_path(folder, &f.path);
+        let on_disk = disk_sha(&at)?;
+        if on_disk != f.disk_sha256 && !(on_disk.is_none() && !f.on_disk) {
+            // The person changed it since the scan: the next scan records it, and it is sent.
+            return Ok(());
+        }
+        let sha = self.blobs.put(bytes)?;
+        // A file open in another program on Windows can't be replaced: tried again next pass.
+        if let Err(e) = write_whole(&at, bytes, executable) {
+            self.report.left += 1;
+            let _ = e;
+            return Ok(());
+        }
+        let stat = stat_of(&at, Some(sha.clone()), executable)?;
+        self.store
+            .pulled(&f.id, version, Some(&sha), Some(&stat), now())?;
+        self.report.fetched += 1;
+        Ok(())
+    }
+
+    fn remove_pulled(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        f: &FileRow,
+    ) -> Result<(), FilesError> {
+        let _lock = lock_project(self.folders, &p.id)?;
+        let f = self.store.file(&f.id)?;
+        let at = disk_path(folder, &f.path);
+        if disk_sha(&at)? != f.disk_sha256 {
+            return Ok(());
+        }
+        if f.on_disk {
+            match std::fs::remove_file(&at) {
+                Ok(()) => remove_empty_parents(folder, &at),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    self.report.left += 1;
+                    return Ok(());
+                }
+            }
+        }
+        self.store
+            .pulled(&f.id, f.head_version, None, None, now())?;
+        self.report.fetched += 1;
+        Ok(())
+    }
+
+    /// The bytes of a file's newest team version, checked against their SHA-256: from the blob
+    /// folder when this machine has them, else from the server.
+    async fn content_of(
+        &mut self,
+        p: &ProjectRow,
+        f: &FileRow,
+    ) -> Result<Option<(Vec<u8>, i64, bool)>, FilesError> {
+        let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
+            return Ok(None);
+        };
+        let query = format!("version={}", f.head_version);
+        let reply: Reply<One<ProjectFileContent>> = server
+            .route::<(), _>("project_file", &[&team, &p.id, &f.id], Some(&query), None)
+            .await;
+        let Reply::Done { answer, .. } = reply else {
+            return Ok(None);
+        };
+        let c = answer.view;
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&c.content) else {
+            return Ok(None);
+        };
+        if c.version.sha256.as_deref() != Some(sha256_hex(&bytes).as_str()) {
+            return Ok(None);
+        }
+        Ok(Some((bytes, c.version.version, c.version.executable)))
+    }
+
+    /// The content of a team file's newest version, for a conflict's original.
+    async fn content(
+        &mut self,
+        p: &ProjectRow,
+        head: &ProjectFileView,
+    ) -> Result<Vec<u8>, FilesError> {
+        let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
+            return Err(FilesError::Refused(Refusal::new(Code::NoAnswer)));
+        };
+        let query = format!("version={}", head.version);
+        let reply: Reply<One<ProjectFileContent>> = server
+            .route::<(), _>(
+                "project_file",
+                &[&team, &p.id, head.id.as_str()],
+                Some(&query),
+                None,
+            )
+            .await;
+        let Reply::Done { answer, .. } = reply else {
+            return Err(FilesError::Refused(Refusal::new(Code::NoAnswer)));
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&answer.view.content)
+            .map_err(|_| FilesError::Refused(Refusal::new(Code::NoAnswer)))?;
+        if head.sha256.as_deref() != Some(sha256_hex(&bytes).as_str()) {
+            return Err(FilesError::Refused(Refusal::new(Code::NoAnswer)));
+        }
+        self.blobs.put(&bytes)?;
+        Ok(bytes)
+    }
+}
+
+fn folder_refusal() -> Refusal {
+    Refusal::with_message(
+        Code::WrongState,
+        "The project folder needs a person's decision first: agent-sync files status.",
+    )
+}
+
+/// Writes a file whole, making its folders, with the run bit the team's version has.
+pub(crate) fn write_whole(at: &Path, bytes: &[u8], executable: bool) -> std::io::Result<()> {
+    if let Some(parent) = at.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    platform::replace_file(at, bytes)?;
+    platform::set_executable(at, executable)
+}
+
+/// Removes the folders above `file` that are empty now, up to the project folder.
+fn remove_empty_parents(folder: &Path, file: &Path) {
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        if d == folder || !d.starts_with(folder) || std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+}

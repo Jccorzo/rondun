@@ -195,6 +195,19 @@ pub trait LocalApi: Send + Sync {
     /// An item of a repository by its id or its issue number (`#42` or `42`).
     fn item_by_ref(&self, repo: &RepositoryId, text: &str) -> LocalResult<Option<api::ItemId>>;
 
+    /// One of the four project file tools (plan 07, 4.4), for this session. Only an API with
+    /// a store and this machine's folders keeps project files.
+    fn files_tool(
+        &self,
+        _session: &HandleRef,
+        _call: &FilesCall,
+    ) -> Result<serde_json::Value, rules::Refusal> {
+        Err(rules::Refusal::with_message(
+            rules::Code::Unavailable,
+            "Project files are kept by agent-sync's store on this machine, which this server doesn't open.",
+        ))
+    }
+
     /// `sync_lookup`: search the checkpoint this session continues.
     fn lookup(
         &self,
@@ -206,6 +219,16 @@ pub trait LocalApi: Send + Sync {
             "This session continues no checkpoint.",
         ))
     }
+}
+
+/// A call of one of the project file tools, its input read whole: a key the tool doesn't know
+/// was refused before this is made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FilesCall {
+    List(api::project::FilesListInput),
+    Read(api::project::FileReadInput),
+    Write(api::project::FileWriteInput),
+    History(api::project::FileHistoryInput),
 }
 
 /// The routes whose writes wait in the outbox of a team repository.

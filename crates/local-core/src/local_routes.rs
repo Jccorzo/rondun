@@ -39,6 +39,12 @@ pub trait MachineFacts: Send + Sync {
     fn repositories(&self) -> Result<Vec<LocalRepository>, String>;
     /// The newest hook event of a tool on this machine.
     fn last_event_of(&self, agent: Agent) -> Result<Option<Millis>, String>;
+
+    /// One of the project files routes (`api::routes::LOCAL_PROJECT_ROUTES`). `None`: this store
+    /// keeps no project files.
+    fn project_route(&self, _call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        None
+    }
 }
 
 impl MachineFacts for StoreLocal {
@@ -64,6 +70,125 @@ impl MachineFacts for StoreLocal {
     fn last_event_of(&self, agent: Agent) -> Result<Option<Millis>, String> {
         self.with(|s, now| s.last_event_of(agent, now))
             .map_err(|e| e.to_string())
+    }
+
+    fn project_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        let folders = self.files_folders()?.clone();
+        Some(self.with(|s, now| project_answer(s, &folders, call, now)))
+    }
+}
+
+/// The answer to a project files route, from the store and the folders (plan 07, 4.6).
+fn project_answer(
+    s: &mut store::Store,
+    folders: &platform::Folders,
+    call: &ApiCall<'_>,
+    now: Millis,
+) -> ApiAnswer {
+    use crate::files::{FilesError, views};
+    let Some(matched) = api::routes::find(call.method, call.path) else {
+        return refuse(Code::NotFound, "No such route.", None);
+    };
+    let param = |name: &str| matched.param(name).unwrap_or_default().to_owned();
+    let one = |view: serde_json::Value| ApiAnswer {
+        status: 200,
+        body: {
+            let mut body = view;
+            if let Some(o) = body.as_object_mut() {
+                o.insert(
+                    "server_time".into(),
+                    serde_json::to_value(api::Time::from(now)).unwrap_or_default(),
+                );
+            }
+            body
+        },
+    };
+    fn view<T: serde::Serialize>(
+        r: Result<T, FilesError>,
+    ) -> Result<serde_json::Value, FilesError> {
+        r.map(|v| serde_json::to_value(v).unwrap_or_default())
+    }
+    fn input<T: serde::de::DeserializeOwned>(call: &ApiCall<'_>) -> Result<T, FilesError> {
+        serde_json::from_value(call.body.cloned().unwrap_or_default()).map_err(|e| {
+            FilesError::Refused(Refusal::with_message(
+                Code::BadInput,
+                format!("The request's body doesn't fit: {e}"),
+            ))
+        })
+    }
+    let surface = call.surface;
+    let project = param("project");
+    let answer = match matched.route.name {
+        "local_projects" => view(views::projects(s, folders, surface)),
+        "local_project_files" => view(views::files(s, folders, &project)),
+        "local_project_file_versions" => {
+            view(views::versions(s, folders, &project, &param("file")))
+        }
+        "local_project_file_restore" => input(call).and_then(|b| {
+            view(views::restore(
+                s,
+                folders,
+                &project,
+                &param("file"),
+                &b,
+                now,
+            ))
+        }),
+        "local_project_folder" => input(call).and_then(|b| {
+            view(views::folder_decision(
+                s, folders, &project, &b, surface, now,
+            ))
+        }),
+        "local_project_follow" => {
+            input(call).and_then(|b| view(views::follow(s, folders, &project, &b, surface)))
+        }
+        "local_project_share" => {
+            input(call).and_then(|b| view(views::share(s, folders, &project, &b, surface)))
+        }
+        // The socket pokes the core after this request: its next pass runs at once.
+        "local_project_sync" => s
+            .project(&project)
+            .map_err(FilesError::from)
+            .and_then(|p| view(views::project_view(s, folders, &p, surface))),
+        "local_repository_project" => input(call).and_then(|b| {
+            view(views::repository_project(
+                s,
+                folders,
+                &param("repository"),
+                &b,
+                surface,
+            ))
+        }),
+        "local_shortcut" => input(call).and_then(|b| {
+            view(views::put_shortcut(
+                s,
+                &param("repository"),
+                &param("shortcut"),
+                &b,
+                surface,
+            ))
+        }),
+        "local_shortcut_remove" => view(views::remove_shortcut(
+            s,
+            &param("repository"),
+            &param("shortcut"),
+            surface,
+        )),
+        _ => return refuse(Code::NotFound, "No such route.", None),
+    };
+    match answer {
+        Ok(v) => one(v),
+        Err(e) => {
+            let r = e.refusal();
+            // A stale decision carries the project as it is now, so the app shows it.
+            let current = (r.code == Code::Stale)
+                .then(|| s.project(&project).ok())
+                .flatten()
+                .and_then(|p| views::project_view(s, folders, &p, surface).ok())
+                .map(|v| Current::LocalProject(Box::new(v)));
+            let body = ErrorBody::from_refusal(&r, current);
+            json(body.http_status(), &body)
+        }
     }
 }
 
@@ -179,11 +304,11 @@ impl LocalRoutes {
                     None => self.apply(s, agent, &r),
                 })
             }
-            _ if api::routes::LOCAL_PROJECT_ROUTES.contains(&name) => refuse(
-                Code::Unavailable,
-                "Project files aren't built in this version yet.",
-                None,
-            ),
+            _ if api::routes::LOCAL_PROJECT_ROUTES.contains(&name) => {
+                self.facts.project_route(call).unwrap_or_else(|| {
+                    refuse(Code::Unavailable, "This core keeps no project files.", None)
+                })
+            }
             _ => return None,
         })
     }

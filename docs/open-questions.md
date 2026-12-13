@@ -571,6 +571,44 @@ G3. **New actions.** `rules::actions::Action` gained `override_gate` ("Let it me
 
 ## Project files (plan 07)
 
+PF0. **The contract commits (for P6).** C1 is 03b6ce7 with 765a271, on `main` as 95aab75. The
+    second contract commit is e23db8f: `SyncMove::DeleteDropped`, `FileWriteInput.project`,
+    file tool inputs that refuse unknown keys, `LocalProjectView.share_to`,
+    `LocalFileView.secret` (see PF1).
+PF11. **Store version 6 (files-store), where it differs from plan 07, 3.6 and 12.2.** The code is
+    the truth.
+    - `projects.read_only` (0/1, P4): a project reached only through shortcuts. Its files are
+      held back as `read_only` and pulled, never sent. `seen_project` leaves it 0; P4 sets it.
+    - `project_files` keeps the write in flight whole (`write_id`, `write_sha256`, `write_base`,
+      `write_executable`; `write_sha256` NULL is a delete), so a resend is byte for byte the
+      first. It also keeps the team's head as `head_version`, `head_deleted` and `head_sha256`.
+      A CHECK ties `head_sha256` to a live head.
+    - A present file may lack its SHA-256 only when held back as `too_large`: its bytes are
+      never read. A `synced` row is either on disk as its base, or gone with the team's head a
+      delete or with no base (a team file not fetched yet).
+    - A delete the server drops (5.5, `DeleteDropped`) leaves the row `synced`, gone, with
+      `base_version = 0` and the team's head: exactly the row `record_head` makes for a team
+      file never fetched, so the next pass fetches it. Nothing on disk is based on a version
+      any more, so 0 is the true base, not a stand-in. If a new file was made at the path
+      meanwhile, it stays `pending` on its old base and meets the team's version as a conflict.
+    - `record_change` decides `too_large`, `bad_name` (`check_path`, or a twin by letter case)
+      and `read_only` itself. The core holds secrets with `hold`.
+    - `settle_write` with a write id no row holds is `not_found` and changes nothing. If the
+      server answered with another file id, the row and its history take that id.
+    - `record_head` answers `HeadSeen` (`Current`, `Fetch`, `Remove`, `Later`, `PathTaken`).
+      `pulled(id, version, sha256: Option, on_disk: Option, now)` also records a pulled
+      delete.
+    - `adopt_project` refuses with `stale` when both projects have a file at one path.
+    - `left_cleared` deletes the team rows gone from disk with no write in flight, whatever
+      their sync, but only while the project's home is `leaving`. The rest become this
+      machine's again.
+    - `prune_file_history` removes gone rows only when the team's head is a delete, or the file
+      never reached the team.
+    - Also in the store: `create_project`, `project_repositories`, `seen_project` (first sight
+      of a project the team has), `reset_cursor`, `set_project_times`, `shortcuts`,
+      `move_aside`.
+    - Left to P4: `take_files_line` (and its test, `the_files_line_is_taken_once_per_session`)
+      and `keep_cloud_projects`. The column `sessions.files_line_at` is in version 6.
 PF1. **Where the landed contract differs from plan 07, section 4.** The code is the truth; these
     are the names that landed with the contract commit.
     - Answers use `OpenWord<…>`, `Time`, `PersonRef` and `Vec<ActionView>`, like every other
@@ -624,6 +662,14 @@ PF1. **Where the landed contract differs from plan 07, section 4.** The code is 
       longer than the whole budget can't be cut, so the line can then pass 700 bytes.
     - `conflict_path` treats an extension longer than 15 bytes as part of the name, and puts a
       copy that can't fit in its folder (path over 400 bytes) at the top of the project.
+    - Second contract commit: `SyncMove::DeleteDropped { disk_is_what_was_sent }` (5.5, a
+      delete answered `stale` with no conflict copy: `pending → synced` when the file is still
+      gone here, else it stays `pending` on its old base). `FileWriteInput.project` (only the
+      repository's own project can be written; P2 refuses another with `not_allowed`). The four
+      file tools' inputs refuse a key they don't know (`deny_unknown_fields`); the older tools'
+      inputs and the wire types between client and server are as they were.
+      `LocalProjectView.share_to: Option<TeamRef>` and `LocalFileView.secret` (the kind of
+      secret, as a phrase) answer the desktop's PF5, items 1 and 3; both default to none.
 
 PF21. **A read-only project in a sandbox needs one more word and one more move (for P1's second
     contract commit).** In a cloud sandbox the source project of a shortcut is pulled read-only
@@ -668,3 +714,34 @@ PF5. **The desktop's Files screen (files-desktop).** Decided while building it; 
     9. **"The plan" in Continue** is listed when this machine has the session's saved plan file
        (`LocalFileView.plan_of`). The app can't see whether a checkpoint holds `plan.md`; the
        saved file is the same plan.
+
+PF22. **`share_to` names the team by its id (files-core).** The store keeps no team names, so
+    `LocalProjectView.share_to` has `name` equal to the team's id until a name is kept on this
+    machine. The desktop app may show the id, or look the name up from the server.
+
+PF23. **Names that aren't UTF-8 are skipped (files-core).** The walk never tracks a file or folder
+    whose name isn't valid UTF-8 (possible on Linux): a path in rows and on the wire is text.
+    It counts among the skipped names `files status` could show.
+
+PF24. **What a machine sends with (files-core).** Writes and deletes go with the machine's token,
+    whose surface is `command`, a person's. A delete found by the scan is the person's: the
+    person removed the file. An agent's write through the tools goes the same way, attributed
+    to its session in the version row (`session`).
+
+PF25. **No cross-process poke after a tool's write (files-core).** The MCP server and
+    `agent-sync files` don't wake the core: its pass runs every 5 seconds (`POLL_EVERY_MS`), so a
+    tool's write reaches the team within about 5 seconds, not 1 or 2. The desktop's routes do
+    wake it (the socket pokes after any request that isn't a GET).
+
+PF26. **`files pull` and `files push` for tools without hooks in the cloud (6.5).** Not in
+    `cmd/files.rs` yet: they are the sandbox's session-start and turn-end steps, which
+    `local_core::files::cloud::at_event` runs. The files-hook area wires them, or asks files-core
+    to add the two subcommands calling it.
+
+PF27. **Putting back a file over 1 MiB (files-core).** Its bytes are never kept, so "Put the files
+    back" can't write it again from this machine; it stays gone, and `files status` keeps
+    counting it as missing until a person deletes it or puts it back by hand.
+
+PF28. **A secret's sentence in `sync_file_write`'s answer (files-core).** The answer is
+    `FileWritten` with one more key, `message`: "Saved on this machine. Not sent to the team: it
+    holds a secret." `FileWritten` has no field for it; the contract could add one.

@@ -15,6 +15,8 @@
 //! - every change adds a numbered feed event;
 //! - project files: a write says the version it saw; a late one becomes a conflict copy, and
 //!   the answer is 409 `stale` (`files`);
+//! - a cloud key acts as an agent of its maker, on its repository's project and shortcuts only
+//!   (`cloud`);
 //! - 401 for an unknown token, 403 `not_member` for someone not in the team.
 //!
 //! Tests can also stop answering ([`FakeServer::set_reachable`]): connections are then closed
@@ -44,6 +46,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod cloud;
 mod files;
 pub use files::ServerFile;
 
@@ -471,12 +474,16 @@ struct World {
     files: files::Files,
     /// Every request body, in order, so a test can say a content was never sent.
     bodies: Vec<Vec<u8>>,
+    /// Cloud keys and repositories' shortcuts.
+    cloud: cloud::Cloud,
 }
 
-/// Who calls: the machine and its person.
+/// Who calls: the machine and its person. A cloud key calls as an agent of its maker, limited
+/// to the scope of its repository.
 struct Caller {
     machine: MachineId,
     user: UserId,
+    scope: Option<rules::project::Scope>,
 }
 
 type Answer = (u16, serde_json::Value);
@@ -532,6 +539,7 @@ impl World {
             counts: HashMap::new(),
             files: files::Files::default(),
             bodies: Vec::new(),
+            cloud: cloud::Cloud::default(),
         }
     }
 
@@ -1003,11 +1011,15 @@ fn route(
         }
         _ => {}
     }
+    if let Some(answer) = cloud::route(w, m, token, body, now) {
+        return answer;
+    }
     let caller = match token.and_then(|t| w.tokens.get(t)).and_then(|id| {
         let mach = w.machines.get(id)?;
         (!mach.removed).then(|| Caller {
             machine: id.clone(),
             user: mach.user.clone(),
+            scope: None,
         })
     }) {
         Some(c) => c,
