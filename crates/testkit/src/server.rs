@@ -330,6 +330,8 @@ struct Session {
     last_event_at: Millis,
     ended_at: Option<Millis>,
     last_seq: Option<i64>,
+    /// Paths it edited, with the last time.
+    touched: BTreeMap<String, Millis>,
 }
 
 struct Claim {
@@ -580,6 +582,20 @@ impl World {
             ended_at: s.ended_at.map(Into::into),
             share: ShareStatus::Shared.into(),
             actions: Vec::new(),
+            touched: if s.state.is_open() {
+                let mut t: Vec<TouchView> = s
+                    .touched
+                    .iter()
+                    .map(|(path, at)| TouchView {
+                        path: path.clone(),
+                        at: (*at).into(),
+                    })
+                    .collect();
+                t.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.path.cmp(&b.path)));
+                t
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -1252,6 +1268,7 @@ fn apply_change(
                         last_event_at: now,
                         ended_at: None,
                         last_seq: Some(change.seq),
+                        touched: BTreeMap::new(),
                     },
                 );
             } else {
@@ -1282,7 +1299,22 @@ fn apply_change(
             w.event(repo, api::feed::FeedKind::Session, session.as_str(), now);
             Ok(if from.is_none() { 201 } else { 200 })
         }
-        ChangeBody::Touched { .. } => Ok(200),
+        ChangeBody::Touched { session, paths } => {
+            let Some(s) = w.sessions.get_mut(session) else {
+                return Err(Refusal::new(Code::NotFound));
+            };
+            if &s.repository != repo {
+                return Err(Refusal::new(Code::NotFound));
+            }
+            if !s.state.is_open() {
+                return Err(Refusal::new(Code::SessionOver));
+            }
+            for p in paths {
+                s.touched.insert(p.clone(), now);
+            }
+            w.event(repo, api::feed::FeedKind::Session, session.as_str(), now);
+            Ok(200)
+        }
         ChangeBody::ItemCreated { item, title } => {
             rules::item::check_title(title)?;
             match w.items.get(item) {

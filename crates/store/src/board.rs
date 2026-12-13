@@ -51,6 +51,7 @@ fn session_view(
         ended_at: s.ended_at.map(Into::into),
         share: s.share.into(),
         actions: api::views::action_views(rules::actions::session_actions(s.status, actor)),
+        touched: Vec::new(),
     }
 }
 

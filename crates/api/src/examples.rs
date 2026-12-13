@@ -112,6 +112,14 @@ pub fn session(word: SessionWord) -> SessionView {
         ended_at: closed.then(|| at(-1)),
         share: ShareStatus::Shared.into(),
         actions: action_views(actions::session_actions(status, &reader())),
+        touched: if closed {
+            Vec::new()
+        } else {
+            vec![TouchView {
+                path: "src/checkout/cart.rs".into(),
+                at: at(-3),
+            }]
+        },
     }
 }
 

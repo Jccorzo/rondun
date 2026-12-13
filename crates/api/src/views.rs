@@ -70,6 +70,20 @@ pub struct SessionView {
     pub ended_at: Option<Time>,
     pub share: OpenWord<ShareStatus>,
     pub actions: Vec<ActionView>,
+    /// The paths an open session really edited, each with when it last did, newest first; empty
+    /// for a closed session. A teammate's edit check reads them to warn before an edit; how
+    /// recent counts is decided by `rules`, when read. Missing in copies saved before it
+    /// existed: read as none.
+    #[serde(default)]
+    pub touched: Vec<TouchView>,
+}
+
+/// A path a session edited (`touches`), with the last time it did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TouchView {
+    /// A repository path with `/`, the same form as [`PathView::path`].
+    pub path: String,
+    pub at: Time,
 }
 
 /// Who holds an item now.

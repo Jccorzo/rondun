@@ -3828,6 +3828,14 @@
         "share": {
           "$ref": "#/$defs/ShareStatusOrUnknown"
         },
+        "touched": {
+          "default": [],
+          "description": "The paths an open session really edited, each with when it last did, newest first; empty\nfor a closed session. A teammate's edit check reads them to warn before an edit; how\nrecent counts is decided by `rules`, when read. Missing in copies saved before it\nexisted: read as none.",
+          "items": {
+            "$ref": "#/$defs/TouchView"
+          },
+          "type": "array"
+        },
         "word": {
           "$ref": "#/$defs/SessionWordOrUnknown"
         }
@@ -3916,6 +3924,14 @@
         },
         "share": {
           "$ref": "#/$defs/ShareStatusOrUnknown"
+        },
+        "touched": {
+          "default": [],
+          "description": "The paths an open session really edited, each with when it last did, newest first; empty\nfor a closed session. A teammate's edit check reads them to warn before an edit; how\nrecent counts is decided by `rules`, when read. Missing in copies saved before it\nexisted: read as none.",
+          "items": {
+            "$ref": "#/$defs/TouchView"
+          },
+          "type": "array"
         },
         "word": {
           "$ref": "#/$defs/SessionWordOrUnknown"
@@ -4957,6 +4973,23 @@
       "required": [
         "server_time",
         "tools"
+      ],
+      "type": "object"
+    },
+    "TouchView": {
+      "description": "A path a session edited (`touches`), with the last time it did.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "path": {
+          "description": "A repository path with `/`, the same form as [`PathView::path`].",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "at"
       ],
       "type": "object"
     },

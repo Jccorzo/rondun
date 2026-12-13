@@ -189,6 +189,12 @@
         "name": "Ana"
       },
       "share": "shared",
+      "touched": [
+        {
+          "at": 1797163020000,
+          "path": "src/checkout/cart.rs"
+        }
+      ],
       "word": "working"
     },
     {
@@ -214,6 +220,12 @@
         "name": "Ana"
       },
       "share": "shared",
+      "touched": [
+        {
+          "at": 1797163020000,
+          "path": "src/checkout/cart.rs"
+        }
+      ],
       "word": "stopped"
     }
   ]
