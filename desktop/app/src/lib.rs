@@ -345,7 +345,7 @@ fn show_window(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         if let Ok(opened) = task.await {
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 cx.global_mut::<Desk>().window = Some(opened);
                 cx.activate(true);
             });
