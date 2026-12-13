@@ -631,6 +631,6 @@ PF21. **A read-only project in a sandbox needs one more word and one more move (
     the blob folder and replaced by the team's version. Asked of P1: `HeldBack::ReadOnly`
     (`read_only`, "From another project: read only") and `file_sync_step(HeldBack, Pulled) ->
     Synced`, so the scan holds such an edit back and the next fetch puts the team's file in its
-    place, each by `rules`. Until then a changed file of a read-only project stays `pending`, is
-    never sent, and the fetch only records the head: nothing is lost, and the file stays as the
-    agent left it.
+    place, each by `rules`.
+    **Settled** by P1 in 765a271: `HeldBack::ReadOnly` and `(held_back, Pulled) -> synced` are in
+    the contract; files-core holds such an edit back as `read_only` and the fetch replaces it.
