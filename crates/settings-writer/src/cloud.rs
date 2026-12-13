@@ -892,10 +892,8 @@ mod tests {
     }
 
     /// Runs the hook script as a sandbox would, with a fake `agent-sync` that prints the
-    /// server's address it was given.
-    #[cfg(unix)]
-    fn run_hook_sh(script: &str, server_env: Option<&str>) -> String {
-        use std::os::unix::fs::PermissionsExt as _;
+    /// server's address it was given. `None` where no `sh` runs.
+    fn run_hook_sh(script: &str, server_env: Option<&str>) -> Option<String> {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!("as-hook-sh-{}-{n}", std::process::id()));
@@ -910,45 +908,51 @@ mod tests {
             "#!/bin/sh\nprintf '%s|%s' \"${AGENT_SYNC_SERVER:-}\" \"$*\"\n",
         )
         .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let hook = dir.join("hook.sh");
         std::fs::write(&hook, script).unwrap();
+        // `chmod` through the shell itself, so the test has no code of its own per system.
         let mut cmd = std::process::Command::new("sh");
-        cmd.arg(&hook)
-            .args(["hook", "Stop", "--agent", "claude-code"])
+        cmd.arg("-c")
+            .arg("chmod +x \"$1\" && exec sh \"$2\" hook Stop --agent claude-code")
+            .arg("sh")
+            .arg(&bin)
+            .arg(&hook)
             .env("AGENT_SYNC_HOME", &home)
             .env_remove("AGENT_SYNC_SERVER")
             .stdin(std::process::Stdio::null());
         if let Some(v) = server_env {
             cmd.env("AGENT_SYNC_SERVER", v);
         }
-        let out = cmd.output().unwrap();
+        let out = cmd.output().ok();
         let _ = std::fs::remove_dir_all(&dir);
+        let out = out?;
         assert!(out.status.success(), "{out:?}");
-        String::from_utf8(out.stdout).unwrap()
+        Some(String::from_utf8(out.stdout).unwrap())
     }
 
-    #[cfg(unix)]
     #[test]
     fn hook_sh_exports_the_servers_address() {
         let filled = hook_script(&opts());
+        if run_hook_sh(&filled, None).is_none() {
+            return; // No `sh` on this machine.
+        }
         assert_eq!(
-            run_hook_sh(&filled, None),
+            run_hook_sh(&filled, None).unwrap(),
             "https://api.example.invalid|hook Stop --agent claude-code"
         );
         // The sandbox's own variable wins over the committed address.
         assert_eq!(
-            run_hook_sh(&filled, Some("https://other.invalid")),
+            run_hook_sh(&filled, Some("https://other.invalid")).unwrap(),
             "https://other.invalid|hook Stop --agent claude-code"
         );
         // No address anywhere: none is made up.
         assert_eq!(
-            run_hook_sh(&hook_script(&Options::default()), None),
+            run_hook_sh(&hook_script(&Options::default()), None).unwrap(),
             "|hook Stop --agent claude-code"
         );
         // The template itself, as it is committed in this repository, names no server.
         assert_eq!(
-            run_hook_sh(HOOK_TEMPLATE, None),
+            run_hook_sh(HOOK_TEMPLATE, None).unwrap(),
             "|hook Stop --agent claude-code"
         );
     }
