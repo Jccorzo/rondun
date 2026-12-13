@@ -161,6 +161,11 @@ impl FakeServer {
         })
     }
 
+    /// Names a team (`GET /v0/me` shows it); a team is named by its id until then.
+    pub fn name_team(&self, team: &TeamId, name: &str) {
+        self.with(|w| w.team_names.insert(team.clone(), name.to_owned()));
+    }
+
     /// Adds a person to a team, or changes their role.
     pub fn add_member(&self, team: &TeamId, person: &TestPerson, role: Role) {
         self.with(|w| {
@@ -408,6 +413,8 @@ struct World {
     url: String,
     /// Set by [`FakeServer::require_client`].
     minimum_client: Option<Version>,
+    /// Team names, set by [`FakeServer::name_team`].
+    team_names: HashMap<TeamId, String>,
     /// Each request's route and its `agent-sync-surface` header, in order.
     surfaces: Vec<(String, Option<String>)>,
     people: HashMap<UserId, String>,
@@ -468,6 +475,7 @@ impl World {
         World {
             url,
             minimum_client: None,
+            team_names: HashMap::new(),
             surfaces: Vec::new(),
             people: HashMap::new(),
             teams: HashMap::new(),
@@ -966,6 +974,45 @@ fn route(
         Some(c) => c,
         None => return refusal(Refusal::new(Code::SignedOut)),
     };
+    if name == "me" {
+        let teams = w
+            .teams
+            .iter()
+            .filter_map(|(id, members)| {
+                let role = members.get(&caller.user)?;
+                Some(TeamView {
+                    id: id.clone(),
+                    name: w
+                        .team_names
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| id.as_str().to_owned()),
+                    role: (*role).into(),
+                    repositories: w
+                        .repositories
+                        .iter()
+                        .filter(|(_, r)| &r.team == id)
+                        .map(|(rid, r)| RepositoryRef {
+                            id: rid.clone(),
+                            name: r.name.clone(),
+                            home: Home::Team.into(),
+                        })
+                        .collect(),
+                })
+            })
+            .collect();
+        return (
+            200,
+            json(&MeAnswer {
+                server_time: now.into(),
+                person: PersonRef {
+                    id: caller.user.clone(),
+                    name: w.people.get(&caller.user).cloned().unwrap_or_default(),
+                },
+                teams,
+            }),
+        );
+    }
     let Some(team) = m.param("team").map(TeamId::new) else {
         return refusal(Refusal::new(Code::NotFound));
     };
