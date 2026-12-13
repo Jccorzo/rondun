@@ -94,8 +94,14 @@ impl World {
     }
 
     fn send(&self, name: &str, session: &str) -> String {
+        self.send_with(name, session, &[])
+    }
+
+    /// `send`, with more environment variables.
+    fn send_with(&self, name: &str, session: &str, more: &[(&str, &str)]) -> String {
         let s = sample(name);
-        let (input, env) = self.moved(&s, session);
+        let (input, mut env) = self.moved(&s, session);
+        env.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let (out, code, took) = self.hook(&s.agent_flag, &s.event_arg, &input, &env);
         assert_eq!(code, 0, "{name}");
         assert!(took < Duration::from_secs(2), "{name} took {took:?}");
@@ -187,6 +193,12 @@ fn told(out: &str) -> String {
 impl World {
     /// The open sessions the store holds for this world's repository.
     fn sessions(&self) -> Vec<store::SessionRow> {
+        let (mut s, repo, now) = self.store();
+        s.open_sessions(&repo, now).unwrap()
+    }
+
+    /// The store, this world's repository's id, and the time.
+    fn store(&self) -> (store::Store, String, rules::Millis) {
         let db = find_file(&self.home, store::FILE_NAME).expect("no store");
         let mut s = store::Store::open(&db).unwrap();
         let now = rules::Millis(
@@ -200,7 +212,8 @@ impl World {
         );
         let repos = s.repositories(now).unwrap();
         assert_eq!(repos.len(), 1, "{repos:?}");
-        s.open_sessions(&repos[0].id, now).unwrap()
+        let id = repos[0].id.clone();
+        (s, id, now)
     }
 }
 
@@ -297,4 +310,69 @@ fn antigravity_hears_at_its_next_step() {
     assert_eq!(edit, r#"{"decision":"allow"}"#);
     let next = w.send("antigravity/pre-invocation-later", "two");
     assert!(!told(&next).is_empty(), "{next}");
+}
+
+/// A session started to continue another's work edits only after it restated the work; the old
+/// conversation can't edit any more.
+#[test]
+fn a_takeover_waits_for_the_restatement() {
+    let w = World::new("takeover");
+    for n in [
+        "session-start",
+        "user-prompt-submit",
+        "pre-tool-use-edit",
+        "post-tool-use-edit",
+    ] {
+        w.send(&format!("claude-code/{n}"), "old");
+    }
+    let offer = {
+        let (mut s, repo, now) = w.store();
+        let board = s
+            .board(&repo, rules::actions::Surface::Command, now)
+            .unwrap();
+        let item = board.items[0].id.as_str().to_string();
+        let old = s.open_sessions(&repo, now).unwrap()[0].id.clone();
+        s.offer_takeover(&item, &old, rules::takeover::TakeoverReason::Person, now)
+            .unwrap()
+            .id
+    };
+    let var = checkpoint::handover::TAKEOVER_VAR;
+    w.send_with("codex/session-start", "new", &[(var, &offer)]);
+    let hint = checkpoint::handover::confirm_hint();
+
+    // Its edits wait.
+    let out = w.send("codex/pre-tool-use-apply-patch", "new");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(told(&out), hint);
+
+    // The old conversation is refused (another edit: the same one again would be a repeat).
+    let out = w.send("claude-code/pre-tool-use-write", "old");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{out}"
+    );
+
+    // Once the restatement reads, the takeover is confirmed and edits go on.
+    let dir = w.repo.join(checkpoint::handover::DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(checkpoint::handover::RESTATED),
+        "## Goal\nShip it.\n## Done\nHalf.\n## Failed\nnothing\n## Next\nThe rest.\n## Tests\nPass.\n",
+    )
+    .unwrap();
+    // The agent tries the edit again: a new tool call.
+    let s = sample("codex/pre-tool-use-apply-patch");
+    let (mut input, env) = w.moved(&s, "new");
+    input["tool_use_id"] = json!("call_again");
+    let (out, code, _) = w.hook(&s.agent_flag, &s.event_arg, &input, &env);
+    assert_eq!(code, 0);
+    assert_ne!(told(&out), hint, "{out}");
+    let (mut s, _, now) = w.store();
+    let t = s.takeover(&offer, now).unwrap();
+    assert!(
+        !rules::takeover::edits_wait_for_confirm(Some(t.state)),
+        "{t:?}"
+    );
 }
