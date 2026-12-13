@@ -1,5 +1,5 @@
 //! An update left half way is finished by the next start of the command, whichever command
-//! it is, and `agent-sync update` says what is in place. The download itself is tested in the
+//! it is, and `rondun update` says what is in place. The download itself is tested in the
 //! `update` crate, against a local stand-in with a key made in the test.
 
 use std::path::{Path, PathBuf};
@@ -14,18 +14,18 @@ impl Drop for Temp {
 }
 
 fn temp(name: &str) -> Temp {
-    let dir = std::env::temp_dir().join(format!("agent-sync-update-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rondun-update-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("home")).unwrap();
     Temp(dir)
 }
 
-fn agent_sync(t: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_agent-sync"))
+fn rondun(t: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rondun"))
         .args(args)
         .env("HOME", t.join("home"))
         .env("USERPROFILE", t.join("home"))
-        .env("AGENT_SYNC_HOME", t.join("as"))
+        .env("RONDUN_HOME", t.join("as"))
         .output()
         .unwrap()
 }
@@ -62,7 +62,7 @@ fn half_done(t: &Path) -> (PathBuf, PathBuf) {
 fn any_command_finishes_an_update_left_half_way() {
     let t = temp("start");
     let (bin, command) = half_done(&t.0);
-    let out = agent_sync(&t.0, &["board"]);
+    let out = rondun(&t.0, &["board"]);
     // Whatever `board` answers here, the update was finished first.
     let _ = out;
     assert_eq!(std::fs::read(&command).unwrap(), b"new");
@@ -76,7 +76,7 @@ fn any_command_finishes_an_update_left_half_way() {
 fn update_finishes_and_says_what_is_in_place() {
     let t = temp("update");
     let (bin, command) = half_done(&t.0);
-    let out = agent_sync(&t.0, &["update"]);
+    let out = rondun(&t.0, &["update"]);
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("The command is in place"), "{text}");
@@ -88,7 +88,7 @@ fn update_finishes_and_says_what_is_in_place() {
         [command.file_name().unwrap().to_string_lossy()]
     );
     // Again: nothing to do, and the same answer.
-    let again = agent_sync(&t.0, &["update"]);
+    let again = rondun(&t.0, &["update"]);
     assert!(again.status.success());
     assert_eq!(std::fs::read(&command).unwrap(), b"new");
 }
@@ -96,7 +96,7 @@ fn update_finishes_and_says_what_is_in_place() {
 #[test]
 fn update_without_an_installed_command_points_at_the_installer() {
     let t = temp("none");
-    let out = agent_sync(&t.0, &["update"]);
+    let out = rondun(&t.0, &["update"]);
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("Run the installer"), "{text}");

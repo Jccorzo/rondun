@@ -17,7 +17,7 @@ impl TempHome {
     fn new() -> TempHome {
         let dir = std::env::temp_dir().join(format!("as-team-{}", testkit::server::new_id()));
         let vars = platform::Vars {
-            agent_sync_home: Some(dir.join("as")),
+            rondun_home: Some(dir.join("as")),
             home: Some(dir.clone()),
             ..platform::Vars::default()
         };
@@ -342,7 +342,7 @@ async fn an_old_client_is_told_to_update_when_it_joins() {
     .await
     .unwrap();
     assert_eq!(exit, Exit::WrongUse, "{printed}");
-    assert!(printed.contains("once agent-sync is updated"), "{printed}");
+    assert!(printed.contains("once rondun is updated"), "{printed}");
     assert!(!printed.contains("goes out with the core"), "{printed}");
     let row = h
         .store()

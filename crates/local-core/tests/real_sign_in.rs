@@ -1,8 +1,8 @@
 //! Signing in again after the server refused this machine's id, against a real team server;
 //! skipped unless one can be started.
 //!
-//! Set `AGENT_SYNC_TEST_SERVER_BIN` (the team server's program) and
-//! `AGENT_SYNC_TEST_DATABASE_URL` (a scratch Postgres database it may migrate). The test starts
+//! Set `RONDUN_TEST_SERVER_BIN` (the team server's program) and
+//! `RONDUN_TEST_DATABASE_URL` (a scratch Postgres database it may migrate). The test starts
 //! the server on a free port, with a fake GitHub that approves every device code at once, so no
 //! person and no real GitHub take part.
 //!
@@ -27,8 +27,8 @@ struct Given {
 
 fn given() -> Option<Given> {
     Some(Given {
-        bin: std::env::var("AGENT_SYNC_TEST_SERVER_BIN").ok()?,
-        database: std::env::var("AGENT_SYNC_TEST_DATABASE_URL").ok()?,
+        bin: std::env::var("RONDUN_TEST_SERVER_BIN").ok()?,
+        database: std::env::var("RONDUN_TEST_DATABASE_URL").ok()?,
     })
 }
 
@@ -165,15 +165,15 @@ async fn start_server(g: &Given, github: &str, folder: &std::path::Path) -> (Run
     let child = Command::new(&g.bin)
         .env("PORT", port.to_string())
         .env("DATABASE_URL", &g.database)
-        .env("AGENT_SYNC_PUBLIC_URL", &url)
-        .env("AGENT_SYNC_SECURE_COOKIES", "false")
-        .env("AGENT_SYNC_COOKIE_KEY", random_key())
-        .env("AGENT_SYNC_GITHUB_APP_ID", "1")
-        .env("AGENT_SYNC_GITHUB_CLIENT_ID", "test")
-        .env("AGENT_SYNC_GITHUB_CLIENT_SECRET", "test-secret")
-        .env("AGENT_SYNC_GITHUB_URL", github)
-        .env("AGENT_SYNC_GITHUB_API_URL", github)
-        .env("AGENT_SYNC_CHECKPOINT_FOLDER", folder)
+        .env("RONDUN_PUBLIC_URL", &url)
+        .env("RONDUN_SECURE_COOKIES", "false")
+        .env("RONDUN_COOKIE_KEY", random_key())
+        .env("RONDUN_GITHUB_APP_ID", "1")
+        .env("RONDUN_GITHUB_CLIENT_ID", "test")
+        .env("RONDUN_GITHUB_CLIENT_SECRET", "test-secret")
+        .env("RONDUN_GITHUB_URL", github)
+        .env("RONDUN_GITHUB_API_URL", github)
+        .env("RONDUN_CHECKPOINT_FOLDER", folder)
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
@@ -196,9 +196,7 @@ async fn start_server(g: &Given, github: &str, folder: &std::path::Path) -> (Run
 #[tokio::test]
 async fn a_machine_refused_by_the_real_server_signs_in_as_a_new_one() {
     let Some(g) = given() else {
-        eprintln!(
-            "skipped: AGENT_SYNC_TEST_SERVER_BIN and AGENT_SYNC_TEST_DATABASE_URL are not set"
-        );
+        eprintln!("skipped: RONDUN_TEST_SERVER_BIN and RONDUN_TEST_DATABASE_URL are not set");
         return;
     };
     let dir = std::env::temp_dir().join(format!("as-real-sign-in-{}", uuid::Uuid::new_v4()));

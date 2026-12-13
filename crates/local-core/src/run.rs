@@ -234,7 +234,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                         .map(|a| format!(" at {a}"))
                         .unwrap_or_default();
                     (ctx.log)(&format!(
-                        "agent-sync core: files: project {} ({}) stopped{at}: {} ({})",
+                        "rondun core: files: project {} ({}) stopped{at}: {} ({})",
                         p.name,
                         p.id,
                         f.why.message,
@@ -243,7 +243,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                 }
                 None if p.stopped.is_some() && after.is_none() => {
                     (ctx.log)(&format!(
-                        "agent-sync core: files: project {} ({}) runs again",
+                        "rondun core: files: project {} ({}) runs again",
                         p.name, p.id
                     ));
                 }

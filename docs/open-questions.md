@@ -26,7 +26,7 @@ decides. Add new ones at the end; when one is decided, write the decision and th
 5. **Postgres tests outside `contract-test`.** 06, 3.5 gives `contract-test` as
    `cargo nextest run -p rules -p api`. The Postgres test needs a server, so `contract-test` runs
    with `-E 'not binary(pg_*)'` and `rules-pg` runs the `pg_*` binaries, in a job with a Postgres
-   service. Locally: `AGENT_SYNC_PG_URL='postgres:///postgres?host=/tmp' cargo nextest run -p rules --test 'pg_*'`.
+   service. Locally: `RONDUN_PG_URL='postgres:///postgres?host=/tmp' cargo nextest run -p rules --test 'pg_*'`.
 6. **settings-writer depends on platform.** 06, 2.2 lists `settings-writer` with no internal
    dependency, but 2.1 says files are replaced only through `platform::replace_file`. The manifest
    has the edge; the scopes follow it.
@@ -66,7 +66,7 @@ decides. Add new ones at the end; when one is decided, write the decision and th
     and `session_word` depend on `now`. The store makes them TEMP views on every connection, from
     `rules::sql`, reading `now` from a one-row TEMP table that each read sets first. A verdict
     that depends on time is computed on read; `sqlite3` on `local.db` sees only the tables.
-19. **Events of an unknown conversation.** Tools don't always send a start (agent-sync connected
+19. **Events of an unknown conversation.** Tools don't always send a start (rondun connected
     mid-conversation), so any event but `end` starts the session. Event order uses `Event.seq`,
     which the hook takes from the clock in nanoseconds: a late event (from the spool) never undoes
     a newer one, but two processes with a clock step backwards could order wrongly.
@@ -112,13 +112,13 @@ C3. **Checkpoint manifest and sizes.** `local_core::upload::manifest` is one lin
 C4. **TLS provider.** rustls 0.23.48 marks `crypto::ring::default_provider` deprecated (no
     post-quantum key exchange). The only provider with it, aws-lc-rs, builds C code with cmake, so
     the core keeps ring, like hushrun, with `#[allow(deprecated)]`.
-C5. **The surface header.** Calls made for an agent or for the app send `agent-sync-surface:
+C5. **The surface header.** Calls made for an agent or for the app send `rondun-surface:
     agent|app` (the server's name). The constant lives in `local_core::net::SURFACE_HEADER` until
     `api` names it.
     *Settled 2026-12-13 (commit f9ef72b):* `api::SURFACE_HEADER`, with
     `api::surface_header_value` and `api::surface_from_header`; the core uses them.
 C6. **The team server's address.** The public repository names no server. `sign-in` takes
-    `--server <url>` or `AGENT_SYNC_SERVER`, and keeps it beside the database for the core.
+    `--server <url>` or `RONDUN_SERVER`, and keeps it beside the database for the core.
 C7. **The copy is the whole board.** When the feed has events, the core reads `GET /board` again
     and saves it whole, with the feed number. Reading only the changed things is left for later.
 C8. **Cancelling a join.** `joining → machine` needs "records already sent are withdrawn", and
@@ -138,14 +138,14 @@ C10. **Paths of a team claim.** `store::Store::set_paths` doesn't queue `claim_p
 C11. **Accepted rows keep no answer.** The store keeps the server's answer only for a refused
     row, so `Local::outcome` of an accepted row has no body (a takeover's `from_seq`, a
     message's id). The checkpoint to continue is read again with `GET …/items/{item}/checkpoint`.
-C12. **A second copy on one Mac shares the Keychain.** `AGENT_SYNC_HOME` moves every folder, but
+C12. **A second copy on one Mac shares the Keychain.** `RONDUN_HOME` moves every folder, but
     `platform::secrets::system` on macOS is always the login Keychain, so two copies share the
     machine token's name. The core reads the token only once a server address is set.
-    Settled (2026-12-13, checkpoint area): `AGENT_SYNC_SECRETS=file` keeps secrets in `0600`
+    Settled (2026-12-13, checkpoint area): `RONDUN_SECRETS=file` keeps secrets in `0600`
     files in the data folder's `secrets/` instead of the system's store
     (`platform::secrets::SECRETS_VARIABLE`). It is an explicit opt-in for tests and a second
     copy; any other value is an error, never a fallback. Two copies on one Mac set both
-    `AGENT_SYNC_HOME` and `AGENT_SYNC_SECRETS=file`.
+    `RONDUN_HOME` and `RONDUN_SECRETS=file`.
 C13. **The machine's name at sign-in** is `--name`, else the `HOSTNAME` or `COMPUTERNAME`
     variable, else "this machine". `platform` could read the system's name.
 C14. **Signing in again after a removal.** The server answers `409 wrong_state` to a sign-in
@@ -156,7 +156,7 @@ C14. **Signing in again after a removal.** The server answers `409 wrong_state` 
     makes a new id under the store's lock, only while the id is still the refused one.
     `local_core::signin::sign_in_here` calls it on `409 wrong_state` and signs in again, once,
     with a new code; `sign-in` says why a second code is shown. Tested against the test server
-    and, with `AGENT_SYNC_TEST_SERVER_BIN` and `AGENT_SYNC_TEST_DATABASE_URL`, against the real
+    and, with `RONDUN_TEST_SERVER_BIN` and `RONDUN_TEST_DATABASE_URL`, against the real
     one (`local-core/tests/real_sign_in.rs`; the machine removes itself, which the server allows).
 
 ## Hooks and adapters
@@ -212,7 +212,7 @@ H9. **Antigravity and Grok Build's desktop app can't show text with an allowed e
 H10. **Antigravity's matcher.** Its `PreToolUse` and `PostToolUse` hooks need the
     `{"matcher": …, "hooks": [...]}` form; both `"*"` and `".*"` match every tool (tested).
 H11. **Checkpoints from the hook run in a process of their own.** At a turn's end, and after
-    tools when one is due, the hook starts `agent-sync checkpoint save --session … --agent …
+    tools when one is due, the hook starts `rondun checkpoint save --session … --agent …
     [--item …] [--transcript …]` detached after answering, with the repository's top folder as
     its working folder. Prompts are not passed on the command line (other processes can read
     it); the save reads them from the store.
@@ -231,12 +231,12 @@ C2. **The code bundle.** It is made with a scratch index and object folder, so t
     over 8 MiB, and files holding a secret of a known shape.
 C3. **Where `continue` puts the code.** In this folder when the old session is gone; in a new
     worktree beside it (`<name>.continue-<session>-<seq>`, branch
-    `agent-sync/continue-<session>-<seq>`) when its word is Working or Waiting, or with
+    `rondun/continue-<session>-<seq>`) when its word is Working or Waiting, or with
     `--worktree`. `--here` forces this folder; the handover then lists what changed since the
     checkpoint.
-C4. **Confirming a takeover.** The new agent writes `.agent-sync/handoff/restated.md` (Goal,
+C4. **Confirming a takeover.** The new agent writes `.rondun/handoff/restated.md` (Goal,
     Done, Failed, Next, Tests); the edit hook refuses other edits until then and confirms when
-    it sees the file, or the agent runs `agent-sync checkpoint confirm`. `.agent-sync/` is added
+    it sees the file, or the agent runs `rondun checkpoint confirm`. `.rondun/` is added
     to `.git/info/exclude`.
 C5. **Offer lifetime on one machine: 24 hours** (`store::OFFER_FOR`), against question 3's 30
     minutes in the examples: the person may print the handover and start the tool later. A new
@@ -269,7 +269,7 @@ C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository 
     except not-member, signed-out and update-required, which wait; the client doesn't compute
     `kept`. A per-person "don't share my conversation" choice is not built. Not tried on
     Windows yet: the locks are `std::fs::File::lock`.
-C12. **Deleting saved work deletes it on the team server too.** `agent-sync checkpoint delete`
+C12. **Deleting saved work deletes it on the team server too.** `rondun checkpoint delete`
     deletes here at once and leaves `<seq>.withdraw.json` (`withdrawing`) for each checkpoint
     that was sent or may be in flight; the core's next pass sends the server's delete first,
     then uploads. It says "deleting on the team server…" until the record goes. Local
@@ -293,7 +293,7 @@ D1. **Local routes the app reads.** The contract got `GET /v0/local/repositories
     the new preview as `current`; a read-only file 403 `not_allowed`; a file that isn't JSON 400
     `bad_input`. The local-core owner implements them; until then testkit's `FakeCore` does.
     Settled: the real core answers all four (`local_core::local_routes`, round 2, desktop
-    branch), with the same writer and journal `agent-sync connect` uses, and apply checks the
+    branch), with the same writer and journal `rondun connect` uses, and apply checks the
     seen hash again under the file's lock. `LocalRepository.folder` is the repository's checkout
     seen last (`Store::checkouts`), or its `path:` key, or `""` when neither is known, which the
     app reads as "not known". A project file's preview is 400 with the reason
@@ -304,21 +304,21 @@ D1. **Local routes the app reads.** The contract got `GET /v0/local/repositories
     first of the list. **Project files:** settings-writer has no project-level targets
     (`.claude/settings.json` inside a repository), and none are added: `connect` writes the
     tool's user settings, which hold for every repository on the machine, and a file inside a
-    repository is shared with everyone who clones it, people without agent-sync too, whose
+    repository is shared with everyone who clones it, people without rondun too, whose
     tools would then call a command they don't have. A preview of a project file stays 400.
     The owner may decide otherwise.
     Still open: `Setup::for_machine` uses the journal file `connect` uses on main; when
     settings changes move into the store (`StoreJournal`), the core must use that journal too.
-D2. **The core's socket.** The app connects to `~/.agent-sync/run/core.sock`, or to
-    `AGENT_SYNC_CORE_SOCKET` when set (tests and the demo core use it). When `platform` offers
+D2. **The core's socket.** The app connects to `~/.rondun/run/core.sock`, or to
+    `RONDUN_CORE_SOCKET` when set (tests and the demo core use it). When `platform` offers
     the path, the app takes it from there.
-    Settled: the app takes the address from `platform::Folders` (it follows `AGENT_SYNC_HOME`),
-    `AGENT_SYNC_CORE_SOCKET` still wins, and the app starts `agent-sync core` from its fixed
+    Settled: the app takes the address from `platform::Folders` (it follows `RONDUN_HOME`),
+    `RONDUN_CORE_SOCKET` still wins, and the app starts `rondun core` from its fixed
     path when it can't reach one (round 2, desktop branch).
 D3. **Windows named pipe.** `desktop-link` has the `NamedPipe` connector but it answers
     "unsupported": a pipe that reads and writes from two threads needs overlapped I/O, which
     should come from `platform` with the core's side. Until then the Windows app shows
-    "Reaching agent-sync…".
+    "Reaching rondun…".
     Settled: `platform::socket::connect_blocking` opens the pipe with `FILE_FLAG_OVERLAPPED`; each
     read and write is an overlapped call waited on together with a "closed" event, so a waiting
     read never holds up a write and dropping the writer wakes the reader. Both clients (this one
@@ -339,13 +339,13 @@ D6. **Windows and Linux not compiled here.** `desktop-native`'s Windows and Linu
 D7. **Start at login on macOS** needs `SMAppService` from the signed bundle; it stays off (and
     says so) until the bundle exists. Windows uses the `Run` key, Linux an XDG autostart file.
     Settled for now: `platform::login::LoginItem`. macOS writes a LaunchAgent file
-    (`~/Library/LaunchAgents/org.agent-sync.desktop.plist`, `RunAtLoad`), which works unsigned;
+    (`~/Library/LaunchAgents/com.rondun.desktop.plist`, `RunAtLoad`), which works unsigned;
     `SMAppService.agent` registers the same kind of file from the signed bundle, so switch when
     the bundle is signed. A LaunchAgent switched off in System Settings' Login Items still has
     its file, so the app would show "on" for it: only SMAppService can read that switch.
     Windows: the `Run` value; Linux: the autostart file, where `Hidden=true` or
     `X-GNOME-Autostart-enabled=false` reads as off. The entry is the state's one home; the
-    model's `StartAtLogin` only shows it and a change in flight. With `AGENT_SYNC_HOME` the entry
+    model's `StartAtLogin` only shows it and a change in flight. With `RONDUN_HOME` the entry
     moves where no system reads it.
 D8. **The updater.** The model has its states (only a checked signature reaches "verified"),
     but the download and the ed25519 check are not built: they need the product's domain and a
@@ -355,10 +355,10 @@ D8. **The updater.** The model has its states (only a checked signature reaches 
     into memory, checks its SHA-256 and its own ed25519 signature against the public key in
     `Feed` (built into the app once the owner makes one), and puts it in place with `platform::replace_program`. HTTPS only, except to this
     machine. Not wired to a schedule or a button yet: there is no domain and no key
-    (docs/owner-steps.md). It updates the command (`~/.agent-sync/bin/agent-sync`); the app
+    (docs/owner-steps.md). It updates the command (`~/.rondun/bin/rondun`); the app
     itself still hands over to the system's installer, not built.
     Moved 2026-12-13 (30b9b14, cb8ce1f): the updater is the `update` crate, shared with
-    `agent-sync update`, and its state is `rules::update::Update` (moved out of
+    `rondun update`, and its state is `rules::update::Update` (moved out of
     `desktop-model`). It now downloads into a part file beside the program and checks the file
     itself, every step under the update lock; a second run ends as `busy`. Still open: the app
     has no way to read release.conf's `DOWNLOAD_BASE` (it lives in `settings-writer`, which the
@@ -411,7 +411,7 @@ S1. **Where settings changes are recorded.** Plan 01, 2 puts the `setup_changes`
     `StoreJournal` implements `Journal` over it, one write per call. At each start of a
     settings command, `<data>/setup-changes.json` is imported in one write, then renamed to
     `setup-changes.imported-<ms>.json`; a row already in the store is kept as it is. An older
-    agent-sync that still writes the file after the import would start a new file, imported at
+    rondun that still writes the file after the import would start a new file, imported at
     the next run; a live row in it that clashes with a live row of the store stops the import
     with an error.
 S2. **A piece someone else removed.** Plan 01's table has no move for an applied change whose
@@ -429,7 +429,7 @@ S4. **The hook table is in `settings-writer`**, `crates/settings-writer/src/tool
     every tool and the adapter filters; Antigravity's matcher is `.*`; timeouts of 5 or 10 s, 3
     for Codex's `SessionEnd`. The line must not change between versions (Codex asks again).
 S5. **Grok Build has two files.** The desktop app's `~/.cursor/hooks.json` and the terminal's
-    `~/.grok/hooks/agent-sync.json`, both with `--agent cursor`. The terminal also reads
+    `~/.grok/hooks/rondun.json`, both with `--agent cursor`. The terminal also reads
     `.cursor/hooks.json` and `.claude/settings.json`, so one event can arrive two or three times;
     the store must drop repeats (plan 01, 5).
 S6. **Hook lines on Windows are untested.** Antigravity, Codex (`command` and `commandWindows`)
@@ -464,40 +464,40 @@ Numbered R1, R2, … so they don't collide with the lists above.
 R1. **The download places** are named once, in `crates/release/src/release.conf` (moved from
     `crates/settings-writer/src/` in 6619414, so the desktop app can read it too):
     `DOWNLOAD_BASE` (a `.invalid` placeholder until there is a domain, which the scripts skip)
-    and `GITHUB_REPOSITORY` (a placeholder, `agent-sync/agent-sync`, until the repository is on
+    and `GITHUB_REPOSITORY` (a placeholder, `rondun/rondun`, until the repository is on
     GitHub). release.yml fills them into the install scripts; `connect --cloud` writes them into
     the cloud install script. The file sits in `settings-writer/src` because `include_str!` may
     only read inside a crate's `src/` (xtask scopes).
 R2. **Archive names.** dist names archives after the package, `cli-<target>`; release.yml
-    renames them to `agent-sync-<target>.tar.gz` / `.zip` before checksums. If the `cli`
-    package is renamed `agent-sync`, drop that step.
+    renames them to `rondun-<target>.tar.gz` / `.zip` before checksums. If the `cli`
+    package is renamed `rondun`, drop that step.
 R3. **`connect --cloud` and the settings writer.** `settings_writer::cloud` writes a JSON file
     only when it doesn't exist (`.claude/settings.json`, `.cursor/hooks.json`,
     `.cursor/environment.json`, `.agents/environment.json`); for an existing one it shows the
     entries to add by hand. The settings writer's insert-as-text engine should take these over
-    (a cloud line form: `sh "<repo>/.agent-sync/cloud/hook.sh" hook <event> --agent <tool>`).
+    (a cloud line form: `sh "<repo>/.rondun/cloud/hook.sh" hook <event> --agent <tool>`).
     Its cloud hook lists copy the local ones of `tools.rs` minus what each cloud doesn't run
     (Grok Build cloud: no `sessionStart`/`sessionEnd`); one table in `adapters` should hold both.
     Writes go through a local temp-and-rename in `cmd/cloud.rs` until `platform::replace_file`
     lands; switch to it then.
 R4. **How a hook knows it is in a cloud.** `hook.sh` runs only when the install step ran in this
-    sandbox (`~/.agent-sync/cloud/installed`), or `CLAUDE_CODE_REMOTE=true`, or
-    `AGENT_SYNC_CLOUD` is set. So on a teammate's laptop the committed hooks do nothing and
+    sandbox (`~/.rondun/cloud/installed`), or `CLAUDE_CODE_REMOTE=true`, or
+    `RONDUN_CLOUD` is set. So on a teammate's laptop the committed hooks do nothing and
     nothing is counted twice. Grok Build's own cloud variable is unknown (probe 2); its
     `.cursor/environment.json` install step leaves the mark instead.
 R5. **A committed hook on Windows without Git Bash.** Claude Code runs the cloud hook line in
     PowerShell there, where `sh` may not exist: the hook fails (not blocking) on each event.
     Probe 7 decides the form (05, 4.4). Until then the line stays `sh "…/hook.sh" …`.
-R6. **`agent-sync checkpoint --agent <tool>`** is what the `AGENTS.md` sections for Codex Cloud
+R6. **`rondun checkpoint --agent <tool>`** is what the `AGENTS.md` sections for Codex Cloud
     and Remote Agents ask the agent to run. The checkpoint area owns that command; today it has
     only `show` and `delete`.
-    **Settled 2026-12-13 (b10e097):** the section now asks for `agent-sync checkpoint save --agent
+    **Settled 2026-12-13 (b10e097):** the section now asks for `rondun checkpoint save --agent
     <tool> --session "$(git branch --show-current)"`, the command the local hooks start; the
     branch names the session, since these clouds run no start hook that would give one. A cli
     test parses the command the section names.
 R7. **Updating the command on Windows.** `install.ps1` does the rename steps with a stamp file
-    per version (`update-<version>.stamp`). `agent-sync update` and the command's own start
-    should run the same steps (finish a crashed update, delete `agent-sync.old-*.exe` nothing
+    per version (`update-<version>.stamp`). `rondun update` and the command's own start
+    should run the same steps (finish a crashed update, delete `rondun.old-*.exe` nothing
     runs): `platform` owns that code. install.ps1 and scripts/test-install.ps1 were reviewed but
     not run: this Mac has no PowerShell, and the PowerShell container hung under emulation. Run
     `pwsh -File scripts/test-install.ps1` on Windows (probe 7) or add it to CI's Windows job.
@@ -505,13 +505,13 @@ R7. **Updating the command on Windows.** `install.ps1` does the rename steps wit
     and names (`.part-`, `.new`, `update-<version>.stamp`, `.old-`), one rename on macOS and Linux,
     and are tested from each crash point on every system. The desktop app calls `finish_update`
     before it starts the core, and every start of the command calls it too, hooks included;
-    `agent-sync update` finishes and says what is in place. All steps run under one lock in the
+    `rondun update` finishes and says what is in place. All steps run under one lock in the
     program's folder, so a start during an update leaves it alone and copies starting at once
     move a file once. Still open: install.ps1 doesn't take that lock (it runs when no copy
-    should), and `agent-sync update` doesn't download: the one updater is the desktop app's, and
+    should), and `rondun update` doesn't download: the one updater is the desktop app's, and
     a release source and signing key don't exist yet. Plan 01's "copy the database before an
     update" isn't done either; it needs SQLite's backup from the store, not a file copy.
-    Settled 2026-12-13 (f223fea, 0926302): `agent-sync update` downloads through the shared
+    Settled 2026-12-13 (f223fea, 0926302): `rondun update` downloads through the shared
     `update` crate from `<DOWNLOAD_BASE>/download/versions.json`, checked with
     `update::PUBLIC_KEY`; until the domain and the key exist it says so and changes nothing.
     (Since 6619414 the key is release.conf's `UPDATE_KEY`, checked strictly; see D8.)
@@ -531,18 +531,18 @@ R8. **The server's lowest version, in a sandbox.** The cloud install script asks
 
 G1. **The commit trailer that names a session.** The merge gate refuses a pull request whose
     head commit's session was taken over or revoked (plan 01, 7). A commit names its session in
-    a trailer, `rules::github::session_trailer_line(session id)` (`Agent-Sync-Session: <id>`),
+    a trailer, `rules::github::session_trailer_line(session id)` (`Rondun-Session: <id>`),
     read back with `rules::github::session_trailer`. Nothing writes it yet: the client's commit
     hook (the commit and push guard) should add it with `git interpret-trailers` for a commit
     made inside a session, and leave a person's own commits alone. A commit without it is judged
     by its files alone, like a person's. The trailer proves nothing (anyone can write one); it
     can only get a pull request refused, never let one through. Owner: whoever builds the commit
     hook (`adapters` or `checkpoint`).
-    Settled (2026-12-13, checkpoint area; branch checkpoint-trailer): `agent-sync connect`, in
+    Settled (2026-12-13, checkpoint area; branch checkpoint-trailer): `rondun connect`, in
     a git repository and at a terminal only, offers a `prepare-commit-msg` hook
     (`settings_writer::git_hook`: core.hooksPath respected, a person's hook kept as
-    `prepare-commit-msg.agent-sync-chained` and run first with its exit code honored,
-    `disconnect` puts back exactly what was there). The hook runs `agent-sync hook
+    `prepare-commit-msg.rondun-chained` and run first with its exit code honored,
+    `disconnect` puts back exactly what was there). The hook runs `rondun hook
     prepare-commit-msg --agent git`, which adds the trailer (`checkpoint::trailer`, with `git
     interpret-trailers`, never twice) only when exactly one live session's tool process is
     among the commit's ancestors: each tool hook notes its tool's process (id and start time,
@@ -552,7 +552,7 @@ G1. **The commit trailer that names a session.** The merge gate refuses a pull r
 G2. **`doctor`'s ruleset and admin checks** (plan 01, 7, "Admins can skip it"; B4). The server
     side is `GET /v0/teams/{team}/repositories/{repository}/gate-setup` (route `gate_setup`,
     answer `One<GateSetupView>`, machine token). Its `setup` word (`rules::github::GateSetup`)
-    says whether an active rule on the default branch requires the check `agent-sync` from the
+    says whether an active rule on the default branch requires the check `rondun` from the
     App (`required`), from any source (`any_source`: fail, anyone can report it), or not at all
     (`not_required`: fail), or that the App can't read the repository (`not_mirrored`). Then
     `doctor` asks GitHub with the person's own login (`gh api`), since only they can:
@@ -563,7 +563,7 @@ G2. **`doctor`'s ruleset and admin checks** (plan 01, 7, "Admins can skip it"; B
        returns `bypass_actors` only to people who can edit the ruleset; a non-empty list fails
        ("<n> people or teams may bypass it"), and `current_user_can_bypass` other than `never`
        fails for this account. Without `bypass_actors` (not an admin), say "an admin of the
-       repository must run `agent-sync doctor` once to check who may bypass it".
+       repository must run `rondun doctor` once to check who may bypass it".
     Owner: `settings-writer` (`cmd/connect.rs`, doctor).
     **Done 2026-12-13 (baefb01):** `doctor`'s "Merge gate" section (`cmd/connect/gate.rs`) does the
     above. `any_source` warns rather than fails, as main asked; `not_required`, `not_mirrored`
@@ -699,7 +699,7 @@ PF5. **The desktop's Files screen (files-desktop).** Decided while building it; 
        its repositories is in a team, but not which team, so the app can't send
        `local_project_share` (it needs a `TeamId`). It shows "These files are only on this
        computer, and repository … is in a team now" with the command
-       `agent-sync files share <project> --team <team>` and a Copy button. To get the [Share]
+       `rondun files share <project> --team <team>` and a Copy button. To get the [Share]
        button of plan 07, 10.2, the contract would need the team a share would go to (for
        example `share_to: Option<TeamRef>` on `LocalProjectView`).
        **Settled** in 68230c9: the second contract commit (e23db8f) added `share_to`; the offer
@@ -746,7 +746,7 @@ PF24. **What a machine sends with (files-core).** Writes and deletes go with the
     to its session in the version row (`session`).
 
 PF25. **No cross-process poke after a tool's write (files-core).** The MCP server and
-    `agent-sync files` don't wake the core: its pass runs every 5 seconds (`POLL_EVERY_MS`), so a
+    `rondun files` don't wake the core: its pass runs every 5 seconds (`POLL_EVERY_MS`), so a
     tool's write reaches the team within about 5 seconds, not 1 or 2. The desktop's routes do
     wake it (the socket pokes after any request that isn't a GET).
 
@@ -754,10 +754,10 @@ PF26. **`files pull` and `files push` for tools without hooks in the cloud (6.5)
     `cmd/files.rs` yet: they are the sandbox's session-start and turn-end steps, which
     `local_core::files::cloud::at_event` runs. The files-hook area wires them, or asks files-core
     to add the two subcommands calling it.
-    **Settled** by files-hook: `agent-sync files pull` runs the start's step and `files push` the
+    **Settled** by files-hook: `rondun files pull` runs the start's step and `files push` the
     turn end's step without a plan, each with 60 seconds (`cmd::hook::files::by_hand`). The
-    `AGENTS.md` section runs them through `sh .agent-sync/cloud/hook.sh files pull|push`, which
-    knows the server's address, installs agent-sync when no install step ran, and does nothing
+    `AGENTS.md` section runs them through `sh .rondun/cloud/hook.sh files pull|push`, which
+    knows the server's address, installs rondun when no install step ran, and does nothing
     on a laptop. `push` says "Project files sent." only when the state file shows a new send.
 
 PF27. **Putting back a file over 1 MiB (files-core).** Its bytes are never kept, so "Put the files
@@ -803,9 +803,9 @@ PF37. **The handover's plan part.** The summary's part is headed `## Plan of the
     The prompt always says "Read plan.md before anything else, if it is there." and lists
     `## Plan` among the headings of `restated.md`, "only when plan.md is there".
 PF38. **Who checks the restated plan.** `checkpoint::handover::read_restated` asks for a Plan
-    part exactly when `.agent-sync/handoff/plan.md` is beside it, so `agent-sync checkpoint
+    part exactly when `.rondun/handoff/plan.md` is beside it, so `rondun checkpoint
     confirm` and the edit hook's gate check it the same way. The MCP `sync_confirm` looks in
-    the checkout of the folder `agent-sync mcp` was started in (`Mcp.folder`), and refuses
+    the checkout of the folder `rondun mcp` was started in (`Mcp.folder`), and refuses
     with `bad_input`. Found on the way, not fixed here: `StoreLocal::session_by_handle` (and
     `MemoryLocal`) always give `takeover: None`, so `sync_confirm` answers "This session took
     nothing over." for every session today; a takeover is confirmed through restated.md. An
@@ -825,9 +825,9 @@ PF39. **The plan's time.** `plan.md`'s header says when the plan last changed (t
     said on stderr and doesn't fail the checkpoint.
 
 PF29. **A pass that fails (files-core).** The error ends that project's pass, is written to the
-    core's log once (`agent-sync core: files: project <name> (<id>) stopped at <path>: <message>
+    core's log once (`rondun core: files: project <name> (<id>) stopped at <path>: <message>
     (<code>)`, and `… runs again` when a pass runs through), and is kept in the project's
-    `stopped`, with the file first in its message. So `agent-sync files` says "Stopped: …" and
+    `stopped`, with the file first in its message. So `rondun files` says "Stopped: …" and
     `LocalProjectView.stopped` carries it to the desktop. No new word was needed: `stopped` was
     only for a full storage, which is still tried once an hour (`quota_full`); any other stop is
     tried at every pass and cleared by the first that runs through. If the desktop wants to tell

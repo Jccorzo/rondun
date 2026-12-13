@@ -9,7 +9,7 @@ pub enum StoreError {
     Refused(Refusal),
     /// The write lock wasn't free within [`crate::LOCK_WAIT`]. A hook spools its event.
     Busy,
-    /// The file was written by a newer agent-sync, whose schema this one doesn't know.
+    /// The file was written by a newer rondun, whose schema this one doesn't know.
     NewerSchema(i64),
     /// A word in the file that this version doesn't know.
     UnknownWord(rules::UnknownWord),
@@ -35,7 +35,7 @@ impl fmt::Display for StoreError {
             StoreError::Busy => f.write_str("the local store is busy"),
             StoreError::NewerSchema(v) => write!(
                 f,
-                "the local store was written by a newer agent-sync (schema {v}); update agent-sync"
+                "the local store was written by a newer rondun (schema {v}); update rondun"
             ),
             StoreError::UnknownWord(w) => write!(f, "local store: {w}"),
             StoreError::Sql(e) => write!(f, "local store: {e}"),

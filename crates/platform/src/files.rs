@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 const BUSY_RETRY: Duration = Duration::from_secs(1);
 
 /// Whether an error means the file was busy: in use by another program, or locked by another
-/// agent-sync process for longer than the caller waited.
+/// rondun process for longer than the caller waited.
 pub fn is_busy(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::ResourceBusy
 }
@@ -186,7 +186,7 @@ impl FileLock {
             }
             let spent = start.elapsed();
             if spent >= wait {
-                return Err(busy(path, "is locked by another agent-sync process"));
+                return Err(busy(path, "is locked by another rondun process"));
             }
             std::thread::sleep(pause.min(wait - spent));
             pause = (pause * 2).min(Duration::from_millis(20));
@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn a_long_windows_path_gets_the_long_form_and_others_stay() {
-        let long = format!(r"C:\Users\ana\agent-sync\projects\shop\{}", "a".repeat(240));
+        let long = format!(r"C:\Users\ana\rondun\projects\shop\{}", "a".repeat(240));
         assert_eq!(
             long_path_text(Os::Windows, &long),
             Some(format!(r"\\?\{long}"))
@@ -487,7 +487,7 @@ mod tests {
         let folders = Folders::resolve(
             crate::Os::current(),
             &crate::Vars {
-                agent_sync_home: Some(dir.path().to_owned()),
+                rondun_home: Some(dir.path().to_owned()),
                 user_id: Some("S-1".into()),
                 ..Default::default()
             },

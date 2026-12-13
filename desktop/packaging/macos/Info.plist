@@ -3,14 +3,14 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>agent-sync</string>
+  <string>rondun</string>
   <key>CFBundleDisplayName</key>
-  <string>agent-sync</string>
-  <!-- A placeholder until the product has its domain (docs/open-questions.md). -->
+  <string>rondun</string>
+  <!-- From the product's domain, rondun.com. Changing it loses notification permission and the login item. -->
   <key>CFBundleIdentifier</key>
-  <string>org.agent-sync.desktop</string>
+  <string>com.rondun.desktop</string>
   <key>CFBundleExecutable</key>
-  <string>agent-sync-desktop</string>
+  <string>rondun-desktop</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -25,6 +25,6 @@
   <true/>
   <!-- Opening Terminal with a command goes through AppleScript. -->
   <key>NSAppleEventsUsageDescription</key>
-  <string>agent-sync opens Terminal to continue a piece of work in another tool.</string>
+  <string>rondun opens Terminal to continue a piece of work in another tool.</string>
 </dict>
 </plist>

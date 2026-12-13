@@ -367,7 +367,7 @@ impl Store {
     }
 
     /// Makes a project of this machine with no repository yet, such as one a person names in
-    /// `agent-sync files project <name>`. The same id again: the same project.
+    /// `rondun files project <name>`. The same id again: the same project.
     pub fn create_project(&mut self, id: &str, name: &str, folder: &str) -> Result<ProjectRow> {
         rules::project::check_name(name)?;
         self.write(Millis::ZERO, |tx| {

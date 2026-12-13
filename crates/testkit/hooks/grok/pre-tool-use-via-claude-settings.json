@@ -5,7 +5,7 @@
   "event_arg": "PreToolUse",
   "env": {
     "GROK_HOOK_EVENT": "pre_tool_use",
-    "GROK_HOOK_NAME": "agent-sync",
+    "GROK_HOOK_NAME": "rondun",
     "GROK_SESSION_ID": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
     "GROK_WORKSPACE_ROOT": "/Users/someone/work/shop",
     "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop"

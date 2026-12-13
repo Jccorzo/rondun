@@ -1,6 +1,6 @@
 {
   "app_id": "123456",
-  "check_name": "agent-sync",
+  "check_name": "rondun",
   "default_branch": "main",
   "github_repository": "octo/shop",
   "overlap": "warn",

@@ -6,9 +6,9 @@
 //!
 //! | System | Entry | On means |
 //! |---|---|---|
-//! | macOS | `~/Library/LaunchAgents/org.agent-sync.desktop.plist` | the file exists |
-//! | Windows | value `agent-sync` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | the value exists |
-//! | Linux | `$XDG_CONFIG_HOME/autostart/agent-sync.desktop`, else `~/.config/autostart/…` | the file exists and isn't marked hidden or disabled |
+//! | macOS | `~/Library/LaunchAgents/com.rondun.desktop.plist` | the file exists |
+//! | Windows | value `rondun` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | the value exists |
+//! | Linux | `$XDG_CONFIG_HOME/autostart/rondun.desktop`, else `~/.config/autostart/…` | the file exists and isn't marked hidden or disabled |
 //!
 //! macOS: plan 01 names `SMAppService`, which only works from a signed app bundle. A LaunchAgent
 //! file is what `SMAppService.agent` registers too, and it works unsigned, so it is used until
@@ -22,7 +22,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The LaunchAgent's label, the same as the app bundle's identifier.
-pub const LAUNCH_AGENT_LABEL: &str = "org.agent-sync.desktop";
+pub const LAUNCH_AGENT_LABEL: &str = "com.rondun.desktop";
 
 /// The argument the entry passes, so the app starts in the menu bar without opening its window.
 pub const AT_LOGIN_ARG: &str = "--at-login";
@@ -61,7 +61,7 @@ pub struct LoginItem {
 fn missing(what: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
-        format!("agent-sync can't find where login items go: {what} is not set"),
+        format!("rondun can't find where login items go: {what} is not set"),
     )
 }
 
@@ -73,16 +73,16 @@ impl LoginItem {
 
     /// The entry for `os` with `vars`. Pure: nothing is read or written.
     pub fn resolve(os: Os, vars: &Vars) -> io::Result<LoginItem> {
-        let place = if let Some(root) = &vars.agent_sync_home {
+        let place = if let Some(root) = &vars.rondun_home {
             match os {
                 Os::MacOs => Place::LaunchAgent(
                     root.join("LaunchAgents")
                         .join(format!("{LAUNCH_AGENT_LABEL}.plist")),
                 ),
-                Os::Linux => Place::Autostart(root.join("autostart").join("agent-sync.desktop")),
+                Os::Linux => Place::Autostart(root.join("autostart").join("rondun.desktop")),
                 Os::Windows => Place::RunKey {
                     key: format!(
-                        r"Software\agent-sync\home-{:016x}\Run",
+                        r"Software\rondun\home-{:016x}\Run",
                         crate::folders::fnv(&root.to_string_lossy())
                     ),
                     value: crate::APP_FOLDER.into(),
@@ -107,7 +107,7 @@ impl LoginItem {
                             .ok_or_else(|| missing("HOME"))?
                             .join(".config"),
                     };
-                    Place::Autostart(config.join("autostart").join("agent-sync.desktop"))
+                    Place::Autostart(config.join("autostart").join("rondun.desktop"))
                 }
                 Os::Windows => Place::RunKey {
                     key: RUN_KEY.into(),
@@ -118,7 +118,7 @@ impl LoginItem {
         Ok(LoginItem { place })
     }
 
-    /// Where the entry is, in words: a path, or `HKCU\…\Run\agent-sync`.
+    /// Where the entry is, in words: a path, or `HKCU\…\Run\rondun`.
     pub fn describe(&self) -> String {
         match &self.place {
             Place::LaunchAgent(p) | Place::Autostart(p) => p.display().to_string(),
@@ -354,14 +354,14 @@ mod tests {
         let mac = LoginItem::resolve(Os::MacOs, &vars(home)).unwrap();
         assert_eq!(
             mac.describe(),
-            Path::new("/home/ana/Library/LaunchAgents/org.agent-sync.desktop.plist")
+            Path::new("/home/ana/Library/LaunchAgents/com.rondun.desktop.plist")
                 .display()
                 .to_string()
         );
         let linux = LoginItem::resolve(Os::Linux, &vars(home)).unwrap();
         assert_eq!(
             linux.place,
-            Place::Autostart(home.join(".config/autostart/agent-sync.desktop"))
+            Place::Autostart(home.join(".config/autostart/rondun.desktop"))
         );
         let xdg = LoginItem::resolve(
             Os::Linux,
@@ -373,20 +373,20 @@ mod tests {
         .unwrap();
         assert_eq!(
             xdg.place,
-            Place::Autostart(Path::new("/cfg/autostart/agent-sync.desktop").into())
+            Place::Autostart(Path::new("/cfg/autostart/rondun.desktop").into())
         );
         let win = LoginItem::resolve(Os::Windows, &Vars::default()).unwrap();
         assert_eq!(
             win.describe(),
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\agent-sync"
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\rondun"
         );
     }
 
     #[test]
-    fn with_agent_sync_home_the_entry_is_where_no_system_reads() {
+    fn with_rondun_home_the_entry_is_where_no_system_reads() {
         let root = Path::new("/tmp/as-test");
         let v = Vars {
-            agent_sync_home: Some(root.into()),
+            rondun_home: Some(root.into()),
             home: Some("/home/ana".into()),
             ..Vars::default()
         };
@@ -409,8 +409,8 @@ mod tests {
     #[test]
     fn the_files_name_the_program_and_read_back() {
         for program in [
-            "/Applications/agent-sync.app/Contents/MacOS/agent-sync-desktop",
-            "/home/ana/my apps/a&b <x> \"q\" $HOME `c` 100%/agent-sync-desktop",
+            "/Applications/rondun.app/Contents/MacOS/rondun-desktop",
+            "/home/ana/my apps/a&b <x> \"q\" $HOME `c` 100%/rondun-desktop",
         ] {
             assert_eq!(
                 plist_program(&plist_text(program)).as_deref(),
@@ -458,7 +458,7 @@ mod tests {
     fn on_and_off_against_a_temporary_home() {
         let dir = TestDir::new("login");
         let v = Vars {
-            agent_sync_home: Some(dir.path().join("as")),
+            rondun_home: Some(dir.path().join("as")),
             home: Some(dir.path().to_owned()),
             ..Vars::default()
         };
@@ -467,7 +467,7 @@ mod tests {
         assert_eq!(item.state().unwrap(), LoginState::Off, "off at first");
         item.turn_off().unwrap();
         assert_eq!(item.state().unwrap(), LoginState::Off, "off twice is fine");
-        let a = dir.path().join("a b").join("agent-sync-desktop");
+        let a = dir.path().join("a b").join("rondun-desktop");
         item.turn_on(&a).unwrap();
         assert_eq!(
             item.state().unwrap(),
@@ -475,7 +475,7 @@ mod tests {
                 program: a.to_str().unwrap().into()
             }
         );
-        let b = dir.path().join("other").join("agent-sync-desktop");
+        let b = dir.path().join("other").join("rondun-desktop");
         item.turn_on(&b).unwrap();
         assert_eq!(
             item.state().unwrap(),

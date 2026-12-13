@@ -58,7 +58,7 @@ pub enum Outgoing {
         route: &'static str,
         params: Vec<String>,
         body: serde_json::Value,
-        /// Who asked for it: the request is sent for them (`agent-sync-surface`).
+        /// Who asked for it: the request is sent for them (`rondun-surface`).
         surface: Surface,
     },
 }
@@ -204,7 +204,7 @@ pub trait LocalApi: Send + Sync {
     ) -> Result<serde_json::Value, rules::Refusal> {
         Err(rules::Refusal::with_message(
             rules::Code::Unavailable,
-            "Project files are kept by agent-sync's store on this machine, which this server doesn't open.",
+            "Project files are kept by rondun's store on this machine, which this server doesn't open.",
         ))
     }
 

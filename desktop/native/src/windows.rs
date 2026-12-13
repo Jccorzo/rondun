@@ -118,7 +118,7 @@ impl StatusItem {
         unsafe {
             let module = GetModuleHandleW(PCWSTR::null()).map_err(io::Error::other)?;
             let instance = HINSTANCE(module.0);
-            let class = w!("AgentSyncTray");
+            let class = w!("RondunTray");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance,

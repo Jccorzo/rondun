@@ -207,7 +207,7 @@ impl ReleaseSigner {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub version: String,
-    /// The program's name: `agent-sync`, `agent-sync-desktop`.
+    /// The program's name: `rondun`, `rondun-desktop`.
     pub program: String,
     /// The Rust target it was built for, such as `aarch64-apple-darwin`.
     pub target: String,
@@ -226,7 +226,7 @@ pub struct VersionList {
 }
 
 /// The programs a release publishes for the updater, each as one file per target.
-pub const PROGRAMS: &[&str] = &["agent-sync"];
+pub const PROGRAMS: &[&str] = &["rondun"];
 
 /// The systems releases are built for (dist-workspace.toml's `targets`), as `(OS, ARCH)` of
 /// `std::env::consts`.
@@ -264,7 +264,7 @@ pub fn released_targets() -> Vec<String> {
         .collect()
 }
 
-/// The name of a program's file in a release's folder: `agent-sync-<target>`, with `.exe` on
+/// The name of a program's file in a release's folder: `rondun-<target>`, with `.exe` on
 /// Windows.
 pub fn program_file_name(program: &str, target: &str) -> String {
     if target.contains("-windows-") {

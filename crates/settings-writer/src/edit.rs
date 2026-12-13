@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn written_values_read_back_the_same() {
         let v = J::obj([
-            ("command", J::str("C:\\Users\\a b\\agent-sync.exe \"q\"")),
+            ("command", J::str("C:\\Users\\a b\\rondun.exe \"q\"")),
             ("args", J::Arr(vec![J::str("hook"), J::str("é")])),
             ("timeout", J::Int(5)),
             ("on", J::Bool(true)),

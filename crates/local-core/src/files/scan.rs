@@ -31,7 +31,7 @@ pub struct Found {
 pub struct Walked {
     pub files: Vec<Found>,
     /// Names `ignored()` skipped, links, sockets, devices, other filesystems' mount points, and
-    /// names that aren't text: never tracked, only counted for `agent-sync files status`.
+    /// names that aren't text: never tracked, only counted for `rondun files status`.
     pub skipped: usize,
 }
 

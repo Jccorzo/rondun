@@ -22,7 +22,7 @@ targets = [
   "x86_64-pc-windows-msvc",
 ]
 # Our own installers, scripts/install.sh and scripts/install.ps1, install from the product's
-# domain into ~/.agent-sync/bin (plan 01, section 2), so dist makes none.
+# domain into ~/.rondun/bin (plan 01, section 2), so dist makes none.
 installers = []
 # gzip, not xz: every cloud sandbox and Linux machine has gzip; xz-utils isn't promised.
 unix-archive = ".tar.gz"

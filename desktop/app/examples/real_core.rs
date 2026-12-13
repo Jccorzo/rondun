@@ -1,11 +1,11 @@
-//! The app against the real core, drawn off screen: `agent-sync core` runs with a temporary
-//! `AGENT_SYNC_HOME` and `HOME`, the app's link, model and wiring talk to it over its socket or
+//! The app against the real core, drawn off screen: `rondun core` runs with a temporary
+//! `RONDUN_HOME` and `HOME`, the app's link, model and wiring talk to it over its socket or
 //! pipe, a few recorded hook events make sessions, and each main screen is saved as a PNG with
 //! GPUI's headless renderer, in light and dark.
 //!
 //! ```sh
 //! cargo build -p cli
-//! AGENT_SYNC_BIN=target/debug/agent-sync \
+//! RONDUN_BIN=target/debug/rondun \
 //!   cargo run -p desktop --features test-support,hot-ui --example real_core -- docs/screens
 //! ```
 //!
@@ -83,27 +83,27 @@ impl World {
                 .iter()
                 .filter_map(|k| Some((*k, std::env::var(k).ok()?))),
             )
-            .env("AGENT_SYNC_HOME", self.home())
-            .env("AGENT_SYNC_SECRETS", "file")
+            .env("RONDUN_HOME", self.home())
+            .env("RONDUN_SECRETS", "file")
             .env("HOME", &self.dir)
             .env("PATH", self.dir.join("tools"));
     }
 
     fn folders(&self) -> platform::Folders {
         let mut vars = platform::Vars::from_process().unwrap();
-        vars.agent_sync_home = Some(self.home());
+        vars.rondun_home = Some(self.home());
         vars.home = Some(self.dir.clone());
         platform::Folders::resolve(platform::Os::current(), &vars).unwrap()
     }
 
-    /// Starts `agent-sync core` and waits until it answers.
+    /// Starts `rondun core` and waits until it answers.
     fn start_core(&mut self) -> platform::CoreAddress {
         let mut cmd = Command::new(&self.bin);
         cmd.arg("core");
         self.env(&mut cmd);
         let log = std::fs::File::create(self.dir.join("core.log")).unwrap();
         cmd.stdout(Stdio::null()).stderr(log);
-        self.core = Some(cmd.spawn().expect("start agent-sync core"));
+        self.core = Some(cmd.spawn().expect("start rondun core"));
         let address = self.folders().core_address().clone();
         let start = Instant::now();
         while platform::socket::connect_blocking(&address).is_err() {
@@ -117,14 +117,14 @@ impl World {
         address
     }
 
-    /// Runs `agent-sync <args>` in this world's repository, as a person would.
+    /// Runs `rondun <args>` in this world's repository, as a person would.
     fn cli(&self, args: &[&str]) {
         let mut cmd = Command::new(&self.bin);
         cmd.args(args).current_dir(self.dir.join("shop"));
         self.env(&mut cmd);
         let o = cmd.output().unwrap();
         println!(
-            "agent-sync {}: {}\n{}{}",
+            "rondun {}: {}\n{}{}",
             args.join(" "),
             o.status,
             String::from_utf8_lossy(&o.stdout),
@@ -262,7 +262,7 @@ fn shoot(cx: &mut HeadlessAppContext, model: &AppModel, out: &Path, name: &str) 
 /// Files against the real core: the repository's project, a file put in its folder, the
 /// folder removed by hand, and "Put the files back".
 fn files(world: &World, app: &mut App, cx: &mut HeadlessAppContext, out: &Path) {
-    // The repository's project, as `agent-sync files project` makes it.
+    // The repository's project, as `rondun files project` makes it.
     world.cli(&["files", "project", "shop"]);
     app.send(Msg::Show {
         section: Section::Files,
@@ -368,10 +368,9 @@ fn main() {
         .nth(1)
         .map_or_else(|| PathBuf::from("target/screens"), PathBuf::from);
     std::fs::create_dir_all(&out).expect("create the output folder");
-    let bin = PathBuf::from(
-        std::env::var_os("AGENT_SYNC_BIN").expect("AGENT_SYNC_BIN names the agent-sync program"),
-    );
-    let bin = std::fs::canonicalize(&bin).expect("AGENT_SYNC_BIN exists");
+    let bin =
+        PathBuf::from(std::env::var_os("RONDUN_BIN").expect("RONDUN_BIN names the rondun program"));
+    let bin = std::fs::canonicalize(&bin).expect("RONDUN_BIN exists");
     let mut world = World::new(bin);
     let address = world.start_core();
 

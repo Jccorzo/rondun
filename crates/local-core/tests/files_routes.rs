@@ -43,7 +43,7 @@ impl Setup {
         let root = std::env::temp_dir().join(format!("as-files-routes-{}", new_id()));
         std::fs::create_dir_all(&root).unwrap();
         let vars = platform::Vars {
-            agent_sync_home: Some(root.clone()),
+            rondun_home: Some(root.clone()),
             user_id: Some("test".into()),
             ..platform::Vars::default()
         };

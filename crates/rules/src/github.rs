@@ -8,14 +8,14 @@ use crate::session::SessionState;
 
 /// The name of the check run the merge gate writes. A ruleset requires this name, with the App
 /// chosen as its source.
-pub const CHECK_NAME: &str = "agent-sync";
+pub const CHECK_NAME: &str = "rondun";
 
-/// The commit trailer that names the session that made a commit: `Agent-Sync-Session: <id>`, in
+/// The commit trailer that names the session that made a commit: `Rondun-Session: <id>`, in
 /// the message's last paragraph, as git writes trailers. The client's commit hook adds it; the
 /// merge gate reads it from the pull request's head commit. It is not a secret and proves
 /// nothing: a commit that names a session that was taken over or revoked is refused, and one that
 /// names none is judged by its files alone, like a person's.
-pub const SESSION_TRAILER: &str = "Agent-Sync-Session";
+pub const SESSION_TRAILER: &str = "Rondun-Session";
 
 /// The longest trailer value read.
 const TRAILER_VALUE_MAX: usize = 100;
@@ -25,7 +25,7 @@ pub fn session_trailer_line(session: &str) -> String {
     format!("{SESSION_TRAILER}: {session}")
 }
 
-/// The session a commit message names in its trailers: the last `Agent-Sync-Session:` line of
+/// The session a commit message names in its trailers: the last `Rondun-Session:` line of
 /// the last paragraph (the key's case doesn't matter, as in git). `None` when there is none.
 pub fn session_trailer(message: &str) -> Option<&str> {
     let message = message.trim_end();
@@ -230,17 +230,17 @@ mod tests {
         );
         assert_eq!(session_trailer(&msg), Some(id));
         let with_others =
-            format!("Fix\n\nSigned-off-by: A <a@b>\nagent-sync-session:  {id} \nCo-authored-by: B");
+            format!("Fix\n\nSigned-off-by: A <a@b>\nrondun-session:  {id} \nCo-authored-by: B");
         assert_eq!(session_trailer(&with_others), Some(id));
         // Only the last paragraph holds trailers.
         let early = format!("Fix\n\n{}\n\nMore text here.", session_trailer_line(id));
         assert_eq!(session_trailer(&early), None);
         assert_eq!(session_trailer("Fix it"), None);
-        assert_eq!(session_trailer("Fix\n\nAgent-Sync-Session:"), None);
+        assert_eq!(session_trailer("Fix\n\nRondun-Session:"), None);
         // The last one wins.
-        let two = "x\n\nAgent-Sync-Session: a\nAgent-Sync-Session: b";
+        let two = "x\n\nRondun-Session: a\nRondun-Session: b";
         assert_eq!(session_trailer(two), Some("b"));
         // A one-line message that is itself a trailer counts, as in git.
-        assert_eq!(session_trailer("Agent-Sync-Session: c"), Some("c"));
+        assert_eq!(session_trailer("Rondun-Session: c"), Some("c"));
     }
 }

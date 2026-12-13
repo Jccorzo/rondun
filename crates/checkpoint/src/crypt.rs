@@ -68,7 +68,7 @@ impl DataKey {
 fn nonce(name: &str, plaintext: &[u8]) -> [u8; 12] {
     let content = sha2::Sha256::digest(plaintext);
     let mut h = sha2::Sha256::new();
-    h.update(b"agent-sync checkpoint nonce\0");
+    h.update(b"rondun checkpoint nonce\0");
     h.update(name.as_bytes());
     h.update([0]);
     h.update(content);

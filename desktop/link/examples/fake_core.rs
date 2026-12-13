@@ -1,8 +1,8 @@
 //! Serves testkit's demo core on a Unix socket, for trying the app without the real core:
 //!
 //! ```sh
-//! cargo run -p desktop-link --example fake_core -- /tmp/agent-sync-demo.sock
-//! AGENT_SYNC_CORE_SOCKET=/tmp/agent-sync-demo.sock cargo desktop-run
+//! cargo run -p desktop-link --example fake_core -- /tmp/rondun-demo.sock
+//! RONDUN_CORE_SOCKET=/tmp/rondun-demo.sock cargo desktop-run
 //! ```
 //!
 //! A takeover the app offers is accepted five seconds later, as if Antigravity had started.

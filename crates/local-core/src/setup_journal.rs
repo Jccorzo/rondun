@@ -1,4 +1,4 @@
-//! The settings writer's journal in the local store, shared by `agent-sync connect` and the
+//! The settings writer's journal in the local store, shared by `rondun connect` and the
 //! core's settings routes ([`crate::local_routes`]), so both see one list of changes.
 
 use rules::Millis;

@@ -76,7 +76,7 @@ fn tool(agent: Agent, found: bool, word: ConnectionWord) -> ToolView {
         Agent::ClaudeCode => "~/.claude/settings.json",
         Agent::Antigravity => "~/.gemini/config/hooks.json",
         Agent::Codex => "~/.codex/hooks.json",
-        Agent::Cursor => "~/.grok/hooks/agent-sync.json",
+        Agent::Cursor => "~/.grok/hooks/rondun.json",
     };
     ToolView {
         tool: agent.into(),
@@ -703,7 +703,7 @@ fn preview(
         side: side.into(),
         text: text.into(),
     };
-    let command = format!("~/.agent-sync/bin/agent-sync hook {}", agent.as_str());
+    let command = format!("~/.rondun/bin/rondun hook {}", agent.as_str());
     let mut lines = vec![line(DiffSide::Same, "{")];
     if version > 0 && change == SetupChange::Connect {
         lines.push(line(DiffSide::Same, "  \"model\": \"opus\","));
@@ -730,7 +730,7 @@ fn preview(
         lines,
         backup: folder.is_none().then(|| {
             format!(
-                "~/Library/Application Support/agent-sync/backups/{}-settings.json",
+                "~/Library/Application Support/rondun/backups/{}-settings.json",
                 agent.as_str()
             )
         }),

@@ -41,7 +41,7 @@ impl ksni::Tray for SyncTray {
 
     fn icon_name(&self) -> String {
         // Installed with the app (desktop/packaging/linux).
-        "agent-sync".into()
+        "rondun".into()
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {

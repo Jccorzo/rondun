@@ -30,7 +30,7 @@ pub enum SignInError {
     Used,
     /// The server answered with a refusal.
     Server(Box<ErrorBody>),
-    /// 426: update agent-sync first.
+    /// 426: update rondun first.
     UpdateRequired,
     /// No answer from the server.
     NoAnswer(String),
@@ -45,7 +45,7 @@ impl std::fmt::Display for SignInError {
             SignInError::Expired => f.write_str("the code ran out; run sign-in again"),
             SignInError::Used => f.write_str("the code was already used; run sign-in again"),
             SignInError::Server(b) => f.write_str(&b.error.message),
-            SignInError::UpdateRequired => f.write_str("update agent-sync, then sign in again"),
+            SignInError::UpdateRequired => f.write_str("update rondun, then sign in again"),
             SignInError::NoAnswer(why) => write!(f, "the server didn't answer: {why}"),
             SignInError::Local(why) => write!(f, "the local store: {why}"),
         }

@@ -143,9 +143,9 @@ pub fn menu_with_files(
         ));
     }
     out.push(line("History".into(), MenuAction::OpenHistory, ended == 0));
-    out.push(line("Open agent-sync".into(), MenuAction::OpenNow, true));
+    out.push(line("Open rondun".into(), MenuAction::OpenNow, true));
     out.push(line("Tools".into(), MenuAction::OpenTools, false));
-    out.push(line("Quit agent-sync".into(), MenuAction::Quit, true));
+    out.push(line("Quit rondun".into(), MenuAction::Quit, true));
     Menu { rows: out, badge }
 }
 

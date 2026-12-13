@@ -347,7 +347,7 @@ pub(crate) fn user_registry_delete_tree(key: &str) -> io::Result<()> {
     }
 }
 
-/// Generic credentials named `agent-sync:<name>`, kept for this user on this machine.
+/// Generic credentials named `rondun:<name>`, kept for this user on this machine.
 pub(crate) struct SystemSecrets;
 
 fn target(name: &str) -> Vec<u16> {
@@ -431,7 +431,7 @@ pub(crate) fn system_secrets() -> Option<Box<dyn Secrets + Send + Sync>> {
 }
 
 pub(crate) mod socket {
-    //! The named pipe `\\.\pipe\agent-sync-<SID>`: its access list lets in only this user (a
+    //! The named pipe `\\.\pipe\rondun-<SID>`: its access list lets in only this user (a
     //! pipe's default one lets everyone read), it refuses remote clients, and it refuses a second
     //! server of the same name.
 
@@ -597,7 +597,7 @@ pub(crate) mod socket {
         } else {
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("{name} is open to other users, so it isn't agent-sync's; not using it"),
+                format!("{name} is open to other users, so it isn't rondun's; not using it"),
             ))
         }
     }
@@ -822,10 +822,7 @@ pub(crate) mod socket {
             use std::sync::atomic::{AtomicU32, Ordering};
             static N: AtomicU32 = AtomicU32::new(0);
             let n = N.fetch_add(1, Ordering::Relaxed);
-            format!(
-                r"\\.\pipe\agent-sync-test-{name}-{}-{n}",
-                std::process::id()
-            )
+            format!(r"\\.\pipe\rondun-test-{name}-{}-{n}", std::process::id())
         }
 
         #[test]

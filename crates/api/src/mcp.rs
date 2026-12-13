@@ -1,4 +1,4 @@
-//! The MCP tools of `agent-sync mcp` (plan 01, 4.2): their names, inputs and answers.
+//! The MCP tools of `rondun mcp` (plan 01, 4.2): their names, inputs and answers.
 //!
 //! A local stdio server that reads and writes the local store. Each tool takes the `session`
 //! handle the briefing gave the agent, because an MCP server isn't told which conversation

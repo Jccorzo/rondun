@@ -7,7 +7,7 @@
 //! gets a claim with the same paths, and `from_seq` is fixed. From then on the old
 //! conversation's events are refused (`rules::session::closed_conversation_event`).
 //!
-//! In a team repository the team server decides (`on_server`): `agent-sync continue` makes the
+//! In a team repository the team server decides (`on_server`): `rondun continue` makes the
 //! offer there and records it here ([`Store::record_team_offer`]); accepting and confirming
 //! move the copy here, for the hooks, and queue `takeover_accept` and `takeover_confirm` in the
 //! outbox in the same write. The old session may be on another machine: then only the server
@@ -126,7 +126,7 @@ fn cancel_open(tx: &Transaction<'_>, item: &str) -> Result<()> {
 
 impl Store {
     /// Offers an item's work to the next session, from the person at this machine
-    /// (`agent-sync continue`). An open offer of the same item, made here before, is replaced.
+    /// (`rondun continue`). An open offer of the same item, made here before, is replaced.
     pub fn offer_takeover(
         &mut self,
         item: &str,
@@ -171,7 +171,7 @@ impl Store {
         })
     }
 
-    /// Records an offer the team server made (`agent-sync continue` in a team repository, after
+    /// Records an offer the team server made (`rondun continue` in a team repository, after
     /// the server answered), so this machine's start hook can accept it and its edit hook can
     /// wait for the confirmation. `item` is this machine's id of the item; `from_session` may be
     /// a teammate's. Recording the same id again answers the row as it is; another open offer

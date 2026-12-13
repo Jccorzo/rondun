@@ -21,7 +21,7 @@ closed_list! {
         Browser = "browser", "Browser",
         /// The desktop app on the person's machine.
         App = "app", "Desktop app",
-        /// The `agent-sync` command typed by a person.
+        /// The `rondun` command typed by a person.
         Command = "command", "Command",
         /// An agent: a hook or an MCP tool. No agent approves, overrides or takes work from a
         /// live session.

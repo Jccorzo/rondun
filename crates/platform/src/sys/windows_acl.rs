@@ -24,7 +24,7 @@ use windows_sys::Win32::Security::{
 /// `ACCESS_ALLOWED_ACE_TYPE`, from a module of windows-sys this crate doesn't turn on.
 const ACCESS_ALLOWED: u8 = 0;
 /// The other kinds of entry that allow: callback and object entries. Never written by
-/// agent-sync; one found is counted as letting someone else in.
+/// rondun; one found is counted as letting someone else in.
 const OTHER_ALLOWED: [u8; 4] = [4, 5, 9, 11];
 
 /// A SID made from its text, freed when dropped.

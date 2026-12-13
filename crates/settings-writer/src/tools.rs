@@ -7,7 +7,7 @@
 //! person's own files, read again in each tool's hook documentation on 2026-12-13. No code was
 //! copied.
 //!
-//! The hook line never changes between versions of agent-sync: Codex asks the person to approve
+//! The hook line never changes between versions of rondun: Codex asks the person to approve
 //! a hook again whenever its definition changes.
 
 use crate::edit::J;
@@ -23,7 +23,7 @@ pub struct Machine {
     pub home: PathBuf,
     /// Whether the hooks will run on Windows.
     pub windows: bool,
-    /// The absolute path of the `agent-sync` command, as text in the system's own spelling.
+    /// The absolute path of the `rondun` command, as text in the system's own spelling.
     pub command: String,
     /// `CODEX_HOME`, when set.
     pub codex_home: Option<PathBuf>,
@@ -107,7 +107,7 @@ const GROK_DESKTOP: &[Hook] = &[
     hook("sessionEnd", HookEvent::End, 5),
 ];
 
-/// Grok Build's terminal `grok` (`~/.grok/hooks/agent-sync.json`).
+/// Grok Build's terminal `grok` (`~/.grok/hooks/rondun.json`).
 const GROK_TERMINAL: &[Hook] = &[
     hook("SessionStart", HookEvent::Start, 10),
     hook("UserPromptSubmit", HookEvent::Prompt, 5),
@@ -119,7 +119,7 @@ const GROK_TERMINAL: &[Hook] = &[
 ];
 
 /// The name of our own group in Antigravity's file, and of our own file in Grok Build's folder.
-pub const OUR_NAME: &str = "agent-sync";
+pub const OUR_NAME: &str = "rondun";
 
 /// How the hook line is written in one file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,7 +169,7 @@ pub enum Layout {
     Grouped,
     /// `{"version": 1, "hooks": {"event": [handler]}}`: Grok Build's desktop app.
     Flat,
-    /// `{"agent-sync": {"Event": [handler or group]}}`: Antigravity's named hooks. Events with a
+    /// `{"rondun": {"Event": [handler or group]}}`: Antigravity's named hooks. Events with a
     /// matcher get a group; the others take the handler directly.
     Named,
 }
@@ -302,7 +302,7 @@ fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// The arguments the hook passes to `agent-sync`.
+/// The arguments the hook passes to `rondun`.
 pub fn hook_args(agent: Agent, event: &str) -> [String; 4] {
     [
         "hook".into(),
@@ -435,9 +435,9 @@ mod tests {
             }),
             windows,
             command: if windows {
-                r"C:\Users\Ana\.agent-sync\bin\agent-sync.exe".into()
+                r"C:\Users\Ana\.rondun\bin\rondun.exe".into()
             } else {
-                "/home/ana/.agent-sync/bin/agent-sync".into()
+                "/home/ana/.rondun/bin/rondun".into()
             },
             codex_home: None,
             claude_config_dir: None,
@@ -477,11 +477,11 @@ mod tests {
                 LineForm::Shell {
                     fallback: Fallback::EmptyAnswer
                 },
-                "/home/a'b/agent-sync",
+                "/home/a'b/rondun",
                 Agent::Antigravity,
                 "Stop"
             ),
-            r#"[ -x '/home/a'\''b/agent-sync' ] && exec '/home/a'\''b/agent-sync' hook Stop --agent antigravity || echo '{}'"#
+            r#"[ -x '/home/a'\''b/rondun' ] && exec '/home/a'\''b/rondun' hook Stop --agent antigravity || echo '{}'"#
         );
         assert_eq!(
             line(

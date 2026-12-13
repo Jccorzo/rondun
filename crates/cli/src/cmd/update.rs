@@ -1,4 +1,4 @@
-//! `agent-sync update` (plan 01, "Start, update, uninstall"). Shared, like `main.rs`.
+//! `rondun update` (plan 01, "Start, update, uninstall"). Shared, like `main.rs`.
 //!
 //! The same updater as the desktop app's (the `update` crate): it reads the signed list of
 //! versions under release.conf's `DOWNLOAD_BASE` (the `release` crate), downloads the newer
@@ -31,13 +31,13 @@ pub fn run(cmd: Command) -> Exit {
             let folders = match platform::Folders::from_env() {
                 Ok(f) => f,
                 Err(e) => {
-                    eprintln!("agent-sync update: {e}");
+                    eprintln!("rondun update: {e}");
                     return Exit::Unexpected;
                 }
             };
             let command = folders.command();
             if let Err(e) = platform::finish_update(&command) {
-                eprintln!("agent-sync update: {}: {e}", command.display());
+                eprintln!("rondun update: {}: {e}", command.display());
                 return Exit::Unexpected;
             }
             if !command.is_file() {
@@ -52,12 +52,12 @@ pub fn run(cmd: Command) -> Exit {
                 Ok(f) => f,
                 Err(why) => {
                     println!("The command is in place: {}.", command.display());
-                    println!("This copy is agent-sync {current}. {why}");
+                    println!("This copy is rondun {current}. {why}");
                     return Exit::Done;
                 }
             };
             let want = update::Want {
-                program: "agent-sync".into(),
+                program: "rondun".into(),
                 target: update::this_target(),
                 current: current.to_string(),
                 path: command,
@@ -74,15 +74,15 @@ pub fn run(cmd: Command) -> Exit {
                     Exit::Done
                 }
                 Update::Busy => {
-                    eprintln!("agent-sync update: {text}");
+                    eprintln!("rondun update: {text}");
                     Exit::Conflict
                 }
                 Update::Failed(UpdateFailure::List(_) | UpdateFailure::Download(_)) => {
-                    eprintln!("agent-sync update: {text}");
+                    eprintln!("rondun update: {text}");
                     Exit::ServerNotReached
                 }
                 _ => {
-                    eprintln!("agent-sync update: {text}");
+                    eprintln!("rondun update: {text}");
                     Exit::Unexpected
                 }
             }

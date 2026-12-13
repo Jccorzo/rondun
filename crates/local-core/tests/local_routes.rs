@@ -62,7 +62,7 @@ impl Socket {
         let setup = Setup {
             machine: Machine {
                 command: home
-                    .join(".agent-sync/bin/agent-sync")
+                    .join(".rondun/bin/rondun")
                     .to_string_lossy()
                     .into_owned(),
                 home,
@@ -233,10 +233,7 @@ async fn connect_as_previewed_then_an_event_makes_it_connected_and_disconnect_re
     assert_eq!(status, 200, "{view}");
     assert_eq!(view["connection"], "waiting_first_event");
     let text = std::fs::read_to_string(s.file()).unwrap();
-    assert!(
-        text.contains("agent-sync") && text.contains("theme"),
-        "{text}"
-    );
+    assert!(text.contains("rondun") && text.contains("theme"), "{text}");
 
     // A hook event after the change: connected.
     let mut event = store::Event {

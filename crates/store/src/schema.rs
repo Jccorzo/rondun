@@ -1091,7 +1091,7 @@ INSERT INTO setup_changes (id, tool, file, sha_before, pieces, created, created_
     state, changed_ms)
   VALUES ('chg-claude', 'claude-code', '/home/ana/.claude/settings.json',
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-    '["\"hooks\": {}"]', '[["hooks"]]', 0, '/home/ana/.agent-sync/backups/settings.json.1',
+    '["\"hooks\": {}"]', '[["hooks"]]', 0, '/home/ana/.rondun/backups/settings.json.1',
     'applied', 900);
 -- A file connect created: there was none before, so there is no hash and no copy.
 INSERT INTO setup_changes (id, tool, file, sha_before, pieces, created, created_file, backup,

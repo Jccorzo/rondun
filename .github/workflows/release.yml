@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the `agent-sync` command for every system and publishes it (06, section 5.4).
+# Builds the `rondun` command for every system and publishes it (06, section 5.4).
 #
 # Only a `v*` tag pushed to this repository starts it: never a pull request, never a fork. The
 # publish job runs in the `release` environment, which needs the owner's approval and alone holds
@@ -94,17 +94,17 @@ jobs:
           workspace=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           [ "$version" = "$workspace" ] || { echo "tag $GITHUB_REF_NAME, but Cargo.toml says $workspace"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      # dist names archives after the package, `cli`; people download `agent-sync-<target>`.
+      # dist names archives after the package, `cli`; people download `rondun-<target>`.
       # Only the archives are published: dist's own .sha256 files and manifest are left out.
       - name: Name the files
         working-directory: target/distrib
         run: |
           mkdir ../publish
-          for f in cli-*.tar.gz cli-*.zip; do mv "$f" "../publish/agent-sync-${f#cli-}"; done
+          for f in cli-*.tar.gz cli-*.zip; do mv "$f" "../publish/rondun-${f#cli-}"; done
           ls -l ../publish
       # Signing and notarizing the Mac files and signing the Windows .exe come here, with keys
       # from this environment only (open question 14 of the plan; docs/open-questions.md).
-      # The updater downloads the program itself, not an archive: agent-sync-<target>[.exe].
+      # The updater downloads the program itself, not an archive: rondun-<target>[.exe].
       - name: Program files for the updater
         run: scripts/release-programs.sh target/publish
       # The install scripts get the download places from the one file that names them.
@@ -121,7 +121,7 @@ jobs:
           printf '%s\n' "$VERSION" > target/publish/latest
       - name: Checksums
         working-directory: target/publish
-        run: sha256sum agent-sync-*.tar.gz agent-sync-*.zip agent-sync-*-apple-darwin agent-sync-*-linux-musl agent-sync-*.exe install.sh install.ps1 > SHA256SUMS
+        run: sha256sum rondun-*.tar.gz rondun-*.zip rondun-*-apple-darwin rondun-*-linux-musl rondun-*.exe install.sh install.ps1 > SHA256SUMS
       # The updater's list, built from the program files and signed with the key whose public
       # half is release.conf's UPDATE_KEY (xtask refuses another key). Without the secret there
       # is no list, and the updater keeps saying updates aren't signed yet.
@@ -146,7 +146,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd target/publish
-          files="agent-sync-*.tar.gz agent-sync-*.zip agent-sync-*-apple-darwin agent-sync-*-linux-musl agent-sync-*.exe install.sh install.ps1 SHA256SUMS latest"
+          files="rondun-*.tar.gz rondun-*.zip rondun-*-apple-darwin rondun-*-linux-musl rondun-*.exe install.sh install.ps1 SHA256SUMS latest"
           if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$draft" = false ]; then
               gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --output /tmp/published-SHA256SUMS
@@ -186,8 +186,8 @@ jobs:
             cmp -s /tmp/bucket-SHA256SUMS SHA256SUMS || { echo "$VERSION is in the bucket with other files"; exit 1; }
           else
             gcloud storage cp --cache-control='public, max-age=31536000, immutable' \
-              agent-sync-*.tar.gz agent-sync-*.zip agent-sync-*-apple-darwin agent-sync-*-linux-musl \
-              agent-sync-*.exe install.sh install.ps1 "$dest/"
+              rondun-*.tar.gz rondun-*.zip rondun-*-apple-darwin rondun-*-linux-musl \
+              rondun-*.exe install.sh install.ps1 "$dest/"
             gcloud storage cp --cache-control='public, max-age=31536000, immutable' SHA256SUMS "$dest/SHA256SUMS"
           fi
           gcloud storage cp --cache-control='public, max-age=60' install.sh install.ps1 "gs://$BUCKET/"

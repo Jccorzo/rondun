@@ -1,6 +1,6 @@
 [package]
 name = "rules"
-description = "Every state of agent-sync, its words, its allowed moves, its guards and the SQL text of its rules. The one definition the local app and the server share."
+description = "Every state of rondun, its words, its allowed moves, its guards and the SQL text of its rules. The one definition the local app and the server share."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

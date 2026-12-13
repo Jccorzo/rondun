@@ -324,7 +324,7 @@ pub enum UploadMove {
     Refused,
     /// Not sent, for this reason.
     Skip(UploadSkip),
-    /// The person deleted it on this machine (`agent-sync checkpoint delete`): whatever may be
+    /// The person deleted it on this machine (`rondun checkpoint delete`): whatever may be
     /// on the team server goes too. One still waiting may be in flight, so it is deleted there
     /// as well; the server answers "not found" if it never arrived.
     Withdraw,

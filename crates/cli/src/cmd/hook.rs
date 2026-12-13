@@ -1,4 +1,4 @@
-//! `agent-sync hook <event> --agent <agent>`: what each tool's hooks run (plan 01, section 5).
+//! `rondun hook <event> --agent <agent>`: what each tool's hooks run (plan 01, section 5).
 //! Owner: the adapters area.
 //!
 //! It reads the event on stdin, turns it into the common event (`adapters`), records it in the
@@ -10,7 +10,7 @@
 //!
 //! It fails open: whatever goes wrong (no input, an input it can't read, no repository, a busy or
 //! broken store, a panic, or no answer in time), it prints the tool's "nothing to say" answer
-//! and exits 0, so the tool works as if agent-sync weren't there. It never exits with a code a
+//! and exits 0, so the tool works as if rondun weren't there. It never exits with a code a
 //! tool reads as "block"; a refused edit is said in JSON.
 
 pub(crate) mod files;

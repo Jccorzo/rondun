@@ -32,7 +32,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements, and the class has no Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "AgentSyncMenuTarget"]
+    #[name = "RondunMenuTarget"]
     #[ivars = Ivars]
     pub struct MenuTarget;
 

@@ -1,4 +1,4 @@
-//! `agent-sync files …` (plan 07, 4.6): project files on this machine. It opens the store and
+//! `rondun files …` (plan 07, 4.6): project files on this machine. It opens the store and
 //! runs the same `local_core::files` code the core runs, so it works while the core is down.
 //! Owner: the files-core area.
 //!
@@ -114,17 +114,17 @@ struct Stop(Exit);
 
 fn said(e: impl Into<FilesError>) -> Stop {
     let r = e.into().refusal();
-    eprintln!("agent-sync: {}", r.message);
+    eprintln!("rondun: {}", r.message);
     Stop(Exit::for_refusal(r.code))
 }
 
 fn wrong_use(message: &str) -> Stop {
-    eprintln!("agent-sync: {message}");
+    eprintln!("rondun: {message}");
     Stop(Exit::WrongUse)
 }
 
 fn unexpected(e: impl std::fmt::Display) -> Stop {
-    eprintln!("agent-sync: {e}");
+    eprintln!("rondun: {e}");
     Stop(Exit::Unexpected)
 }
 
@@ -188,7 +188,7 @@ fn person_only(c: &mut Ctx) -> Result<(), Stop> {
     if let Ok(Some(_)) = c.store.session_of_ancestors(&up, now()) {
         return Err(Stop(Exit::WrongUse)).inspect_err(|_| {
             eprintln!(
-                "agent-sync: this decides something for your person. Ask your person to run this."
+                "rondun: this decides something for your person. Ask your person to run this."
             );
         });
     }
@@ -477,7 +477,7 @@ fn status(c: &mut Ctx) -> Result<(), Stop> {
                 println!("  {} files are gone: {}", m.count, m.paths.join(", "));
             }
             println!(
-                "  Decide: agent-sync files folder {} put-back   (or: deleted)",
+                "  Decide: rondun files folder {} put-back   (or: deleted)",
                 p.project.name
             );
         }

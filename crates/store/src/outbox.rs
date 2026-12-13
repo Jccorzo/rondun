@@ -136,7 +136,7 @@ pub(crate) fn enqueue_request(
     at: Millis,
 ) -> Result<i64> {
     debug_assert!(api::ROUTES.iter().any(|r| r.name == route), "{route}");
-    // Who asked: the core sends the request with it (`agent-sync-surface`), so the server
+    // Who asked: the core sends the request with it (`rondun-surface`), so the server
     // decides what an agent may do by who asked, not by who sends.
     let value = serde_json::json!({
         "route": route,

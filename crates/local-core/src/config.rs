@@ -1,7 +1,7 @@
 //! Where the team server is, and the machine's token for it.
 //!
-//! The address is set by `agent-sync sign-in --server <url>` and kept in `server.json` in the
-//! data folder, written whole; `AGENT_SYNC_SERVER` overrides it for one process. The token is in
+//! The address is set by `rondun sign-in --server <url>` and kept in `server.json` in the
+//! data folder, written whole; `RONDUN_SERVER` overrides it for one process. The token is in
 //! the system's secret store under [`crate::signin::TOKEN_SECRET`]. This repository names no
 //! server (it is public), so with neither set the machine works alone.
 
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The variable that overrides the server's address.
-pub const SERVER_VARIABLE: &str = "AGENT_SYNC_SERVER";
+pub const SERVER_VARIABLE: &str = "RONDUN_SERVER";
 
 /// The file in the data folder that keeps the address.
 pub const SERVER_FILE: &str = "server.json";
@@ -131,7 +131,7 @@ mod tests {
     fn the_address_and_the_token_make_the_server() {
         let dir = std::env::temp_dir().join(format!("as-config-{}", uuid::Uuid::new_v4()));
         let vars = platform::Vars {
-            agent_sync_home: Some(dir.clone()),
+            rondun_home: Some(dir.clone()),
             home: Some(dir.clone()),
             ..platform::Vars::default()
         };

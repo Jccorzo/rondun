@@ -1408,7 +1408,7 @@ impl Pass<'_> {
 fn folder_refusal() -> Refusal {
     Refusal::with_message(
         Code::WrongState,
-        "The project folder needs a person's decision first: agent-sync files status.",
+        "The project folder needs a person's decision first: rondun files status.",
     )
 }
 

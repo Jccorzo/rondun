@@ -239,7 +239,7 @@ impl RenderOnce for Lane {
 }
 
 /// The logo: a half-lap joint. The left piece is ink (the session that stopped), the right
-/// piece green (the one that continues). On a 24 unit grid, as in brand/agent-sync-symbol.svg.
+/// piece green (the one that continues). On a 24 unit grid, as in brand/rondun-symbol.svg.
 #[derive(Clone, Debug, IntoElement)]
 #[cfg_attr(feature = "hot-ui", derive(hot_ui::HotWidget))]
 pub struct Logo {

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Installs the agent-sync command on macOS or Linux:
+# Installs the rondun command on macOS or Linux:
 #
 #   curl -fsSL https://<domain>/install.sh | sh
 #   curl -fsSL https://<domain>/install.sh | sh -s -- --version 1.2.3
 #
-# It puts one file, ~/.agent-sync/bin/agent-sync, in place and changes nothing else: no shell
+# It puts one file, ~/.rondun/bin/rondun, in place and changes nothing else: no shell
 # profile, no other folder. Steps:
 #
 # 1. Pick the build for this system from `uname -sm`.
@@ -16,21 +16,21 @@
 #    download or a crash never leaves a broken command. A hook that runs meanwhile finishes with
 #    the old file.
 #
-# Environment: AGENT_SYNC_VERSION (as --version), AGENT_SYNC_HOME (default ~/.agent-sync),
-# AGENT_SYNC_DOWNLOAD_BASE and AGENT_SYNC_GITHUB_REPOSITORY (a mirror, or a test server).
+# Environment: RONDUN_VERSION (as --version), RONDUN_HOME (default ~/.rondun),
+# RONDUN_DOWNLOAD_BASE and RONDUN_GITHUB_REPOSITORY (a mirror, or a test server).
 # Windows: use install.ps1.
 #
 # Needs sh, curl or wget, tar with gzip, and sha256sum or shasum. No Node, Bun or Python.
 set -eu
 
 # Filled from crates/release/src/release.conf by release.yml when it publishes this file.
-DOWNLOAD_BASE="${AGENT_SYNC_DOWNLOAD_BASE:-@DOWNLOAD_BASE@}"
-GITHUB_REPOSITORY="${AGENT_SYNC_GITHUB_REPOSITORY:-@GITHUB_REPOSITORY@}"
+DOWNLOAD_BASE="${RONDUN_DOWNLOAD_BASE:-@DOWNLOAD_BASE@}"
+GITHUB_REPOSITORY="${RONDUN_GITHUB_REPOSITORY:-@GITHUB_REPOSITORY@}"
 
-say() { printf 'agent-sync install: %s\n' "$*" >&2; }
+say() { printf 'rondun install: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
 
-version="${AGENT_SYNC_VERSION:-}"
+version="${RONDUN_VERSION:-}"
 while [ $# -gt 0 ]; do
   case $1 in
     --version) [ $# -ge 2 ] || die "--version needs a value, such as 1.2.3"; version=$2; shift 2 ;;
@@ -66,7 +66,7 @@ if [ "$os" = apple-darwin ] && [ "$arch" = x86_64 ] &&
   arch=aarch64
 fi
 target="$arch-$os"
-archive="agent-sync-$target.tar.gz"
+archive="rondun-$target.tar.gz"
 
 # Downloads: curl, else wget. HTTPS only, except a test server on this machine.
 fetch() { # url file
@@ -89,7 +89,7 @@ sha256_of() {
   fi
 }
 
-tmp=$(mktemp -d 2>/dev/null || mktemp -d -t agent-sync)
+tmp=$(mktemp -d 2>/dev/null || mktemp -d -t rondun)
 # The temporary folder goes on every exit, success or not.
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -129,24 +129,24 @@ while [ $# -ge 2 ]; do
   version=$want installed_from=$url
   break
 done
-[ -n "$installed_from" ] || die "couldn't download agent-sync${version:+ $version}; nothing was installed"
+[ -n "$installed_from" ] || die "couldn't download rondun${version:+ $version}; nothing was installed"
 
 # 4. Into place.
 mkdir -p "$tmp/x"
 tar -xzf "$tmp/$archive" -C "$tmp/x"
-binary=$(find "$tmp/x" -type f -name agent-sync | head -n 1)
-[ -n "$binary" ] || die "$archive holds no agent-sync file; nothing was installed"
+binary=$(find "$tmp/x" -type f -name rondun | head -n 1)
+[ -n "$binary" ] || die "$archive holds no rondun file; nothing was installed"
 
-home="${AGENT_SYNC_HOME:-$HOME/.agent-sync}"
+home="${RONDUN_HOME:-$HOME/.rondun}"
 bin="$home/bin"
 mkdir -p "$bin"
-part="$bin/.agent-sync.part.$$"
+part="$bin/.rondun.part.$$"
 cp "$binary" "$part"
 chmod 755 "$part"
-"$part" --version >/dev/null 2>&1 || { rm -f "$part"; die "the downloaded agent-sync doesn't run here; nothing was installed"; }
-mv -f "$part" "$bin/agent-sync"
+"$part" --version >/dev/null 2>&1 || { rm -f "$part"; die "the downloaded rondun doesn't run here; nothing was installed"; }
+mv -f "$part" "$bin/rondun"
 
-say "installed agent-sync $version in $bin/agent-sync (from $installed_from)"
+say "installed rondun $version in $bin/rondun (from $installed_from)"
 case ":${PATH:-}:" in
   *":$bin:"*) ;;
   *) say "add it to your PATH: export PATH=\"$bin:\$PATH\" (in ~/.zshrc, ~/.bashrc or your shell's file)" ;;

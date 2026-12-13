@@ -39,9 +39,9 @@ fn machine(home: &Path, windows: bool) -> Machine {
         home: home.join("home"),
         windows,
         command: if windows {
-            r"C:\Users\Ana Li\.agent-sync\bin\agent-sync.exe".into()
+            r"C:\Users\Ana Li\.rondun\bin\rondun.exe".into()
         } else {
-            home.join("home/.agent-sync/bin/agent-sync")
+            home.join("home/.rondun/bin/rondun")
                 .to_string_lossy()
                 .into_owned()
         },
@@ -298,7 +298,7 @@ fn a_later_edit_by_the_person_stays_after_undo() {
                     let v = content(now.as_bytes()).unwrap();
                     let J::Obj(ms) = v else { panic!("{what}") };
                     assert!(ms.iter().any(|(k, _)| k == "addedByHand"), "{what}");
-                    assert!(!now.contains("agent-sync"), "{what}: {now}");
+                    assert!(!now.contains("rondun"), "{what}: {now}");
                 }
             }
             assert_eq!(case.state(), SetupState::Undone, "{what}");
@@ -350,7 +350,7 @@ fn a_created_file_the_person_added_to_stays_after_undo() {
                         "// mine"
                     };
                     assert!(now.contains(kept), "{what}: {now}");
-                    assert!(!now.contains("agent-sync"), "{what}: {now}");
+                    assert!(!now.contains("rondun"), "{what}: {now}");
                 }
             }
         }
@@ -692,7 +692,7 @@ fn claude_codes_entry_never_blocks_on_failure() {
     }
 }
 
-/// A disk that lets another agent-sync process run `settle` just before the first lock of the
+/// A disk that lets another rondun process run `settle` just before the first lock of the
 /// settings file is taken: the moment between recording `planned` and writing, in the code
 /// before this test.
 struct SettleFirst<'a> {
@@ -751,8 +751,8 @@ fn a_settle_from_another_process_never_drops_a_change_being_written() {
 }
 
 #[test]
-fn a_hook_that_only_lives_in_a_folder_named_agent_sync_isnt_ours() {
-    let sample = b"{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"~/src/agent-sync/scripts/notify.sh\"\n          }\n        ]\n      }\n    ]\n  }\n}\n";
+fn a_hook_that_only_lives_in_a_folder_named_rondun_isnt_ours() {
+    let sample = b"{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"~/src/rondun/scripts/notify.sh\"\n          }\n        ]\n      }\n    ]\n  }\n}\n";
     let case = Case::new(Agent::ClaudeCode, 0, false, Some(sample));
     assert_eq!(case.found(), PieceInFile::Absent);
     let p = case.preview().unwrap();

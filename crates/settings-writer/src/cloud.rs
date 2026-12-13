@@ -1,5 +1,5 @@
-//! The repository files that let a tool's cloud sandbox report to agent-sync (plan 05, sections
-//! 2, 4.4 and 7: `agent-sync connect --cloud <tool>`). Pure functions of the files' current
+//! The repository files that let a tool's cloud sandbox report to rondun (plan 05, sections
+//! 2, 4.4 and 7: `rondun connect --cloud <tool>`). Pure functions of the files' current
 //! text: what connect writes, what disconnect removes, and whether a cloud is connected. The
 //! command reads and writes the files; nothing here touches the disk.
 //!
@@ -10,7 +10,7 @@
 //! | Codex Cloud | a section in `AGENTS.md` | `install.sh` |
 //! | Antigravity Remote Agents | `.agents/environment.json` install, a section in `AGENTS.md` | `install.sh` |
 //!
-//! The shared files live in `.agent-sync/cloud/`. Whether a cloud is connected is never stored:
+//! The shared files live in `.rondun/cloud/`. Whether a cloud is connected is never stored:
 //! it is read from its own files each time, and a shared file goes only when no cloud that uses
 //! it is still connected.
 //!
@@ -36,11 +36,11 @@ const INSTALL_TEMPLATE: &str = include_str!("cloud/install.sh");
 const HOOK_TEMPLATE: &str = include_str!("cloud/hook.sh");
 
 /// The shared scripts' paths in the repository.
-pub const INSTALL_PATH: &str = ".agent-sync/cloud/install.sh";
-pub const HOOK_PATH: &str = ".agent-sync/cloud/hook.sh";
+pub const INSTALL_PATH: &str = ".rondun/cloud/install.sh";
+pub const HOOK_PATH: &str = ".rondun/cloud/hook.sh";
 
 /// The first line of every script we write, which says it is ours.
-const SCRIPT_MARK: &str = "#!/bin/sh\n# agent-sync cloud ";
+const SCRIPT_MARK: &str = "#!/bin/sh\n# rondun cloud ";
 
 /// The release a repository's install script pins: a version and the SHA-256 of each Linux
 /// build. Cloud sandboxes are Linux, so only the two `musl` builds are pinned.
@@ -61,7 +61,7 @@ impl Pin {
             return None;
         }
         let sum = |target: &str| {
-            let file = format!("agent-sync-{target}.tar.gz");
+            let file = format!("rondun-{target}.tar.gz");
             sums.lines().find_map(|line| {
                 let (hash, name) = line
                     .trim_end_matches('\r')
@@ -112,7 +112,7 @@ pub fn install_script(o: &Options, places: &ReleasePlaces) -> String {
 }
 
 /// The hook script's bytes for `o`: the server's address is filled in, so a sandbox without
-/// `AGENT_SYNC_SERVER` still reaches the team server for the project files.
+/// `RONDUN_SERVER` still reaches the team server for the project files.
 pub fn hook_script(o: &Options) -> String {
     HOOK_TEMPLATE.replace("@SERVER_URL@", o.server_url.as_deref().unwrap_or(""))
 }
@@ -169,7 +169,7 @@ const CURSOR_HOOKS: &[CloudHook] = &[
     h("stop", 20),
 ];
 
-/// The command a hook file runs; `agent-sync`'s own arguments follow it.
+/// The command a hook file runs; `rondun`'s own arguments follow it.
 fn hook_command(agent: Agent, event: &str) -> String {
     let script = match agent {
         // Claude Code runs a hook from wherever the session's directory is.
@@ -289,17 +289,17 @@ pub const SESSION_FROM_BRANCH: &str = "\"$(git branch --show-current)\"";
 /// `checkpoint save` the local hooks start, with the task's branch as the session.
 pub fn checkpoint_command(agent: Agent) -> String {
     format!(
-        "~/.agent-sync/bin/agent-sync checkpoint save --agent {} --session {SESSION_FROM_BRANCH}",
+        "~/.rondun/bin/rondun checkpoint save --agent {} --session {SESSION_FROM_BRANCH}",
         agent.as_str()
     )
 }
 
 /// The commands a cloud without hooks asks its agent to run for the project files (plan 07,
 /// 6.5): fetch at the start, send before it finishes. Through `hook.sh`, which knows the team
-/// server's address, installs agent-sync when no install step ran, and does nothing on a laptop
+/// server's address, installs rondun when no install step ran, and does nothing on a laptop
 /// (whose core syncs the files).
 pub fn files_command(direction: &str) -> String {
-    format!("sh .agent-sync/cloud/hook.sh files {direction}")
+    format!("sh .rondun/cloud/hook.sh files {direction}")
 }
 
 /// The versions of the `AGENTS.md` section, oldest first. A repository connected by an older
@@ -333,17 +333,17 @@ fn agents_md_section(agent: Agent, version: Section) -> String {
         Section::WithFiles => format!(
             "At the start of your work run: `{pull}`\n\
              Before you finish run:         `{push}`\n\
-             Project files (plans, documents, scripts; not in git) are then in .agent-sync/files/.\n\
-             Save your plan there as personal/plans/<name>.md. Never `git add` anything under .agent-sync/.\n\
+             Project files (plans, documents, scripts; not in git) are then in .rondun/files/.\n\
+             Save your plan there as personal/plans/<name>.md. Never `git add` anything under .rondun/.\n\
              \n",
             pull = files_command("pull"),
             push = files_command("push"),
         ),
     };
     format!(
-        "## agent-sync in {title}\n\
+        "## rondun in {title}\n\
          \n\
-         This repository reports its work to agent-sync, so the team sees who works on what.\n\
+         This repository reports its work to rondun, so the team sees who works on what.\n\
          {title} runs no hooks, so please do this yourself:\n\
          \n\
          - Before you end each turn, commit your work to the task's branch and push it.\n\
@@ -357,11 +357,11 @@ fn agents_md_section(agent: Agent, version: Section) -> String {
 }
 
 fn marker_begin(agent: Agent) -> String {
-    format!("<!-- agent-sync cloud: {} -->", agent.as_str())
+    format!("<!-- rondun cloud: {} -->", agent.as_str())
 }
 
 fn marker_end(agent: Agent) -> String {
-    format!("<!-- /agent-sync cloud: {} -->", agent.as_str())
+    format!("<!-- /rondun cloud: {} -->", agent.as_str())
 }
 
 /// The `AGENTS.md` block with `nl` line endings, markers included, ending with a line break.
@@ -691,7 +691,7 @@ pub fn setup_guide(agent: Agent, places: &ReleasePlaces) -> String {
             places.download_base.trim_start_matches("https://")
         )
     };
-    let key = "a cloud key (`asc_…`) made in agent-sync for this repository and this cloud";
+    let key = "a cloud key (`asc_…`) made in rondun for this repository and this cloud";
     let install = install_command();
     match agent {
         Agent::ClaudeCode => format!(
@@ -765,7 +765,7 @@ mod tests {
     fn places() -> ReleasePlaces {
         ReleasePlaces {
             download_base: "https://example.invalid".into(),
-            github_repository: "owner/agent-sync".into(),
+            github_repository: "owner/rondun".into(),
         }
     }
 
@@ -940,16 +940,16 @@ mod tests {
         for agent in [Agent::Codex, Agent::Antigravity] {
             let text = agents_md_section(agent, Section::NEWEST);
             assert!(
-                text.contains("sh .agent-sync/cloud/hook.sh files pull"),
+                text.contains("sh .rondun/cloud/hook.sh files pull"),
                 "{text}"
             );
             assert!(
-                text.contains("sh .agent-sync/cloud/hook.sh files push"),
+                text.contains("sh .rondun/cloud/hook.sh files push"),
                 "{text}"
             );
             assert!(text.contains("personal/plans/<name>.md"), "{text}");
             assert!(
-                text.contains("Never `git add` anything under .agent-sync/."),
+                text.contains("Never `git add` anything under .rondun/."),
                 "{text}"
             );
         }
@@ -989,7 +989,7 @@ mod tests {
         }
     }
 
-    /// Runs the hook script as a sandbox would, with a fake `agent-sync` that prints the
+    /// Runs the hook script as a sandbox would, with a fake `rondun` that prints the
     /// server's address it was given. `None` where no `sh` runs.
     fn run_hook_sh(script: &str, server_env: Option<&str>) -> Option<String> {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1000,10 +1000,10 @@ mod tests {
         std::fs::create_dir_all(home.join("cloud")).unwrap();
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(home.join("cloud/installed"), "").unwrap();
-        let bin = home.join("bin/agent-sync");
+        let bin = home.join("bin/rondun");
         std::fs::write(
             &bin,
-            "#!/bin/sh\nprintf '%s|%s' \"${AGENT_SYNC_SERVER:-}\" \"$*\"\n",
+            "#!/bin/sh\nprintf '%s|%s' \"${RONDUN_SERVER:-}\" \"$*\"\n",
         )
         .unwrap();
         let hook = dir.join("hook.sh");
@@ -1015,11 +1015,11 @@ mod tests {
             .arg("sh")
             .arg(&bin)
             .arg(&hook)
-            .env("AGENT_SYNC_HOME", &home)
-            .env_remove("AGENT_SYNC_SERVER")
+            .env("RONDUN_HOME", &home)
+            .env_remove("RONDUN_SERVER")
             .stdin(std::process::Stdio::null());
         if let Some(v) = server_env {
-            cmd.env("AGENT_SYNC_SERVER", v);
+            cmd.env("RONDUN_SERVER", v);
         }
         let out = cmd.output().ok();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1060,22 +1060,22 @@ mod tests {
         let x = "1".repeat(64);
         let a = "2".repeat(64);
         let sums = format!(
-            "{x}  agent-sync-x86_64-unknown-linux-musl.tar.gz\n{a} *./agent-sync-aarch64-unknown-linux-musl.tar.gz\n"
+            "{x}  rondun-x86_64-unknown-linux-musl.tar.gz\n{a} *./rondun-aarch64-unknown-linux-musl.tar.gz\n"
         );
         let pin = Pin::from_sums("0.4.0", &sums).unwrap();
         assert_eq!((pin.sha256_x86_64, pin.sha256_aarch64), (x.clone(), a));
         assert_eq!(Pin::from_sums("0.4", &sums), None);
-        let one = format!("{x}  agent-sync-x86_64-unknown-linux-musl.tar.gz\n");
+        let one = format!("{x}  rondun-x86_64-unknown-linux-musl.tar.gz\n");
         assert_eq!(Pin::from_sums("0.4.0", &one), None);
     }
 
     #[test]
-    fn hook_lines_call_the_script_with_agent_syncs_own_arguments() {
+    fn hook_lines_call_the_script_with_ronduns_own_arguments() {
         let s = claude_settings();
-        assert!(s.contains(r#""sh \"$CLAUDE_PROJECT_DIR/.agent-sync/cloud/hook.sh\" hook Stop --agent claude-code""#), "{s}");
+        assert!(s.contains(r#""sh \"$CLAUDE_PROJECT_DIR/.rondun/cloud/hook.sh\" hook Stop --agent claude-code""#), "{s}");
         let c = cursor_hooks();
         assert!(
-            c.contains("\"sh .agent-sync/cloud/hook.sh hook stop --agent cursor\""),
+            c.contains("\"sh .rondun/cloud/hook.sh hook stop --agent cursor\""),
             "{c}"
         );
         assert!(

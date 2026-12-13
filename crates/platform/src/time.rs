@@ -71,7 +71,7 @@ mod tests {
                 "--nocapture",
             ])
             .env("TZ", "America/New_York")
-            .env("AGENT_SYNC_TEST_CHILD", "1")
+            .env("RONDUN_TEST_CHILD", "1")
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     #[ignore = "run by summer_time_is_read_for_each_moment, with TZ set"]
     fn new_york_child() {
-        if std::env::var("AGENT_SYNC_TEST_CHILD").as_deref() != Ok("1") {
+        if std::env::var("RONDUN_TEST_CHILD").as_deref() != Ok("1") {
             // Run by hand without TZ: nothing to check.
             return;
         }

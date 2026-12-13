@@ -15,7 +15,7 @@
 //! [`finish_update`] moves on from whichever step a crash stopped at: a new file with its stamp
 //! is moved in, one without a stamp was never checked and is deleted. Call it when the program
 //! starts and before each update. One folder holds one program (the stamps aren't named after
-//! it), as `~/.agent-sync/bin` does.
+//! it), as `~/.rondun/bin` does.
 //!
 //! Every step runs under one lock, `.update.lock` in that folder: an update holds it from the
 //! first copy (or the first byte of a download) to the last rename, and [`finish_update`] does
@@ -373,7 +373,7 @@ mod tests {
         let dir = TestDir::new(name);
         let bin = dir.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
-        let target = bin.join("agent-sync.exe");
+        let target = bin.join("rondun.exe");
         fs::write(&target, b"v1").unwrap();
         let download = dir.path().join("download");
         fs::write(&download, b"v2").unwrap();
@@ -386,11 +386,7 @@ mod tests {
             let (_dir, target, download) = setup("upd");
             replace_with(&download, &target, "1.2.0", swap).unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"v2", "{swap:?}");
-            assert_eq!(
-                files(target.parent().unwrap()),
-                ["agent-sync.exe"],
-                "{swap:?}"
-            );
+            assert_eq!(files(target.parent().unwrap()), ["rondun.exe"], "{swap:?}");
         }
     }
 
@@ -404,7 +400,7 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"v2");
         drop(held);
         finish_update(&target).unwrap();
-        assert_eq!(files(target.parent().unwrap()), ["agent-sync.exe"]);
+        assert_eq!(files(target.parent().unwrap()), ["rondun.exe"]);
     }
 
     /// A copy that starts while another one updates leaves the update alone: its not yet
@@ -417,22 +413,18 @@ mod tests {
         let held = crate::FileLock::try_acquire(&lock_path(&names))
             .unwrap()
             .unwrap();
-        fs::write(bin.join("agent-sync.part-1-2-3.exe"), b"half").unwrap();
-        fs::write(bin.join("agent-sync.new.exe"), b"v2").unwrap();
+        fs::write(bin.join("rondun.part-1-2-3.exe"), b"half").unwrap();
+        fs::write(bin.join("rondun.new.exe"), b"v2").unwrap();
         finish_update(&target).unwrap();
         assert_eq!(
             files(&bin),
-            [
-                "agent-sync.exe",
-                "agent-sync.new.exe",
-                "agent-sync.part-1-2-3.exe"
-            ]
+            ["rondun.exe", "rondun.new.exe", "rondun.part-1-2-3.exe"]
         );
         drop(held);
-        fs::remove_file(bin.join("agent-sync.new.exe")).unwrap();
+        fs::remove_file(bin.join("rondun.new.exe")).unwrap();
         replace_program(&download, &target, "1.2.0").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"v2");
-        assert_eq!(files(&bin), ["agent-sync.exe"]);
+        assert_eq!(files(&bin), ["rondun.exe"]);
     }
 
     /// Copies started at once, each finishing the same half-done update: one moves the file
@@ -441,7 +433,7 @@ mod tests {
     fn copies_that_start_at_once_finish_an_update_once() {
         let (_dir, target, _) = setup("many");
         let bin = target.parent().unwrap().to_owned();
-        fs::write(bin.join("agent-sync.new.exe"), b"v2").unwrap();
+        fs::write(bin.join("rondun.new.exe"), b"v2").unwrap();
         fs::write(bin.join("update-1.2.0.stamp"), b"1.2.0").unwrap();
         let threads: Vec<_> = (0..8)
             .map(|_| {
@@ -455,7 +447,7 @@ mod tests {
         // A copy that found the lock taken left the rest to the one that held it.
         finish_update(&target).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"v2");
-        assert_eq!(files(&bin), ["agent-sync.exe"]);
+        assert_eq!(files(&bin), ["rondun.exe"]);
     }
 
     #[test]
@@ -464,38 +456,38 @@ mod tests {
             // copying: only a part file. Deleted; the old program stays.
             let (_d, target, _) = setup("c1");
             let bin = target.parent().unwrap().to_owned();
-            fs::write(bin.join("agent-sync.part-1-2-3.exe"), b"half").unwrap();
+            fs::write(bin.join("rondun.part-1-2-3.exe"), b"half").unwrap();
             finish_with(&target, swap).unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"v1");
-            assert_eq!(files(&bin), ["agent-sync.exe"]);
+            assert_eq!(files(&bin), ["rondun.exe"]);
 
             // A new file without its stamp was never checked: deleted.
             let (_d, target, _) = setup("c2");
             let bin = target.parent().unwrap().to_owned();
-            fs::write(bin.join("agent-sync.new.exe"), b"unchecked").unwrap();
+            fs::write(bin.join("rondun.new.exe"), b"unchecked").unwrap();
             finish_with(&target, swap).unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"v1");
-            assert_eq!(files(&bin), ["agent-sync.exe"]);
+            assert_eq!(files(&bin), ["rondun.exe"]);
 
             // placed: the new file and its stamp. Moved in.
             let (_d, target, _) = setup("c3");
             let bin = target.parent().unwrap().to_owned();
-            fs::write(bin.join("agent-sync.new.exe"), b"v2").unwrap();
+            fs::write(bin.join("rondun.new.exe"), b"v2").unwrap();
             fs::write(bin.join("update-1.2.0.stamp"), b"1.2.0").unwrap();
             finish_with(&target, swap).unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"v2");
-            assert_eq!(files(&bin), ["agent-sync.exe"]);
+            assert_eq!(files(&bin), ["rondun.exe"]);
 
             // Between the two renames on Windows: the old one aside, no program, the new one
             // and its stamp. Moved in, and the old one deleted.
             let (_d, target, _) = setup("c4");
             let bin = target.parent().unwrap().to_owned();
-            fs::rename(&target, bin.join("agent-sync.old-9.exe")).unwrap();
-            fs::write(bin.join("agent-sync.new.exe"), b"v2").unwrap();
+            fs::rename(&target, bin.join("rondun.old-9.exe")).unwrap();
+            fs::write(bin.join("rondun.new.exe"), b"v2").unwrap();
             fs::write(bin.join("update-1.2.0.stamp"), b"1.2.0").unwrap();
             finish_with(&target, swap).unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"v2");
-            assert_eq!(files(&bin), ["agent-sync.exe"]);
+            assert_eq!(files(&bin), ["rondun.exe"]);
 
             // swapped, but the stamp not yet deleted: nothing to move; the stamp goes.
             let (_d, target, _) = setup("c5");
@@ -503,7 +495,7 @@ mod tests {
             fs::write(bin.join("update-1.2.0.stamp"), b"1.2.0").unwrap();
             finish_with(&target, swap).unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"v1");
-            assert_eq!(files(&bin), ["agent-sync.exe"]);
+            assert_eq!(files(&bin), ["rondun.exe"]);
         }
     }
 
@@ -531,7 +523,7 @@ mod tests {
         assert!(part.exists());
         finish_update(&target).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"v1");
-        assert_eq!(files(&bin), ["agent-sync.exe"]);
+        assert_eq!(files(&bin), ["rondun.exe"]);
 
         // A crash after the checked file was placed: the next start moves it in.
         let update = ProgramUpdate::try_begin(&target).unwrap().unwrap();
@@ -543,7 +535,7 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"v1");
         finish_update(&target).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"v2");
-        assert_eq!(files(&bin), ["agent-sync.exe"]);
+        assert_eq!(files(&bin), ["rondun.exe"]);
 
         // All the way, and a part whose check failed discarded.
         let update = ProgramUpdate::try_begin(&target).unwrap().unwrap();
@@ -556,23 +548,19 @@ mod tests {
         update.swap().unwrap();
         drop(update);
         assert_eq!(fs::read(&target).unwrap(), b"v3");
-        assert_eq!(files(&bin), ["agent-sync.exe"]);
+        assert_eq!(files(&bin), ["rondun.exe"]);
     }
 
     #[test]
     fn other_files_in_the_folder_are_left_alone() {
         let (_d, target, download) = setup("other");
         let bin = target.parent().unwrap().to_owned();
-        fs::write(bin.join("agent-sync-desktop.old-1.exe"), b"x").unwrap();
+        fs::write(bin.join("rondun-desktop.old-1.exe"), b"x").unwrap();
         fs::write(bin.join("notes.txt"), b"x").unwrap();
         replace_program(&download, &target, "2.0.0").unwrap();
         assert_eq!(
             files(&bin),
-            [
-                "agent-sync-desktop.old-1.exe",
-                "agent-sync.exe",
-                "notes.txt"
-            ]
+            ["rondun-desktop.old-1.exe", "rondun.exe", "notes.txt"]
         );
     }
 

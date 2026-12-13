@@ -1,7 +1,7 @@
 //! Client and server versions (plan 01, decision 19; 06, section 1.3).
 //!
 //! The server doesn't keep old clients working: it states the lowest client version it
-//! accepts, and refuses an older one with 426 and one sentence, "update agent-sync". Every
+//! accepts, and refuses an older one with 426 and one sentence, "update rondun". Every
 //! request carries the client's version in [`VERSION_HEADER`] (the socket: in its hello).
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -10,13 +10,13 @@ use std::borrow::Cow;
 use std::fmt;
 
 /// The HTTP header with the client's version, on every request to the server.
-pub const VERSION_HEADER: &str = "agent-sync-version";
+pub const VERSION_HEADER: &str = "rondun-version";
 
 /// The HTTP header that says for whom a machine's request is made: `agent` (a hook or an MCP
 /// tool) or `app` (the desktop app). Without it, a machine token's request is the command's, typed
 /// by a person. The local core sends it for hook and MCP traffic, so an agent can't act as its
 /// person (for example, offer a takeover of a live claim).
-pub const SURFACE_HEADER: &str = "agent-sync-surface";
+pub const SURFACE_HEADER: &str = "rondun-surface";
 
 /// The value of [`SURFACE_HEADER`] for a surface, or `None` when the header is left out
 /// (`command`) or never sent (`browser`, which uses the cookie).
@@ -112,7 +112,7 @@ impl JsonSchema for Version {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Compat {
     Compatible,
-    /// The client is older than the server accepts: it says "update agent-sync" and stops
+    /// The client is older than the server accepts: it says "update rondun" and stops
     /// sending. The server answers 426 with its [`crate::views::VersionView`].
     ClientTooOld {
         minimum: Version,

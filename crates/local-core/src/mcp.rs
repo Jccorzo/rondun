@@ -1,4 +1,4 @@
-//! `agent-sync mcp`: the local MCP server on standard input and output (plan 01, 4.2), with the
+//! `rondun mcp`: the local MCP server on standard input and output (plan 01, 4.2), with the
 //! tools of `api::mcp`.
 //!
 //! It reads and writes the local store through [`LocalApi`], the same way the socket does, so
@@ -41,7 +41,7 @@ pub struct Mcp<'a, A: LocalApi> {
     pub now: fn() -> Millis,
     pub new_id: NewId,
     /// The folder the tool started this server in. A takeover's handover is in its checkout,
-    /// in `.agent-sync/handoff/`; when that has the stopped agent's `plan.md`, `sync_confirm`
+    /// in `.rondun/handoff/`; when that has the stopped agent's `plan.md`, `sync_confirm`
     /// needs a restated plan. `None`: not known.
     pub folder: Option<std::path::PathBuf>,
 }
@@ -114,7 +114,7 @@ impl<A: LocalApi> Mcp<'_, A> {
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": false}},
-                    "serverInfo": {"name": "agent-sync", "version": api::THIS_VERSION},
+                    "serverInfo": {"name": "rondun", "version": api::THIS_VERSION},
                     "instructions": "Coordinate with other agents and people on this repository. \
                         Pass your session handle from the briefing to every tool.",
                 }),
@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn sync_confirm_needs_the_plan_when_the_handover_has_one() {
-        let dir = std::env::temp_dir().join(format!("agent-sync-mcp-plan-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rondun-mcp-plan-{}", std::process::id()));
         let handoff = dir.join(checkpoint::handover::DIR);
         std::fs::create_dir_all(&handoff).unwrap();
         // No plan in the handover: the Plan part is optional.

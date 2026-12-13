@@ -76,7 +76,7 @@ pub(crate) fn write_bytes(
     pf::check_path(path)?;
     if pf::ignored(path) {
         return Err(bad(format!(
-            "{path} is a name agent-sync never keeps (an editor's or a system's file)."
+            "{path} is a name rondun never keeps (an editor's or a system's file)."
         )));
     }
     if bytes.len() > pf::MAX_FILE_BYTES {

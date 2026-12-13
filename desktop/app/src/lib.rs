@@ -1,4 +1,4 @@
-//! The agent-sync desktop app: the link, the model, the views and the native pieces wired
+//! The rondun desktop app: the link, the model, the views and the native pieces wired
 //! together. `main.rs` only calls [`run`].
 //!
 //! One loop owns everything: link events, menu picks, view actions and a one-second tick each
@@ -28,11 +28,11 @@ use rules::Millis;
 
 /// The environment variable that points the app at another core (tests, the demo core): a
 /// socket's path, or a pipe's name on Windows. When it is set the app starts no core.
-pub const SOCKET_ENV: &str = "AGENT_SYNC_CORE_SOCKET";
+pub const SOCKET_ENV: &str = "RONDUN_CORE_SOCKET";
 
 /// Where the app finds the core: [`SOCKET_ENV`], else `platform`'s address for this user
-/// (`~/.agent-sync/run/core.sock`, or `\\.\pipe\agent-sync-<SID>` on Windows), which follows
-/// `AGENT_SYNC_HOME`.
+/// (`~/.rondun/run/core.sock`, or `\\.\pipe\rondun-<SID>` on Windows), which follows
+/// `RONDUN_HOME`.
 pub fn core_address(folders: Option<&platform::Folders>) -> Option<platform::CoreAddress> {
     if let Some(p) = std::env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
         let text = p.to_string_lossy();
@@ -85,7 +85,7 @@ fn set_start_at_login(on: bool) -> Msg {
     read_start_at_login(written.err().map(|e| e.to_string()))
 }
 
-/// Starts `agent-sync core` from its fixed path, detached. A core that already runs holds the
+/// Starts `rondun core` from its fixed path, detached. A core that already runs holds the
 /// lock, and the new one ends at once, so this is safe to repeat. Nothing to do when the command
 /// isn't installed or another core was named with [`SOCKET_ENV`].
 fn start_core(folders: Option<&platform::Folders>) {
@@ -188,7 +188,7 @@ fn start_link(
 ) -> Link {
     let address = address.unwrap_or_else(|| {
         // No home folder: a path that fails to connect, so the window says the core is away.
-        platform::CoreAddress::Socket(PathBuf::from(".agent-sync/run/core.sock"))
+        platform::CoreAddress::Socket(PathBuf::from(".rondun/run/core.sock"))
     });
     Link::start(desktop_link::Core(address), "desktop", on_event)
 }

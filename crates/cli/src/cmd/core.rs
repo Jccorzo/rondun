@@ -1,4 +1,4 @@
-//! `agent-sync core`: the background process of `local-core` (plan 01, 2). Owner: the
+//! `rondun core`: the background process of `local-core` (plan 01, 2). Owner: the
 //! local-core area.
 
 use super::Exit;
@@ -16,18 +16,18 @@ pub fn run(cmd: Command) -> Exit {
             let folders = match platform::Folders::from_env() {
                 Ok(f) => f,
                 Err(e) => {
-                    eprintln!("agent-sync core: {e}");
+                    eprintln!("rondun core: {e}");
                     return Exit::Unexpected;
                 }
             };
             match run_core(&folders) {
                 Ok(CoreEnd::Stopped) => Exit::Done,
                 Ok(CoreEnd::AlreadyRunning) => {
-                    eprintln!("agent-sync core: a core is already running for you");
+                    eprintln!("rondun core: a core is already running for you");
                     Exit::Done
                 }
                 Err(e) => {
-                    eprintln!("agent-sync core: {e}");
+                    eprintln!("rondun core: {e}");
                     Exit::Unexpected
                 }
             }

@@ -1,9 +1,9 @@
-//! An agent is stopped in the middle of an edit, after a checkpoint; `agent-sync continue` gives
+//! An agent is stopped in the middle of an edit, after a checkpoint; `rondun continue` gives
 //! the next session the code and the handover; the new session restates the work before it may
 //! edit; the old session wakes up and its writes are refused.
 //!
 //! The agents are scripted (`testkit::fake_agent`). Their hook events go straight into the local
-//! store, as `agent-sync hook` records them; the commands under test run as the real binary,
+//! store, as `rondun hook` records them; the commands under test run as the real binary,
 //! with a temporary HOME and no git config.
 
 use rules::claim::EditVerdict;
@@ -24,14 +24,14 @@ struct World {
 impl World {
     fn new(name: &str) -> World {
         let root =
-            std::env::temp_dir().join(format!("agent-sync-continue-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("rondun-continue-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let root = root.canonicalize().unwrap();
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let w = World {
-            sync_home: root.join("agent-sync-home"),
+            sync_home: root.join("rondun-home"),
             work: root.join("work"),
             home,
             root,
@@ -78,15 +78,15 @@ impl World {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    /// Runs `agent-sync` as the person would, in `dir`.
-    fn agent_sync(&self, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent-sync"));
+    /// Runs `rondun` as the person would, in `dir`.
+    fn rondun(&self, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rondun"));
         cmd.args(args)
             .current_dir(dir)
             .env("HOME", &self.home)
-            .env("AGENT_SYNC_HOME", &self.sync_home)
+            .env("RONDUN_HOME", &self.sync_home)
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("AGENT_SYNC_TAKEOVER");
+            .env_remove("RONDUN_TAKEOVER");
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -107,7 +107,7 @@ fn now() -> rules::Millis {
     )
 }
 
-/// A hook event, as `agent-sync hook` gives it to the store.
+/// A hook event, as `rondun hook` gives it to the store.
 fn event(agent: &FakeAgent, kind: HookEvent, seq: i64, root_key: &str) -> store::Event {
     store::Event {
         root_key: root_key.into(),
@@ -190,7 +190,7 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
     let before = w.git(&w.work, &["status", "--short"]);
 
     // The hook's checkpoint, after the turn.
-    let out = w.agent_sync(
+    let out = w.rondun(
         &w.work,
         &[
             "checkpoint",
@@ -218,7 +218,7 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
 
     // The person continues. The old session still looks alive, so the code goes to a new
     // worktree.
-    let out = w.agent_sync(
+    let out = w.rondun(
         &w.work,
         &["continue", "--with", "claude-code", "--print"],
         &[],
@@ -239,7 +239,7 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
         .find_map(|l| l.strip_prefix("Code restored into a new worktree: "))
         .map(PathBuf::from)
         .unwrap_or_else(|| panic!("no worktree in: {said}"));
-    assert!(said.contains("AGENT_SYNC_TAKEOVER="), "{said}");
+    assert!(said.contains("RONDUN_TAKEOVER="), "{said}");
 
     // The code is the checkpoint's: not the half edit, and no build folder.
     assert_eq!(
@@ -250,7 +250,7 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
 
     // The handover: every message word for word (the key hidden), the test verdict read from the
     // output, and no secret in any file.
-    let handoff = folder.join(".agent-sync/handoff");
+    let handoff = folder.join(".rondun/handoff");
     let summary = std::fs::read_to_string(handoff.join("summary.md")).unwrap();
     assert!(summary.contains(&messages[0]), "{summary}");
     assert!(
@@ -269,10 +269,7 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
     }
     let conversation = std::fs::read_to_string(handoff.join("conversation.md")).unwrap();
     assert!(conversation.contains("I'll add the command and its tests."));
-    assert!(
-        !w.git(&folder, &["status", "--short"])
-            .contains(".agent-sync")
-    );
+    assert!(!w.git(&folder, &["status", "--short"]).contains(".rondun"));
 
     // The old agent keeps its claim until the new session arrives.
     assert_eq!(s.held_claim(&old_id, now()).unwrap().unwrap().item_id, item);
@@ -295,12 +292,12 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
         .map(|t| t.state);
     assert!(edits_wait_for_confirm(mine));
     assert!(checkpoint::handover::is_restatement(
-        ".agent-sync/handoff/restated.md"
+        ".rondun/handoff/restated.md"
     ));
-    let early = w.agent_sync(
+    let early = w.rondun(
         &folder,
         &["checkpoint", "confirm"],
-        &[("AGENT_SYNC_TAKEOVER", &takeover)],
+        &[("RONDUN_TAKEOVER", &takeover)],
     );
     assert_eq!(early.status.code(), Some(2), "{}", text(&early));
     std::fs::write(
@@ -308,10 +305,10 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
         "## Goal\nA `stats` command with --json.\n## Done\nThe command exists.\n## Failed\nTwo tests.\n## Next\nThe `word_count` key, then two-space indent.\n## Tests\n2 failed: stats::json_output, stats::indent\n",
     )
     .unwrap();
-    let ok = w.agent_sync(
+    let ok = w.rondun(
         &folder,
         &["checkpoint", "confirm"],
-        &[("AGENT_SYNC_TAKEOVER", &takeover)],
+        &[("RONDUN_TAKEOVER", &takeover)],
     );
     assert!(ok.status.success(), "{}", text(&ok));
     let mine = s
@@ -398,7 +395,7 @@ fn a_stopped_agents_plan_reaches_the_next_agent_who_must_restate_it() {
     }
     std::fs::write(&old.transcript, lines_text).unwrap();
 
-    let out = w.agent_sync(
+    let out = w.rondun(
         &w.work,
         &[
             "checkpoint",
@@ -428,7 +425,7 @@ fn a_stopped_agents_plan_reaches_the_next_agent_who_must_restate_it() {
     assert!(!saved.contains("MEMORY-MARKER-77aa"));
     assert!(!saved.contains(&*w.home.to_string_lossy()));
 
-    let out = w.agent_sync(
+    let out = w.rondun(
         &w.work,
         &["continue", "--with", "claude-code", "--print"],
         &[],
@@ -449,7 +446,7 @@ fn a_stopped_agents_plan_reaches_the_next_agent_who_must_restate_it() {
         .find_map(|l| l.strip_prefix("Code restored into a new worktree: "))
         .map(PathBuf::from)
         .unwrap_or_else(|| panic!("no worktree in: {said}"));
-    let handoff = folder.join(".agent-sync/handoff");
+    let handoff = folder.join(".rondun/handoff");
     assert_eq!(
         std::fs::read_to_string(handoff.join("plan.md")).unwrap(),
         saved
@@ -480,10 +477,10 @@ fn a_stopped_agents_plan_reaches_the_next_agent_who_must_restate_it() {
         format!("## Goal\nA stats command.\n{rest}"),
     )
     .unwrap();
-    let refused = w.agent_sync(
+    let refused = w.rondun(
         &folder,
         &["checkpoint", "confirm"],
-        &[("AGENT_SYNC_TAKEOVER", &takeover)],
+        &[("RONDUN_TAKEOVER", &takeover)],
     );
     assert_eq!(refused.status.code(), Some(2), "{}", text(&refused));
     assert!(text(&refused).contains("Restate the plan too: which steps are left."));
@@ -492,10 +489,10 @@ fn a_stopped_agents_plan_reaches_the_next_agent_who_must_restate_it() {
         format!("## Goal\nA stats command.\n## Plan\nBoth steps are left.\n{rest}"),
     )
     .unwrap();
-    let ok = w.agent_sync(
+    let ok = w.rondun(
         &folder,
         &["checkpoint", "confirm"],
-        &[("AGENT_SYNC_TAKEOVER", &takeover)],
+        &[("RONDUN_TAKEOVER", &takeover)],
     );
     assert!(ok.status.success(), "{}", text(&ok));
     let t = s.takeover(&takeover, now()).unwrap();

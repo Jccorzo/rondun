@@ -22,7 +22,7 @@ pub(crate) fn hardware_id() -> io::Result<String> {
     ))
 }
 
-/// Items in the default collection with the attributes `application = agent-sync` and
+/// Items in the default collection with the attributes `application = rondun` and
 /// `name = <the secret's name>`.
 pub(crate) struct SystemSecrets;
 
@@ -64,7 +64,7 @@ impl Secrets for SystemSecrets {
         collection.ensure_unlocked().map_err(failed)?;
         collection
             .create_item(
-                &format!("agent-sync {name}"),
+                &format!("rondun {name}"),
                 attributes(name),
                 value.as_bytes(),
                 true,

@@ -22,7 +22,7 @@ pub use crate::local::Surface;
 
 /// The variable that holds a cloud key in a sandbox whose cloud can't add it to requests itself
 /// (and in the end-to-end tests). Plan 07, 6.2.
-pub const CLOUD_KEY_VARIABLE: &str = "AGENT_SYNC_CLOUD_KEY";
+pub const CLOUD_KEY_VARIABLE: &str = "RONDUN_CLOUD_KEY";
 
 /// How long one request may take before it counts as "no answer".
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -92,7 +92,7 @@ pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
     let mut b = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(Duration::from_secs(10))
-        .user_agent(concat!("agent-sync/", env!("CARGO_PKG_VERSION")));
+        .user_agent(concat!("rondun/", env!("CARGO_PKG_VERSION")));
     if let Some(pem) = &config.extra_roots_pem {
         let certs = reqwest::Certificate::from_pem_bundle(pem)
             .map_err(|e| NetError(format!("SSL_CERT_FILE holds no readable certificate: {e}")))?;

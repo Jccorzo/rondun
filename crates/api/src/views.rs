@@ -367,7 +367,7 @@ pub struct GateCheckView {
     pub head_sha: String,
     /// `None` until the first check is written to GitHub.
     pub verdict: Option<OpenWord<GateVerdict>>,
-    /// The session the head commit names in its `Agent-Sync-Session` trailer, when it is one of
+    /// The session the head commit names in its `Rondun-Session` trailer, when it is one of
     /// this repository's, and that session's stored state.
     pub session: Option<SessionId>,
     pub session_state: Option<OpenWord<SessionState>>,

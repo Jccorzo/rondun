@@ -1,35 +1,35 @@
-# Installs the agent-sync command on Windows, in Windows PowerShell 5.1 or PowerShell 7:
+# Installs the rondun command on Windows, in Windows PowerShell 5.1 or PowerShell 7:
 #
 #   irm https://<domain>/install.ps1 | iex
-#   $env:AGENT_SYNC_VERSION = '1.2.3'; irm https://<domain>/install.ps1 | iex
+#   $env:RONDUN_VERSION = '1.2.3'; irm https://<domain>/install.ps1 | iex
 #
-# It puts one file, %USERPROFILE%\.agent-sync\bin\agent-sync.exe, in place and changes nothing
+# It puts one file, %USERPROFILE%\.rondun\bin\rondun.exe, in place and changes nothing
 # else: not PATH, not the registry. Steps:
 #
 # 1. Pick the build for this machine: x86_64 or arm64.
-# 2. Read the newest version (or take AGENT_SYNC_VERSION), from the product's domain, else from
+# 2. Read the newest version (or take RONDUN_VERSION), from the product's domain, else from
 #    GitHub Releases, the second copy.
 # 3. Download the zip and SHA256SUMS from that same place, and refuse the zip unless its SHA-256
 #    matches.
 # 4. Replace the command. A running .exe can't be overwritten or deleted, but it can be renamed,
 #    so the update is three renames, with a stamp file keyed by the version as its state:
 #
-#      placed   agent-sync.new.exe is verified and update-<version>.stamp says so
-#      swapped  agent-sync.exe was renamed to agent-sync.old-<n>.exe and the new file moved in
+#      placed   rondun.new.exe is verified and update-<version>.stamp says so
+#      swapped  rondun.exe was renamed to rondun.old-<n>.exe and the new file moved in
 #      done     the stamp is gone; old copies are deleted when nothing runs them any more
 #
-#    Every run first finishes what a crashed run left (Complete-AgentSyncUpdate): a new file with
+#    Every run first finishes what a crashed run left (Complete-RondunUpdate): a new file with
 #    its stamp is moved in; a new file without a stamp was never verified and is deleted. A hook
 #    that starts in the instant between the two renames finds no program and the tool goes on
 #    without it; that one event is lost.
 #
-# Environment: AGENT_SYNC_VERSION, AGENT_SYNC_HOME (default %USERPROFILE%\.agent-sync),
-# AGENT_SYNC_DOWNLOAD_BASE and AGENT_SYNC_GITHUB_REPOSITORY (a mirror, or a test server).
+# Environment: RONDUN_VERSION, RONDUN_HOME (default %USERPROFILE%\.rondun),
+# RONDUN_DOWNLOAD_BASE and RONDUN_GITHUB_REPOSITORY (a mirror, or a test server).
 
-function Install-AgentSync {
+function Install-Rondun {
   [CmdletBinding()]
   param(
-    [string]$Version = $env:AGENT_SYNC_VERSION
+    [string]$Version = $env:RONDUN_VERSION
   )
 
   Set-StrictMode -Version 2
@@ -39,8 +39,8 @@ function Install-AgentSync {
   # Filled from crates/release/src/release.conf by release.yml when it publishes this file.
   $DownloadBase = '@DOWNLOAD_BASE@'
   $GitHubRepository = '@GITHUB_REPOSITORY@'
-  if ($env:AGENT_SYNC_DOWNLOAD_BASE) { $DownloadBase = $env:AGENT_SYNC_DOWNLOAD_BASE }
-  if ($null -ne $env:AGENT_SYNC_GITHUB_REPOSITORY) { $GitHubRepository = $env:AGENT_SYNC_GITHUB_REPOSITORY }
+  if ($env:RONDUN_DOWNLOAD_BASE) { $DownloadBase = $env:RONDUN_DOWNLOAD_BASE }
+  if ($null -ne $env:RONDUN_GITHUB_REPOSITORY) { $GitHubRepository = $env:RONDUN_GITHUB_REPOSITORY }
   if ($DownloadBase.StartsWith('@') -or $DownloadBase -match '\.invalid(/|$)') { $DownloadBase = '' }
   if ($GitHubRepository.StartsWith('@')) { $GitHubRepository = '' }
   if (-not $DownloadBase -and -not $GitHubRepository) {
@@ -63,7 +63,7 @@ function Install-AgentSync {
     '^(Arm64|ARM64)$' { $target = 'aarch64-pc-windows-msvc' }
     default { throw "No build for $arch; builds exist for x86_64 and arm64." }
   }
-  $archive = "agent-sync-$target.zip"
+  $archive = "rondun-$target.zip"
 
   function Get-Url([string]$Url, [string]$OutFile) {
     $uri = [Uri]$Url
@@ -72,12 +72,12 @@ function Install-AgentSync {
     Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 60
   }
 
-  $homeDir = if ($env:AGENT_SYNC_HOME) { $env:AGENT_SYNC_HOME } else { Join-Path $env:USERPROFILE '.agent-sync' }
+  $homeDir = if ($env:RONDUN_HOME) { $env:RONDUN_HOME } else { Join-Path $env:USERPROFILE '.rondun' }
   $bin = Join-Path $homeDir 'bin'
-  $exe = Join-Path $bin 'agent-sync.exe'
-  $new = Join-Path $bin 'agent-sync.new.exe'
+  $exe = Join-Path $bin 'rondun.exe'
+  $new = Join-Path $bin 'rondun.new.exe'
 
-  $tmp = Join-Path ([IO.Path]::GetTempPath()) ("agent-sync-" + [Guid]::NewGuid().ToString('N'))
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ("rondun-" + [Guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $tmp | Out-Null
   try {
     # Each place: the URL of its newest version, and a version's folder with VERSION in it.
@@ -119,35 +119,35 @@ function Install-AgentSync {
       $installedFrom = $url
       break
     }
-    if (-not $installedFrom) { throw "Couldn't download agent-sync $Version; nothing was installed." }
+    if (-not $installedFrom) { throw "Couldn't download rondun $Version; nothing was installed." }
 
     $unpacked = Join-Path $tmp 'x'
     Expand-Archive -Path $zip -DestinationPath $unpacked
-    $found = Get-ChildItem -Path $unpacked -Recurse -File -Filter 'agent-sync.exe' | Select-Object -First 1
-    if (-not $found) { throw "$archive holds no agent-sync.exe; nothing was installed." }
+    $found = Get-ChildItem -Path $unpacked -Recurse -File -Filter 'rondun.exe' | Select-Object -First 1
+    if (-not $found) { throw "$archive holds no rondun.exe; nothing was installed." }
 
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     # Finish what an earlier run left before starting this one.
-    Complete-AgentSyncUpdate -Bin $bin
+    Complete-RondunUpdate -Bin $bin
 
     # placed: write beside the target, check it runs, then the stamp says it is verified.
-    $part = Join-Path $bin ("agent-sync.part-" + [Guid]::NewGuid().ToString('N') + '.exe')
+    $part = Join-Path $bin ("rondun.part-" + [Guid]::NewGuid().ToString('N') + '.exe')
     Copy-Item -Path $found.FullName -Destination $part
     & $part --version *> $null
     if ($LASTEXITCODE -ne 0) {
       Remove-Item -Force $part
-      throw "The downloaded agent-sync.exe doesn't run here; nothing was installed."
+      throw "The downloaded rondun.exe doesn't run here; nothing was installed."
     }
     Move-Item -Force -Path $part -Destination $new
     Set-Content -Path (Join-Path $bin "update-$Version.stamp") -Value $Version -Encoding ASCII
 
     # swapped, then done.
-    Complete-AgentSyncUpdate -Bin $bin
+    Complete-RondunUpdate -Bin $bin
 
-    Write-Host "Installed agent-sync $Version in $exe (from $installedFrom)."
+    Write-Host "Installed rondun $Version in $exe (from $installedFrom)."
     $pathParts = ($env:Path -split ';') | ForEach-Object { $_.TrimEnd('\') }
     if ($pathParts -notcontains $bin.TrimEnd('\')) {
-      Write-Host "To type it as agent-sync, add $bin to your PATH:"
+      Write-Host "To type it as rondun, add $bin to your PATH:"
       Write-Host "  [Environment]::SetEnvironmentVariable('Path', `"$bin;`" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')"
     }
   } finally {
@@ -155,13 +155,13 @@ function Install-AgentSync {
   }
 }
 
-# Moves a verified agent-sync.new.exe into place with the rename dance, from whatever step a
+# Moves a verified rondun.new.exe into place with the rename dance, from whatever step a
 # crashed run stopped at, and deletes old copies nothing runs any more. Safe to run any time.
-function Complete-AgentSyncUpdate {
+function Complete-RondunUpdate {
   param([Parameter(Mandatory = $true)][string]$Bin)
 
-  $exe = Join-Path $Bin 'agent-sync.exe'
-  $new = Join-Path $Bin 'agent-sync.new.exe'
+  $exe = Join-Path $Bin 'rondun.exe'
+  $new = Join-Path $Bin 'rondun.new.exe'
   $stamps = @(Get-ChildItem -Path $Bin -Filter 'update-*.stamp' -File -ErrorAction SilentlyContinue)
 
   if (Test-Path -LiteralPath $new) {
@@ -170,7 +170,7 @@ function Complete-AgentSyncUpdate {
       Remove-Item -Force -LiteralPath $new
     } else {
       if (Test-Path -LiteralPath $exe) {
-        $old = Join-Path $Bin ("agent-sync.old-" + [DateTime]::UtcNow.Ticks + '.exe')
+        $old = Join-Path $Bin ("rondun.old-" + [DateTime]::UtcNow.Ticks + '.exe')
         Move-Item -LiteralPath $exe -Destination $old
       }
       Move-Item -LiteralPath $new -Destination $exe
@@ -180,8 +180,8 @@ function Complete-AgentSyncUpdate {
   foreach ($stamp in $stamps) { Remove-Item -Force -LiteralPath $stamp.FullName }
   # Half-copied files of a crashed run, and old copies; one still running stays for next time.
   Get-ChildItem -Path $Bin -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -like 'agent-sync.part-*.exe' -or $_.Name -like 'agent-sync.old-*.exe' } |
+    Where-Object { $_.Name -like 'rondun.part-*.exe' -or $_.Name -like 'rondun.old-*.exe' } |
     ForEach-Object { Remove-Item -Force -LiteralPath $_.FullName -ErrorAction SilentlyContinue }
 }
 
-Install-AgentSync
+Install-Rondun

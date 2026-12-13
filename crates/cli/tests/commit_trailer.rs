@@ -1,6 +1,6 @@
 //! The commit trailer end to end (open question G1): the real binary as a tool's hook notes the
 //! tool's process (here, this test), then as the repository's `prepare-commit-msg` hook below
-//! that process adds `Agent-Sync-Session: <id>`, once, and only while the session is live.
+//! that process adds `Rondun-Session: <id>`, once, and only while the session is live.
 //! Where the system's process ancestry isn't read (Windows, for now), no trailer is ever added,
 //! and the test checks only that.
 
@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const BIN: &str = env!("CARGO_BIN_EXE_agent-sync");
+const BIN: &str = env!("CARGO_BIN_EXE_rondun");
 const SAMPLE_ROOT: &str = "/Users/someone/work/shop";
 
 struct World {
@@ -20,7 +20,7 @@ struct World {
 impl World {
     fn new(name: &str) -> World {
         let dir =
-            std::env::temp_dir().join(format!("agent-sync-trailer-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("rondun-trailer-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let home = dir.join("home");
         let repo = dir.join("shop");
@@ -35,13 +35,13 @@ impl World {
         World { dir, home, repo }
     }
 
-    fn agent_sync(&self, args: &[&str], input: Option<&[u8]>) -> String {
+    fn rondun(&self, args: &[&str], input: Option<&[u8]>) -> String {
         let mut child = Command::new(BIN)
             .args(args)
             .current_dir(&self.repo)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("AGENT_SYNC_HOME", &self.home)
+            .env("RONDUN_HOME", &self.home)
             .env("HOME", &self.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -66,7 +66,7 @@ impl World {
             .unwrap()
             .replace(SAMPLE_ROOT, &self.repo.to_string_lossy())
             .replace(&old, conv);
-        self.agent_sync(
+        self.rondun(
             &["hook", &s.event_arg, "--agent", &s.agent_flag],
             Some(input.as_bytes()),
         );
@@ -83,7 +83,7 @@ impl World {
         let file = file.to_string_lossy().into_owned();
         args.push(&file);
         args.extend_from_slice(source);
-        self.agent_sync(&args, None);
+        self.rondun(&args, None);
         std::fs::read_to_string(&file).unwrap()
     }
 }
@@ -110,10 +110,10 @@ fn a_commit_below_a_live_session_names_it_once() {
     let session = rules::github::session_trailer(&text)
         .expect("a trailer")
         .to_owned();
-    assert_eq!(text.matches("Agent-Sync-Session").count(), 1, "{text}");
+    assert_eq!(text.matches("Rondun-Session").count(), 1, "{text}");
     // Again (an amend): still once.
     let again = w.prepare(&file, &["commit", "HEAD"]);
-    assert_eq!(again.matches("Agent-Sync-Session").count(), 1, "{again}");
+    assert_eq!(again.matches("Rondun-Session").count(), 1, "{again}");
     assert_eq!(
         rules::github::session_trailer(&again),
         Some(session.as_str())

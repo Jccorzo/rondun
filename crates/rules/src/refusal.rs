@@ -49,7 +49,7 @@ closed_list! {
         /// The request is malformed or a value is out of range.
         BadInput = "bad_input", "This request isn't valid.",
         /// The client is older than the server accepts (plan 01, decision 19).
-        UpdateRequired = "update_required", "update agent-sync",
+        UpdateRequired = "update_required", "update rondun",
         /// The team server failed. Try again.
         Internal = "internal", "Something failed on the server. Try again.",
         /// The team server can't serve this now (no database, a service it needs is down or
@@ -58,7 +58,7 @@ closed_list! {
         /// The local core didn't get an answer from the team server.
         NoAnswer = "no_answer", "The team server didn't answer. Try again when it can be reached.",
         /// The local store on this machine failed: busy, or a broken file.
-        LocalStore = "local_store", "agent-sync's store on this machine failed. Try again.",
+        LocalStore = "local_store", "rondun's store on this machine failed. Try again.",
     }
 }
 
@@ -91,7 +91,7 @@ impl Code {
         }
     }
 
-    /// The `agent-sync` command's exit code (plan 01, 4.3): 1 unexpected, 2 wrong use,
+    /// The `rondun` command's exit code (plan 01, 4.3): 1 unexpected, 2 wrong use,
     /// 3 conflict, 4 server not reached.
     pub fn exit_code(self) -> i32 {
         match self {
@@ -179,7 +179,7 @@ mod tests {
         }
         assert_eq!(Code::NoAnswer.exit_code(), 4);
         assert_eq!(Code::LocalStore.http_status(), 500);
-        assert_eq!(Code::UpdateRequired.label(), "update agent-sync");
+        assert_eq!(Code::UpdateRequired.label(), "update rondun");
     }
 
     #[test]

@@ -49,7 +49,7 @@ fn pki() -> Pki {
     ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     ca.distinguished_name
-        .push(DnType::CommonName, "agent-sync test proxy CA");
+        .push(DnType::CommonName, "rondun test proxy CA");
     dates(&mut ca);
     let ca = CertifiedIssuer::self_signed(ca, ca_key).unwrap();
 
@@ -252,9 +252,9 @@ async fn the_version_and_surface_headers_are_sent() {
     let reply: Reply<VersionView> = server.route::<(), _>("version", &[], None, None).await;
     assert!(matches!(reply, Reply::NoAnswer(_)));
     let head = seen.await.unwrap();
-    assert!(head.contains(&format!("agent-sync-version: {}", api::THIS_VERSION)));
+    assert!(head.contains(&format!("rondun-version: {}", api::THIS_VERSION)));
     assert!(head.contains("authorization: bearer asm_test"));
-    assert!(head.contains("agent-sync-surface: agent"));
+    assert!(head.contains("rondun-surface: agent"));
 }
 
 /// The head of the one request `server` sends to `version`.
@@ -279,13 +279,13 @@ async fn a_cloud_client_sends_its_key_only_when_it_holds_one_and_always_as_an_ag
     let head =
         head_of_one_request(|base| Server::for_cloud(base, Some("asc_test".into())).unwrap()).await;
     assert!(head.contains("authorization: bearer asc_test"), "{head}");
-    assert!(head.contains("agent-sync-surface: agent"), "{head}");
+    assert!(head.contains("rondun-surface: agent"), "{head}");
     // The cloud's proxy adds the key: the client sends no header of its own, not even an empty
     // one.
     for key in [None, Some(String::new()), Some("  ".into())] {
         let head = head_of_one_request(|base| Server::for_cloud(base, key).unwrap()).await;
         assert!(!head.contains("authorization"), "{head}");
-        assert!(head.contains("agent-sync-surface: agent"), "{head}");
+        assert!(head.contains("rondun-surface: agent"), "{head}");
     }
 }
 

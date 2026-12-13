@@ -230,7 +230,7 @@ async fn two_stores_share_one_42_and_two_hours_offline_undo_nothing() {
     let _ = ana.local.item_by_ref(&ana.repo, "#42").unwrap();
 }
 
-/// What an agent asked for goes to the server as the agent's (`agent-sync-surface: agent`),
+/// What an agent asked for goes to the server as the agent's (`rondun-surface: agent`),
 /// what the person typed as the command's (no header). Before, every outbox row went without
 /// the header, so the server took an agent's writes for the person's.
 #[tokio::test]
@@ -257,7 +257,7 @@ async fn each_queued_write_is_sent_for_whoever_asked() {
         .unwrap();
     assert!((200..300).contains(&status), "{status} {answer}");
     ana.core().round().await.unwrap();
-    // The person lets it go with `agent-sync release`.
+    // The person lets it go with `rondun release`.
     ana.local
         .with(|s, now| s.release(&session.id, rules::actions::Surface::Command, now))
         .unwrap();

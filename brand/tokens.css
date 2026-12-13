@@ -1,10 +1,10 @@
 /*
- * agent-sync design tokens (working name). 2026-12-12.
+ * rondun design tokens. 2026-12-12.
  *
  * One file, two layers:
  *   1. Family tokens: the ground, the ink, the five signals, type, space, shape, motion.
  *      hushrun, sandboxrouting and the lignun IDE can take this layer as it is.
- *   2. agent-sync tokens: the six states and the lane. They only point at layer 1.
+ *   2. rondun tokens: the six states and the lane. They only point at layer 1.
  *
  * Every colour is written once, as light-dark(LIGHT, DARK). The page follows the system
  * (color-scheme: light dark). To force a theme on the page or on any element, set
@@ -120,7 +120,7 @@
   --dur-2: 200ms;    /* a panel, a row arriving, the joint closing */
   --dur-pulse: 2s;   /* the live head */
 
-  /* ---------- 2. AGENT-SYNC ---------- */
+  /* ---------- 2. RONDUN ---------- */
 
   /* The six states. Always shown with their glyph and their word, never by colour alone. */
   --state-live:          var(--signal-ok);

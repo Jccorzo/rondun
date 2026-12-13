@@ -92,9 +92,9 @@ fn patterns() -> &'static [Pattern] {
                 r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
                 0,
             ),
-            // agent-sync's own tokens: `as` + one letter for the kind + `_` + at least 32
+            // rondun's own tokens: `as` + one letter for the kind + `_` + at least 32
             // letters and digits (machine, person, invitation). The server's shapes must match.
-            p("agent-sync token", Shape, r"\bas[a-z]_[A-Za-z0-9]{32,}\b", 0),
+            p("rondun token", Shape, r"\bas[a-z]_[A-Za-z0-9]{32,}\b", 0),
             // hushrun's tokens, which agents in these repositories often see.
             p("hushrun token", Shape, r"\bhr[a-z]_[A-Za-z0-9]{20,}\b", 0),
             p(
@@ -485,7 +485,7 @@ pub(crate) mod fake {
                 format!("eyJ{}.eyJ{}.{}", mixed(20), mixed(20), mixed(30)),
             ),
             whole("private key", format!("{begin}\n{}\n{end}", mixed(64))),
-            whole("agent-sync", format!("as{}_{}", "m", mixed(40))),
+            whole("rondun", format!("as{}_{}", "m", mixed(40))),
             whole("hushrun", format!("hr{}_{}", "a", mixed(30))),
             (
                 "url password",

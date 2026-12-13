@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The author and committer of the temporary commit, so a checkpoint works with no git config.
-pub const AUTHOR_NAME: &str = "agent-sync";
+pub const AUTHOR_NAME: &str = "rondun";
 /// The author's address. Not a real mailbox.
-pub const AUTHOR_EMAIL: &str = "checkpoint@agent-sync.invalid";
+pub const AUTHOR_EMAIL: &str = "checkpoint@rondun.invalid";
 
 /// A git call that failed.
 #[derive(Debug)]

@@ -1,4 +1,4 @@
-//! The entry points the `agent-sync` command calls: `agent-sync core` and `agent-sync mcp`.
+//! The entry points the `rondun` command calls: `rondun core` and `rondun mcp`.
 //! Each opens the store in the data folder and runs until it is told to stop.
 
 use crate::config;
@@ -28,7 +28,7 @@ fn open_store(folders: &Folders) -> Result<store::Store, String> {
     store::Store::open(&folders.data().join(store::FILE_NAME)).map_err(|e| e.to_string())
 }
 
-/// How `agent-sync core` ended.
+/// How `rondun core` ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CoreEnd {
     /// Stopped (Ctrl-C, or the system asked).

@@ -89,7 +89,7 @@ pub fn run(cmd: Command) -> Exit {
     let env = match Env::from_process() {
         Ok(env) => env,
         Err(e) => {
-            eprintln!("agent-sync: {e}");
+            eprintln!("rondun: {e}");
             return Exit::Unexpected;
         }
     };
@@ -167,7 +167,7 @@ fn chosen(tool: Option<&str>, only: impl Fn(Agent) -> bool) -> Result<Vec<Agent>
             Some(a) => Ok(vec![a]),
             None => {
                 eprintln!(
-                    "agent-sync: no tool named {word:?}. Name one of: claude-code, antigravity, codex, grok-build"
+                    "rondun: no tool named {word:?}. Name one of: claude-code, antigravity, codex, grok-build"
                 );
                 Err(Exit::WrongUse)
             }
@@ -234,7 +234,7 @@ fn confirmed(yes: bool, question: &str) -> Result<bool, Exit> {
         return Ok(true);
     }
     if !std::io::stdin().is_terminal() {
-        eprintln!("agent-sync: nothing was written. Run again with --yes to write this change.");
+        eprintln!("rondun: nothing was written. Run again with --yes to write this change.");
         return Err(Exit::WrongUse);
     }
     Ok(ask(question))
@@ -281,7 +281,7 @@ fn git_hook(preview_only: bool, yes: bool) -> Exit {
         return Exit::Done;
     };
     println!("This repository's git hooks:");
-    println!("  {what}: commits your agents make here name their session (Agent-Sync-Session).");
+    println!("  {what}: commits your agents make here name their session (Rondun-Session).");
     if preview_only {
         return Exit::Done;
     }
@@ -289,21 +289,21 @@ fn git_hook(preview_only: bool, yes: bool) -> Exit {
     // answers for the tools' settings, not for this.
     let _ = yes;
     if !std::io::stdin().is_terminal() {
-        println!("  Run `agent-sync connect` here in a terminal to add it.");
+        println!("  Run `rondun connect` here in a terminal to add it.");
         return Exit::Done;
     }
     if !ask("Add this git hook?") {
         println!("No git hook was added.");
         return Exit::Done;
     }
-    let bin = std::env::current_exe().unwrap_or_else(|_| "agent-sync".into());
+    let bin = std::env::current_exe().unwrap_or_else(|_| "rondun".into());
     match git_hook::install(&dir, &bin) {
         Ok(_) => {
             println!("Added {}.", dir.join(git_hook::HOOK).display());
             Exit::Done
         }
         Err(e) => {
-            eprintln!("agent-sync: the git hook wasn't added: {e}");
+            eprintln!("rondun: the git hook wasn't added: {e}");
             Exit::Unexpected
         }
     }
@@ -333,14 +333,14 @@ fn remove_git_hook(preview_only: bool) {
             "Removed the git hook {}; what was there before is back.",
             dir.join(git_hook::HOOK).display()
         ),
-        Err(e) => eprintln!("agent-sync: the git hook wasn't removed: {e}"),
+        Err(e) => eprintln!("rondun: the git hook wasn't removed: {e}"),
     }
 }
 
 fn connect_tools(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -> Exit {
     let w = env.writer();
     if let Err(e) = w.settle(now()) {
-        eprintln!("agent-sync: {e}");
+        eprintln!("rondun: {e}");
         return Exit::Unexpected;
     }
     let agents = match chosen(tool, |a| installed(env, a)) {
@@ -416,7 +416,7 @@ fn undo_word(how: &Undone) -> &'static str {
 fn undo_tools(env: &Env, agents: &[Agent], preview_only: bool, confirm: Option<bool>) -> Exit {
     let w = env.writer();
     if let Err(e) = w.settle(now()) {
-        eprintln!("agent-sync: {e}");
+        eprintln!("rondun: {e}");
         return Exit::Unexpected;
     }
     let mut exit = Exit::Done;
@@ -513,7 +513,7 @@ fn uninstall(env: &Env, yes: bool) -> Exit {
         ),
     }
     println!(
-        "3. The login item belongs to the desktop app; remove the app to remove it. Sign this machine out of its team with `agent-sync sign-out` before removing the command, if it joined one."
+        "3. The login item belongs to the desktop app; remove the app to remove it. Sign this machine out of its team with `rondun sign-out` before removing the command, if it joined one."
     );
     println!(
         "4. Your data is kept in {}. Delete that folder yourself if you don't want it.",
@@ -542,7 +542,7 @@ fn doctor(env: &Env) -> Exit {
                 }
                 Ok(_) if word == settings_writer::ConnectionWord::Changed => {
                     problems += 1;
-                    " (run `agent-sync disconnect` and connect again, or repair it by hand)".into()
+                    " (run `rondun disconnect` and connect again, or repair it by hand)".into()
                 }
                 Ok(_) if word == settings_writer::ConnectionWord::NeedsApproval => {
                     " (approve it with /hooks in Codex)".into()
@@ -569,7 +569,7 @@ fn doctor(env: &Env) -> Exit {
     } else if connected {
         problems += 1;
         println!(
-            "Command: {} is missing. The hooks do nothing until it is back; run the installer, or `agent-sync uninstall`.",
+            "Command: {} is missing. The hooks do nothing until it is back; run the installer, or `rondun uninstall`.",
             command.display()
         );
     } else {
@@ -640,7 +640,7 @@ mod store_journal {
         fn new() -> Temp {
             let dir = std::env::temp_dir().join(format!("as-journal-{}", store::new_id()));
             let vars = platform::Vars {
-                agent_sync_home: Some(dir.join("as")),
+                rondun_home: Some(dir.join("as")),
                 home: Some(dir.clone()),
                 ..platform::Vars::default()
             };
@@ -807,9 +807,9 @@ mod cloud_agents_md {
             // The shell fills in the branch; any branch name will do here.
             let line = line.replace(SESSION_FROM_BRANCH, "codex/fix-login");
             let args: Vec<&str> = line.split(' ').collect();
-            assert_eq!(args[0], "~/.agent-sync/bin/agent-sync", "{line}");
+            assert_eq!(args[0], "~/.rondun/bin/rondun", "{line}");
             let parsed = crate::Cli::try_parse_from(
-                std::iter::once("agent-sync").chain(args[1..].iter().copied()),
+                std::iter::once("rondun").chain(args[1..].iter().copied()),
             )
             .unwrap_or_else(|e| panic!("`{line}` doesn't parse: {e}"));
             let crate::Command::Checkpoint(crate::cmd::checkpoint::Command::Checkpoint(

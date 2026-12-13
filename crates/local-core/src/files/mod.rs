@@ -5,7 +5,7 @@
 //!
 //! - [`blobs`]: every content a file had on this machine, once, under its SHA-256;
 //! - [`scan`]: walking a project folder without following links, and recording what changed;
-//! - [`marker`]: the `.agent-sync-project` file that ties a folder to its project;
+//! - [`marker`]: the `.rondun-project` file that ties a folder to its project;
 //! - [`push`]: what is held back, what a write sends, and how each answer is sorted;
 //! - [`sync`]: one pass over a project: repair, the folder, scan, send, fetch;
 //! - [`local`]: a tool's write and a session's saved plan, made without the core;
@@ -189,7 +189,7 @@ pub(crate) fn ready_folder(
     let refused = || {
         FilesError::Refused(Refusal::with_message(
             Code::WrongState,
-            "The project folder needs a person's decision first. Tell your person: agent-sync files status.",
+            "The project folder needs a person's decision first. Tell your person: rondun files status.",
         ))
     };
     if p.folder_state != FolderState::Ok {

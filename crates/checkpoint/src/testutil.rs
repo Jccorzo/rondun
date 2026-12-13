@@ -12,7 +12,7 @@ impl TempDir {
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!(
-            "agent-sync-checkpoint-{name}-{}-{n}",
+            "rondun-checkpoint-{name}-{}-{n}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&path);

@@ -48,7 +48,7 @@ closed_list! {
     /// The project's folder on this machine. Stored in the store's `projects.folder_state`.
     pub enum FolderState("project_folder") {
         Ok = "ok", "In place",
-        /// The folder, or its `.agent-sync-project` file, isn't there.
+        /// The folder, or its `.rondun-project` file, isn't there.
         Missing = "missing", "Folder not found",
         /// So many files are gone at once that it may be a mistake.
         ManyMissing = "many_missing", "Many files are gone",
@@ -578,7 +578,7 @@ pub const BRIEFING_LINE_MAX: usize = 700;
 
 /// The line an agent is told at the start of a session about its project's files (plan 07, 4.5).
 /// `folder`: the project's folder, ending with `/`, as the agent should use it (a full path on a
-/// laptop, `.agent-sync/files/<project>/` in a sandbox); `project`: its name; `read_only`: the
+/// laptop, `.rondun/files/<project>/` in a sandbox); `project`: its name; `read_only`: the
 /// folders of active shortcuts, each ending with `/`. `tools`: the `sync_file_*` tools are there;
 /// `cloud`: a sandbox, where files are sent when each turn ends. With more than three shortcuts
 /// it lists three (fewer if the line would pass [`BRIEFING_LINE_MAX`]) and says how many more.
@@ -611,7 +611,7 @@ pub fn briefing_line(
         ". Files under personal/ are only your person's; the rest is shared with the team. Save your plan there as personal/plans/<name>.md, not in the repository. ",
     );
     how.push_str(if cloud {
-        "Never `git add` anything under .agent-sync/."
+        "Never `git add` anything under .rondun/."
     } else {
         "Never copy these files into a commit."
     });
@@ -1000,7 +1000,7 @@ mod tests {
     #[test]
     fn names_are_made_safe_and_numbered() {
         assert_eq!(name_from("My Shop!"), "my-shop");
-        assert_eq!(name_from("--agent_sync--rs--"), "agent-sync-rs");
+        assert_eq!(name_from("--rondun--rs--"), "rondun-rs");
         assert_eq!(name_from("Ünïcödé"), "n-c-d");
         assert_eq!(name_from("!!!"), "project");
         assert_eq!(name_from(""), "project");
@@ -1018,9 +1018,9 @@ mod tests {
 
     #[test]
     fn the_briefing_line_fits_700_bytes_with_ten_shortcuts() {
-        let folder = "/Users/ana/agent-sync/projects/shop/";
+        let folder = "/Users/ana/rondun/projects/shop/";
         let places: Vec<String> = (0..10)
-            .map(|i| format!("/Users/ana/agent-sync/projects/brand-{i}/design/"))
+            .map(|i| format!("/Users/ana/rondun/projects/brand-{i}/design/"))
             .collect();
         let line = briefing_line(folder, "shop", &places, true, false);
         assert!(
@@ -1029,27 +1029,25 @@ mod tests {
             line.len()
         );
         assert!(line.contains("and 7 more: see the list"), "{line}");
-        assert!(
-            line.starts_with("Project files (not in git): /Users/ana/agent-sync/projects/shop/\n")
-        );
+        assert!(line.starts_with("Project files (not in git): /Users/ana/rondun/projects/shop/\n"));
         assert!(line.contains("or use the sync_file_* tools"));
         assert!(line.contains("Never copy these files into a commit."));
         let alone = briefing_line(folder, "shop", &[], true, false);
         assert_eq!(alone.lines().count(), 2);
         let cloud = briefing_line(
-            ".agent-sync/files/shop/",
+            ".rondun/files/shop/",
             "shop",
-            &[".agent-sync/files/brand/design/".into()],
+            &[".rondun/files/brand/design/".into()],
             false,
             true,
         );
         assert!(cloud.starts_with(
-            "Project files (not in git): .agent-sync/files/shop/   (list: .agent-sync/files/README.md)\n"
+            "Project files (not in git): .rondun/files/shop/   (list: .rondun/files/README.md)\n"
         ), "{cloud}");
         assert!(cloud.contains("they are sent to the team when each turn ends"));
-        assert!(cloud.contains("Never `git add` anything under .agent-sync/."));
+        assert!(cloud.contains("Never `git add` anything under .rondun/."));
         assert!(!cloud.contains("sync_file_"));
-        assert!(cloud.ends_with("Read only, from other projects: .agent-sync/files/brand/design/"));
+        assert!(cloud.ends_with("Read only, from other projects: .rondun/files/brand/design/"));
         assert!(cloud.len() <= BRIEFING_LINE_MAX);
     }
 
@@ -1082,7 +1080,7 @@ mod tests {
         }
     }
 
-    const FOLDER: &str = "/Users/ana/agent-sync/projects/shop/";
+    const FOLDER: &str = "/Users/ana/rondun/projects/shop/";
 
     #[test]
     fn the_line_names_the_items_plan_and_says_to_read_it_first() {

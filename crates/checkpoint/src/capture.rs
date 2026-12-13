@@ -13,7 +13,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The ref the bundle carries.
-pub const BUNDLE_REF: &str = "refs/agent-sync/checkpoint";
+pub const BUNDLE_REF: &str = "refs/rondun/checkpoint";
 /// The bundle's file name in a checkpoint folder.
 pub const BUNDLE_FILE: &str = "code.bundle";
 /// The largest bundle that is uploaded (plan 01, section 6: an estimate). Bigger ones stay here.
@@ -284,7 +284,7 @@ pub fn capture(
     ] {
         commit_env.extra.push((k.into(), v.into()));
     }
-    let mut args = vec!["commit-tree", tree.as_str(), "-m", "agent-sync checkpoint"];
+    let mut args = vec!["commit-tree", tree.as_str(), "-m", "rondun checkpoint"];
     if let Some(b) = &base {
         args.extend(["-p", b.as_str()]);
     }

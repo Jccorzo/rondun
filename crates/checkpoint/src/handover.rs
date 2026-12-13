@@ -1,7 +1,7 @@
 //! The handover the next agent reads (plan 01, 3.7; the takeover test, which scored 7 of 7 with
 //! this format with three different agents).
 //!
-//! Three files go into `<folder>/.agent-sync/handoff/`, which is added to the repository's
+//! Three files go into `<folder>/.rondun/handoff/`, which is added to the repository's
 //! `info/exclude` so `git status` doesn't show it:
 //!
 //! - `summary.md`: the item, the stopped agent, base commit, changed files, files left out, what
@@ -30,11 +30,11 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// The handover's folder inside the work folder.
-pub const DIR: &str = ".agent-sync/handoff";
+pub const DIR: &str = ".rondun/handoff";
 /// The file the new agent writes before it edits.
 pub const RESTATED: &str = "restated.md";
 /// The environment variable that carries the takeover's id to the new session's start hook.
-pub const TAKEOVER_VAR: &str = "AGENT_SYNC_TAKEOVER";
+pub const TAKEOVER_VAR: &str = "RONDUN_TAKEOVER";
 
 /// The handover's files.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,7 +135,7 @@ pub fn build(cx: &Context<'_>, redactor: &Redactor) -> Handover {
     }
     let _ = writeln!(
         s,
-        "**Stopped agent:** {tool}, checkpoint {} of its session. Nothing was committed by agent-sync.\n",
+        "**Stopped agent:** {tool}, checkpoint {} of its session. Nothing was committed by rondun.\n",
         f.seq
     );
     let _ = writeln!(
@@ -448,7 +448,7 @@ pub fn parse_restated(text: &str, plan_expected: bool) -> Result<Restated, Strin
     }
 }
 
-/// Writes the handover into `<top>/.agent-sync/handoff/`, whole: a new folder, then a rename.
+/// Writes the handover into `<top>/.rondun/handoff/`, whole: a new folder, then a rename.
 /// The folder is added to the repository's `info/exclude`. Returns the folder.
 pub fn write(top: &Path, h: &Handover) -> std::io::Result<PathBuf> {
     let dir = top.join(DIR);
@@ -482,7 +482,7 @@ pub fn write(top: &Path, h: &Handover) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Adds `/.agent-sync/` to the repository's `info/exclude` once, so the handover never shows
+/// Adds `/.rondun/` to the repository's `info/exclude` once, so the handover never shows
 /// in `git status` and is never captured.
 fn exclude(top: &Path) -> std::io::Result<()> {
     let Ok(repo) = crate::git::Repo::discover(top) else {
@@ -490,7 +490,7 @@ fn exclude(top: &Path) -> std::io::Result<()> {
     };
     let file = repo.common_dir.join("info").join("exclude");
     let text = std::fs::read_to_string(&file).unwrap_or_default();
-    const LINE: &str = "/.agent-sync/";
+    const LINE: &str = "/.rondun/";
     if text.lines().any(|l| l.trim() == LINE) {
         return Ok(());
     }
@@ -499,10 +499,10 @@ fn exclude(top: &Path) -> std::io::Result<()> {
     if !new.is_empty() && !new.ends_with('\n') {
         new.push('\n');
     }
-    new.push_str("# agent-sync's handover for the next agent\n");
+    new.push_str("# rondun's handover for the next agent\n");
     new.push_str(LINE);
     new.push('\n');
-    let tmp = file.with_extension("agent-sync.tmp");
+    let tmp = file.with_extension("rondun.tmp");
     std::fs::write(&tmp, new)?;
     std::fs::rename(&tmp, &file)
 }
@@ -588,7 +588,7 @@ pub fn launch(agent: Agent, folder: &Path, prompt: &str, takeover: &str) -> Laun
             env,
             starts: false,
             note: Some(
-                "Antigravity: open this folder and paste the prompt from .agent-sync/handoff/prompt.txt, or run the line below for a headless run."
+                "Antigravity: open this folder and paste the prompt from .rondun/handoff/prompt.txt, or run the line below for a headless run."
                     .into(),
             ),
         },
@@ -718,7 +718,7 @@ mod tests {
         assert_eq!(r.test_result, "3 failed: a, b, c");
         let err = parse_restated("## Goal\nStats.\n## Next\n\n", false).unwrap_err();
         assert!(err.contains("Done, Next, Tests"), "{err}");
-        assert!(is_restatement(".agent-sync/handoff/restated.md"));
+        assert!(is_restatement(".rondun/handoff/restated.md"));
         assert!(!is_restatement("src/restated.md"));
     }
 
@@ -854,7 +854,7 @@ mod tests {
         );
         assert_eq!(crate::testutil::git(&work, &["status", "--short"]), before);
         let exclude = std::fs::read_to_string(work.join(".git/info/exclude")).unwrap();
-        assert_eq!(exclude.matches("/.agent-sync/").count(), 1);
+        assert_eq!(exclude.matches("/.rondun/").count(), 1);
     }
 
     #[test]

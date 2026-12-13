@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use testkit::hooks::sample;
 use testkit::server::{FakeServer, new_id};
 
-const BIN: &str = env!("CARGO_BIN_EXE_agent-sync");
+const BIN: &str = env!("CARGO_BIN_EXE_rondun");
 const LINE: &str = "Project files (not in git):";
 
 /// A temporary home and a git checkout named `shop`.
@@ -40,9 +40,9 @@ fn git(top: &Path, args: &[&str]) -> String {
 
 impl World {
     fn new() -> World {
-        let dir = std::env::temp_dir().join(format!("agent-sync-hook-files-{}", new_id()));
+        let dir = std::env::temp_dir().join(format!("rondun-hook-files-{}", new_id()));
         std::fs::create_dir_all(dir.join("shop")).unwrap();
-        std::fs::create_dir_all(dir.join("home/.agent-sync")).unwrap();
+        std::fs::create_dir_all(dir.join("home/.rondun")).unwrap();
         let w = World {
             dir,
             env: Vec::new(),
@@ -57,10 +57,9 @@ impl World {
     /// The same world as a cloud sandbox of `fake`, with `key` when given.
     fn in_sandbox(mut self, fake: &FakeServer, key: Option<&str>) -> World {
         self.env.push(("CLAUDE_CODE_REMOTE".into(), "true".into()));
-        self.env
-            .push(("AGENT_SYNC_SERVER".into(), fake.url.clone()));
+        self.env.push(("RONDUN_SERVER".into(), fake.url.clone()));
         if let Some(k) = key {
-            self.env.push(("AGENT_SYNC_CLOUD_KEY".into(), k.into()));
+            self.env.push(("RONDUN_CLOUD_KEY".into(), k.into()));
         }
         self
     }
@@ -70,7 +69,7 @@ impl World {
     }
 
     fn files(&self) -> PathBuf {
-        self.repo().join(".agent-sync/files")
+        self.repo().join(".rondun/files")
     }
 
     /// Runs the binary with `args`, `input` on stdin, in the checkout.
@@ -84,8 +83,8 @@ impl World {
                     .iter()
                     .filter_map(|k| Some((*k, std::env::var(k).ok()?))),
             )
-            .env("AGENT_SYNC_HOME", self.dir.join("home/.agent-sync"))
-            .env("AGENT_SYNC_SECRETS", "file")
+            .env("RONDUN_HOME", self.dir.join("home/.rondun"))
+            .env("RONDUN_SECRETS", "file")
             .env("HOME", self.dir.join("home"))
             .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(more.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -194,7 +193,7 @@ fn the_line_is_said_at_the_start_and_once_for_a_tool_without_a_start_event() {
     // Claude Code: at the start, not at the prompt after it.
     let start = w.send("claude-code/session-start", "conv-claude");
     assert!(start.out.contains(LINE), "{}", start.out);
-    assert!(start.out.contains("agent-sync"), "{}", start.out);
+    assert!(start.out.contains("rondun"), "{}", start.out);
     let prompt = w.send("claude-code/user-prompt-submit", "conv-claude");
     assert!(!prompt.out.contains(LINE), "{}", prompt.out);
     // Grok Build: its start carries nothing; the first event that does gets the line, once.
@@ -213,8 +212,8 @@ fn the_line_is_said_at_the_start_and_once_for_a_tool_without_a_start_event() {
 async fn on_a_laptop_the_hook_makes_no_request_for_files() {
     let t = team().await;
     let mut w = World::new();
-    w.env.push(("AGENT_SYNC_SERVER".into(), t.fake.url.clone()));
-    w.env.push(("AGENT_SYNC_CLOUD_KEY".into(), t.key.clone()));
+    w.env.push(("RONDUN_SERVER".into(), t.fake.url.clone()));
+    w.env.push(("RONDUN_CLOUD_KEY".into(), t.key.clone()));
     for event in [
         "claude-code/session-start",
         "claude-code/user-prompt-submit",
@@ -235,7 +234,7 @@ async fn a_sandbox_start_puts_the_files_beside_the_repository_and_git_status_is_
     let w = World::new().in_sandbox(&t.fake, Some(&t.key));
     let start = w.send("claude-code/session-start", "conv-cloud");
     assert!(
-        start.out.contains(".agent-sync/files/shop/"),
+        start.out.contains(".rondun/files/shop/"),
         "{}{}",
         start.out,
         start.err
@@ -291,7 +290,7 @@ async fn a_cloud_without_hooks_pulls_and_pushes_by_hand() {
     let w = World::new().in_sandbox(&t.fake, Some(&t.key));
     let pull = w.run(&["files", "pull"], b"", &[]);
     assert_eq!(pull.code, 0, "{}", pull.err);
-    assert!(pull.out.contains(".agent-sync/files/shop/"), "{}", pull.out);
+    assert!(pull.out.contains(".rondun/files/shop/"), "{}", pull.out);
     assert!(w.files().join("shop/notes/rollout.md").is_file());
     w.put("shop/personal/plans/p.md", "plan");
     let push = w.run(&["files", "push"], b"", &[]);
@@ -333,7 +332,7 @@ async fn a_second_stop_with_no_prompt_between_still_sends_the_new_file() {
 fn local(w: &World) -> (store::Store, platform::Folders) {
     let vars = platform::Vars {
         home: Some(w.dir.join("home")),
-        agent_sync_home: Some(w.dir.join("home/.agent-sync")),
+        rondun_home: Some(w.dir.join("home/.rondun")),
         ..platform::Vars::default()
     };
     let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();

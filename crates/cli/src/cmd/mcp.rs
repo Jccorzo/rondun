@@ -1,4 +1,4 @@
-//! `agent-sync mcp`: the local stdio MCP server (plan 01, 4.2), with the tools of `api::mcp`.
+//! `rondun mcp`: the local stdio MCP server (plan 01, 4.2), with the tools of `api::mcp`.
 //! Owner: the local-core area.
 
 use super::Exit;
@@ -19,7 +19,7 @@ pub fn run(cmd: Command) -> Exit {
                 Ok(()) => Exit::Done,
                 Err(e) => {
                     // Standard output is the protocol's; errors go to standard error.
-                    eprintln!("agent-sync mcp: {e}");
+                    eprintln!("rondun mcp: {e}");
                     Exit::Unexpected
                 }
             }

@@ -1,4 +1,4 @@
-//! `agent-sync connect`, `disconnect`, `doctor` and `uninstall`, run as the real command on a
+//! `rondun connect`, `disconnect`, `doctor` and `uninstall`, run as the real command on a
 //! temporary home. Never the real `~/.claude`, `~/.codex`, `~/.gemini`, `~/.grok` or `~/.cursor`.
 
 use std::path::{Path, PathBuf};
@@ -19,13 +19,13 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_agent-sync"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rondun"));
         // Outside any git repository, so connect never offers a hook in this checkout.
         c.current_dir(&self.0);
         c.args(args)
             .env("HOME", self.home())
             .env("USERPROFILE", self.home())
-            .env("AGENT_SYNC_HOME", self.0.join("as"))
+            .env("RONDUN_HOME", self.0.join("as"))
             .env("LOCALAPPDATA", self.0.join("local"))
             .stdin(Stdio::null());
         for v in [
@@ -133,9 +133,9 @@ fn connect_without_a_tool_takes_the_installed_ones_and_uninstall_undoes_all() {
 
     // A command to remove.
     let command = h.0.join("as/bin").join(if cfg_windows() {
-        "agent-sync.exe"
+        "rondun.exe"
     } else {
-        "agent-sync"
+        "rondun"
     });
     std::fs::create_dir_all(command.parent().unwrap()).unwrap();
     std::fs::write(&command, b"").unwrap();
@@ -166,7 +166,7 @@ const FRESH: [(&str, &[&str], &[&str]); 4] = [
     (
         "cursor",
         &[".cursor", ".grok"],
-        &[".cursor/hooks.json", ".grok/hooks/agent-sync.json"],
+        &[".cursor/hooks.json", ".grok/hooks/rondun.json"],
     ),
     ("antigravity", &[".gemini"], &[".gemini/config/hooks.json"]),
 ];

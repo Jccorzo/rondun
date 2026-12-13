@@ -118,7 +118,7 @@ impl FakeServer {
         }
     }
 
-    /// The `agent-sync-surface` header of each request to `route` so far, in order (`None`:
+    /// The `rondun-surface` header of each request to `route` so far, in order (`None`:
     /// no header, the command's).
     pub fn surfaces(&self, route: &str) -> Vec<Option<String>> {
         self.with(|w| {
@@ -447,7 +447,7 @@ struct World {
     minimum_client: Option<Version>,
     /// Team names, set by [`FakeServer::name_team`].
     team_names: HashMap<TeamId, String>,
-    /// Each request's route and its `agent-sync-surface` header, in order.
+    /// Each request's route and its `rondun-surface` header, in order.
     surfaces: Vec<(String, Option<String>)>,
     people: HashMap<UserId, String>,
     teams: HashMap<TeamId, BTreeMap<UserId, Role>>,
@@ -883,7 +883,7 @@ async fn serve(
     // The header's name: `api::SURFACE_HEADER` once the contract has it.
     let surface = req
         .headers()
-        .get("agent-sync-surface")
+        .get("rondun-surface")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let client = req

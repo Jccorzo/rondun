@@ -203,7 +203,7 @@ pub fn folder_of(root_key: &str) -> String {
 }
 
 /// The writer's parts for this machine: the same files and journal (the store's
-/// `setup_changes`) `agent-sync connect` uses.
+/// `setup_changes`) `rondun connect` uses.
 pub struct Setup {
     pub machine: Machine,
     pub disk: RealDisk,
@@ -485,7 +485,7 @@ fn no_file(agent: Agent) -> Error {
         file: PathBuf::new(),
         refusal: Refusal::with_message(
             Code::NotFound,
-            format!("{} has no settings file agent-sync writes.", agent.label()),
+            format!("{} has no settings file rondun writes.", agent.label()),
         ),
     }
 }
@@ -519,7 +519,7 @@ fn whole(before: Option<&[u8]>, after: Option<&[u8]>) -> Vec<DiffLine> {
 /// (docs/open-questions.md, D1). The app shows this message under the preview.
 pub fn project_file_refused(folder: &str) -> String {
     format!(
-        "agent-sync changes only the tool's own settings file in your home folder, which holds for every folder on this computer. A settings file inside {folder} would go to everyone who clones that repository, and their tools would call agent-sync even if they don't have it."
+        "rondun changes only the tool's own settings file in your home folder, which holds for every folder on this computer. A settings file inside {folder} would go to everyone who clones that repository, and their tools would call rondun even if they don't have it."
     )
 }
 

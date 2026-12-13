@@ -214,7 +214,7 @@ const DEVICE_NAMES: &[&str] = &[
 ];
 
 /// The name of the file that ties a folder to its project. Never synced, never a project file.
-pub const MARKER: &str = ".agent-sync-project";
+pub const MARKER: &str = ".rondun-project";
 
 fn bad_path(why: &str) -> Refusal {
     Refusal::with_message(Code::BadInput, format!("This path can't be used: {why}."))
@@ -269,7 +269,7 @@ pub fn check_path(path: &str) -> Result<(), Refusal> {
         }
     }
     if parts.last() == Some(&MARKER) {
-        return Err(bad_path("the name .agent-sync-project is agent-sync's own"));
+        return Err(bad_path("the name .rondun-project is rondun's own"));
     }
     Ok(())
 }
@@ -1530,7 +1530,7 @@ mod tests {
             ("con", "device"),
             ("x/Nul.txt", "device"),
             ("LPT9.tar.gz", "device"),
-            ("x/.agent-sync-project", "agent-sync's own"),
+            ("x/.rondun-project", "rondun's own"),
         ];
         for (path, why) in cases {
             let r = check_path(path).expect_err(path);
@@ -1633,7 +1633,7 @@ mod tests {
             ".git/config",
             "a/__pycache__/m.pyc",
             ".venv/bin/python",
-            ".agent-sync-project",
+            ".rondun-project",
             "Icon\r",
         ] {
             assert!(ignored(p), "{p}");

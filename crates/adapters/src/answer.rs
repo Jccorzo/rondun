@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 /// (`api::requests::BRIEFING_MAX_CHARS`).
 const CONTEXT_MAX: usize = api::requests::BRIEFING_MAX_CHARS;
 
-/// What agent-sync has to say to the agent for one event.
+/// What rondun has to say to the agent for one event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
     /// Before an edit: allow, warn or refuse. `allow` for every other event.
@@ -69,7 +69,7 @@ pub fn carries_context(agent: Agent, dialect: Dialect, tool_event: &str) -> bool
 }
 
 /// The answer to give when there is nothing to say, or when anything failed: the tool goes on as
-/// if agent-sync weren't there. Grok Build's desktop app blocks a `preToolUse` whose output isn't
+/// if rondun weren't there. Grok Build's desktop app blocks a `preToolUse` whose output isn't
 /// valid JSON, so even this answer is never empty there.
 pub fn quiet(dialect: Dialect, tool_event: &str) -> Output {
     answer(Agent::ClaudeCode, dialect, tool_event, &Reply::default())
@@ -105,7 +105,7 @@ fn claude(
             EditVerdict::Refuse => Some(json!({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
-                "permissionDecisionReason": reason.unwrap_or_else(|| "agent-sync refused this edit".into()),
+                "permissionDecisionReason": reason.unwrap_or_else(|| "rondun refused this edit".into()),
             }})),
             // A warning goes to the agent with the tool's result; the edit goes ahead.
             EditVerdict::Warn | EditVerdict::Allow => {
@@ -138,7 +138,7 @@ fn antigravity(
         "PreToolUse" => match verdict {
             EditVerdict::Refuse => json!({
                 "decision": "deny",
-                "reason": reason.unwrap_or_else(|| "agent-sync refused this edit".into()),
+                "reason": reason.unwrap_or_else(|| "rondun refused this edit".into()),
             }),
             EditVerdict::Warn => match reason {
                 Some(r) => json!({"decision": "allow", "reason": r}),
@@ -149,7 +149,7 @@ fn antigravity(
         "SessionStart" | "PreInvocation" | "PostInvocation" => match context {
             Some(text) => json!({"injectSteps": [{"systemMessage": {
                 "systemMessage": text,
-                "metadata": {"source": "agent-sync"},
+                "metadata": {"source": "rondun"},
             }}]}),
             None => json!({}),
         },
@@ -167,7 +167,7 @@ fn cursor(
     Some(match event {
         "preToolUse" => match (verdict, reason) {
             (EditVerdict::Refuse, r) => {
-                let r = r.unwrap_or_else(|| "agent-sync refused this edit".into());
+                let r = r.unwrap_or_else(|| "rondun refused this edit".into());
                 json!({"permission": "deny", "agent_message": r, "user_message": r})
             }
             (EditVerdict::Warn, Some(r)) => json!({"permission": "allow", "agent_message": r}),

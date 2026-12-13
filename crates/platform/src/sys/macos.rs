@@ -13,7 +13,7 @@ pub(crate) fn hardware_id() -> io::Result<String> {
         .ok_or_else(|| io::Error::other("ioreg printed no IOPlatformUUID"))
 }
 
-/// Generic passwords in the login Keychain, service `agent-sync`, account = the secret's name.
+/// Generic passwords in the login Keychain, service `rondun`, account = the secret's name.
 pub(crate) struct SystemSecrets;
 
 /// `errSecItemNotFound`.

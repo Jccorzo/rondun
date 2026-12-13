@@ -1,5 +1,5 @@
 {
-  "backup": "~/Library/Application Support/agent-sync/backups/claude-settings-1797163200000.json",
+  "backup": "~/Library/Application Support/rondun/backups/claude-settings-1797163200000.json",
   "change": "disconnect",
   "file": "~/.claude/settings.json",
   "file_sha256": "5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c",
@@ -15,7 +15,7 @@
     },
     {
       "side": "removed",
-      "text": "    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"~/.agent-sync/bin/agent-sync hook claude-code\"}]}]"
+      "text": "    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"~/.rondun/bin/rondun hook claude-code\"}]}]"
     },
     {
       "side": "removed",

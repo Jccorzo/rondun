@@ -60,7 +60,7 @@ pub enum Error {
     ChangedSincePreview {
         file: PathBuf,
     },
-    /// Another program held the file, or another agent-sync process held our lock for it.
+    /// Another program held the file, or another rondun process held our lock for it.
     Busy {
         file: PathBuf,
         why: String,

@@ -1,4 +1,4 @@
-//! `agent-sync connect --cloud <tool>` and `agent-sync disconnect --cloud <tool>`: the
+//! `rondun connect --cloud <tool>` and `rondun disconnect --cloud <tool>`: the
 //! repository files that let a cloud sandbox report (plan 05, 4.4 and 7). What goes in each file
 //! is `settings_writer::cloud`; this module reads the repository, shows the change, and writes
 //! it. Owner: the settings-writer area (`connect.rs` calls in here); written with the release
@@ -27,12 +27,12 @@ pub struct ConnectArgs {
 pub fn connect(tool: &str, args: ConnectArgs) -> Exit {
     let Some(agent) = cloud::cloud_named(tool) else {
         eprintln!(
-            "agent-sync connect --cloud: no cloud called `{tool}`; use claude-code, cursor, codex or antigravity"
+            "rondun connect --cloud: no cloud called `{tool}`; use claude-code, cursor, codex or antigravity"
         );
         return Exit::WrongUse;
     };
     let Some(root) = repository_root() else {
-        eprintln!("agent-sync connect --cloud: run it inside the repository's git checkout");
+        eprintln!("rondun connect --cloud: run it inside the repository's git checkout");
         return Exit::WrongUse;
     };
     let places = ReleasePlaces::get();
@@ -42,17 +42,14 @@ pub fn connect(tool: &str, args: ConnectArgs) -> Exit {
                 Some(pin) => Some(pin),
                 None => {
                     eprintln!(
-                        "agent-sync connect --cloud: {} has no SHA-256 for both Linux builds",
+                        "rondun connect --cloud: {} has no SHA-256 for both Linux builds",
                         file.display()
                     );
                     return Exit::WrongUse;
                 }
             },
             Err(e) => {
-                eprintln!(
-                    "agent-sync connect --cloud: can't read {}: {e}",
-                    file.display()
-                );
+                eprintln!("rondun connect --cloud: can't read {}: {e}", file.display());
                 return Exit::WrongUse;
             }
         },
@@ -74,11 +71,11 @@ pub fn connect(tool: &str, args: ConnectArgs) -> Exit {
 
 pub fn disconnect(tool: &str) -> Exit {
     let Some(agent) = cloud::cloud_named(tool) else {
-        eprintln!("agent-sync disconnect --cloud: no cloud called `{tool}`");
+        eprintln!("rondun disconnect --cloud: no cloud called `{tool}`");
         return Exit::WrongUse;
     };
     let Some(root) = repository_root() else {
-        eprintln!("agent-sync disconnect --cloud: run it inside the repository's git checkout");
+        eprintln!("rondun disconnect --cloud: run it inside the repository's git checkout");
         return Exit::WrongUse;
     };
     disconnect_in(&root, agent)
@@ -174,7 +171,7 @@ fn disconnect_in(root: &Path, agent: Agent) -> Exit {
             println!("\nReview and commit: git add -A {}", changed.join(" "));
         }
         println!(
-            "Also delete the cloud key's secret in the cloud's settings, and revoke the key in agent-sync."
+            "Also delete the cloud key's secret in the cloud's settings, and revoke the key in rondun."
         );
     }
     exit
@@ -186,7 +183,7 @@ fn refuse_not_text(reader: &Reader<'_>) -> Option<Exit> {
         return None;
     }
     eprintln!(
-        "agent-sync: not changed, because these aren't UTF-8 text: {}",
+        "rondun: not changed, because these aren't UTF-8 text: {}",
         bad.join(", ")
     );
     Some(Exit::WrongUse)
@@ -248,7 +245,7 @@ fn apply(root: &Path, steps: &[Step], reader: &Reader<'_>) -> Exit {
             Ok(SetupState::Applied) => {}
             _ => {
                 eprintln!(
-                    "agent-sync: {path} changed while this ran; nothing more was written. Run it again."
+                    "rondun: {path} changed while this ran; nothing more was written. Run it again."
                 );
                 return Exit::Conflict;
             }
@@ -262,7 +259,7 @@ fn apply(root: &Path, steps: &[Step], reader: &Reader<'_>) -> Exit {
             _ => Ok(()),
         };
         if let Err(e) = result {
-            eprintln!("agent-sync: couldn't write {path}: {e}");
+            eprintln!("rondun: couldn't write {path}: {e}");
             return Exit::Unexpected;
         }
         seen.insert(
@@ -284,7 +281,7 @@ fn replace_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = dir.join(format!(".{name}.agent-sync-{}.tmp", std::process::id()));
+    let tmp = dir.join(format!(".{name}.rondun-{}.tmp", std::process::id()));
     let written = (|| {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
@@ -297,7 +294,7 @@ fn replace_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// Removes the folders of ours that a delete left empty: `.agent-sync/cloud` and `.agent-sync`,
+/// Removes the folders of ours that a delete left empty: `.rondun/cloud` and `.rondun`,
 /// and a tool's folder (`.claude`, `.cursor`, `.agents`) when nothing is left in it.
 fn remove_empty_dirs(root: &Path, file: &Path) {
     let mut dir = file.parent();
@@ -356,8 +353,8 @@ mod tests {
 
     impl TempRepo {
         fn new(name: &str) -> TempRepo {
-            let p = std::env::temp_dir()
-                .join(format!("agent-sync-cloud-{name}-{}", std::process::id()));
+            let p =
+                std::env::temp_dir().join(format!("rondun-cloud-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
             TempRepo(p)
@@ -503,7 +500,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             cmd,
-            "sh \"$CLAUDE_PROJECT_DIR/.agent-sync/cloud/hook.sh\" hook Stop --agent claude-code"
+            "sh \"$CLAUDE_PROJECT_DIR/.rondun/cloud/hook.sh\" hook Stop --agent claude-code"
         );
     }
 }

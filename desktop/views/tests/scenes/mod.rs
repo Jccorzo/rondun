@@ -35,7 +35,7 @@ pub struct FakeFiles {
 }
 
 /// The project folder's path in the scenes.
-pub const FOLDER: &str = "/Users/ana/agent-sync/projects/shop";
+pub const FOLDER: &str = "/Users/ana/rondun/projects/shop";
 pub const PROJECT: &str = "9a0e0000-0000-4000-8000-000000000001";
 
 /// Project `shop` of `REPO`, as the core shows it: the contract's example for `state` (`ok`,

@@ -141,7 +141,7 @@ mod tests {
         Folders::resolve(
             Os::current(),
             &Vars {
-                agent_sync_home: Some(dir.path().to_owned()),
+                rondun_home: Some(dir.path().to_owned()),
                 user_id: Some(if cfg!(windows) {
                     crate::sys::user_id().unwrap()
                 } else {

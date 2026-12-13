@@ -237,11 +237,8 @@ mod tests {
 
     #[test]
     fn commands_keep_odd_folders_whole() {
-        let line = terminal_line("/Users/ana/it's here", "agent-sync continue x");
-        assert_eq!(
-            line,
-            r"cd '/Users/ana/it'\''s here' && agent-sync continue x"
-        );
+        let line = terminal_line("/Users/ana/it's here", "rondun continue x");
+        assert_eq!(line, r"cd '/Users/ana/it'\''s here' && rondun continue x");
         let script = terminal_script("/a \"b\"", "run");
         assert!(
             script.contains(r#"do script "cd '/a \"b\"' && run""#),
@@ -269,7 +266,7 @@ mod tests {
 
     #[test]
     fn windows_prefers_windows_terminal() {
-        let t = windows_terminals(r"C:\code\shop", "agent-sync continue x");
+        let t = windows_terminals(r"C:\code\shop", "rondun continue x");
         assert_eq!(t[0][0], "wt.exe");
         assert_eq!(t[1][0], "cmd.exe");
     }

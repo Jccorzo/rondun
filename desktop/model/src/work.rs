@@ -243,7 +243,7 @@ pub struct WorkScreen {
 /// The command the terminal runs to continue `item` in `tool`, with the path that never moves.
 pub fn continue_command(item: &api::ItemId, tool: Agent) -> String {
     format!(
-        "~/.agent-sync/bin/agent-sync continue {} --with {}",
+        "~/.rondun/bin/rondun continue {} --with {}",
         item,
         rules::ClosedList::as_str(tool)
     )
@@ -354,7 +354,7 @@ mod tests {
     fn the_command_uses_the_fixed_path() {
         assert_eq!(
             continue_command(&api::ItemId::new("i1"), Agent::Antigravity),
-            "~/.agent-sync/bin/agent-sync continue i1 --with antigravity"
+            "~/.rondun/bin/rondun continue i1 --with antigravity"
         );
     }
 }

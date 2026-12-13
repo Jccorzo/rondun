@@ -1,7 +1,7 @@
 //! Every combination of every rule, in Postgres, against the Rust function (plan 01, 3.12).
 //!
 //! The check `rules-pg` runs this file alone: `cargo nextest run -p rules --test 'pg_*'`. It
-//! needs `psql` and a database in `AGENT_SYNC_PG_URL` (any database; it creates only temporary
+//! needs `psql` and a database in `RONDUN_PG_URL` (any database; it creates only temporary
 //! functions), of the major version in `crates/rules/postgres-version`. Without the variable it
 //! fails, so a machine without Postgres can't record a pass. `contract-test` leaves this binary
 //! out.
@@ -46,9 +46,8 @@ fn psql(url: &str, sql: &str) -> String {
 }
 
 fn url() -> String {
-    std::env::var("AGENT_SYNC_PG_URL").expect(
-        "set AGENT_SYNC_PG_URL to a Postgres database, such as postgres:///postgres?host=/tmp",
-    )
+    std::env::var("RONDUN_PG_URL")
+        .expect("set RONDUN_PG_URL to a Postgres database, such as postgres:///postgres?host=/tmp")
 }
 
 #[test]

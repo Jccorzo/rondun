@@ -70,14 +70,14 @@ pub fn run(cmd: Command) -> Exit {
     let folders = match Folders::from_env() {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("agent-sync: {e}");
+            eprintln!("rondun: {e}");
             return Exit::Unexpected;
         }
     };
     let net = match NetConfig::from_env() {
         Ok(n) => n,
         Err(e) => {
-            eprintln!("agent-sync: {e}");
+            eprintln!("rondun: {e}");
             return Exit::Unexpected;
         }
     };
@@ -85,7 +85,7 @@ pub fn run(cmd: Command) -> Exit {
     let secrets = match platform::secrets::system(&folders) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("agent-sync: {e}");
+            eprintln!("rondun: {e}");
             return Exit::Unexpected;
         }
     };
@@ -123,7 +123,7 @@ pub fn run_with(cmd: Command, env: &mut Env<'_>) -> Exit {
     match result {
         Ok(exit) => exit,
         Err((exit, message)) => {
-            eprintln!("agent-sync: {message}");
+            eprintln!("rondun: {message}");
             exit
         }
     }
@@ -163,7 +163,7 @@ fn sign_in_command(env: &mut Env<'_>, server: Option<String>, name: Option<Strin
             .ok_or_else(|| {
                 (
                     Exit::WrongUse,
-                    "say which team server: agent-sync sign-in --server https://…".to_owned(),
+                    "say which team server: rondun sign-in --server https://…".to_owned(),
                 )
             })?,
     };
@@ -264,12 +264,7 @@ fn signed_in(env: &Env<'_>) -> Result<Server, (Exit, String)> {
     let http = http_client(&env.net).map_err(unexpected)?;
     config::signed_in_server(env.folders, env.secrets, &http)
         .map_err(unexpected)?
-        .ok_or_else(|| {
-            (
-                Exit::WrongUse,
-                "sign in first: agent-sync sign-in".to_owned(),
-            )
-        })
+        .ok_or_else(|| (Exit::WrongUse, "sign in first: rondun sign-in".to_owned()))
 }
 
 /// The id of the team `given` names: one of the person's teams (`GET /v0/me`) by its id or
@@ -283,7 +278,7 @@ fn team_id(server: &Server, given: &str) -> Result<String, (Exit, String)> {
         local_core::net::Reply::SignedOut => {
             return Err((
                 Exit::WrongUse,
-                "the server says this machine is signed out: agent-sync sign-in".to_owned(),
+                "the server says this machine is signed out: rondun sign-in".to_owned(),
             ));
         }
         _ => return Ok(given.to_owned()),
@@ -402,13 +397,13 @@ fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
         }
         (Err(Stop::SignedOut), _) => Err((
             Exit::WrongUse,
-            "the server says this machine is signed out: agent-sync sign-in".to_owned(),
+            "the server says this machine is signed out: rondun sign-in".to_owned(),
         )),
-        // 426: nothing more goes out until agent-sync is updated, so the join can't finish.
+        // 426: nothing more goes out until rondun is updated, so the join can't finish.
         (Err(Stop::UpdateRequired(body)), _) => {
             let _ = writeln!(
                 env.out,
-                "The list waits on this machine; it goes out once agent-sync is updated."
+                "The list waits on this machine; it goes out once rondun is updated."
             );
             Err((
                 Exit::for_refusal(rules::Code::UpdateRequired),

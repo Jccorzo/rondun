@@ -26,5 +26,5 @@ pub use app::{AppModel, Msg, Out, Section, Target};
 pub use rules::words::SessionWord;
 pub use tray::Tray;
 
-/// The product's name, in one place until it has its final one.
-pub const PRODUCT: &str = "agent-sync";
+/// The product's name, in one place.
+pub const PRODUCT: &str = "rondun";

@@ -13,7 +13,7 @@ fn project(id: &str, name: &str, repos: &[&str], state: &str) -> Value {
     let mut p = testkit::example(&format!("local.project.{state}"));
     p.as_object_mut().unwrap().remove("server_time");
     p["project"] = json!({"id": id, "name": name});
-    p["folder"] = format!("/Users/ana/agent-sync/projects/{name}").into();
+    p["folder"] = format!("/Users/ana/rondun/projects/{name}").into();
     p["repositories"] = repos
         .iter()
         .map(|r| json!({"id": r, "name": format!("repo-{r}"), "home": "team"}))
@@ -150,7 +150,7 @@ fn rows_that_need_a_decision_come_first() {
         .expect("the conflict needs the person");
     assert_eq!(
         conflict.reveal.as_deref(),
-        Some("/Users/ana/agent-sync/projects/alpha/c-conflict.md")
+        Some("/Users/ana/rondun/projects/alpha/c-conflict.md")
     );
 }
 
@@ -436,7 +436,7 @@ fn a_session_with_a_saved_plan_shows_it_and_continue_says_the_plan_moves() {
         w.plan,
         Some((
             "personal/plans/2026-12-13-s1.md".to_owned(),
-            "/Users/ana/agent-sync/projects/shop/personal/plans/2026-12-13-s1.md".to_owned()
+            "/Users/ana/rondun/projects/shop/personal/plans/2026-12-13-s1.md".to_owned()
         ))
     );
     assert!(w.cont.gets.iter().any(|g| g == "The plan"));

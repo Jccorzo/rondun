@@ -30,7 +30,7 @@ closed_list! {
     }
 }
 
-/// How long an offer made on this machine can be accepted (`agent-sync continue` in a repository
+/// How long an offer made on this machine can be accepted (`rondun continue` in a repository
 /// at home here). The person may print the handover and start the tool hours later.
 pub const LOCAL_OFFER_LIFETIME: Millis = Millis::hours(24);
 

@@ -1,4 +1,4 @@
-//! The local core's socket (`~/.agent-sync/run/core.sock`, a named pipe on Windows): the same
+//! The local core's socket (`~/.rondun/run/core.sock`, a named pipe on Windows): the same
 //! paths and JSON as the server, one JSON object per line.
 //!
 //! The client sends a [`Hello`] first, then requests. The core answers each request with its

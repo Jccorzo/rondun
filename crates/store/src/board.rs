@@ -1,4 +1,4 @@
-//! The board (`GET /board`, `agent-sync board`): who is on what, in the same JSON as the server
+//! The board (`GET /board`, `rondun board`): who is on what, in the same JSON as the server
 //! (`api::requests::Board`). Words and actions come from the views and `rules::actions`; nothing
 //! here decides a state.
 

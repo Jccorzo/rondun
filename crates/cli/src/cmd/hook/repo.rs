@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn a_folder_inside_a_checkout_finds_its_top() {
-        let dir = std::env::temp_dir().join(format!("agent-sync-repo-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rondun-repo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("shop/.git")).unwrap();
         std::fs::create_dir_all(dir.join("shop/src/deep")).unwrap();

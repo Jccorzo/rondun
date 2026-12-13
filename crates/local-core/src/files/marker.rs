@@ -1,4 +1,4 @@
-//! The marker file, `.agent-sync-project`, inside each project folder (plan 07, section 2 and
+//! The marker file, `.rondun-project`, inside each project folder (plan 07, section 2 and
 //! 5.1): `{"project":"<id>","name":"<name>"}`. It ties the folder to its project. A folder with
 //! another project's marker, or none, is never synced into; the folder then reads `missing`
 //! (3.8). It is never synced and never shown.

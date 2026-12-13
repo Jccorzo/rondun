@@ -1,6 +1,6 @@
-//! Project files on one machine with no server and no sign-in (plan 07, 11.9): `agent-sync
+//! Project files on one machine with no server and no sign-in (plan 07, 11.9): `rondun
 //! checkpoint save` puts a session's plan into the folder, a tool writes a file twice, and
-//! `agent-sync files` shows the history, restores the first version and says the files are only
+//! `rondun files` shows the history, restores the first version and says the files are only
 //! on this machine. Also the plan file's own moves (11.4): an edited plan is never overwritten,
 //! and the file keeps its name when the session takes an item later.
 
@@ -75,7 +75,7 @@ impl Place {
         path
     }
 
-    /// `agent-sync checkpoint save` for the session, as the stop hook runs it. Where the
+    /// `rondun checkpoint save` for the session, as the stop hook runs it. Where the
     /// session's plan was saved in the project folder, when it was.
     fn save(&self, session: &str, transcript: &Path) -> Option<PathBuf> {
         let out = self.run(&[
@@ -108,7 +108,7 @@ impl Place {
 
     fn folders(&self) -> platform::Folders {
         let vars = platform::Vars {
-            agent_sync_home: Some(self.home()),
+            rondun_home: Some(self.home()),
             user_id: Some("test".into()),
             ..platform::Vars::default()
         };
@@ -116,14 +116,14 @@ impl Place {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_agent-sync"))
+        Command::new(env!("CARGO_BIN_EXE_rondun"))
             .args(args)
             .current_dir(self.root.join("shop"))
             .env("HOME", self.person())
             .env(platform::HOME_VARIABLE, self.home())
             // Never the system's keychain in a test.
             .env(platform::secrets::SECRETS_VARIABLE, "file")
-            .env_remove("AGENT_SYNC_SESSION")
+            .env_remove("RONDUN_SESSION")
             .output()
             .unwrap()
     }

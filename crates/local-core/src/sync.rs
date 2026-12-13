@@ -32,7 +32,7 @@ pub enum Stop {
     NoAnswer(String),
     /// 401: sign in again.
     SignedOut,
-    /// 426: update agent-sync.
+    /// 426: update rondun.
     UpdateRequired(Box<ErrorBody>),
     /// The store failed.
     Local(LocalError),

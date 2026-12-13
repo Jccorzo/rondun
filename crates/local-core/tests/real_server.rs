@@ -1,7 +1,7 @@
 //! The core against a real team server, when one is given; skipped otherwise.
 //!
-//! Set `AGENT_SYNC_TEST_SERVER` (its address), `AGENT_SYNC_TEST_TEAM` (a team's id) and
-//! `AGENT_SYNC_TEST_MACHINES` (`machine-id=token,machine-id=token`: two machines of members of
+//! Set `RONDUN_TEST_SERVER` (its address), `RONDUN_TEST_TEAM` (a team's id) and
+//! `RONDUN_TEST_MACHINES` (`machine-id=token,machine-id=token`: two machines of members of
 //! that team). The repository is new on each run, so a server can be used again.
 //!
 //! - Both machines know #42; one is stopped half way (its first try reaches no server) and
@@ -24,9 +24,9 @@ struct Given {
 }
 
 fn given() -> Option<Given> {
-    let url = std::env::var("AGENT_SYNC_TEST_SERVER").ok()?;
-    let team = std::env::var("AGENT_SYNC_TEST_TEAM").ok()?;
-    let machines = std::env::var("AGENT_SYNC_TEST_MACHINES")
+    let url = std::env::var("RONDUN_TEST_SERVER").ok()?;
+    let team = std::env::var("RONDUN_TEST_TEAM").ok()?;
+    let machines = std::env::var("RONDUN_TEST_MACHINES")
         .ok()?
         .split(',')
         .filter_map(|m| m.split_once('='))
@@ -49,7 +49,7 @@ fn now() -> rules::Millis {
 #[tokio::test]
 async fn two_machines_join_once_and_one_holds_42() {
     let Some(g) = given() else {
-        eprintln!("skipped: AGENT_SYNC_TEST_SERVER, _TEAM and _MACHINES are not set");
+        eprintln!("skipped: RONDUN_TEST_SERVER, _TEAM and _MACHINES are not set");
         return;
     };
     let http = http_client(&NetConfig::from_env().unwrap()).unwrap();

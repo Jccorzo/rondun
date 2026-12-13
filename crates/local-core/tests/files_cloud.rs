@@ -156,7 +156,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use store::{RepositorySpec, Store};
 
-/// A cloud sandbox: a git checkout, its own agent-sync folders and store, and a cloud key.
+/// A cloud sandbox: a git checkout, its own rondun folders and store, and a cloud key.
 struct Sandbox {
     dir: PathBuf,
     folders: platform::Folders,
@@ -202,7 +202,7 @@ impl Sandbox {
         git(&top, &["add", "-A"]);
         git(&top, &["commit", "-q", "-m", "first"]);
         let vars = platform::Vars {
-            agent_sync_home: Some(dir.join("home/.agent-sync")),
+            rondun_home: Some(dir.join("home/.rondun")),
             home: Some(dir.join("home")),
             user_id: Some("test".into()),
             ..platform::Vars::default()
@@ -236,7 +236,7 @@ impl Sandbox {
     }
 
     fn files(&self) -> PathBuf {
-        self.top().join(".agent-sync/files")
+        self.top().join(".rondun/files")
     }
 
     fn put(&self, path: &str, text: &str) {
@@ -326,8 +326,8 @@ async fn a_sandbox_start_puts_the_files_beside_the_repository_and_git_status_is_
         .at(HookEvent::Start, Duration::ZERO)
         .await
         .expect("a line");
-    assert!(line.contains(".agent-sync/files/shop/"), "{line}");
-    assert!(line.contains(".agent-sync/files/README.md"), "{line}");
+    assert!(line.contains(".rondun/files/shop/"), "{line}");
+    assert!(line.contains(".rondun/files/README.md"), "{line}");
     assert_eq!(s.read("shop/notes/rollout.md").as_deref(), Some("roll out"));
     // The shortcut's files under its prefix, read only; nothing else of that project.
     assert_eq!(s.read("brand/design/logo.md").as_deref(), Some("logo"));
@@ -363,7 +363,7 @@ async fn the_first_start_of_a_repository_without_a_project_makes_it() {
         .expect("a line");
     let made = fake.project_of(&repo).expect("the project was made");
     assert_eq!(s.state().project().map(|p| p.id.clone()), Some(made));
-    assert!(line.contains(".agent-sync/files/shop-web/"), "{line}");
+    assert!(line.contains(".rondun/files/shop-web/"), "{line}");
 }
 
 #[tokio::test]

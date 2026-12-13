@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::Command;
 
-/// Adds `Agent-Sync-Session: <session>` to the commit message in `file`, with
+/// Adds `Rondun-Session: <session>` to the commit message in `file`, with
 /// `git interpret-trailers`, so git's own trailer rules (comments, other trailers) hold. A
 /// message that already names this session is left alone; one naming another session (an
 /// amend by a new session) gets this one instead. Returns whether the file changed.
@@ -54,11 +54,11 @@ mod tests {
         assert!(text.contains("Signed-off-by: A <a@example.com>"), "{text}");
         // Never twice.
         assert!(!add(&file, "s-1").unwrap());
-        assert_eq!(text.matches("Agent-Sync-Session").count(), 1);
+        assert_eq!(text.matches("Rondun-Session").count(), 1);
         // An amend by another session names that one, still once.
         assert!(add(&file, "s-2").unwrap());
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(rules::github::session_trailer(&text), Some("s-2"));
-        assert_eq!(text.matches("Agent-Sync-Session").count(), 1, "{text}");
+        assert_eq!(text.matches("Rondun-Session").count(), 1, "{text}");
     }
 }

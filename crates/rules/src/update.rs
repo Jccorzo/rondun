@@ -1,4 +1,4 @@
-//! An update of a program: the desktop app's updater and `agent-sync update` take the same
+//! An update of a program: the desktop app's updater and `rondun update` take the same
 //! steps (plan 01, "Start, update, uninstall"; desktop/experience.md, 12.1).
 //!
 //! One run is one [`Update`], moved only by [`update_step`]. Every step runs under the program
@@ -141,14 +141,14 @@ impl Update {
     /// `current` is the running program's version.
     pub fn says(&self, current: &str) -> String {
         match self {
-            Update::Idle => format!("agent-sync {current} is the newest version."),
+            Update::Idle => format!("rondun {current} is the newest version."),
             Update::Busy => "Another update is running. Try again when it ends.".into(),
             Update::Checking => "Looking for a newer version…".into(),
-            Update::Downloading { version } => format!("Downloading agent-sync {version}…"),
-            Update::Downloaded { version } => format!("Checking agent-sync {version}…"),
-            Update::Verified { version } => format!("Putting agent-sync {version} in place…"),
+            Update::Downloading { version } => format!("Downloading rondun {version}…"),
+            Update::Downloaded { version } => format!("Checking rondun {version}…"),
+            Update::Verified { version } => format!("Putting rondun {version} in place…"),
             Update::Replaced { version } => format!(
-                "agent-sync {version} is in place. Programs that run now keep {current} until they start again."
+                "rondun {version} is in place. Programs that run now keep {current} until they start again."
             ),
             Update::Failed(f) => match f {
                 UpdateFailure::List(why) => format!("Couldn't read the list of versions: {why}"),
@@ -246,6 +246,6 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(end, Update::Idle);
-        assert_eq!(end.says("0.1.0"), "agent-sync 0.1.0 is the newest version.");
+        assert_eq!(end.says("0.1.0"), "rondun 0.1.0 is the newest version.");
     }
 }

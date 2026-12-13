@@ -105,7 +105,7 @@ mod tests {
     use rules::repository::Home;
 
     fn folder(name: &str) -> String {
-        format!("/work/app/.agent-sync/files/{name}")
+        format!("/work/app/.rondun/files/{name}")
     }
 
     fn project(id: &str, name: &str) -> ProjectRef {

@@ -7,7 +7,7 @@
 //! items, sometimes lets go, and records its end. The parent keeps `AT_ONCE` children running,
 //! kills some of them at a random moment, and checks the history afterwards.
 //!
-//! `AGENT_SYNC_RACE=<n>` sets how many processes; the default is 2,000.
+//! `RONDUN_RACE=<n>` sets how many processes; the default is 2,000.
 
 use rules::Millis;
 use rules::claim::ClaimState;
@@ -70,11 +70,11 @@ fn pick(n: u64, modulo: u64) -> u64 {
 #[test]
 #[ignore = "run by the race test as a child process"]
 fn race_child() {
-    let Some(dir) = std::env::var_os("AGENT_SYNC_RACE_DIR") else {
+    let Some(dir) = std::env::var_os("RONDUN_RACE_DIR") else {
         return;
     };
     let dir = PathBuf::from(dir);
-    let n: u64 = std::env::var("AGENT_SYNC_RACE_N").unwrap().parse().unwrap();
+    let n: u64 = std::env::var("RONDUN_RACE_N").unwrap().parse().unwrap();
     let store::spool::Recorded::Applied(answer) =
         store::spool::record(&dir, &event(n, HookEvent::Start), now()).unwrap()
     else {
@@ -108,8 +108,8 @@ fn race_child() {
 fn spawn(dir: &Path, n: u64) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "race_child", "--ignored", "--quiet"])
-        .env("AGENT_SYNC_RACE_DIR", dir)
-        .env("AGENT_SYNC_RACE_N", n.to_string())
+        .env("RONDUN_RACE_DIR", dir)
+        .env("RONDUN_RACE_N", n.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -118,7 +118,7 @@ fn spawn(dir: &Path, n: u64) -> Child {
 
 #[test]
 fn processes_race_and_some_are_killed_never_two_holders() {
-    let total: u64 = std::env::var("AGENT_SYNC_RACE")
+    let total: u64 = std::env::var("RONDUN_RACE")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(2_000);

@@ -4,7 +4,7 @@
 //! `continue` on one machine: find the newest checkpoint of the item (or of this repository),
 //! offer a takeover in the local store, put the code where the new agent works (this folder when
 //! the old session is gone, a new git worktree when it may still run), write the handover, and
-//! start the tool with the takeover's id in `AGENT_SYNC_TAKEOVER`, or print how to. The new
+//! start the tool with the takeover's id in `RONDUN_TAKEOVER`, or print how to. The new
 //! session's start hook accepts the offer; from then on the old session's writes are refused.
 
 use super::Exit;
@@ -68,7 +68,7 @@ pub enum CheckpointCommand {
         transcript: Option<PathBuf>,
     },
     /// After a takeover: send the goal, done, failed, next and tests you wrote in
-    /// .agent-sync/handoff/restated.md.
+    /// .rondun/handoff/restated.md.
     Confirm,
 }
 
@@ -94,7 +94,7 @@ pub fn run(cmd: Command) -> Exit {
     match result {
         Ok(exit) => exit,
         Err(Failure(exit, message)) => {
-            eprintln!("agent-sync: {message}");
+            eprintln!("rondun: {message}");
             exit
         }
     }
@@ -345,7 +345,7 @@ fn save_plan_in_project(session: &str, text: &str, now: Millis) {
         Ok(Some(p)) => println!("Saved the session's plan as {}.", p.full_path.display()),
         Ok(None) => {}
         Err(Failure(_, why)) => {
-            eprintln!("agent-sync: the session's plan wasn't saved in the project: {why}")
+            eprintln!("rondun: the session's plan wasn't saved in the project: {why}")
         }
     }
 }
@@ -471,7 +471,7 @@ fn continue_work(
             .as_deref()
             .ok_or_else(|| wrong("the saved work has no base commit; continue with --here"))?;
         let short: String = f.session.chars().take(8).collect();
-        let branch = format!("agent-sync/continue-{short}-{}", saved.seq());
+        let branch = format!("rondun/continue-{short}-{}", saved.seq());
         restore::into_worktree(&old_folder, &saved.bundle(), base, &path, &branch)
             .or_else(|_| restore::into_worktree(&repo.top, &saved.bundle(), base, &path, &branch))
             .map_err(unexpected)?;
@@ -579,7 +579,7 @@ fn continue_from_team(
     let http = local_core::net::http_client(&net).map_err(unexpected)?;
     let server = local_core::config::signed_in_server(&folders, secrets.as_ref(), &http)
         .map_err(unexpected)?
-        .ok_or_else(|| wrong("this machine isn't signed in: run `agent-sync sign-in` first"))?;
+        .ok_or_else(|| wrong("this machine isn't signed in: run `rondun sign-in` first"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -660,7 +660,7 @@ fn continue_from_team(
         .base
         .clone()
         .ok_or_else(|| wrong("the saved work has no base commit"))?;
-    let branch = format!("agent-sync/continue-{}-{seq}", short(&session));
+    let branch = format!("rondun/continue-{}-{seq}", short(&session));
     let folder = if launch.here {
         restore::into_folder(&repo.top, &bundle_path, &base, &branch).map_err(wrong)?;
         repo.top.clone()

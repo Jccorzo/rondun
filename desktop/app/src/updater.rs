@@ -1,8 +1,8 @@
-//! The app's updater is the one in the `update` crate, shared with `agent-sync update`: the
+//! The app's updater is the one in the `update` crate, shared with `rondun update`: the
 //! signed list, the download into a part file, the SHA-256 and strict ed25519 checks, and the
 //! swap, each step under the program folder's update lock. Its state is `rules::update::Update`.
 //!
-//! The app updates the command (`~/.agent-sync/bin/agent-sync`); the app itself will hand over
+//! The app updates the command (`~/.rondun/bin/rondun`); the app itself will hand over
 //! to the system's installer, which isn't built. Where updates come from and the key they are
 //! checked with are release.conf's, read by the `release` crate ([`feed`]), as the command reads
 //! them. Not wired to a schedule or a button yet: there is no download address and no signing
@@ -23,7 +23,7 @@ pub fn feed() -> Result<Feed, String> {
 /// version.
 pub fn the_command(command: PathBuf) -> Want {
     Want {
-        program: "agent-sync".into(),
+        program: "rondun".into(),
         target: this_target(),
         current: env!("CARGO_PKG_VERSION").into(),
         path: command,

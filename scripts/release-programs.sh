@@ -3,9 +3,9 @@
 #
 #   scripts/release-programs.sh <folder>
 #
-# For each agent-sync-<target>.tar.gz and agent-sync-<target>.zip in <folder>, it writes
-# <folder>/agent-sync-<target> (agent-sync-<target>.exe from a .zip), the same bytes as the
-# archive's agent-sync file. The names are release::program_file_name's: `cargo xtask
+# For each rondun-<target>.tar.gz and rondun-<target>.zip in <folder>, it writes
+# <folder>/rondun-<target> (rondun-<target>.exe from a .zip), the same bytes as the
+# archive's rondun file. The names are release::program_file_name's: `cargo xtask
 # versions-list` refuses a release that lacks one. Each file is written whole (a temporary file,
 # then a rename), so running it again gives the same folder. release.yml runs it after the
 # archives are named and before the checksums.
@@ -22,19 +22,19 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
 found=0
-for archive in "$dir"/agent-sync-*.tar.gz "$dir"/agent-sync-*.zip; do
+for archive in "$dir"/rondun-*.tar.gz "$dir"/rondun-*.zip; do
   [ -f "$archive" ] || continue
   name=$(basename "$archive")
   rm -rf "$work/x"
   mkdir "$work/x"
   case $name in
     *.tar.gz)
-      target=${name#agent-sync-}; target=${target%.tar.gz}
-      program=agent-sync out="agent-sync-$target"
+      target=${name#rondun-}; target=${target%.tar.gz}
+      program=rondun out="rondun-$target"
       tar -xzf "$archive" -C "$work/x" ;;
     *)
-      target=${name#agent-sync-}; target=${target%.zip}
-      program=agent-sync.exe out="agent-sync-$target.exe"
+      target=${name#rondun-}; target=${target%.zip}
+      program=rondun.exe out="rondun-$target.exe"
       unzip -q "$archive" -d "$work/x" ;;
   esac
   binary=$(find "$work/x" -type f -name "$program" | head -n 1)
@@ -45,4 +45,4 @@ for archive in "$dir"/agent-sync-*.tar.gz "$dir"/agent-sync-*.zip; do
   echo "release-programs: $out from $name"
   found=$((found + 1))
 done
-[ "$found" -gt 0 ] || { echo "release-programs: no agent-sync-*.tar.gz or .zip in $dir" >&2; exit 1; }
+[ "$found" -gt 0 ] || { echo "release-programs: no rondun-*.tar.gz or .zip in $dir" >&2; exit 1; }

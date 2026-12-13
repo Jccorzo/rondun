@@ -488,7 +488,7 @@ impl Shelf {
         Ok(bytes)
     }
 
-    /// The person deletes a checkpoint (`agent-sync checkpoint delete`): here at once, and on
+    /// The person deletes a checkpoint (`rondun checkpoint delete`): here at once, and on
     /// the team server through the core's next pass when it may be there
     /// (`rules::checkpoint::UploadMove::Withdraw`). Under the session's lock (waiting for a save
     /// to finish), the upload record is first written whole beside the folder as

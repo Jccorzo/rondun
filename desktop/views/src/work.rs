@@ -52,7 +52,7 @@ fn continue_panel(
                 .child(parts::heading("Continue in another tool", pal))
                 .child(parts::quiet(
                     if read_only {
-                        "agent-sync on this computer is not answering, so nothing can move now."
+                        "rondun on this computer is not answering, so nothing can move now."
                             .to_owned()
                     } else {
                         p.refused.clone()

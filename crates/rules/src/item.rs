@@ -17,7 +17,7 @@ closed_list! {
 }
 
 closed_list! {
-    /// What the tracker says. For a local item, agent-sync is the tracker.
+    /// What the tracker says. For a local item, rondun is the tracker.
     pub enum TrackerState("tracker_state") {
         Open = "open", "Open",
         Closed = "closed", "Closed",

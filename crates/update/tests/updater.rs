@@ -130,13 +130,13 @@ impl Home {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("as-update-{name}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(dir.join("bin")).unwrap();
-        std::fs::write(dir.join("bin").join("agent-sync"), b"old program").unwrap();
+        std::fs::write(dir.join("bin").join("rondun"), b"old program").unwrap();
         Home(dir)
     }
 
     fn at(program: &Path) -> Want {
         Want {
-            program: "agent-sync".into(),
+            program: "rondun".into(),
             target: TARGET.into(),
             current: "0.1.0".into(),
             path: program.to_owned(),
@@ -144,7 +144,7 @@ impl Home {
     }
 
     fn program(&self) -> PathBuf {
-        self.0.join("bin").join("agent-sync")
+        self.0.join("bin").join("rondun")
     }
 
     fn want(&self) -> Want {
@@ -184,16 +184,16 @@ struct Release<'a> {
 fn publish(s: &StandIn, r: Release) {
     let entry = serde_json::json!({
         "version": "0.2.0",
-        "program": "agent-sync",
+        "program": "rondun",
         "target": TARGET,
-        "url": format!("{}/files/agent-sync-0.2.0", s.base),
+        "url": format!("{}/files/rondun-0.2.0", s.base),
         "size": r.listed.len(),
         "sha256": hex(&Sha256::digest(r.listed)),
         "signature": hex(r.file_key.sign(r.signed).as_ref()),
     });
     // Another system's build, which must not be picked.
     let other = serde_json::json!({
-        "version": "9.0.0", "program": "agent-sync", "target": "x86_64-pc-windows-msvc",
+        "version": "9.0.0", "program": "rondun", "target": "x86_64-pc-windows-msvc",
         "url": format!("{}/files/other", s.base), "size": 1, "sha256": "00", "signature": "00",
     });
     let list = serde_json::to_vec(&serde_json::json!({ "versions": [other, entry] })).unwrap();
@@ -202,7 +202,7 @@ fn publish(s: &StandIn, r: Release) {
         hex(r.list_key.sign(&list).as_ref()).into_bytes(),
     );
     s.put("/download/versions.json", list);
-    s.put("/files/agent-sync-0.2.0", r.served.to_vec());
+    s.put("/files/rondun-0.2.0", r.served.to_vec());
 }
 
 fn good(s: &StandIn, k: &Ed25519KeyPair) {
@@ -256,7 +256,7 @@ fn a_signed_newer_version_replaces_the_program() {
         ]
     );
     assert_eq!(std::fs::read(home.program()).unwrap(), b"new program");
-    assert_eq!(home.bin_files(), ["agent-sync"], "nothing left beside it");
+    assert_eq!(home.bin_files(), ["rondun"], "nothing left beside it");
     assert_eq!(s.times_asked("/files/other"), 0);
 }
 
@@ -279,7 +279,7 @@ fn a_bad_signature_is_refused_and_leaves_nothing() {
     let seen = states(&feed(&s, &ours), &home.want());
     assert_eq!(seen.last(), Some(&Update::Failed(UpdateFailure::Signature)));
     assert_eq!(std::fs::read(home.program()).unwrap(), b"old program");
-    assert_eq!(home.bin_files(), ["agent-sync"]);
+    assert_eq!(home.bin_files(), ["rondun"]);
 }
 
 #[test]
@@ -302,7 +302,7 @@ fn a_bad_hash_is_refused_and_leaves_nothing() {
     let seen = states(&feed(&s, &k), &home.want());
     assert_eq!(seen.last(), Some(&Update::Failed(UpdateFailure::Hash)));
     assert_eq!(std::fs::read(home.program()).unwrap(), b"old program");
-    assert_eq!(home.bin_files(), ["agent-sync"]);
+    assert_eq!(home.bin_files(), ["rondun"]);
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn a_list_signed_by_another_key_is_not_read() {
         "{seen:?}"
     );
     assert_eq!(
-        s.times_asked("/files/agent-sync-0.2.0"),
+        s.times_asked("/files/rondun-0.2.0"),
         0,
         "nothing downloaded"
     );
@@ -357,7 +357,7 @@ fn a_longer_download_than_listed_is_refused() {
         "{seen:?}"
     );
     assert_eq!(std::fs::read(home.program()).unwrap(), b"old program");
-    assert_eq!(home.bin_files(), ["agent-sync"]);
+    assert_eq!(home.bin_files(), ["rondun"]);
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn nothing_newer_downloads_nothing() {
     want.current = "0.2.0".into();
     let seen = states(&feed(&s, &k), &want);
     assert_eq!(seen, [Update::Checking, Update::Idle]);
-    assert_eq!(s.times_asked("/files/agent-sync-0.2.0"), 0);
+    assert_eq!(s.times_asked("/files/rondun-0.2.0"), 0);
 }
 
 /// Two runs at once: the second finds the update lock taken and ends as busy without asking the
@@ -403,9 +403,9 @@ fn two_runs_at_once_update_once() {
     assert_eq!(s.times_asked("/download/versions.json"), lists_before);
     s.hold(false);
     assert_eq!(first.join().unwrap(), replaced());
-    assert_eq!(s.times_asked("/files/agent-sync-0.2.0"), 1);
+    assert_eq!(s.times_asked("/files/rondun-0.2.0"), 1);
     assert_eq!(std::fs::read(home.program()).unwrap(), b"new program");
-    assert_eq!(home.bin_files(), ["agent-sync"]);
+    assert_eq!(home.bin_files(), ["rondun"]);
 }
 
 /// The crash test's child: a run that ends its process as soon as it reaches the state named
@@ -471,13 +471,13 @@ fn a_crash_between_steps_converges_at_the_next_start() {
         crash_at(at, &feed, &home);
         let left = home.bin_files();
         match at {
-            "checking" => assert_eq!(left, ["agent-sync"], "{at}"),
+            "checking" => assert_eq!(left, ["rondun"], "{at}"),
             "downloaded" => assert!(
-                left.iter().any(|f| f.starts_with("agent-sync.part-")),
+                left.iter().any(|f| f.starts_with("rondun.part-")),
                 "{at}: {left:?}"
             ),
             _ => assert!(
-                left.contains(&"agent-sync.new".to_owned())
+                left.contains(&"rondun.new".to_owned())
                     && left.contains(&"update-0.2.0.stamp".to_owned()),
                 "{at}: {left:?}"
             ),
@@ -485,12 +485,12 @@ fn a_crash_between_steps_converges_at_the_next_start() {
         // The next start: a hook, the app, or the command.
         platform::finish_update(&home.program()).unwrap();
         assert_eq!(std::fs::read(home.program()).unwrap(), after_start, "{at}");
-        assert_eq!(home.bin_files(), ["agent-sync"], "{at}");
+        assert_eq!(home.bin_files(), ["rondun"], "{at}");
         // And a run after it ends with the new version.
         let seen = states(&feed, &home.want());
         assert_eq!(seen.last(), Some(&replaced()), "{at}");
         assert_eq!(std::fs::read(home.program()).unwrap(), b"new program");
-        assert_eq!(home.bin_files(), ["agent-sync"], "{at}");
+        assert_eq!(home.bin_files(), ["rondun"], "{at}");
     }
 }
 
@@ -515,14 +515,14 @@ fn a_forged_signature_under_a_small_order_key_is_refused() {
     let s = StandIn::start();
     let program = b"forged program";
     let entry = serde_json::json!({
-        "version": "0.2.0", "program": "agent-sync", "target": TARGET,
-        "url": format!("{}/files/agent-sync-0.2.0", s.base), "size": program.len(),
+        "version": "0.2.0", "program": "rondun", "target": TARGET,
+        "url": format!("{}/files/rondun-0.2.0", s.base), "size": program.len(),
         "sha256": hex(&Sha256::digest(program)), "signature": forged(),
     });
     let list = serde_json::to_vec(&serde_json::json!({ "versions": [entry] })).unwrap();
     s.put("/download/versions.json.sig", forged().into_bytes());
     s.put("/download/versions.json", list);
-    s.put("/files/agent-sync-0.2.0", program.to_vec());
+    s.put("/files/rondun-0.2.0", program.to_vec());
     let home = Home::new("forged");
 
     // No feed can hold the small-order key, nor the placeholder.
@@ -535,7 +535,7 @@ fn a_forged_signature_under_a_small_order_key_is_refused() {
         matches!(seen.last(), Some(Update::Failed(UpdateFailure::List(_)))),
         "{seen:?}"
     );
-    assert_eq!(s.times_asked("/files/agent-sync-0.2.0"), 0);
+    assert_eq!(s.times_asked("/files/rondun-0.2.0"), 0);
     assert_eq!(std::fs::read(home.program()).unwrap(), b"old program");
 }
 
@@ -553,8 +553,8 @@ fn a_list_built_for_a_release_updates_the_program() {
     let files: Vec<(String, Vec<u8>)> = release::released_targets()
         .iter()
         .map(|t| {
-            let name = release::program_file_name("agent-sync", t);
-            (name, format!("agent-sync 0.2.0 for {t}").into_bytes())
+            let name = release::program_file_name("rondun", t);
+            (name, format!("rondun 0.2.0 for {t}").into_bytes())
         })
         .collect();
     let published = release::build_list("0.2.0", &s.base, &files, &signer).unwrap();
@@ -576,7 +576,7 @@ fn a_list_built_for_a_release_updates_the_program() {
     assert_eq!(seen.last(), Some(&replaced()), "{seen:?}");
     assert_eq!(
         std::fs::read(home.program()).unwrap(),
-        format!("agent-sync 0.2.0 for {TARGET}").into_bytes()
+        format!("rondun 0.2.0 for {TARGET}").into_bytes()
     );
 }
 

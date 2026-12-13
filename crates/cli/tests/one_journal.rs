@@ -1,4 +1,4 @@
-//! One list of settings changes for the command and the core: `agent-sync connect` writes a
+//! One list of settings changes for the command and the core: `rondun connect` writes a
 //! change, and the core's settings routes (what the desktop app calls) see it, both in the file
 //! and in the store's journal.
 
@@ -98,12 +98,12 @@ fn the_core_sees_a_change_the_command_made() {
         json!({"change": "connect", "folder": null}),
     );
     assert_eq!(status, 200, "{preview}");
-    let out = Command::new(env!("CARGO_BIN_EXE_agent-sync"))
+    let out = Command::new(env!("CARGO_BIN_EXE_rondun"))
         .args(["connect", "claude-code", "--yes"])
         .current_dir(&h.0)
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
-        .env("AGENT_SYNC_HOME", root.join("as"))
+        .env("RONDUN_HOME", root.join("as"))
         .env("LOCALAPPDATA", root.join("local"))
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CODEX_HOME")

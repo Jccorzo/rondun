@@ -167,7 +167,7 @@ pub fn document() -> Value {
         })
         .collect();
     json!({
-        "contract": "agent-sync",
+        "contract": "rondun",
         "version": crate::THIS_VERSION,
         "lists": lists,
         "screen_lists": rules::words::screen_words().iter().map(|l| l.list).collect::<Vec<_>>(),

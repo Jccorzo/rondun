@@ -27,12 +27,12 @@ impl Connection {
         match self {
             Connection::Connecting | Connection::Connected { .. } => None,
             Connection::Lost { since } => Some(format!(
-                "Can't reach agent-sync's background process since {}. Your agents keep working and their hooks keep saving. This is how things were at {}.",
+                "Can't reach rondun's background process since {}. Your agents keep working and their hooks keep saving. This is how things were at {}.",
                 crate::clock::hh_mm(*since, offset),
                 crate::clock::hh_mm(*since, offset),
             )),
             Connection::TooOld { core_version } => Some(format!(
-                "This app is older than agent-sync {core_version} on this computer. Update the app."
+                "This app is older than rondun {core_version} on this computer. Update the app."
             )),
         }
     }

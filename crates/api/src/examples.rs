@@ -367,7 +367,7 @@ fn preview(change: rules::setup::SetupChange) -> crate::local::SetupPreviewView 
     use rules::setup::{DiffSide, SetupChange};
     let ours = [
         "  \"hooks\": {",
-        "    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"~/.agent-sync/bin/agent-sync hook claude-code\"}]}]",
+        "    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"~/.rondun/bin/rondun hook claude-code\"}]}]",
         "  },",
     ];
     let ours_side = match change {
@@ -398,7 +398,7 @@ fn preview(change: rules::setup::SetupChange) -> crate::local::SetupPreviewView 
         file_sha256: Some("5f0c".repeat(16)),
         lines,
         backup: Some(
-            "~/Library/Application Support/agent-sync/backups/claude-settings-1797163200000.json"
+            "~/Library/Application Support/rondun/backups/claude-settings-1797163200000.json"
                 .into(),
         ),
     }
@@ -613,7 +613,7 @@ fn installations() -> InstallationsAnswer {
                 &browser,
             )),
         }],
-        install_url: Some("https://github.com/apps/agent-sync/installations/new".into()),
+        install_url: Some("https://github.com/apps/rondun/installations/new".into()),
     }
 }
 
@@ -836,7 +836,7 @@ fn local_project(folder: rules::project::FolderState) -> LocalProjectView {
         home: Home::Team.into(),
         team: Some(TeamId::new(TEAM)),
         follow: Follow::On.into(),
-        folder: "/Users/ana/agent-sync/projects/shop".into(),
+        folder: "/Users/ana/rondun/projects/shop".into(),
         folder_state: folder.into(),
         missing: (folder == FolderState::ManyMissing).then(|| MissingFiles {
             count: 14,
@@ -1080,7 +1080,7 @@ fn project_examples(out: &mut Vec<Example>) {
         "files_list".into(),
         &FilesList {
             project: project_ref(),
-            folder: Some("/Users/ana/agent-sync/projects/shop/".into()),
+            folder: Some("/Users/ana/rondun/projects/shop/".into()),
             files: vec![file_entry()],
             read_only: vec![ReadOnlyPlace {
                 project: "brand".into(),

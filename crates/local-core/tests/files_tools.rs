@@ -37,7 +37,7 @@ impl Setup {
         let root = std::env::temp_dir().join(format!("as-files-tools-{}", new_id()));
         std::fs::create_dir_all(&root).unwrap();
         let vars = platform::Vars {
-            agent_sync_home: Some(root.clone()),
+            rondun_home: Some(root.clone()),
             user_id: Some("test".into()),
             ..platform::Vars::default()
         };
@@ -190,7 +190,7 @@ fn a_write_without_the_seen_content_is_refused_and_writes_nothing() {
     let names: Vec<String> = std::fs::read_dir(&folder)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n != ".agent-sync-project")
+        .filter(|n| n != ".rondun-project")
         .collect();
     assert_eq!(names, ["notes.md"]);
 }

@@ -815,17 +815,17 @@ impl AppModel {
                 .flatten(),
             does: vec![
                 format!(
-                    "When {name} starts, ends a turn or stops, it runs agent-sync's command, which notes it on this computer."
+                    "When {name} starts, ends a turn or stops, it runs rondun's command, which notes it on this computer."
                 ),
                 "Before a turn ends, it saves the files you changed and did not commit.".into(),
             ],
             never: vec![
                 "Never sends your code or your conversation anywhere.".into(),
                 "Never asks for your login.".into(),
-                "Never blocks the tool: if agent-sync fails, the tool goes on.".into(),
+                "Never blocks the tool: if rondun fails, the tool goes on.".into(),
             ],
             undo: format!(
-                "To undo, press Disconnect beside {name} in Tools, or run `agent-sync disconnect`. Only our lines are removed."
+                "To undo, press Disconnect beside {name} in Tools, or run `rondun disconnect`. Only our lines are removed."
             ),
         }
     }
@@ -853,7 +853,7 @@ impl AppModel {
                 format!("Is {name} running in a folder you trust? Hooks wait for that answer."),
                 "Was the session started after connecting? Open a new one if not.".into(),
                 format!("Are hooks switched off in {name}'s settings?"),
-                "Does `~/.agent-sync/bin/agent-sync --version` answer in a terminal?".into(),
+                "Does `~/.rondun/bin/rondun --version` answer in a terminal?".into(),
             ],
         }
     }
@@ -946,7 +946,7 @@ impl AppModel {
             Continue::Picking { .. } => (ContinuePhase::Picking, String::new()),
             Continue::Offering { .. } => (
                 ContinuePhase::Offering,
-                "Asking agent-sync to hand this work over…".into(),
+                "Asking rondun to hand this work over…".into(),
             ),
             Continue::Waiting { opened, .. } => (
                 ContinuePhase::Waiting,
@@ -1009,9 +1009,9 @@ impl Connection {
     /// The footer's few words about the core.
     pub fn footer(&self) -> &'static str {
         match self {
-            Connection::Connected { .. } => "Connected to agent-sync on this computer",
-            Connection::Connecting => "Reaching agent-sync on this computer…",
-            Connection::Lost { .. } => "agent-sync on this computer is not answering",
+            Connection::Connected { .. } => "Connected to rondun on this computer",
+            Connection::Connecting => "Reaching rondun on this computer…",
+            Connection::Lost { .. } => "rondun on this computer is not answering",
             Connection::TooOld { .. } => "This app is too old",
         }
     }

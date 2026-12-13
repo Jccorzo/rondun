@@ -1,9 +1,9 @@
-//! The background process, `agent-sync core` (plan 01, section 2 and 4): it sends the outbox to
+//! The background process, `rondun core` (plan 01, section 2 and 4): it sends the outbox to
 //! the team server, reads the live feed, uploads checkpoints, cleans up, and serves the desktop
 //! app and the IDE on a private socket with `api`'s JSON. One core per person, held by a file
 //! lock.
 //!
-//! - [`daemon`]: `agent-sync core` and `agent-sync mcp`, on the store in the data folder;
+//! - [`daemon`]: `rondun core` and `rondun mcp`, on the store in the data folder;
 //! - [`config`]: where the team server is, and the machine's token;
 //! - [`net`]: the HTTPS client (rustls, the system's trust store, proxies from the environment);
 //! - [`backoff`]: when to ask the server again;

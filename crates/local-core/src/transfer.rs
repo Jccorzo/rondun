@@ -6,7 +6,7 @@
 //! `skipped`, moved only by [`pass`] through `rules::checkpoint::checkpoint_upload_step`, under
 //! the session's lock, written whole.
 //!
-//! A pass first deletes on the server what the person deleted here (`agent-sync checkpoint
+//! A pass first deletes on the server what the person deleted here (`rondun checkpoint
 //! delete` leaves `<seq>.withdraw.json`, `withdrawing`): deleted, not found or any refusal but
 //! not-member, signed-out and update-required settles it (`rules::checkpoint::withdraw_settles`);
 //! no answer leaves it for the next pass. Then, for every session with checkpoints on this

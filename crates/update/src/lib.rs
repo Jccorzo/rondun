@@ -1,4 +1,4 @@
-//! The one updater, for `agent-sync update` and the desktop app (plan 01, "Start, update,
+//! The one updater, for `rondun update` and the desktop app (plan 01, "Start, update,
 //! uninstall"; desktop/experience.md, 6.1 "Signed updates" and 12.1).
 //!
 //! It reads the signed list of versions, downloads the newer program into a part file beside
@@ -208,7 +208,7 @@ fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(300))
         .connect_timeout(Duration::from_secs(10))
-        .user_agent(concat!("agent-sync-update/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("rondun-update/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| format!("HTTP client: {e}"))
 }

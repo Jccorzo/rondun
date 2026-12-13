@@ -5,7 +5,7 @@ use crate::refusal::{Code, Refusal, refuse};
 use crate::{Millis, closed_list};
 
 closed_list! {
-    /// The coding agents agent-sync knows. The fixed list: ticket text never reaches it.
+    /// The coding agents rondun knows. The fixed list: ticket text never reaches it.
     pub enum Agent("agent") {
         ClaudeCode = "claude-code", "Claude Code",
         Antigravity = "antigravity", "Antigravity",

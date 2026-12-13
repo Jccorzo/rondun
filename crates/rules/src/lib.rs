@@ -1,4 +1,4 @@
-//! Every state of agent-sync, in one place.
+//! Every state of rondun, in one place.
 //!
 //! This crate is the single definition that the local store, the local core, the server, the
 //! desktop app and (through generated TypeScript) the web app all use. For each thing with a

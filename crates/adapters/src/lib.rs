@@ -1,5 +1,5 @@
 //! Each coding tool's hook JSON to one common event, and the answer back into the tool's format
-//! (plan 01, section 5). Plain functions: no rules, no I/O. The hook command (`agent-sync hook`)
+//! (plan 01, section 5). Plain functions: no rules, no I/O. The hook command (`rondun hook`)
 //! reads stdin and the environment, calls [`parse`], records the event, and prints [`answer`].
 //!
 //! Paths in a tool's event are text with a declared style (`posix` or `windows`), never

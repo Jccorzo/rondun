@@ -1,19 +1,19 @@
 #!/bin/sh
-# agent-sync cloud install. Written by `agent-sync connect --cloud`; the next connect replaces
-# edits and `agent-sync disconnect --cloud` removes it.
+# rondun cloud install. Written by `rondun connect --cloud`; the next connect replaces
+# edits and `rondun disconnect --cloud` removes it.
 #
-# Installs the agent-sync command in a Linux cloud sandbox, as the cloud's setup step or at the
+# Installs the rondun command in a Linux cloud sandbox, as the cloud's setup step or at the
 # first hook:
-#   sh .agent-sync/cloud/install.sh
+#   sh .rondun/cloud/install.sh
 #
 # 1. Linux only, x86_64 or arm64; anything else does nothing.
 # 2. The version: the one pinned below, with its SHA-256 pinned too, while the team's server
 #    still accepts it. When the server says it is too old, the newest release, and then every
 #    copy of its SHA256SUMS that answers (the product's domain, GitHub Releases) must agree.
 #    The server never keeps old clients working, so a fixed old pin would break every sandbox
-#    at its next release. Run `agent-sync connect --cloud <tool>` again to pin the new version.
-# 3. Download, check the SHA-256, and rename into place: ~/.agent-sync/cloud/<version>/agent-sync,
-#    with ~/.agent-sync/bin/agent-sync pointing at it, and ~/.agent-sync/cloud/installed written
+#    at its next release. Run `rondun connect --cloud <tool>` again to pin the new version.
+# 3. Download, check the SHA-256, and rename into place: ~/.rondun/cloud/<version>/rondun,
+#    with ~/.rondun/bin/rondun pointing at it, and ~/.rondun/cloud/installed written
 #    last. A half download is never run.
 # 4. On any failure it says why on stderr and exits 0, so the tool keeps working; the session
 #    then shows as "seen on GitHub" only.
@@ -24,10 +24,10 @@ PIN_VERSION='@VERSION@'
 PIN_SHA256_X86_64='@SHA256_X86_64@'
 PIN_SHA256_AARCH64='@SHA256_AARCH64@'
 SERVER_URL='@SERVER_URL@'
-DOWNLOAD_BASE="${AGENT_SYNC_DOWNLOAD_BASE:-@DOWNLOAD_BASE@}"
-GITHUB_REPOSITORY="${AGENT_SYNC_GITHUB_REPOSITORY-@GITHUB_REPOSITORY@}"
+DOWNLOAD_BASE="${RONDUN_DOWNLOAD_BASE:-@DOWNLOAD_BASE@}"
+GITHUB_REPOSITORY="${RONDUN_GITHUB_REPOSITORY-@GITHUB_REPOSITORY@}"
 
-say() { printf 'agent-sync cloud install: %s\n' "$*" >&2; }
+say() { printf 'rondun cloud install: %s\n' "$*" >&2; }
 
 fetch() { # url file [seconds]
   proto='=https'
@@ -68,14 +68,14 @@ main() {
     aarch64|arm64) arch=aarch64 pinned_sum=$PIN_SHA256_AARCH64 ;;
     *) say "no build for $(uname -m)"; return 0 ;;
   esac
-  archive="agent-sync-$arch-unknown-linux-musl.tar.gz"
+  archive="rondun-$arch-unknown-linux-musl.tar.gz"
   case $PIN_VERSION in @*) PIN_VERSION="" ;; esac
   case $pinned_sum in @*) pinned_sum="" ;; esac
   case $SERVER_URL in @*) SERVER_URL="" ;; esac
   case $DOWNLOAD_BASE in @*|*.invalid|*.invalid/*) DOWNLOAD_BASE="" ;; esac
   case $GITHUB_REPOSITORY in @*) GITHUB_REPOSITORY="" ;; esac
   DOWNLOAD_BASE=${DOWNLOAD_BASE%/}
-  home="${AGENT_SYNC_HOME:-$HOME/.agent-sync}"
+  home="${RONDUN_HOME:-$HOME/.rondun}"
 
   tmp=$(mktemp -d) || return 1
   trap 'rm -rf "$tmp"' EXIT
@@ -126,11 +126,11 @@ main() {
       fi
     done
     [ -n "$expected" ] || { say "no SHA256SUMS for $version"; return 0; }
-    [ -z "$PIN_VERSION" ] || say "the pinned $PIN_VERSION is older than the server accepts; installing $version. Run \`agent-sync connect --cloud <tool>\` to pin it."
+    [ -z "$PIN_VERSION" ] || say "the pinned $PIN_VERSION is older than the server accepts; installing $version. Run \`rondun connect --cloud <tool>\` to pin it."
   fi
 
   dir="$home/cloud/$version"
-  if [ ! -x "$dir/agent-sync" ]; then
+  if [ ! -x "$dir/rondun" ]; then
     got=""
     for folder in $folders; do
       url=$(printf '%s' "$folder" | sed "s/VERSION/$version/")
@@ -139,24 +139,24 @@ main() {
       if [ "$actual" = "$expected" ]; then got=$url; break; fi
       say "$archive from $url doesn't match its SHA-256; refused"
     done
-    [ -n "$got" ] || { say "couldn't download agent-sync $version"; return 0; }
+    [ -n "$got" ] || { say "couldn't download rondun $version"; return 0; }
     mkdir -p "$tmp/x" "$dir" || return 1
     tar -xzf "$tmp/$archive" -C "$tmp/x" || return 1
-    binary=$(find "$tmp/x" -type f -name agent-sync | head -n 1)
-    [ -n "$binary" ] || { say "$archive holds no agent-sync"; return 0; }
-    cp "$binary" "$dir/.agent-sync.part.$$" && chmod 755 "$dir/.agent-sync.part.$$" &&
-      mv -f "$dir/.agent-sync.part.$$" "$dir/agent-sync" || return 1
+    binary=$(find "$tmp/x" -type f -name rondun | head -n 1)
+    [ -n "$binary" ] || { say "$archive holds no rondun"; return 0; }
+    cp "$binary" "$dir/.rondun.part.$$" && chmod 755 "$dir/.rondun.part.$$" &&
+      mv -f "$dir/.rondun.part.$$" "$dir/rondun" || return 1
   fi
-  "$dir/agent-sync" --version >/dev/null 2>&1 || { say "agent-sync $version doesn't run here"; return 0; }
+  "$dir/rondun" --version >/dev/null 2>&1 || { say "rondun $version doesn't run here"; return 0; }
 
   # The command's fixed place, then the mark that the install step ran here.
   mkdir -p "$home/bin" || return 1
-  ln -s "$dir/agent-sync" "$home/bin/.agent-sync.link.$$" &&
-    mv -f "$home/bin/.agent-sync.link.$$" "$home/bin/agent-sync" || return 1
+  ln -s "$dir/rondun" "$home/bin/.rondun.link.$$" &&
+    mv -f "$home/bin/.rondun.link.$$" "$home/bin/rondun" || return 1
   printf '%s\n' "$version" > "$home/cloud/.installed.$$" &&
     mv -f "$home/cloud/.installed.$$" "$home/cloud/installed" || return 1
-  say "agent-sync $version is ready"
+  say "rondun $version is ready"
 }
 
-main || say "failed; the tool goes on without agent-sync"
+main || say "failed; the tool goes on without rondun"
 exit 0

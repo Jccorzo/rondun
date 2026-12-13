@@ -1,6 +1,6 @@
-//! `agent-sync hook prepare-commit-msg --agent git <file> [source] [commit]`: run by the
+//! `rondun hook prepare-commit-msg --agent git <file> [source] [commit]`: run by the
 //! repository's `prepare-commit-msg` hook (installed by `connect`, open question G1). A commit
-//! made below a live agent session's tool gets `Agent-Sync-Session: <id>`
+//! made below a live agent session's tool gets `Rondun-Session: <id>`
 //! (`checkpoint::trailer`); a person's own commit, a merge or a squash is left alone. It never
 //! fails a commit: whatever goes wrong, it exits 0 and changes nothing.
 

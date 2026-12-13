@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use testkit::hooks::{Sample, sample};
 
-const BIN: &str = env!("CARGO_BIN_EXE_agent-sync");
+const BIN: &str = env!("CARGO_BIN_EXE_rondun");
 
 /// A temporary home for the store and a temporary repository.
 struct World {
@@ -19,8 +19,7 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        let dir =
-            std::env::temp_dir().join(format!("agent-sync-hook-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rondun-hook-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let home = dir.join("home");
         let repo = dir.join("shop");
@@ -30,7 +29,7 @@ impl World {
         World { dir, home, repo }
     }
 
-    /// Runs `agent-sync hook <event> --agent <agent>` with `input` on stdin.
+    /// Runs `rondun hook <event> --agent <agent>` with `input` on stdin.
     fn hook(
         &self,
         agent: &str,
@@ -48,7 +47,7 @@ impl World {
                     .iter()
                     .filter_map(|k| Some((*k, std::env::var(k).ok()?))),
             )
-            .env("AGENT_SYNC_HOME", &self.home)
+            .env("RONDUN_HOME", &self.home)
             .env("HOME", &self.dir)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())

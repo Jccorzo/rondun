@@ -1,12 +1,12 @@
-//! Where agent-sync keeps its files on each system (plan 01, section 2 "Storage"; plan 05, 9.1).
+//! Where rondun keeps its files on each system (plan 01, section 2 "Storage"; plan 05, 9.1).
 //!
 //! | | macOS | Linux | Windows |
 //! |---|---|---|---|
-//! | data (`local.db`, `spool/`, …) | `~/Library/Application Support/agent-sync` | `$XDG_DATA_HOME/agent-sync`, else `~/.local/share/agent-sync` | `%LOCALAPPDATA%\agent-sync` |
-//! | the command | `~/.agent-sync/bin/agent-sync` | the same | `%USERPROFILE%\.agent-sync\bin\agent-sync.exe` |
-//! | run (socket, core lock) | `~/.agent-sync/run` | `$XDG_RUNTIME_DIR/agent-sync`, else `~/.agent-sync/run` | `%LOCALAPPDATA%\agent-sync\run` |
-//! | the core's address | `run/core.sock` | `run/core.sock` | `\\.\pipe\agent-sync-<user SID>` |
-//! | project files (plan 07, 5.1) | `~/agent-sync/projects` | the same | `%USERPROFILE%\agent-sync\projects` |
+//! | data (`local.db`, `spool/`, …) | `~/Library/Application Support/rondun` | `$XDG_DATA_HOME/rondun`, else `~/.local/share/rondun` | `%LOCALAPPDATA%\rondun` |
+//! | the command | `~/.rondun/bin/rondun` | the same | `%USERPROFILE%\.rondun\bin\rondun.exe` |
+//! | run (socket, core lock) | `~/.rondun/run` | `$XDG_RUNTIME_DIR/rondun`, else `~/.rondun/run` | `%LOCALAPPDATA%\rondun\run` |
+//! | the core's address | `run/core.sock` | `run/core.sock` | `\\.\pipe\rondun-<user SID>` |
+//! | project files (plan 07, 5.1) | `~/rondun/projects` | the same | `%USERPROFILE%\rondun\projects` |
 //!
 //! The layout is a pure function of the system and its variables ([`Folders::resolve`]), so every
 //! system's layout is tested on any of them. With [`crate::HOME_VARIABLE`] set, everything moves
@@ -17,7 +17,7 @@ use crate::socket::CoreAddress;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The three systems agent-sync runs on.
+/// The three systems rondun runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
     MacOs,
@@ -40,8 +40,8 @@ impl Os {
     /// The command's file name.
     pub fn command_name(self) -> &'static str {
         match self {
-            Os::Windows => "agent-sync.exe",
-            Os::MacOs | Os::Linux => "agent-sync",
+            Os::Windows => "rondun.exe",
+            Os::MacOs | Os::Linux => "rondun",
         }
     }
 }
@@ -57,7 +57,7 @@ pub struct Vars {
     pub xdg_runtime_dir: Option<PathBuf>,
     pub local_app_data: Option<PathBuf>,
     /// [`crate::HOME_VARIABLE`].
-    pub agent_sync_home: Option<PathBuf>,
+    pub rondun_home: Option<PathBuf>,
     /// The user's SID on Windows; unused elsewhere.
     pub user_id: Option<String>,
 }
@@ -80,7 +80,7 @@ impl Vars {
             xdg_config_home: var("XDG_CONFIG_HOME"),
             xdg_runtime_dir: var("XDG_RUNTIME_DIR"),
             local_app_data: var("LOCALAPPDATA"),
-            agent_sync_home: var(crate::HOME_VARIABLE),
+            rondun_home: var(crate::HOME_VARIABLE),
             user_id: match os {
                 Os::Windows => Some(crate::sys::user_id()?),
                 Os::MacOs | Os::Linux => None,
@@ -89,7 +89,7 @@ impl Vars {
     }
 }
 
-/// Every folder and fixed file of agent-sync on this machine.
+/// Every folder and fixed file of rondun on this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folders {
     os: Os,
@@ -103,7 +103,7 @@ pub struct Folders {
 fn missing(what: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
-        format!("agent-sync can't find its folders: {what} is not set"),
+        format!("rondun can't find its folders: {what} is not set"),
     )
 }
 
@@ -131,7 +131,7 @@ impl Folders {
 
     /// The folders for `os` with `vars`. Pure: nothing is read or created.
     pub fn resolve(os: Os, vars: &Vars) -> io::Result<Folders> {
-        if let Some(root) = &vars.agent_sync_home {
+        if let Some(root) = &vars.rondun_home {
             let run = root.join("run");
             let address = match os {
                 Os::Windows => {
@@ -140,7 +140,7 @@ impl Folders {
                         .as_deref()
                         .ok_or_else(|| missing("the user's id"))?;
                     let place = root.to_string_lossy();
-                    CoreAddress::Pipe(format!(r"\\.\pipe\agent-sync-{user}-{:016x}", fnv(&place)))
+                    CoreAddress::Pipe(format!(r"\\.\pipe\rondun-{user}-{:016x}", fnv(&place)))
                 }
                 Os::MacOs | Os::Linux => CoreAddress::Socket(run.join("core.sock")),
             };
@@ -157,7 +157,7 @@ impl Folders {
             Os::Windows => missing("USERPROFILE"),
             Os::MacOs | Os::Linux => missing("HOME"),
         })?;
-        let dot = home.join(".agent-sync");
+        let dot = home.join(".rondun");
         // In the home folder itself: not ~/Documents or the Desktop (macOS asks for permission,
         // iCloud may sync them), not ~/Library (people don't look there), not inside OneDrive.
         let projects = home.join(APP_FOLDER).join("projects");
@@ -208,7 +208,7 @@ impl Folders {
                     os,
                     run: data.join("run"),
                     data,
-                    address: CoreAddress::Pipe(format!(r"\\.\pipe\agent-sync-{user}")),
+                    address: CoreAddress::Pipe(format!(r"\\.\pipe\rondun-{user}")),
                     dot,
                     projects,
                 })
@@ -253,13 +253,13 @@ impl Folders {
     }
 
     /// The folder of project files: one folder per project under it, plain files a person opens
-    /// in any editor. `~/agent-sync/projects` (or `%USERPROFILE%\agent-sync\projects`). Not
+    /// in any editor. `~/rondun/projects` (or `%USERPROFILE%\rondun\projects`). Not
     /// created here: the core makes a project's folder when it first needs it.
     pub fn projects(&self) -> &Path {
         &self.projects
     }
 
-    /// `~/.agent-sync` (or `%USERPROFILE%\.agent-sync`).
+    /// `~/.rondun` (or `%USERPROFILE%\.rondun`).
     pub fn dot(&self) -> &Path {
         &self.dot
     }
@@ -308,37 +308,28 @@ mod tests {
         let f = Folders::resolve(Os::MacOs, &vars("/Users/ana")).unwrap();
         assert_eq!(
             f.data(),
-            Path::new("/Users/ana/Library/Application Support/agent-sync")
+            Path::new("/Users/ana/Library/Application Support/rondun")
         );
-        assert_eq!(
-            f.command(),
-            Path::new("/Users/ana/.agent-sync/bin/agent-sync")
-        );
+        assert_eq!(f.command(), Path::new("/Users/ana/.rondun/bin/rondun"));
         assert_eq!(
             f.core_address(),
-            &CoreAddress::Socket(PathBuf::from("/Users/ana/.agent-sync/run/core.sock"))
+            &CoreAddress::Socket(PathBuf::from("/Users/ana/.rondun/run/core.sock"))
         );
-        assert_eq!(
-            f.core_lock(),
-            Path::new("/Users/ana/.agent-sync/run/core.lock")
-        );
+        assert_eq!(f.core_lock(), Path::new("/Users/ana/.rondun/run/core.lock"));
         assert_eq!(
             f.spool(),
-            Path::new("/Users/ana/Library/Application Support/agent-sync/spool")
+            Path::new("/Users/ana/Library/Application Support/rondun/spool")
         );
-        assert_eq!(f.projects(), Path::new("/Users/ana/agent-sync/projects"));
+        assert_eq!(f.projects(), Path::new("/Users/ana/rondun/projects"));
     }
 
     #[test]
     fn linux_follows_xdg_and_falls_back_to_the_home() {
         let plain = Folders::resolve(Os::Linux, &vars("/home/ana")).unwrap();
-        assert_eq!(plain.data(), Path::new("/home/ana/.local/share/agent-sync"));
-        assert_eq!(plain.run(), Path::new("/home/ana/.agent-sync/run"));
-        assert_eq!(plain.projects(), Path::new("/home/ana/agent-sync/projects"));
-        assert_eq!(
-            plain.command(),
-            Path::new("/home/ana/.agent-sync/bin/agent-sync")
-        );
+        assert_eq!(plain.data(), Path::new("/home/ana/.local/share/rondun"));
+        assert_eq!(plain.run(), Path::new("/home/ana/.rondun/run"));
+        assert_eq!(plain.projects(), Path::new("/home/ana/rondun/projects"));
+        assert_eq!(plain.command(), Path::new("/home/ana/.rondun/bin/rondun"));
 
         let xdg = Folders::resolve(
             Os::Linux,
@@ -349,10 +340,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(xdg.data(), Path::new("/data/ana/agent-sync"));
+        assert_eq!(xdg.data(), Path::new("/data/ana/rondun"));
         assert_eq!(
             xdg.core_address(),
-            &CoreAddress::Socket(PathBuf::from("/run/user/1000/agent-sync/core.sock"))
+            &CoreAddress::Socket(PathBuf::from("/run/user/1000/rondun/core.sock"))
         );
 
         // A relative XDG path doesn't count.
@@ -364,10 +355,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(
-            relative.data(),
-            Path::new("/home/ana/.local/share/agent-sync")
-        );
+        assert_eq!(relative.data(), Path::new("/home/ana/.local/share/rondun"));
     }
 
     #[test]
@@ -381,19 +369,17 @@ mod tests {
         let f = Folders::resolve(Os::Windows, &v).unwrap();
         assert_eq!(
             f.data(),
-            Path::new(r"C:\Users\ana\AppData\Local").join("agent-sync")
+            Path::new(r"C:\Users\ana\AppData\Local").join("rondun")
         );
-        assert!(f.command().ends_with("agent-sync.exe"));
+        assert!(f.command().ends_with("rondun.exe"));
         assert!(f.command().starts_with(r"C:\Users\ana"));
         assert_eq!(
             f.projects(),
-            Path::new(r"C:\Users\ana")
-                .join("agent-sync")
-                .join("projects")
+            Path::new(r"C:\Users\ana").join("rondun").join("projects")
         );
         assert_eq!(
             f.core_address(),
-            &CoreAddress::Pipe(r"\\.\pipe\agent-sync-S-1-5-21-1-2-3-1001".into())
+            &CoreAddress::Pipe(r"\\.\pipe\rondun-S-1-5-21-1-2-3-1001".into())
         );
         let no_local = Vars {
             local_app_data: None,
@@ -405,13 +391,13 @@ mod tests {
     #[test]
     fn the_override_moves_everything_and_gives_each_its_own_pipe() {
         let v = |root: &str| Vars {
-            agent_sync_home: Some(root.into()),
+            rondun_home: Some(root.into()),
             user_id: Some("S-1".into()),
             ..Vars::default()
         };
         let f = Folders::resolve(Os::MacOs, &v("/tmp/t1")).unwrap();
         assert_eq!(f.data(), Path::new("/tmp/t1/data"));
-        assert_eq!(f.command(), Path::new("/tmp/t1/bin/agent-sync"));
+        assert_eq!(f.command(), Path::new("/tmp/t1/bin/rondun"));
         assert_eq!(f.projects(), Path::new("/tmp/t1/projects"));
         assert_eq!(
             f.core_address(),

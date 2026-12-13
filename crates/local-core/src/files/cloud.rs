@@ -2,7 +2,7 @@
 //! `files/` is the files-core area's.
 //!
 //! A sandbox has no core: everything happens inside a hook, before it exits. The files go beside
-//! the repository, in `<checkout>/.agent-sync/files/<project>/`, which git is told to ignore
+//! the repository, in `<checkout>/.rondun/files/<project>/`, which git is told to ignore
 //! ([`hide_from_git`]). When git can't be made to ignore them, they go outside the checkout.
 //!
 //! [`at_event`] is the event table of 6.4 in order: what is asked of the server, when the
@@ -21,10 +21,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The folder inside a checkout that holds a sandbox's project files.
-pub const FILES_DIR: &str = ".agent-sync/files";
+pub const FILES_DIR: &str = ".rondun/files";
 /// The line `info/exclude` gets. The handover writes the same line
 /// (`checkpoint::handover::write`), so either finds the other's.
-pub const EXCLUDE_LINE: &str = "/.agent-sync/";
+pub const EXCLUDE_LINE: &str = "/.rondun/";
 /// How long [`hide_from_git`] waits for the lock on `info/exclude`.
 const EXCLUDE_WAIT: Duration = Duration::from_secs(2);
 
@@ -32,9 +32,9 @@ const EXCLUDE_WAIT: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FilesPlace {
-    /// `<checkout>/.agent-sync/files`, which git ignores.
+    /// `<checkout>/.rondun/files`, which git ignores.
     Beside { top: PathBuf },
-    /// A folder outside the checkout (`$HOME/agent-sync/projects`), because git wouldn't ignore
+    /// A folder outside the checkout (`$HOME/rondun/projects`), because git wouldn't ignore
     /// the one beside it.
     Outside { root: PathBuf },
 }
@@ -162,10 +162,10 @@ impl CloudStep {
 
 /// The one line printed on standard error when no key reaches the sandbox (plan 07, 6.2).
 pub const NO_KEY: &str =
-    "agent-sync: no cloud key reaches this sandbox, so project files aren't synced here";
+    "rondun: no cloud key reaches this sandbox, so project files aren't synced here";
 /// The same, when no team server's address is set.
 pub const NO_SERVER: &str =
-    "agent-sync: no team server is set for this sandbox, so project files aren't synced here";
+    "rondun: no team server is set for this sandbox, so project files aren't synced here";
 /// How long the start may wait for the server before the agent gets its answer.
 pub const SCOPE_WAIT: Duration = Duration::from_secs(5);
 /// How long, from the hook's start, a start may wait for its fetch before the agent gets its
@@ -310,7 +310,7 @@ pub async fn at_event<S: Sandbox>(
     within(s, event, started, None, line_due, say).await
 }
 
-/// [`at_event`] with another time than the step's own: `agent-sync files pull|push`, run by an
+/// [`at_event`] with another time than the step's own: `rondun files pull|push`, run by an
 /// agent whose tool has no hooks, which may wait longer.
 pub async fn within<S: Sandbox>(
     s: &mut S,
@@ -615,10 +615,10 @@ pub fn read_only_below(folder: &Path) {
 ///
 /// 1. `info/exclude` gets [`EXCLUDE_LINE`], unless a line already says so. It is written whole,
 ///    under `lock`. `info/exclude` is never committed or pushed, and `.gitignore` isn't touched,
-///    so the repository's history doesn't change. Tracked files under `.agent-sync/cloud/` stay
+///    so the repository's history doesn't change. Tracked files under `.rondun/cloud/` stay
 ///    tracked: `info/exclude` only hides what git doesn't track.
-/// 2. Git is asked: `git check-ignore -q .agent-sync/files/x` must succeed, and git must track
-///    nothing under `.agent-sync/files/`.
+/// 2. Git is asked: `git check-ignore -q .rondun/files/x` must succeed, and git must track
+///    nothing under `.rondun/files/`.
 /// 3. If either fails (no git, an unusual setup, a file someone committed there), the files go
 ///    to `outside` instead.
 ///
@@ -670,7 +670,7 @@ fn add_exclude_line(exclude: &Path, lock: &Path) -> std::io::Result<()> {
         if !new.is_empty() && !new.ends_with('\n') {
             new.push('\n');
         }
-        new.push_str("# agent-sync's project files and handover, never committed\n");
+        new.push_str("# rondun's project files and handover, never committed\n");
         new.push_str(EXCLUDE_LINE);
         new.push('\n');
         Ok((Some(new.into_bytes()), ()))
@@ -691,7 +691,7 @@ pub fn state_path(folders: &platform::Folders, top: &Path) -> PathBuf {
 /// The plan a turn's end saves: the session's store id and the plan's text, made when asked.
 pub type PlanText<'a> = Box<dyn FnOnce(Millis) -> Option<(String, String)> + 'a>;
 
-/// The sandbox as the hook and `agent-sync files pull|push` see it: the store, the team server
+/// The sandbox as the hook and `rondun files pull|push` see it: the store, the team server
 /// reached with the cloud key, and one checkout.
 pub struct RealSandbox<'a> {
     pub store: &'a mut store::Store,
@@ -887,8 +887,8 @@ mod tests {
             std::fs::create_dir_all(dir.join("top")).unwrap();
             let c = Checkout { dir };
             c.git(&["init", "-q"]);
-            std::fs::create_dir_all(c.top().join(".agent-sync/cloud")).unwrap();
-            std::fs::write(c.top().join(".agent-sync/cloud/hook.sh"), "#!/bin/sh\n").unwrap();
+            std::fs::create_dir_all(c.top().join(".rondun/cloud")).unwrap();
+            std::fs::write(c.top().join(".rondun/cloud/hook.sh"), "#!/bin/sh\n").unwrap();
             std::fs::write(c.top().join("README.md"), "hi\n").unwrap();
             c.git(&["add", "-A"]);
             c.git(&["commit", "-q", "-m", "first"]);
@@ -901,7 +901,7 @@ mod tests {
             self.dir.join("locks/exclude.lock")
         }
         fn outside(&self) -> PathBuf {
-            self.dir.join("home/agent-sync/projects")
+            self.dir.join("home/rondun/projects")
         }
         fn git(&self, args: &[&str]) -> String {
             let out = checkpoint::git::bare_command()
@@ -1145,16 +1145,13 @@ mod tests {
         assert!(f.deadlines[0] >= started + LINE_BY);
         assert!(f.deadlines[1] >= started + CloudStep::Start.deadline());
         assert!(
-            line.starts_with("Project files (not in git): .agent-sync/files/shop/"),
+            line.starts_with("Project files (not in git): .rondun/files/shop/"),
             "{line}"
         );
-        assert!(
-            line.contains("(list: .agent-sync/files/README.md)"),
-            "{line}"
-        );
+        assert!(line.contains("(list: .rondun/files/README.md)"), "{line}");
         // Only the active shortcut is a place to read.
         assert!(
-            line.ends_with("Read only, from other projects: .agent-sync/files/brand/design/"),
+            line.ends_with("Read only, from other projects: .rondun/files/brand/design/"),
             "{line}"
         );
         assert_eq!(f.state.as_ref().unwrap().project().unwrap().name, "shop");
@@ -1374,8 +1371,8 @@ mod tests {
             ""
         );
         // The committed cloud files stay tracked.
-        assert!(c.git(&["ls-files"]).contains(".agent-sync/cloud/hook.sh"));
-        assert_eq!(place.shown("shop"), ".agent-sync/files/shop/");
+        assert!(c.git(&["ls-files"]).contains(".rondun/cloud/hook.sh"));
+        assert_eq!(place.shown("shop"), ".rondun/files/shop/");
         // Again: the line is there once.
         let before = c.exclude();
         assert_eq!(
@@ -1394,23 +1391,16 @@ mod tests {
         let c = Checkout::new("handover");
         let file = c.top().join(".git/info/exclude");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "*.log\n# agent-sync's handover\n/.agent-sync/\n").unwrap();
+        std::fs::write(&file, "*.log\n# rondun's handover\n/.rondun/\n").unwrap();
         hide_from_git(&c.top(), &c.lock(), &c.outside());
-        assert_eq!(
-            c.exclude(),
-            "*.log\n# agent-sync's handover\n/.agent-sync/\n"
-        );
+        assert_eq!(c.exclude(), "*.log\n# rondun's handover\n/.rondun/\n");
     }
 
     #[test]
     fn when_git_would_not_ignore_them_the_files_go_outside_the_checkout() {
         // A `.gitignore` that brings the folder back: git would show the files.
         let c = Checkout::new("unignored");
-        std::fs::write(
-            c.top().join(".gitignore"),
-            "!/.agent-sync/\n!/.agent-sync/**\n",
-        )
-        .unwrap();
+        std::fs::write(c.top().join(".gitignore"), "!/.rondun/\n!/.rondun/**\n").unwrap();
         c.git(&["add", ".gitignore"]);
         c.git(&["commit", "-q", "-m", "unignore"]);
         let place = hide_from_git(&c.top(), &c.lock(), &c.outside());
@@ -1428,8 +1418,8 @@ mod tests {
 
         // A file someone committed under the folder: writing beside it would change it.
         let c = Checkout::new("tracked");
-        std::fs::create_dir_all(c.top().join(".agent-sync/files/shop")).unwrap();
-        std::fs::write(c.top().join(".agent-sync/files/shop/a.md"), "a").unwrap();
+        std::fs::create_dir_all(c.top().join(".rondun/files/shop")).unwrap();
+        std::fs::write(c.top().join(".rondun/files/shop/a.md"), "a").unwrap();
         c.git(&["add", "-A"]);
         c.git(&["commit", "-q", "-m", "oops"]);
         assert_eq!(

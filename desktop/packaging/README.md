@@ -6,8 +6,8 @@ the variables are not set, so an unsigned build works on the machine that made i
 
 | System | What | How |
 |---|---|---|
-| macOS | `agent-sync.app` in a `.dmg` | `desktop/packaging/macos/build.sh` |
-| Windows | a per-user MSI | `desktop/packaging/windows/agent-sync.wxs` (WiX 4) |
+| macOS | `rondun.app` in a `.dmg` | `desktop/packaging/macos/build.sh` |
+| Windows | a per-user MSI | `desktop/packaging/windows/rondun.wxs` (WiX 4) |
 | Linux | a per-user tarball with an install script; a `.deb` later | `desktop/packaging/linux/` |
 
-All three start from `cargo desktop-release` (`target/release/agent-sync-desktop`).
+All three start from `cargo desktop-release` (`target/release/rondun-desktop`).

@@ -93,7 +93,7 @@ pub fn report(
     let Some(found_repo) = super::super::hook::repo::find(cwd) else {
         return say(
             Level::Good,
-            "Run `agent-sync doctor` inside a repository to check its merge gate.",
+            "Run `rondun doctor` inside a repository to check its merge gate.",
         );
     };
     let store_file = folders.data().join(store::FILE_NAME);
@@ -120,7 +120,7 @@ pub fn report(
         Ok(None) => {
             return say(
                 Level::Warn,
-                "Not signed in, so the merge gate wasn't checked: agent-sync sign-in.",
+                "Not signed in, so the merge gate wasn't checked: rondun sign-in.",
             );
         }
         Err(e) => return say(Level::Fail, &e),
@@ -145,7 +145,7 @@ pub fn report(
         ),
         Ok(Reply::SignedOut) => say(
             Level::Warn,
-            "The server says this machine is signed out, so the merge gate wasn't checked: agent-sync sign-in.",
+            "The server says this machine is signed out, so the merge gate wasn't checked: rondun sign-in.",
         ),
         Ok(Reply::Refused { body, .. } | Reply::NotMember(body) | Reply::UpdateRequired(body)) => {
             say(
@@ -197,7 +197,7 @@ pub fn check(view: &GateSetupView, gh: &Gh) -> Vec<Finding> {
         None => out.push(found(
             Level::Fail,
             format!(
-                "{name}: the server says {:?}, which this version doesn't know; update agent-sync.",
+                "{name}: the server says {:?}, which this version doesn't know; update rondun.",
                 view.setup
             ),
         )),
@@ -281,7 +281,7 @@ pub fn check(view: &GateSetupView, gh: &Gh) -> Vec<Finding> {
             None => out.push(found(
                 Level::Warn,
                 format!(
-                    "{label}: an admin of the repository must run `agent-sync doctor` once to check who may bypass it."
+                    "{label}: an admin of the repository must run `rondun doctor` once to check who may bypass it."
                 ),
             )),
         }

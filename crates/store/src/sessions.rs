@@ -373,7 +373,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
                 Some((g, _, _)) => *g,
                 None => 1,
             };
-            // Tools don't always send a start (agent-sync connected mid-conversation): the
+            // Tools don't always send a start (rondun connected mid-conversation): the
             // first event of any kind starts the session.
             (start(tx, &repo, &machine, e, generation)?, true)
         }

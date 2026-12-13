@@ -151,13 +151,13 @@ fn release_files() -> Vec<(String, Vec<u8>)> {
         .iter()
         .map(|t| {
             (
-                program_file_name("agent-sync", t),
+                program_file_name("rondun", t),
                 format!("program for {t}").into_bytes(),
             )
         })
         .collect();
     files.push((
-        "agent-sync-x86_64-unknown-linux-musl.tar.gz".into(),
+        "rondun-x86_64-unknown-linux-musl.tar.gz".into(),
         b"archive".to_vec(),
     ));
     files.push(("install.sh".into(), b"#!/bin/sh".to_vec()));
@@ -189,10 +189,10 @@ fn the_list_names_each_program_file_and_is_signed() {
         "this system updates from it"
     );
     for e in &list.versions {
-        let name = program_file_name("agent-sync", &e.target);
+        let name = program_file_name("rondun", &e.target);
         let bytes = &files.iter().find(|(n, _)| *n == name).unwrap().1;
         assert_eq!(e.version, "1.2.3");
-        assert_eq!(e.program, "agent-sync");
+        assert_eq!(e.program, "rondun");
         assert_eq!(e.url, format!("https://example.com/download/1.2.3/{name}"));
         assert_eq!(e.size, bytes.len() as u64);
         assert_eq!(e.sha256, hex(&Sha256::digest(bytes)));
@@ -201,7 +201,7 @@ fn the_list_names_each_program_file_and_is_signed() {
     assert!(
         list.versions
             .iter()
-            .any(|e| e.url.ends_with("agent-sync-x86_64-pc-windows-msvc.exe"))
+            .any(|e| e.url.ends_with("rondun-x86_64-pc-windows-msvc.exe"))
     );
     // The same inputs give the same bytes.
     assert_eq!(
@@ -214,15 +214,12 @@ fn the_list_names_each_program_file_and_is_signed() {
 fn a_release_missing_a_program_or_an_address_signs_nothing() {
     let s = signer();
     let mut files = release_files();
-    files.retain(|(n, _)| n != "agent-sync-aarch64-apple-darwin");
+    files.retain(|(n, _)| n != "rondun-aarch64-apple-darwin");
     let missing = build_list("1.2.3", "https://example.com", &files, &s).unwrap_err();
-    assert!(
-        missing.contains("agent-sync-aarch64-apple-darwin"),
-        "{missing}"
-    );
+    assert!(missing.contains("rondun-aarch64-apple-darwin"), "{missing}");
 
     let files = release_files();
-    let placeholder = build_list("1.2.3", "https://agent-sync.invalid", &files, &s).unwrap_err();
+    let placeholder = build_list("1.2.3", "https://rondun.invalid", &files, &s).unwrap_err();
     assert!(placeholder.contains("no download address"), "{placeholder}");
     assert!(build_list("v1.2.3", "https://example.com", &files, &s).is_err());
     assert!(build_list("1.2.", "https://example.com", &files, &s).is_err());
@@ -248,7 +245,7 @@ fn the_list_lives_under_the_download_base() {
     for nothing in [
         "",
         "example.com",
-        "https://agent-sync.invalid",
+        "https://rondun.invalid",
         "https://x.invalid/",
     ] {
         let why = versions_url(nothing).unwrap_err();

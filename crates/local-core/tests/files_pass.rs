@@ -43,7 +43,7 @@ struct Machine {
 
 fn folders(root: &Path) -> platform::Folders {
     let vars = platform::Vars {
-        agent_sync_home: Some(root.to_path_buf()),
+        rondun_home: Some(root.to_path_buf()),
         user_id: Some("test".into()),
         ..platform::Vars::default()
     };
@@ -183,7 +183,7 @@ async fn a_new_file_in_the_folder_is_found_and_sent() {
     let mut m = Machine::of(&fake, &ana, &team, &project).await;
     m.pass().await;
     assert!(
-        m.folder().join(".agent-sync-project").is_file(),
+        m.folder().join(".rondun-project").is_file(),
         "the folder is made"
     );
     m.put("plans/rollout.md", b"step 1");
@@ -291,7 +291,7 @@ async fn a_missing_folder_sends_no_deletes() {
     );
     // The disk comes back: syncing goes on by itself.
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(".agent-sync-project"), marker_of(&m)).unwrap();
+    std::fs::write(folder.join(".rondun-project"), marker_of(&m)).unwrap();
     std::fs::write(folder.join("a.md"), b"one").unwrap();
     let r = m.pass().await;
     assert_eq!(r.stopped, None, "{r:?}");
@@ -822,7 +822,7 @@ async fn the_cores_round_passes_over_each_followed_project_and_says_which_change
     let mut changed = core.files_changed.subscribe();
     core.files_round().await;
     let folder = folders.projects().join("notes");
-    assert!(folder.join(".agent-sync-project").is_file());
+    assert!(folder.join(".rondun-project").is_file());
     std::fs::write(folder.join("a.md"), b"one").unwrap();
     settle(&folder.join("a.md"));
     core.files_round().await;
@@ -1056,7 +1056,7 @@ async fn a_pass_that_fails_is_logged_once_and_the_project_reads_as_stopped() {
         "{said:?}"
     );
     assert!(said[0].contains("a.md"), "{said:?}");
-    // What the desktop and `agent-sync files` read.
+    // What the desktop and `rondun files` read.
     let stopped = |folders: &platform::Folders| {
         let mut s = open_store(folders);
         local_core::files::views::projects(&mut s, folders, rules::actions::Surface::App)

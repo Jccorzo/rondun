@@ -1,5 +1,5 @@
-//! `agent-sync board`, `claim` and `release`, run as the person runs them, against a store in a
-//! temporary folder (`AGENT_SYNC_HOME`).
+//! `rondun board`, `claim` and `release`, run as the person runs them, against a store in a
+//! temporary folder (`RONDUN_HOME`).
 
 use rules::Millis;
 use rules::session::{Agent, HookEvent};
@@ -34,13 +34,13 @@ impl Place {
     }
 
     fn run(&self, folder: &str, args: &[&str], session: Option<&str>) -> Output {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent-sync"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rondun"));
         cmd.args(args)
             .current_dir(self.root.join(folder))
             .env(platform::HOME_VARIABLE, self.home())
-            .env_remove("AGENT_SYNC_SESSION");
+            .env_remove("RONDUN_SESSION");
         if let Some(s) = session {
-            cmd.env("AGENT_SYNC_SESSION", s);
+            cmd.env("RONDUN_SESSION", s);
         }
         cmd.output().unwrap()
     }

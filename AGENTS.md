@@ -1,6 +1,6 @@
-# agent-sync (public repository)
+# rondun (public repository)
 
-The `agent-sync` command, its background process, the desktop app, and the contract shared with
+The `rondun` command, its background process, the desktop app, and the contract shared with
 the private server: `crates/rules` (every state, move and word) and `crates/api` (every JSON
 shape). Open questions are in `docs/open-questions.md`; add yours there instead of asking.
 
@@ -42,7 +42,7 @@ verdict that depends on time is computed when read.
   still runs.
 
 The checks and their exact commands are the `hushrun run` lines of `.github/workflows/ci.yml`.
-The Postgres rule test needs a server: `AGENT_SYNC_PG_URL='postgres:///postgres?host=/tmp'`
+The Postgres rule test needs a server: `RONDUN_PG_URL='postgres:///postgres?host=/tmp'`
 (Postgres 18 runs on this machine).
 
 ## Parallel work

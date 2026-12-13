@@ -41,12 +41,12 @@ pub use program::{ProgramUpdate, finish_update, replace_program};
 pub use socket::CoreAddress;
 pub use time::utc_offset_minutes;
 
-/// The folder name agent-sync uses under each system's data folder.
-pub const APP_FOLDER: &str = "agent-sync";
+/// The folder name rondun uses under each system's data folder.
+pub const APP_FOLDER: &str = "rondun";
 
-/// The variable that moves every folder of agent-sync under one folder, for tests and for a
+/// The variable that moves every folder of rondun under one folder, for tests and for a
 /// second copy on one machine. Not for people: the paths of plan 01 are the product's.
-pub const HOME_VARIABLE: &str = "AGENT_SYNC_HOME";
+pub const HOME_VARIABLE: &str = "RONDUN_HOME";
 
 #[cfg(test)]
 pub(crate) mod test_dir {
@@ -83,6 +83,6 @@ pub(crate) mod test_dir {
 mod tests {
     #[test]
     fn the_folder_name_is_the_product_name() {
-        assert_eq!(super::APP_FOLDER, "agent-sync");
+        assert_eq!(super::APP_FOLDER, "rondun");
     }
 }

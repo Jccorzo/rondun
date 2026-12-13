@@ -6,13 +6,13 @@
 //!
 //! After the store's write, the hook also:
 //!
-//! - at a start with `AGENT_SYNC_TAKEOVER` set, accepts the takeover it names for the new
+//! - at a start with `RONDUN_TAKEOVER` set, accepts the takeover it names for the new
 //!   session;
 //! - refuses an edit while the session's accepted takeover isn't confirmed
 //!   (`rules::takeover::edits_wait_for_confirm`), with `checkpoint::handover::confirm_hint()`,
 //!   and confirms it once the agent's restatement reads;
 //! - after answering, saves a checkpoint at a turn's end, and after tools when one is due
-//!   (`checkpoint::due`), in a detached `agent-sync checkpoint save`, so a large repository never
+//!   (`checkpoint::due`), in a detached `rondun checkpoint save`, so a large repository never
 //!   holds the tool up.
 //!
 //! A conversation that was taken over gets `Refused` from the store: its edits are refused with
@@ -189,7 +189,7 @@ pub struct SaveCheckpoint {
 }
 
 impl SaveCheckpoint {
-    /// `agent-sync checkpoint save …`'s arguments. The command reads the session's prompts from
+    /// `rondun checkpoint save …`'s arguments. The command reads the session's prompts from
     /// the store, so no prompt goes on a command line other processes can see.
     pub fn args(&self) -> Vec<String> {
         let mut a = vec![
@@ -246,7 +246,7 @@ mod checkpoints {
 mod takeover {
     use super::*;
 
-    /// At a start with `AGENT_SYNC_TAKEOVER=<id>`: `session` accepts that takeover, continuing
+    /// At a start with `RONDUN_TAKEOVER=<id>`: `session` accepts that takeover, continuing
     /// from the old session's newest checkpoint. Accepting again is a no-op; an offer that is
     /// gone or another session's is left alone, and the session works as a new one. The item
     /// the session holds afterwards.

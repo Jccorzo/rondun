@@ -604,9 +604,9 @@ pub(crate) fn edit_check(
     }
     let reason = (!lines.is_empty()).then(|| {
         let head = if verdict == EditVerdict::Refuse {
-            "agent-sync refused this edit."
+            "rondun refused this edit."
         } else {
-            "agent-sync: another session is on these files. Check before you change them."
+            "rondun: another session is on these files. Check before you change them."
         };
         format!("{head}\n{}", lines.join("\n"))
     });

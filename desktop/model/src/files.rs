@@ -62,7 +62,7 @@ impl Outcome {
             Outcome::Done => None,
             Outcome::Refused(f) => Some(format!("{} Nothing was changed.", f.message)),
             Outcome::Unknown(f) => Some(format!(
-                "{} It may have happened; this shows what agent-sync says once it answers again.",
+                "{} It may have happened; this shows what rondun says once it answers again.",
                 f.message
             )),
             Outcome::Moved(_) => Some(
@@ -770,7 +770,7 @@ impl Files {
             empty: (self.projects.data().is_some_and(|p| p.projects.is_empty())).then(|| {
                 EmptyProps {
                     title: "No project files yet".into(),
-                    text: "When an agent saves a plan, or you put a file in ~/agent-sync/projects/<project>/, it shows here.".into(),
+                    text: "When an agent saves a plan, or you put a file in ~/rondun/projects/<project>/, it shows here.".into(),
                     button: None,
                 }
             }),

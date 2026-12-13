@@ -2,7 +2,7 @@
 //! Owner: the store area.
 //!
 //! The repository is the one that holds the current folder; the session is `--session`, else
-//! `AGENT_SYNC_SESSION`, else the only open session of that repository on this machine.
+//! `RONDUN_SESSION`, else the only open session of that repository on this machine.
 
 use super::Exit;
 use rules::actions::Surface;
@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use store::{Store, StoreError};
 
 /// The variable a session's shell may carry, naming the session (its handle or id).
-pub const SESSION_VARIABLE: &str = "AGENT_SYNC_SESSION";
+pub const SESSION_VARIABLE: &str = "RONDUN_SESSION";
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -50,7 +50,7 @@ fn now() -> Millis {
 struct Stop(Exit);
 
 fn fail(e: StoreError) -> Stop {
-    eprintln!("agent-sync: {e}");
+    eprintln!("rondun: {e}");
     Stop(match &e {
         StoreError::Refused(r) => Exit::for_refusal(r.code),
         _ => Exit::Unexpected,
@@ -58,21 +58,21 @@ fn fail(e: StoreError) -> Stop {
 }
 
 fn wrong_use(message: &str) -> Stop {
-    eprintln!("agent-sync: {message}");
+    eprintln!("rondun: {message}");
     Stop(Exit::WrongUse)
 }
 
 /// The store, and this folder's repository in it.
 fn open() -> Result<(Store, store::RepositoryRow), Stop> {
     let cwd = std::env::current_dir().map_err(|e| {
-        eprintln!("agent-sync: {e}");
+        eprintln!("rondun: {e}");
         Stop(Exit::Unexpected)
     })?;
     let Some(found) = super::hook::repo::find(&cwd) else {
         return Err(wrong_use("this folder is not in a git repository"));
     };
     let folders = platform::Folders::from_env().map_err(|e| {
-        eprintln!("agent-sync: {e}");
+        eprintln!("rondun: {e}");
         Stop(Exit::Unexpected)
     })?;
     let mut store = Store::open(&folders.data().join(store::FILE_NAME)).map_err(fail)?;

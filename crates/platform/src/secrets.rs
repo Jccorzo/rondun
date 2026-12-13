@@ -71,9 +71,9 @@ pub(crate) fn check_name(name: &str) -> Result<(), SecretError> {
 
 /// The variable that chooses where secrets are kept. Unset or empty: the system's store.
 /// `file`: [`FileSecrets`] in [`Folders::secrets`], `0600` files only this user can read. It is
-/// for tests and for a second copy on one machine (with `AGENT_SYNC_HOME`), so the two don't
+/// for tests and for a second copy on one machine (with `RONDUN_HOME`), so the two don't
 /// share the Keychain's machine token. Any other value is an error.
-pub const SECRETS_VARIABLE: &str = "AGENT_SYNC_SECRETS";
+pub const SECRETS_VARIABLE: &str = "RONDUN_SECRETS";
 
 /// The system's store, or [`FileSecrets`] in [`Folders::secrets`] when it has none or when
 /// [`SECRETS_VARIABLE`] is `file`. An unknown value of the variable is an error, never a
@@ -194,7 +194,7 @@ mod tests {
     fn the_variable_picks_files_and_refuses_unknown_values() {
         let dir = TestDir::new("secrets-choice");
         let vars = crate::Vars {
-            agent_sync_home: Some(dir.path().to_owned()),
+            rondun_home: Some(dir.path().to_owned()),
             home: Some(dir.path().to_owned()),
             ..crate::Vars::default()
         };

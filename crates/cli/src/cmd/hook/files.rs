@@ -36,7 +36,7 @@ pub struct Ids {
 /// Whether this hook runs in a cloud sandbox: the same test `hook.sh` makes, or the mark
 /// `connect --cloud` leaves.
 pub fn in_sandbox(folders: &Folders, var: impl Fn(&str) -> Option<String>) -> bool {
-    var("AGENT_SYNC_CLOUD").is_some_and(|v| !v.is_empty())
+    var("RONDUN_CLOUD").is_some_and(|v| !v.is_empty())
         || var("CLAUDE_CODE_REMOTE").as_deref() == Some("true")
         || folders.dot().join("cloud").join("installed").is_file()
 }
@@ -255,10 +255,10 @@ fn plan_text(
     }))
 }
 
-/// How long `agent-sync files pull|push` may take (plan 07, 6.5).
+/// How long `rondun files pull|push` may take (plan 07, 6.5).
 pub const BY_HAND: Duration = Duration::from_secs(60);
 
-/// `agent-sync files pull` (`push: false`) and `files push`, for a cloud tool without hooks
+/// `rondun files pull` (`push: false`) and `files push`, for a cloud tool without hooks
 /// (plan 07, 6.5): the start's step, and the turn end's step without a plan. The pull prints
 /// the line the agent would have been told. On a laptop it does nothing: the core syncs.
 pub fn by_hand(push: bool) -> super::super::Exit {
@@ -267,7 +267,7 @@ pub fn by_hand(push: bool) -> super::super::Exit {
         return Exit::Unexpected;
     };
     if !in_sandbox(&folders, env) {
-        println!("Not in a cloud sandbox: agent-sync's core syncs the project files here.");
+        println!("Not in a cloud sandbox: rondun's core syncs the project files here.");
         return Exit::Done;
     }
     let Some(repo) = std::env::current_dir()
@@ -373,7 +373,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("as-hook-line-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let vars = platform::Vars {
-            agent_sync_home: Some(root.clone()),
+            rondun_home: Some(root.clone()),
             user_id: Some("test".into()),
             ..platform::Vars::default()
         };

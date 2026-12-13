@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=agent-sync
+Name=rondun
 Comment=See what your coding agents are doing, and continue a stopped one in another tool
-Exec=agent-sync-desktop
-Icon=agent-sync
+Exec=rondun-desktop
+Icon=rondun
 Terminal=false
 Categories=Development;
-StartupWMClass=agent-sync
+StartupWMClass=rondun

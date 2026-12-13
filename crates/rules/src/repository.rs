@@ -62,7 +62,7 @@ pub fn server_clock_decides(home: Home) -> bool {
 }
 
 closed_list! {
-    /// Whether agent-sync records this repository.
+    /// Whether rondun records this repository.
     pub enum Watching("watching") {
         On = "on", "On",
         Off = "off", "Off",

@@ -17,7 +17,7 @@ pub trait Disk {
     fn lock(&self, path: &Path) -> io::Result<Box<dyn std::any::Any>>;
 }
 
-/// How long we wait for another agent-sync process that is changing the same file.
+/// How long we wait for another rondun process that is changing the same file.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The real file system. `locks` is the folder for our lock files.

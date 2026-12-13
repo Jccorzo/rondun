@@ -7,7 +7,7 @@
 //!
 //! - `absent`: no hook of ours. A hook of the person's may be there; it is theirs.
 //! - `installed`: our hook (its second line is [`MARKER`]). A hook that was there before is
-//!   kept, byte for byte and with its mode, as `prepare-commit-msg.agent-sync-chained`, and our
+//!   kept, byte for byte and with its mode, as `prepare-commit-msg.rondun-chained`, and our
 //!   hook runs it first and stops with its exit code when it fails.
 //! - `half`: a chained hook without ours, which only a crash in [`install`] leaves; [`install`]
 //!   and [`uninstall`] both finish from there.
@@ -22,9 +22,9 @@ use std::process::Command;
 /// The hook's name.
 pub const HOOK: &str = "prepare-commit-msg";
 /// Where a person's own hook is kept while ours is installed.
-pub const CHAINED: &str = "prepare-commit-msg.agent-sync-chained";
+pub const CHAINED: &str = "prepare-commit-msg.rondun-chained";
 /// The line that says a hook is ours.
-pub const MARKER: &str = "# agent-sync: names the agent session of a commit (Agent-Sync-Session)";
+pub const MARKER: &str = "# rondun: names the agent session of a commit (Rondun-Session)";
 
 /// Where the hook stands in one repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,12 +66,12 @@ pub fn state(dir: &Path) -> HookState {
     }
 }
 
-/// The hook's text: runs a chained hook first, then `agent-sync`, and never fails a commit
+/// The hook's text: runs a chained hook first, then `rondun`, and never fails a commit
 /// itself.
-pub fn script(agent_sync: &Path) -> String {
-    let bin = agent_sync.to_string_lossy().replace('\'', r"'\''");
+pub fn script(rondun: &Path) -> String {
+    let bin = rondun.to_string_lossy().replace('\'', r"'\''");
     format!(
-        "#!/bin/sh\n{MARKER}\n# Installed by `agent-sync connect`; `agent-sync disconnect` puts back what was here.\nchained=\"$(dirname \"$0\")/{CHAINED}\"\nif [ -f \"$chained\" ]; then\n  \"$chained\" \"$@\" || exit $?\nfi\n'{bin}' hook {HOOK} --agent git \"$@\" >/dev/null 2>&1 || true\nexit 0\n"
+        "#!/bin/sh\n{MARKER}\n# Installed by `rondun connect`; `rondun disconnect` puts back what was here.\nchained=\"$(dirname \"$0\")/{CHAINED}\"\nif [ -f \"$chained\" ]; then\n  \"$chained\" \"$@\" || exit $?\nfi\n'{bin}' hook {HOOK} --agent git \"$@\" >/dev/null 2>&1 || true\nexit 0\n"
     )
 }
 
@@ -94,13 +94,13 @@ fn lock(dir: &Path) -> io::Result<std::fs::File> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join(".agent-sync-hook.lock"))?;
+        .open(dir.join(".rondun-hook.lock"))?;
     f.lock()?;
     Ok(f)
 }
 
 /// Installs the hook in `dir`. Repeated, it does nothing.
-pub fn install(dir: &Path, agent_sync: &Path) -> io::Result<HookState> {
+pub fn install(dir: &Path, rondun: &Path) -> io::Result<HookState> {
     std::fs::create_dir_all(dir)?;
     let _lock = lock(dir)?;
     let hook = dir.join(HOOK);
@@ -112,7 +112,7 @@ pub fn install(dir: &Path, agent_sync: &Path) -> io::Result<HookState> {
     if hook.exists() && !chained.exists() {
         std::fs::rename(&hook, &chained)?;
     }
-    platform::replace_file(&hook, script(agent_sync).as_bytes())?;
+    platform::replace_file(&hook, script(rondun).as_bytes())?;
     platform::make_runnable(&hook)?;
     Ok(HookState::Installed)
 }
@@ -134,7 +134,7 @@ pub fn uninstall(dir: &Path) -> io::Result<HookState> {
     } else if ours {
         std::fs::remove_file(&hook)?;
     }
-    let _ = std::fs::remove_file(dir.join(".agent-sync-hook.lock"));
+    let _ = std::fs::remove_file(dir.join(".rondun-hook.lock"));
     Ok(state(dir))
 }
 
@@ -175,9 +175,9 @@ mod tests {
             .unwrap()
     }
 
-    /// A stand-in for `agent-sync` that marks the message, so the test sees it ran.
-    fn fake_agent_sync(dir: &Path) -> PathBuf {
-        let bin = dir.join("fake-agent-sync");
+    /// A stand-in for `rondun` that marks the message, so the test sees it ran.
+    fn fake_rondun(dir: &Path) -> PathBuf {
+        let bin = dir.join("fake-rondun");
         std::fs::write(&bin, "#!/bin/sh\necho \"ours ran\" >> \"$5\"\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         bin
@@ -200,7 +200,7 @@ mod tests {
         let theirs = "#!/bin/sh\necho \"theirs ran\" >> \"$1\"\n";
         std::fs::write(dir.join(HOOK), theirs).unwrap();
         std::fs::set_permissions(dir.join(HOOK), std::fs::Permissions::from_mode(0o750)).unwrap();
-        let bin = fake_agent_sync(&r.0);
+        let bin = fake_rondun(&r.0);
         assert!(preview(&dir).unwrap().contains("kept"));
         assert_eq!(install(&dir, &bin).unwrap(), HookState::Installed);
         assert_eq!(install(&dir, &bin).unwrap(), HookState::Installed);
@@ -237,7 +237,7 @@ mod tests {
         git(&r.0, &["config", "core.hooksPath", ".husky"]);
         let dir = hooks_dir(&r.0).unwrap();
         assert!(dir.ends_with(".husky"), "{}", dir.display());
-        let bin = fake_agent_sync(&r.0);
+        let bin = fake_rondun(&r.0);
         // No hook before: none after.
         install(&dir, &bin).unwrap();
         let (_, msg) = commit(&r.0, "one");

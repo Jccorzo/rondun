@@ -18,7 +18,7 @@ impl Tray {
         match self {
             Tray::Shown => None,
             Tray::NoHost => Some(
-                "Your desktop hides tray icons. Turn on the \"AppIndicator and KStatusNotifierItem Support\" extension to see agent-sync there. Notifications still arrive.",
+                "Your desktop hides tray icons. Turn on the \"AppIndicator and KStatusNotifierItem Support\" extension to see rondun there. Notifications still arrive.",
             ),
         }
     }

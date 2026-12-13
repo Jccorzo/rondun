@@ -10,9 +10,9 @@ use serde_json::Value;
 /// What a hook's input is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Parsed {
-    /// An event agent-sync records or answers.
+    /// An event rondun records or answers.
     Event(Box<Event>),
-    /// Nothing to do: an event or a tool agent-sync doesn't use, or an input it can't read. The
+    /// Nothing to do: an event or a tool rondun doesn't use, or an input it can't read. The
     /// hook answers as if it weren't there.
     Ignored(&'static str),
 }
@@ -230,7 +230,7 @@ fn claude_like(
             }
         }
         "SessionEnd" => Ok(HookEvent::End),
-        _ => Err("an event agent-sync doesn't use"),
+        _ => Err("an event rondun doesn't use"),
     }
 }
 
@@ -297,7 +297,7 @@ fn antigravity(
                 _ => Ok(HookEvent::TurnDone),
             }
         }
-        _ => Err("an event agent-sync doesn't use"),
+        _ => Err("an event rondun doesn't use"),
     }
 }
 
@@ -350,7 +350,7 @@ fn cursor(name: &str, v: &Value, env: Env<'_>, ev: &mut Event) -> Result<HookEve
             _ => Ok(HookEvent::TurnDone),
         },
         "sessionEnd" => Ok(HookEvent::End),
-        _ => Err("an event agent-sync doesn't use"),
+        _ => Err("an event rondun doesn't use"),
     }
 }
 

@@ -1,4 +1,4 @@
-//! The `agent-sync` command (plan 01, 4.3). This file only parses and dispatches: each area's
+//! The `rondun` command (plan 01, 4.3). This file only parses and dispatches: each area's
 //! commands live in their own module under `cmd/`, so parallel work touches different files.
 
 mod cmd;
@@ -11,10 +11,10 @@ use settings_writer as _;
 use clap::Parser;
 use std::process::ExitCode;
 
-/// agent-sync: see who works on what, get a warning before two agents touch one file, and
+/// rondun: see who works on what, get a warning before two agents touch one file, and
 /// continue work in another tool or on another machine.
 #[derive(Parser)]
-#[command(name = "agent-sync", version = api::THIS_VERSION)]
+#[command(name = "rondun", version = api::THIS_VERSION)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -75,37 +75,37 @@ mod tests {
     #[test]
     fn every_command_of_plan_01_parses() {
         for line in [
-            "agent-sync hook start --agent claude-code",
-            "agent-sync connect claude-code --preview",
-            "agent-sync disconnect claude-code",
-            "agent-sync doctor",
-            "agent-sync uninstall",
-            "agent-sync board",
-            "agent-sync claim 42",
-            "agent-sync release",
-            "agent-sync continue 42 --with antigravity",
-            "agent-sync checkpoint show",
-            "agent-sync checkpoint delete",
-            "agent-sync join my-team",
-            "agent-sync leave",
-            "agent-sync sign-in",
-            "agent-sync sign-out",
-            "agent-sync mcp",
-            "agent-sync core",
-            "agent-sync update",
-            "agent-sync files",
-            "agent-sync files status",
-            "agent-sync files list --prefix plans/",
-            "agent-sync files history notes.md",
-            "agent-sync files restore notes.md --version 1",
-            "agent-sync files sync",
-            "agent-sync files share shop --team acme",
-            "agent-sync files follow shop on",
-            "agent-sync files folder shop put-back",
-            "agent-sync files folder shop deleted",
-            "agent-sync files project shop",
-            "agent-sync files shortcut add brand/design/",
-            "agent-sync files shortcut remove brand/design/",
+            "rondun hook start --agent claude-code",
+            "rondun connect claude-code --preview",
+            "rondun disconnect claude-code",
+            "rondun doctor",
+            "rondun uninstall",
+            "rondun board",
+            "rondun claim 42",
+            "rondun release",
+            "rondun continue 42 --with antigravity",
+            "rondun checkpoint show",
+            "rondun checkpoint delete",
+            "rondun join my-team",
+            "rondun leave",
+            "rondun sign-in",
+            "rondun sign-out",
+            "rondun mcp",
+            "rondun core",
+            "rondun update",
+            "rondun files",
+            "rondun files status",
+            "rondun files list --prefix plans/",
+            "rondun files history notes.md",
+            "rondun files restore notes.md --version 1",
+            "rondun files sync",
+            "rondun files share shop --team acme",
+            "rondun files follow shop on",
+            "rondun files folder shop put-back",
+            "rondun files folder shop deleted",
+            "rondun files project shop",
+            "rondun files shortcut add brand/design/",
+            "rondun files shortcut remove brand/design/",
         ] {
             let args: Vec<&str> = line.split(' ').collect();
             assert!(Cli::try_parse_from(&args).is_ok(), "{line}");

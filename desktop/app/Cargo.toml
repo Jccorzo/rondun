@@ -1,6 +1,6 @@
 [package]
 name = "desktop"
-description = "The agent-sync desktop app: starts the core and wires the link, the model, the views and the native pieces."
+description = "The rondun desktop app: starts the core and wires the link, the model, the views and the native pieces."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "agent-sync-desktop"
+name = "rondun-desktop"
 path = "src/main.rs"
 
 [dependencies]

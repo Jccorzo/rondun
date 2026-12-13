@@ -134,7 +134,7 @@ mod tests {
             &bundle,
             facts.base.as_deref().unwrap(),
             &wt,
-            "agent-sync/continue-1",
+            "rondun/continue-1",
         )
         .unwrap();
         assert_eq!(
@@ -177,10 +177,10 @@ mod tests {
             &["clone", "-q", origin.trim(), other.to_str().unwrap()],
         );
         write(&other, "mine.txt", "x\n");
-        let refused = into_folder(&other, &bundle, &base, "agent-sync/continue-1").unwrap_err();
+        let refused = into_folder(&other, &bundle, &base, "rondun/continue-1").unwrap_err();
         assert!(refused.contains("changes of its own"), "{refused}");
         std::fs::remove_file(other.join("mine.txt")).unwrap();
-        into_folder(&other, &bundle, &base, "agent-sync/continue-1").unwrap();
+        into_folder(&other, &bundle, &base, "rondun/continue-1").unwrap();
         assert_eq!(
             std::fs::read_to_string(other.join("src/lib.rs")).unwrap(),
             "pub fn a() { 2 }\n"
@@ -192,7 +192,7 @@ mod tests {
         );
         assert_eq!(
             git(&other, &["branch", "--show-current"]).trim(),
-            "agent-sync/continue-1"
+            "rondun/continue-1"
         );
         let status = git(&other, &["status", "--short"]);
         assert!(status.contains("?? src/new.rs"), "{status}");

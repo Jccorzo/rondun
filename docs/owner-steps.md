@@ -16,14 +16,13 @@ The unsigned pieces are in `desktop/packaging/` and build on any machine
    base64 `.p12` with its password, imported into a temporary keychain).
 3. Make an app-specific password, or better an App Store Connect API key, and store it for
    `notarytool`:
-   `xcrun notarytool store-credentials agent-sync --apple-id … --team-id … --password …`
+   `xcrun notarytool store-credentials rondun --apple-id … --team-id … --password …`
 4. Build and sign:
-   `cargo desktop-release && AGENT_SYNC_SIGN_IDENTITY="Developer ID Application: … (TEAMID)" AGENT_SYNC_NOTARY_PROFILE=agent-sync desktop/packaging/macos/build.sh`
+   `cargo desktop-release && RONDUN_SIGN_IDENTITY="Developer ID Application: … (TEAMID)" RONDUN_NOTARY_PROFILE=rondun desktop/packaging/macos/build.sh`
    The script signs with the hardened runtime and `entitlements.plist`, makes the `.dmg`,
    notarizes it and staples the ticket.
-5. Pick the bundle id for good (`org.agent-sync.desktop` is a placeholder in `Info.plist`) once
-   the product's domain is decided. Changing it later loses notification permission and the
-   login item.
+5. The bundle id is `com.rondun.desktop` (in `Info.plist`), from the product's domain,
+   rondun.com. Changing it later loses notification permission and the login item.
 6. Start at login on macOS uses `SMAppService`, which only works from the signed bundle; it is
    off until then (docs/open-questions.md, D7).
 
@@ -32,8 +31,8 @@ The unsigned pieces are in `desktop/packaging/` and build on any machine
 1. Buy an OV code signing certificate. Since 2023 the private key must live in hardware: a
    cloud HSM (DigiCert KeyLocker, SSL.com eSigner) or Azure Trusted Signing (cheapest for a
    small publisher; needs an Azure account and identity checks).
-2. Sign `agent-sync-desktop.exe`, build the MSI with WiX 4
-   (`desktop/packaging/windows/agent-sync.wxs`), then sign the `.msi`, both with a timestamp
+2. Sign `rondun-desktop.exe`, build the MSI with WiX 4
+   (`desktop/packaging/windows/rondun.wxs`), then sign the `.msi`, both with a timestamp
    server (`signtool sign /fd sha256 /tr <timestamp-url> /td sha256 …`, or the vendor's tool).
 3. Fix the MSI's `UpgradeCode` before the first release and never change it after.
 4. SmartScreen warns about new downloads until the certificate gains reputation; nothing to do
@@ -50,7 +49,7 @@ The unsigned pieces are in `desktop/packaging/` and build on any machine
 
 The updater reads a signed list of versions from the product's domain, downloads, checks the
 signature and the hash, then puts the program in place (`crates/update`, used by
-`agent-sync update` and the desktop app; docs/open-questions.md, D8 and R7). Its tests use a
+`rondun update` and the desktop app; docs/open-questions.md, D8 and R7). Its tests use a
 key made in the test. While release.conf's `UPDATE_KEY` is empty (or all zeros), or its
 `DOWNLOAD_BASE` is the placeholder, the updater refuses to check or install anything and says
 why. Checks are strict (`verify_strict`), so a weak key is refused too. Before it ships:
@@ -67,9 +66,9 @@ why. Checks are strict (`verify_strict`), so a weak key is refused too. Before i
    (`cargo xtask versions-list`) signs only with the private half of release.conf's
    `UPDATE_KEY`, so a wrong secret fails the release instead of publishing a list nobody can
    check. Without the secret, a release publishes no list.
-4. Decide the product's domain (below) and add `DOWNLOADS_BUCKET` (Releases, step 2): the list
+4. Serve downloads from the product's domain (below) and add `DOWNLOADS_BUCKET` (Releases, step 2): the list
    is published only to `<DOWNLOAD_BASE>/download/versions.json` and `.sig`. release.yml
-   writes it from the release's program files (`agent-sync-<target>`, `.exe` on Windows, taken
+   writes it from the release's program files (`rondun-<target>`, `.exe` on Windows, taken
    out of the archives), each with its size, SHA-256 and own signature, and uploads the
    signature and then the list after every other file.
 
@@ -90,10 +89,11 @@ why. Checks are strict (`verify_strict`), so a weak key is refused too. Before i
 
 ## Domain for downloads
 
-When the product has a name and a domain: serve `https://<domain>/download/…`, `/install.sh`
-and `/install.ps1` from the downloads bucket (the private repository's docs/owner-steps.md),
-then set `DOWNLOAD_BASE=https://<domain>` in `crates/release/src/release.conf`. That is
-the only place that names it.
+The product's domain is rondun.com. Once `https://rondun.com/download/…`, `/install.sh` and
+`/install.ps1` are served from the downloads bucket (the private repository's
+docs/owner-steps.md), set `DOWNLOAD_BASE=https://rondun.com` in
+`crates/release/src/release.conf`. That is the only place that names it; until then it stays the
+`.invalid` placeholder, so nothing tries to download from an address that doesn't serve yet.
 
 ## Cloud probes
 
@@ -103,15 +103,15 @@ example a small Cloud Run service that logs headers and bodies; call its URL `$L
 down the date and each tool's version. Record the answers as a yes/no table in
 docs/open-questions.md.
 
-Prepare the repository once, with a release of agent-sync published (or the stand-in from
+Prepare the repository once, with a release of rondun published (or the stand-in from
 `scripts/test-cloud-install.sh`) and this repository's command built:
 
 ```sh
 git init probe && cd probe
-agent-sync connect --cloud claude-code --server "$LOG"    # writes .claude/settings.json and .agent-sync/cloud/
-agent-sync connect --cloud cursor                           # .cursor/hooks.json, .cursor/environment.json
-agent-sync connect --cloud codex                            # AGENTS.md section
-agent-sync connect --cloud antigravity                      # .agents/environment.json, AGENTS.md section
+rondun connect --cloud claude-code --server "$LOG"    # writes .claude/settings.json and .rondun/cloud/
+rondun connect --cloud cursor                           # .cursor/hooks.json, .cursor/environment.json
+rondun connect --cloud codex                            # AGENTS.md section
+rondun connect --cloud antigravity                      # .agents/environment.json, AGENTS.md section
 git add -A && git commit -m probe && git push
 ```
 
@@ -121,7 +121,7 @@ For the probes, also add a logging hook beside ours that posts each event to `$L
 ### 1. Claude Code cloud
 
 1. In claude.ai, make a cloud environment for the repository; add a network secret, type
-   Bearer, for `$LOG`'s host; setup script `sh .agent-sync/cloud/install.sh`.
+   Bearer, for `$LOG`'s host; setup script `sh .rondun/cloud/install.sh`.
 2. Start a cloud session; run three turns. Check at `$LOG`: every event (SessionStart,
    UserPromptSubmit, PreToolUse, PostToolBatch, Stop, SessionEnd) arrives; `Authorization`
    carries the real value while `env` in the sandbox doesn't show it;
@@ -131,14 +131,14 @@ For the probes, also add a logging hook beside ours that posts each event to `$L
 4. In the setup script and again in a hook, download a release asset of a repository not
    attached to the session, and from `$LOG`'s host; note which work.
 5. Note `uname -m`, and whether `curl`, `tar`, `gzip` and `sha256sum` exist. Run
-   `~/.agent-sync/bin/agent-sync --version`.
+   `~/.rondun/bin/rondun --version`.
 6. Start a session with two repositories; confirm nothing arrives.
 
 ### 2. Grok Build cloud
 
 1. Add an HTTP secret, scheme Bearer, for `$LOG`'s exact host. Start a cloud agent on the
    repository.
-2. Check: `.cursor/environment.json`'s install ran (`~/.agent-sync/cloud/installed` exists);
+2. Check: `.cursor/environment.json`'s install ran (`~/.rondun/cloud/installed` exists);
    each hook of `.cursor/hooks.json` arrives; whether `.claude/settings.json` fires too; which
    environment variable says "cloud"; whether `conversation_id` is the agent's `bc-` id.
 3. With a personal API key: create an agent with `startingRef` and a `webhook`, cancel its
@@ -148,19 +148,19 @@ For the probes, also add a logging hook beside ours that posts each event to `$L
 ### 3. Codex Cloud
 
 1. Make an environment with an environment-owned network secret for `$LOG`'s host, setup
-   script `sh .agent-sync/cloud/install.sh`, and the package managers preset.
+   script `sh .rondun/cloud/install.sh`, and the package managers preset.
 2. Commit a `.codex/hooks.json` with a `SessionStart` hook that posts to `$LOG`; note whether
    it runs.
 3. Run 10 tasks. Count how many times the `AGENTS.md` section's checkpoint command reaches
    `$LOG` (until the command exists, have the section post to `$LOG` instead).
-4. Note the branch names Codex pushes, `uname -m`, and whether `~/.agent-sync/bin/agent-sync`
+4. Note the branch names Codex pushes, `uname -m`, and whether `~/.rondun/bin/rondun`
    from the setup script is still there in the next task.
 
 ### 4. Antigravity Remote Agents
 
 1. Add a network secret for `$LOG`'s host in Settings > Environment.
 2. Start a remote conversation on the repository. Check whether `.agents/environment.json`'s
-   `install` ran (`~/.agent-sync/cloud/installed`), whether a `.agents/hooks.json` posting to
+   `install` ran (`~/.rondun/cloud/installed`), whether a `.agents/hooks.json` posting to
    `$LOG` fires, and whether an install that writes `~/.gemini/config/hooks.json` makes hooks
    fire.
 3. The `AGENTS.md` count as in probe 3. Note branch names and `uname -m`.
@@ -179,20 +179,20 @@ trigger; POST a `text` with an offer id. Check that the run starts within a minu
 ### 7. Windows laptop
 
 On a clean Windows 11 user: `irm <release>/install.ps1 | iex` (from the GitHub release's
-asset until the domain exists); check `%USERPROFILE%\.agent-sync\bin\agent-sync.exe`. Run it
-again while `agent-sync.exe` is running (for example `agent-sync mcp` in another window): the
-update must succeed, leaving `agent-sync.old-*.exe` until that process ends. Then the four
+asset until the domain exists); check `%USERPROFILE%\.rondun\bin\rondun.exe`. Run it
+again while `rondun.exe` is running (for example `rondun mcp` in another window): the
+update must succeed, leaving `rondun.old-*.exe` until that process ends. Then the four
 tools' hooks as plan 05, section 8, probe 7 lists, including the committed
 `.claude/settings.json` above on a machine without Git Bash (does it fail, and how loudly).
 
 ## Check that a real Claude Code plan reaches plan.md
 
 The session plan reader was built from plan 07's description of Claude Code's conversation
-lines; the builders may not open `~/.claude`. Once, on a Mac with agent-sync connected:
+lines; the builders may not open `~/.claude`. Once, on a Mac with rondun connected:
 
-1. In a repository with agent-sync's hooks, start `claude`, switch to plan mode, let it write a
+1. In a repository with rondun's hooks, start `claude`, switch to plan mode, let it write a
    plan, and approve it. Let it create a task or two and finish a turn.
-2. `agent-sync checkpoint show` gives the checkpoint's folder; open `plan.md` in it. It should
+2. `rondun checkpoint show` gives the checkpoint's folder; open `plan.md` in it. It should
    start with `# Plan`, have `## Plan (approved by the person)` with the plan's text, and the
    tasks under `## Steps`.
 3. If it is missing or wrong, save the conversation's lines (with paths and text replaced) as a
