@@ -5,20 +5,12 @@
 //! call. The client's encryption is written new here; nothing comes from the private server.
 //! The states of a checkpoint are in `rules::checkpoint`.
 
-// Dependency edges of the crate map, used by the code to come.
-use chacha20poly1305 as _;
+pub mod capture;
+pub mod crypt;
+pub mod git;
+pub mod redact;
 
 pub use rules::checkpoint::{CheckpointMode, CheckpointState};
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn only_stored_checkpoints_are_read() {
-        let state = super::CheckpointState::Stored;
-        assert!(rules::checkpoint::readable(
-            state,
-            rules::Millis(10),
-            rules::Millis(1)
-        ));
-    }
-}
+mod testutil;

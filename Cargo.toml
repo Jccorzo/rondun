@@ -75,6 +75,9 @@ http-body-util = "0.1.4"
 rcgen = "0.14.12"
 tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12", "logging"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+# Checkpoint manifests and the redaction patterns.
+sha2 = "0.11.3"
+regex = "1.13.2"
 
 # The GPUI stack, pinned exactly (the owner's decision, 2026-12-13). No desktop crate uses them
 # yet: the desktop agent adds them, with the Cargo.lock change, in its own commit.
