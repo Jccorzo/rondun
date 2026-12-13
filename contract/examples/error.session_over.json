@@ -23,6 +23,7 @@
       "name": "Ana"
     },
     "share": "shared",
+    "touched": [],
     "word": "taken_over"
   },
   "error": {

@@ -1,11 +1,12 @@
-//! Why a move was refused: one closed list of codes, each with its HTTP status, the command's
-//! exit code and a default sentence (plan 01, 4.1 and 4.3).
+//! Why a move was refused, or why a request failed: one closed list of codes, each with its HTTP
+//! status, the command's exit code and a default sentence (plan 01, 4.1 and 4.3).
 
 use crate::closed_list;
 use core::fmt;
 
 closed_list! {
-    /// The `error.code` of an answer that refuses a request.
+    /// The `error.code` of an answer that refuses a request, or of one that failed (the last
+    /// four: 500 and 503).
     pub enum Code("refusal_code") {
         /// Someone else holds the item.
         ItemTaken = "item_taken", "Someone else holds this item.",
@@ -45,6 +46,15 @@ closed_list! {
         BadInput = "bad_input", "This request isn't valid.",
         /// The client is older than the server accepts (plan 01, decision 19).
         UpdateRequired = "update_required", "update agent-sync",
+        /// The team server failed. Try again.
+        Internal = "internal", "Something failed on the server. Try again.",
+        /// The team server can't serve this now (no database, a service it needs is down or
+        /// not set up).
+        Unavailable = "unavailable", "The team server can't do this right now. Try again later.",
+        /// The local core didn't get an answer from the team server.
+        NoAnswer = "no_answer", "The team server didn't answer. Try again when it can be reached.",
+        /// The local store on this machine failed: busy, or a broken file.
+        LocalStore = "local_store", "agent-sync's store on this machine failed. Try again.",
     }
 }
 
@@ -70,12 +80,25 @@ impl Code {
             Code::NotFound => 404,
             Code::BadInput => 400,
             Code::UpdateRequired => 426,
+            Code::Internal | Code::LocalStore => 500,
+            Code::Unavailable | Code::NoAnswer => 503,
         }
     }
 
-    /// The `agent-sync` command's exit code: 2 wrong use, 3 conflict (plan 01, 4.3).
+    /// The `agent-sync` command's exit code (plan 01, 4.3): 1 unexpected, 2 wrong use,
+    /// 3 conflict, 4 server not reached.
     pub fn exit_code(self) -> i32 {
-        if self.http_status() == 409 { 3 } else { 2 }
+        match self {
+            Code::NoAnswer => 4,
+            Code::Internal | Code::Unavailable | Code::LocalStore => 1,
+            _ if self.http_status() == 409 => 3,
+            _ => 2,
+        }
+    }
+
+    /// The request may succeed if sent again unchanged: the failure was not about the request.
+    pub fn is_retryable(self) -> bool {
+        self.http_status() >= 500
     }
 }
 
@@ -139,12 +162,17 @@ mod tests {
     use crate::ClosedList;
 
     #[test]
-    fn conflicts_exit_3_and_the_rest_2() {
+    fn conflicts_exit_3_failures_1_or_4_and_the_rest_2() {
         for code in Code::ALL {
             let exit = code.exit_code();
-            assert!(exit == 2 || exit == 3);
             assert_eq!(exit == 3, code.http_status() == 409, "{code}");
+            assert_eq!(exit == 1 || exit == 4, code.is_retryable(), "{code}");
+            if code.http_status() < 500 {
+                assert!(exit == 2 || exit == 3, "{code}");
+            }
         }
+        assert_eq!(Code::NoAnswer.exit_code(), 4);
+        assert_eq!(Code::LocalStore.http_status(), 500);
         assert_eq!(Code::UpdateRequired.label(), "update agent-sync");
     }
 

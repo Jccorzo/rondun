@@ -30,7 +30,7 @@ pub use machine::MachineCheck;
 pub use outbox::{OutboxKind, OutboxRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
-pub use takeovers::{OFFER_FOR, Restated, TakeoverRow};
+pub use takeovers::{Restated, TakeoverRow};
 pub use team::TeamCopy;
 
 use rules::Millis;

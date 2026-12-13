@@ -218,6 +218,10 @@ pub const OUTBOX_ROUTES: &[&str] = &[
 pub fn waiting(seq: i64) -> ApiAnswer {
     ApiAnswer {
         status: 202,
-        body: serde_json::json!({"share": "waiting", "outbox": seq}),
+        body: serde_json::to_value(api::requests::WaitingAnswer {
+            share: rules::repository::ShareStatus::Waiting.into(),
+            outbox: seq,
+        })
+        .expect("a waiting answer is JSON"),
     }
 }
