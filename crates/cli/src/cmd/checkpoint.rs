@@ -788,6 +788,7 @@ fn confirm() -> Done {
                 failed: restated.failed,
                 next: restated.next,
                 test_result: restated.test_result,
+                plan: None,
             },
             now(),
         )

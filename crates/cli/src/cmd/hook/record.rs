@@ -267,6 +267,7 @@ mod takeover {
                         failed: r.failed,
                         next: r.next,
                         test_result: r.test_result,
+                        plan: None,
                     },
                     now,
                 )
