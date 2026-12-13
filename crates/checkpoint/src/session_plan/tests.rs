@@ -230,22 +230,23 @@ fn only_the_plan_leaves_the_tools_private_folder() {
             "CSV-EXPORT-PLAN-5d1e",
         ),
     ];
-    let passwd = if cfg!(windows) {
+    let passwd = if platform::Os::current() == platform::Os::Windows {
         file(&outside, "passwd.md", "PASSWD-MARKER-1122\n")
     } else {
         PathBuf::from("/etc/passwd")
     };
     refused.push((passwd, "root:"));
-    #[cfg(unix)]
-    {
-        let target = file(&outside, "secret.md", "LINK-MARKER-3344\n");
-        let link = claude.join("plans/link.md");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+    // Links: Windows refuses to make them without the right to, and then there is none to read.
+    let target = file(&outside, "secret.md", "LINK-MARKER-3344\n");
+    let link = claude.join("plans/link.md");
+    if platform::make_link(&target, &link).is_ok() {
         refused.push((link, "LINK-MARKER-3344"));
         // A link to another plan in the same folder is a link too.
         let same = claude.join("plans/same.md");
-        std::os::unix::fs::symlink(&plan_path, &same).unwrap();
+        platform::make_link(&plan_path, &same).unwrap();
         refused.push((same, "CSV-EXPORT-PLAN-5d1e"));
+    } else {
+        assert_eq!(platform::Os::current(), platform::Os::Windows);
     }
     assert!(refused.len() >= 10);
     for (path, marker) in refused {
