@@ -1,0 +1,308 @@
+//! The last test result, read from the test's output, not from its exit code: an agent that
+//! pipes its tests through `grep` or `tail` gets exit 0 with failing tests.
+
+use serde::{Deserialize, Serialize};
+
+/// What a test run's output says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// The output names no failure and a summary with passes.
+    Passed,
+    /// The output names failing tests, or a build error.
+    Failed,
+    /// The output has no summary this module knows.
+    Unknown,
+}
+
+/// The newest test run, as the facts keep it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestRun {
+    pub command: String,
+    pub verdict: Verdict,
+    /// The exit code the tool reported, for the record. The verdict doesn't use it.
+    pub exit: Option<i32>,
+    /// Failing tests, by name, as the output gives them.
+    pub failing: Vec<String>,
+    /// The summary line(s) of the output.
+    pub summary: Vec<String>,
+    /// The output's last lines.
+    pub tail: String,
+    pub at: Option<String>,
+}
+
+/// Whether a shell command runs tests.
+pub fn is_test_command(command: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "cargo test",
+        "cargo nextest",
+        "pytest",
+        "python -m pytest",
+        "python3 -m pytest",
+        "go test",
+        "npm test",
+        "npm run test",
+        "pnpm test",
+        "pnpm run test",
+        "yarn test",
+        "bun test",
+        "jest",
+        "vitest",
+        "mocha",
+        "rspec",
+        "mix test",
+        "dotnet test",
+        "gradle test",
+        "./gradlew test",
+        "mvn test",
+        "make test",
+        "ctest",
+        "swift test",
+        "deno test",
+        "phpunit",
+        "tox",
+    ];
+    WORDS.iter().any(|w| contains_word(command, w))
+}
+
+fn contains_word(text: &str, word: &str) -> bool {
+    let mut start = 0;
+    while let Some(i) = text[start..].find(word) {
+        let at = start + i;
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        let edge = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        if edge(before) && edge(after) {
+            return true;
+        }
+        start = at + word.len();
+    }
+    false
+}
+
+/// Reads a test run's output.
+pub fn read_output(output: &str) -> (Verdict, Vec<String>, Vec<String>) {
+    let mut failing: Vec<String> = Vec::new();
+    let mut summary: Vec<String> = Vec::new();
+    let mut failed = false;
+    let mut passed = false;
+    for raw in output.lines() {
+        let line = strip_ansi(raw);
+        let l = line.trim();
+        // cargo test: `test a::b ... FAILED`, `test result: FAILED. 0 passed; 3 failed; …`
+        if let Some(rest) = l.strip_prefix("test ")
+            && let Some(name) = rest.strip_suffix(" ... FAILED")
+        {
+            failing.push(name.to_owned());
+        }
+        if l.starts_with("test result:") {
+            summary.push(l.to_owned());
+            if l.contains("FAILED") || !l.contains(" 0 failed") {
+                failed = true;
+            } else {
+                passed = true;
+            }
+        }
+        // nextest: `FAIL [ 0.1s] crate::test`, `Summary [...] 3 tests run: 2 passed, 1 failed`
+        if let Some(rest) = l.strip_prefix("FAIL [")
+            && let Some((_, name)) = rest.split_once("] ")
+        {
+            failing.push(name.trim().to_owned());
+        }
+        if l.starts_with("Summary [") && l.contains("tests run") {
+            summary.push(l.to_owned());
+            if l.contains("failed") || l.contains("timed out") {
+                failed = true;
+            } else {
+                passed = true;
+            }
+        }
+        // pytest: `FAILED tests/x.py::test_y - …`, `==== 1 failed, 2 passed in 0.1s ====`
+        if let Some(rest) = l.strip_prefix("FAILED ") {
+            failing.push(rest.split(" - ").next().unwrap_or(rest).to_owned());
+        }
+        if l.starts_with("===")
+            && (l.contains(" passed") || l.contains(" failed") || l.contains(" error"))
+            && l.contains(" in ")
+        {
+            summary.push(l.trim_matches('=').trim().to_owned());
+            if l.contains(" failed") || l.contains(" error") {
+                failed = true;
+            } else {
+                passed = true;
+            }
+        }
+        // go test: `--- FAIL: TestX (0.00s)`, `FAIL\tpkg`, `ok  \tpkg`
+        if let Some(rest) = l.strip_prefix("--- FAIL: ") {
+            failing.push(rest.split(' ').next().unwrap_or(rest).to_owned());
+            failed = true;
+        }
+        if l == "FAIL" || l.starts_with("FAIL\t") {
+            failed = true;
+            summary.push(l.to_owned());
+        }
+        if l.starts_with("ok  \t") || l.starts_with("ok \t") {
+            passed = true;
+        }
+        // jest and vitest: `Tests:       1 failed, 4 passed, 5 total`, `Tests  1 failed | 4 passed`
+        if (l.starts_with("Tests:") || l.starts_with("Tests ") || l.starts_with("Test Files "))
+            && (l.contains("passed") || l.contains("failed"))
+        {
+            summary.push(l.to_owned());
+            if l.contains("failed") {
+                failed = true;
+            } else {
+                passed = true;
+            }
+        }
+        if let Some(rest) = l.strip_prefix("✕ ").or_else(|| l.strip_prefix("× ")) {
+            failing.push(rest.to_owned());
+        }
+        // Builds that stop the tests.
+        if l.starts_with("error: could not compile")
+            || l.starts_with("error[E")
+            || l.starts_with("SyntaxError:")
+            || l.contains("build failed")
+        {
+            failed = true;
+            if summary.len() < 20 {
+                summary.push(l.to_owned());
+            }
+        }
+    }
+    failing.dedup();
+    if !failing.is_empty() {
+        failed = true;
+    }
+    let verdict = if failed {
+        Verdict::Failed
+    } else if passed {
+        Verdict::Passed
+    } else {
+        Verdict::Unknown
+    };
+    (verdict, failing, summary)
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The last lines of a text, at most `n`.
+pub fn tail(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// The newest test run among commands `(command, exit, output, at)`, oldest first.
+pub fn last_test<'a>(
+    commands: impl DoubleEndedIterator<Item = (&'a str, Option<i32>, &'a str, Option<&'a str>)>,
+) -> Option<TestRun> {
+    commands
+        .rev()
+        .find(|(c, ..)| is_test_command(c))
+        .map(|(command, exit, output, at)| {
+            let (verdict, failing, summary) = read_output(output);
+            TestRun {
+                command: command.to_owned(),
+                verdict,
+                exit,
+                failing,
+                summary,
+                tail: tail(output, 45),
+                at: at.map(str::to_owned),
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_piped_run_with_exit_zero_still_fails() {
+        // The takeover test's case: tests piped through grep, so the exit code was 0.
+        let out = "test stats::json_output ... FAILED\n\u{1b}[31mtest stats::text_output ... FAILED\u{1b}[0m\ntest result: FAILED. 0 passed; 2 failed; 0 ignored";
+        let run = last_test(
+            [(
+                "cargo test --test testsuite stats:: 2>&1 | grep -E \"^test \"",
+                Some(0),
+                out,
+                None,
+            )]
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(run.verdict, Verdict::Failed);
+        assert_eq!(run.failing, ["stats::json_output", "stats::text_output"]);
+        assert_eq!(run.exit, Some(0));
+    }
+
+    #[test]
+    fn each_runner_is_read() {
+        let cases = [
+            (
+                "test result: ok. 12 passed; 0 failed; 0 ignored",
+                Verdict::Passed,
+            ),
+            (
+                "     Summary [   1.2s] 14 tests run: 14 passed, 0 skipped",
+                Verdict::Passed,
+            ),
+            (
+                "        FAIL [   0.02s] ( 2/11) checkpoint a::b\n     Summary [ 1s] 11 tests run: 10 passed, 1 failed",
+                Verdict::Failed,
+            ),
+            (
+                "FAILED tests/test_x.py::test_y - assert 1 == 2\n===== 1 failed, 3 passed in 0.12s =====",
+                Verdict::Failed,
+            ),
+            ("====== 4 passed in 0.10s ======", Verdict::Passed),
+            (
+                "--- FAIL: TestParse (0.00s)\nFAIL\tgithub.com/x/y\t0.01s",
+                Verdict::Failed,
+            ),
+            ("ok  \tgithub.com/x/y\t0.01s", Verdict::Passed),
+            ("Tests:       1 failed, 4 passed, 5 total", Verdict::Failed),
+            ("      Tests  5 passed (5)", Verdict::Passed),
+            (
+                "error[E0425]: cannot find value `x`\nerror: could not compile `y`",
+                Verdict::Failed,
+            ),
+            ("Compiling x\nFinished", Verdict::Unknown),
+        ];
+        for (out, want) in cases {
+            assert_eq!(read_output(out).0, want, "{out}");
+        }
+        assert_eq!(
+            read_output("FAILED tests/test_x.py::test_y - x").1,
+            ["tests/test_x.py::test_y"]
+        );
+    }
+
+    #[test]
+    fn test_commands_are_recognised() {
+        assert!(is_test_command("cd x && cargo test -p y"));
+        assert!(is_test_command("hushrun run dev -- cargo nextest run"));
+        assert!(is_test_command("npx vitest run"));
+        assert!(!is_test_command("cargo build"));
+        assert!(!is_test_command("cat tests/attest.rs"));
+        assert!(!is_test_command("echo contest"));
+    }
+}
