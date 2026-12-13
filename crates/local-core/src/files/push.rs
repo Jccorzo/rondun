@@ -82,6 +82,8 @@ pub enum Sent {
     Stale {
         file: ProjectFileView,
         copy: Option<ProjectFileView>,
+        /// The answer as it came, which the store keeps.
+        body: ErrorBody,
     },
     /// 404: the file is gone on the server. The row gets a new id and goes again as a new file.
     FileGone,
@@ -105,13 +107,14 @@ pub enum Wait {
 }
 
 fn stale(body: ErrorBody) -> Sent {
-    match body.current {
+    match &body.current {
         Some(Current::ProjectFile(now)) => Sent::Stale {
-            file: now.file,
-            copy: now.conflict_copy,
+            file: now.file.clone(),
+            copy: now.conflict_copy.clone(),
+            body,
         },
         // A 409 stale without the file: the server is wrong; keep it as a refusal people see.
-        current => Sent::Refused(ErrorBody { current, ..body }),
+        _ => Sent::Refused(body),
     }
 }
 
