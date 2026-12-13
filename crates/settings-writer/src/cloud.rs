@@ -33,7 +33,7 @@ use rules::ClosedList;
 use rules::session::Agent;
 
 const INSTALL_TEMPLATE: &str = include_str!("cloud/install.sh");
-const HOOK_SCRIPT: &str = include_str!("cloud/hook.sh");
+const HOOK_TEMPLATE: &str = include_str!("cloud/hook.sh");
 
 /// The shared scripts' paths in the repository.
 pub const INSTALL_PATH: &str = ".agent-sync/cloud/install.sh";
@@ -109,6 +109,12 @@ pub fn install_script(o: &Options, places: &ReleasePlaces) -> String {
         .replace("@SERVER_URL@", o.server_url.as_deref().unwrap_or(""))
         .replace("@DOWNLOAD_BASE@", &places.download_base)
         .replace("@GITHUB_REPOSITORY@", &places.github_repository)
+}
+
+/// The hook script's bytes for `o`: the server's address is filled in, so a sandbox without
+/// `AGENT_SYNC_SERVER` still reaches the team server for the project files.
+pub fn hook_script(o: &Options) -> String {
+    HOOK_TEMPLATE.replace("@SERVER_URL@", o.server_url.as_deref().unwrap_or(""))
 }
 
 /// The words `--cloud` takes: the agent's own word, or a common other name.
@@ -384,7 +390,7 @@ fn shared_files(agent: Agent, o: &Options, places: &ReleasePlaces) -> Vec<Need> 
     if uses_hook_script(agent) {
         out.push(Need {
             path: HOOK_PATH,
-            content: Content::Script(HOOK_SCRIPT.to_owned()),
+            content: Content::Script(hook_script(o)),
         });
     }
     out
@@ -878,7 +884,69 @@ mod tests {
             }
             assert!(s.starts_with(SCRIPT_MARK));
         }
-        assert!(HOOK_SCRIPT.starts_with(SCRIPT_MARK));
+        for o in [opts(), Options::default()] {
+            let s = hook_script(&o);
+            assert!(!s.contains("@SERVER_URL@"));
+            assert!(s.starts_with(SCRIPT_MARK));
+        }
+    }
+
+    /// Runs the hook script as a sandbox would, with a fake `agent-sync` that prints the
+    /// server's address it was given.
+    #[cfg(unix)]
+    fn run_hook_sh(script: &str, server_env: Option<&str>) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("as-hook-sh-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("cloud")).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(home.join("cloud/installed"), "").unwrap();
+        let bin = home.join("bin/agent-sync");
+        std::fs::write(&bin, "#!/bin/sh\nprintf '%s|%s' \"${AGENT_SYNC_SERVER:-}\" \"$*\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hook = dir.join("hook.sh");
+        std::fs::write(&hook, script).unwrap();
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg(&hook)
+            .args(["hook", "Stop", "--agent", "claude-code"])
+            .env("AGENT_SYNC_HOME", &home)
+            .env_remove("AGENT_SYNC_SERVER")
+            .stdin(std::process::Stdio::null());
+        if let Some(v) = server_env {
+            cmd.env("AGENT_SYNC_SERVER", v);
+        }
+        let out = cmd.output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hook_sh_exports_the_servers_address() {
+        let filled = hook_script(&opts());
+        assert_eq!(
+            run_hook_sh(&filled, None),
+            "https://api.example.invalid|hook Stop --agent claude-code"
+        );
+        // The sandbox's own variable wins over the committed address.
+        assert_eq!(
+            run_hook_sh(&filled, Some("https://other.invalid")),
+            "https://other.invalid|hook Stop --agent claude-code"
+        );
+        // No address anywhere: none is made up.
+        assert_eq!(
+            run_hook_sh(&hook_script(&Options::default()), None),
+            "|hook Stop --agent claude-code"
+        );
+        // The template itself, as it is committed in this repository, names no server.
+        assert_eq!(
+            run_hook_sh(HOOK_TEMPLATE, None),
+            "|hook Stop --agent claude-code"
+        );
     }
 
     #[test]

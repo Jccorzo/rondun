@@ -9,10 +9,19 @@
 # event is counted twice. In a cloud sandbox (the install step ran here, or the cloud says so
 # with CLAUDE_CODE_REMOTE=true or AGENT_SYNC_CLOUD) it runs agent-sync, installing it first when
 # no install step ran. On any failure it exits 0 and the tool goes on.
+#
+# The team server's address, for the project files: AGENT_SYNC_SERVER when the sandbox sets it,
+# else the one `connect --cloud` was given.
+SERVER_URL='@SERVER_URL@'
 home="${AGENT_SYNC_HOME:-$HOME/.agent-sync}"
 if [ ! -f "$home/cloud/installed" ] && [ "${CLAUDE_CODE_REMOTE:-}" != true ] &&
   [ -z "${AGENT_SYNC_CLOUD:-}" ]; then
   exit 0
+fi
+case $SERVER_URL in @*) SERVER_URL="" ;; esac
+if [ -z "${AGENT_SYNC_SERVER:-}" ] && [ -n "$SERVER_URL" ]; then
+  AGENT_SYNC_SERVER=$SERVER_URL
+  export AGENT_SYNC_SERVER
 fi
 bin="$home/bin/agent-sync"
 if [ ! -f "$home/cloud/installed" ] || [ ! -x "$bin" ]; then
