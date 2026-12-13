@@ -29,6 +29,8 @@ pub mod job;
 pub mod message;
 pub mod note;
 pub mod people;
+pub mod project;
+pub mod project_file;
 pub mod refusal;
 pub mod repository;
 pub mod session;
@@ -197,6 +199,24 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<actions::Action>(),
         info::<actions::Surface>(),
         info::<refusal::Code>(),
+        info::<project::ProjectState>(),
+        info::<project::ShortcutState>(),
+        info::<project::ShortcutStatus>(),
+        info::<project::FolderState>(),
+        info::<project::FolderChoice>(),
+        info::<project::Follow>(),
+        info::<project_file::FileState>(),
+        info::<project_file::FileStatus>(),
+        info::<project_file::VersionKind>(),
+        info::<project_file::VersionState>(),
+        info::<project_file::VersionStatus>(),
+        info::<project_file::Visibility>(),
+        info::<project_file::FileSync>(),
+        info::<project_file::FileWord>(),
+        info::<project_file::HeldBack>(),
+        info::<project_file::ResolveAction>(),
+        info::<project_file::PlanStep>(),
+        info::<project_file::VersionSource>(),
     ]
 }
 

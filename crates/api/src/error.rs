@@ -40,6 +40,16 @@ pub enum Current {
     Version(VersionView),
     /// For a settings change refused as `stale`: the new preview.
     Preview(crate::local::SetupPreviewView),
+    /// For a project file write refused as `stale`: the file now, and the copy that keeps the
+    /// caller's content.
+    ProjectFile(crate::project::ProjectFileNow),
+    /// For `name_taken`, `id_reused` and a repository move refused as `stale`: the project in
+    /// the way.
+    Project(crate::project::ProjectView),
+    /// For a shortcut refused as `id_reused`: the shortcut with that id.
+    Shortcut(crate::project::ShortcutView),
+    /// For a local folder decision refused as `stale`: the project on this machine now.
+    LocalProject(crate::project::LocalProjectView),
 }
 
 impl ErrorBody {

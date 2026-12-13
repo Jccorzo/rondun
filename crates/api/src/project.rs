@@ -1,0 +1,539 @@
+//! Project files (plan 07, section 4): the views, requests and answers of the team server's
+//! routes, of the local core's socket routes, and of the four MCP tools, in one file.
+//!
+//! A file's content travels as base64 text (standard alphabet, with padding) in a JSON field; a
+//! file is at most 1 MiB. Answers carry words as [`OpenWord`]; requests as [`Word`]. Every state
+//! and word comes from `rules::project` and `rules::project_file`.
+
+use crate::common::*;
+use crate::error::ErrorDetail;
+use crate::views::{ActionView, RepositoryRef};
+use crate::word::{OpenWord, Word};
+use rules::actions::Surface;
+use rules::project::{FolderChoice, FolderState, Follow, ProjectState, ShortcutStatus};
+use rules::project_file::{
+    FileStatus, FileWord, HeldBack, ResolveAction, VersionKind, VersionSource, VersionStatus,
+    Visibility,
+};
+use rules::repository::Home;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+// ---- Views ----
+
+/// A project, as answers name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectRef {
+    pub id: ProjectId,
+    pub name: String,
+}
+
+/// A project of a team.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectView {
+    pub id: ProjectId,
+    pub team: TeamId,
+    pub name: String,
+    pub state: OpenWord<ProjectState>,
+    pub repositories: Vec<RepositoryRef>,
+    /// The project's newest change number.
+    pub seq: i64,
+    pub live_files: i64,
+    pub stored_bytes: i64,
+    pub max_files: i64,
+    pub max_bytes: i64,
+    /// Open conflict copies in the project that this reader may see.
+    #[serde(default)]
+    pub open_conflicts: i64,
+    pub created_at: Time,
+    pub actions: Vec<ActionView>,
+}
+
+/// Who made a version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileAuthor {
+    /// `None` when the account is gone ("someone who left").
+    pub user: Option<PersonRef>,
+    /// The machine's name; `None` for a browser or a cloud key.
+    pub machine: Option<String>,
+    pub cloud: bool,
+    pub surface: OpenWord<Surface>,
+    pub session: Option<SessionId>,
+}
+
+/// The file a conflict copy was meant for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConflictOf {
+    pub file: ProjectFileId,
+    pub path: String,
+    /// The version its writer had seen.
+    pub base_version: i64,
+}
+
+/// One file of a project, at its newest version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileView {
+    pub id: ProjectFileId,
+    pub project: ProjectId,
+    pub path: String,
+    pub visibility: OpenWord<Visibility>,
+    pub status: OpenWord<FileStatus>,
+    /// The newest version.
+    pub version: i64,
+    pub kind: OpenWord<VersionKind>,
+    /// The project's change number of that version.
+    pub seq: i64,
+    /// `None` when the newest version is a delete.
+    pub size: Option<i64>,
+    /// Lower-case hex.
+    pub sha256: Option<String>,
+    pub executable: bool,
+    pub changed_at: Time,
+    pub changed_by: FileAuthor,
+    /// Set while this file is an unresolved conflict copy.
+    pub conflict_of: Option<ConflictOf>,
+    /// How many unresolved conflict copies this file has.
+    pub open_conflicts: i64,
+    /// When a deleted file stops being restorable.
+    pub restorable_until: Option<Time>,
+    pub actions: Vec<ActionView>,
+}
+
+/// One version of a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileVersionView {
+    pub write: FileWriteId,
+    pub version: i64,
+    pub kind: OpenWord<VersionKind>,
+    pub status: OpenWord<VersionStatus>,
+    pub base_version: i64,
+    pub size: Option<i64>,
+    pub sha256: Option<String>,
+    pub executable: bool,
+    pub at: Time,
+    pub by: FileAuthor,
+    pub actions: Vec<ActionView>,
+}
+
+/// A read-only view, for one repository's agents, of a folder or file of another project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShortcutView {
+    pub id: ShortcutId,
+    pub repository: RepositoryId,
+    pub source: ProjectRef,
+    /// `''`: the whole project; `design/`: a folder; `plans/rollout.md`: one file.
+    pub prefix: String,
+    pub status: OpenWord<ShortcutStatus>,
+    pub created_by: Option<PersonRef>,
+    pub created_at: Time,
+    pub actions: Vec<ActionView>,
+}
+
+// ---- Requests ----
+
+/// `PUT …/projects/{project}`: make a project with the id the caller made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectPut {
+    pub name: String,
+}
+
+/// `POST …/projects/{project}/delete`. `name` must equal the project's name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectDelete {
+    pub name: String,
+}
+
+/// `PUT …/repositories/{repository}/project`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepositoryProjectSet {
+    pub project: ProjectId,
+    /// The name, when `project` doesn't exist yet.
+    pub name: Option<String>,
+    /// The project the caller saw the repository in. Set only to move it.
+    pub seen: Option<ProjectId>,
+}
+
+/// `PUT …/repositories/{repository}/shortcuts/{shortcut}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShortcutPut {
+    pub source: ProjectId,
+    pub prefix: String,
+}
+
+/// `PUT …/files/{file}/writes/{write}`: one save. A retry sends the same write id and bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileWrite {
+    pub path: String,
+    /// The version the caller saw. 0: none.
+    pub base_version: i64,
+    /// Base64.
+    pub content: String,
+    /// SHA-256 of the bytes, lower-case hex. The server checks it: `bad_input` if it differs.
+    pub sha256: String,
+    pub executable: bool,
+    pub session: Option<SessionId>,
+}
+
+/// `POST …/files/{file}/delete`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileDelete {
+    pub write: FileWriteId,
+    pub seen_version: i64,
+}
+
+/// `POST …/files/{file}/restore`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileRestore {
+    pub write: FileWriteId,
+    pub seen_version: i64,
+    /// The version whose content comes back. `None`: undo the delete.
+    pub version: Option<i64>,
+}
+
+/// `POST …/files/{file}/resolve`, on a conflict copy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileResolve {
+    pub write: FileWriteId,
+    pub action: Word<ResolveAction>,
+    /// For `use_copy`: the original's version the person saw.
+    pub seen_original: Option<i64>,
+}
+
+/// `POST …/files/{file}/share`: a personal file becomes a new team file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileShare {
+    pub write: FileWriteId,
+    /// The id of the new team file.
+    pub new_file: ProjectFileId,
+    pub seen_version: i64,
+    /// Where it goes. `None`: the same path without `personal/`.
+    pub path: Option<String>,
+}
+
+// ---- Answers (each `…Answer` is `One<…>`) ----
+
+/// `GET /v0/teams/{team}/projects`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Projects {
+    pub projects: Vec<ProjectView>,
+}
+
+/// A repository's project and its shortcuts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepositoryProject {
+    pub project: ProjectView,
+    pub shortcuts: Vec<ShortcutView>,
+    /// False when the repository already had a project and it was returned instead.
+    pub attached_now: bool,
+}
+
+/// `GET /v0/cloud-key`: what this cloud key reaches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudKeyScope {
+    pub team: TeamId,
+    pub repository: RepositoryId,
+    pub repository_name: String,
+    pub person: PersonRef,
+    pub project: Option<ProjectRef>,
+    pub shortcuts: Vec<ShortcutView>,
+}
+
+/// `GET …/projects/{project}/changes?after=&limit=`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectChanges {
+    pub project: ProjectRef,
+    /// Files changed after the cursor that the caller may see, oldest change first.
+    pub files: Vec<ProjectFileView>,
+    /// Send this as `after` next time.
+    pub next_after: i64,
+    pub more: bool,
+    /// True when `after` was beyond the project's newest change: start again from 0.
+    pub reset: bool,
+}
+
+/// `GET …/projects/{project}/files`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFiles {
+    pub project: ProjectView,
+    pub files: Vec<ProjectFileView>,
+    pub more: bool,
+}
+
+/// `GET …/files/{file}?version=`: the content of one version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileContent {
+    pub file: ProjectFileView,
+    pub version: ProjectFileVersionView,
+    /// Base64.
+    pub content: String,
+}
+
+/// `GET …/files/{file}/versions`, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileVersions {
+    pub file: ProjectFileView,
+    pub versions: Vec<ProjectFileVersionView>,
+}
+
+/// The answer to a write that was stored, or had nothing to store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileWritten {
+    pub file: ProjectFileView,
+    pub created: bool,
+    /// True when the file was deleted and this write brought it back.
+    pub restored: bool,
+    /// True when the file already had this content and nothing was stored.
+    pub unchanged: bool,
+}
+
+/// The `current` of a write refused as `stale`: the file now, and the copy that keeps the
+/// caller's content. `conflict_copy` is `None` for a delete or restore refused as `stale`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileNow {
+    pub file: ProjectFileView,
+    pub conflict_copy: Option<ProjectFileView>,
+}
+
+// ---- The local core's socket (4.6) ----
+
+/// How many files of a project on this machine stand where.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileCounts {
+    pub files: i64,
+    pub pending: i64,
+    pub held_back: i64,
+    pub conflicts: i64,
+    pub refused: i64,
+    pub incoming: i64,
+}
+
+/// For a folder at `many_missing`: how many files are gone, and up to 20 of their paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MissingFiles {
+    pub count: i64,
+    pub paths: Vec<String>,
+}
+
+/// A project as this machine keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalProjectView {
+    pub project: ProjectRef,
+    pub home: OpenWord<Home>,
+    pub team: Option<TeamId>,
+    pub follow: OpenWord<Follow>,
+    /// The folder's full path on this machine.
+    pub folder: String,
+    pub folder_state: OpenWord<FolderState>,
+    pub missing: Option<MissingFiles>,
+    pub repositories: Vec<RepositoryRef>,
+    pub shortcuts: Vec<ShortcutView>,
+    pub counts: FileCounts,
+    pub last_sync_at: Option<Time>,
+    /// Why sending stopped for the whole project, if it did.
+    pub stopped: Option<ErrorDetail>,
+    pub actions: Vec<ActionView>,
+}
+
+/// A file as this machine has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFileView {
+    pub id: ProjectFileId,
+    pub path: String,
+    pub visibility: OpenWord<Visibility>,
+    pub word: OpenWord<FileWord>,
+    pub held: Option<OpenWord<HeldBack>>,
+    /// The server's refusal, for `refused`.
+    pub refused: Option<ErrorDetail>,
+    pub size: Option<i64>,
+    pub changed_at: Time,
+    /// The path of the file a conflict copy was meant for.
+    pub conflict_of: Option<String>,
+    /// The SHA-256 of the content on disk: what a restore sends as `seen`.
+    pub seen: Option<String>,
+    /// The session whose saved plan this file is.
+    #[serde(default)]
+    pub plan_of: Option<SessionId>,
+}
+
+/// One content in this machine's history of a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFileVersion {
+    pub n: i64,
+    pub kind: OpenWord<VersionKind>,
+    pub at: Time,
+    pub made_by: OpenWord<VersionSource>,
+    pub size: Option<i64>,
+    pub server_version: Option<i64>,
+    /// Its bytes are still in the blob folder.
+    pub kept: bool,
+}
+
+/// `GET /v0/local/projects`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalProjects {
+    pub projects: Vec<LocalProjectView>,
+}
+
+/// `GET /v0/local/projects/{project}/files`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalProjectFiles {
+    pub project: ProjectRef,
+    pub files: Vec<LocalFileView>,
+    pub more: bool,
+}
+
+/// `GET /v0/local/projects/{project}/files/{file}/versions`, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFileVersions {
+    pub file: LocalFileView,
+    pub versions: Vec<LocalFileVersion>,
+}
+
+/// `POST …/files/{file}/restore` on the socket: write an old content as a new edit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFileRestore {
+    pub n: i64,
+    /// The content on disk the person saw; `None`: no file.
+    pub seen: Option<String>,
+}
+
+/// `POST /v0/local/projects/{project}/folder`: the person's decision on a missing folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderDecision {
+    pub decision: Word<FolderChoice>,
+    /// The folder's state the person saw; another one now is `stale`.
+    pub seen: Word<FolderState>,
+}
+
+/// `POST /v0/local/projects/{project}/follow`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FollowSet {
+    pub follow: Word<Follow>,
+}
+
+/// `POST /v0/local/projects/{project}/share`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectShare {
+    pub team: TeamId,
+}
+
+/// The socket event after anything changed for a project: `{"type":"files","project":"…"}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FilesEvent {
+    pub project: ProjectId,
+}
+
+// ---- MCP tools (4.4) ----
+
+/// `sync_files_list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FilesListInput {
+    pub session: SessionHandle,
+    /// Only paths that start with this. Example: "plans/".
+    pub prefix: Option<String>,
+    /// Another project's name, to list what a shortcut shows. Default: this repository's project.
+    pub project: Option<String>,
+}
+
+/// One place of another project this session may read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReadOnlyPlace {
+    pub project: String,
+    pub prefix: String,
+}
+
+/// One file, as a tool shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileEntry {
+    pub project: String,
+    pub path: String,
+    pub visibility: OpenWord<Visibility>,
+    pub size: i64,
+    pub changed_at: Time,
+    pub word: OpenWord<FileWord>,
+    /// Why it isn't sent, when it isn't.
+    pub held: Option<OpenWord<HeldBack>>,
+    pub read_only: bool,
+    /// Set for a conflict copy: the path it was meant for.
+    pub conflict_of: Option<String>,
+    /// The SHA-256 of the content on this machine: pass it as `seen` to write.
+    pub seen: String,
+}
+
+/// What `sync_files_list` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FilesList {
+    pub project: ProjectRef,
+    /// The folder on this machine, as a full path. `None` when the project isn't kept here.
+    pub folder: Option<String>,
+    pub files: Vec<FileEntry>,
+    /// Other places this session may read.
+    pub read_only: Vec<ReadOnlyPlace>,
+    /// True when there were more than 500; narrow the prefix.
+    pub more: bool,
+}
+
+/// `sync_file_read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileReadInput {
+    pub session: SessionHandle,
+    pub path: String,
+    pub project: Option<String>,
+    /// A number from sync_file_history. Default: the content now.
+    pub version: Option<i64>,
+}
+
+/// What `sync_file_read` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileRead {
+    pub file: FileEntry,
+    pub text: String,
+}
+
+/// `sync_file_write`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileWriteInput {
+    pub session: SessionHandle,
+    pub path: String,
+    pub text: String,
+    /// `seen` from your last read or list of this file. Leave out only for a new file.
+    pub seen: Option<String>,
+}
+
+/// What `sync_file_write` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileWritten {
+    pub file: FileEntry,
+    pub created: bool,
+}
+
+/// `sync_file_history`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileHistoryInput {
+    pub session: SessionHandle,
+    pub path: String,
+    pub project: Option<String>,
+    /// Also return this version's text.
+    pub version: Option<i64>,
+}
+
+/// One version in `sync_file_history`, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileHistoryEntry {
+    /// This machine's number for it: pass it as `version` to read it.
+    pub version: i64,
+    pub kind: OpenWord<VersionKind>,
+    pub at: Time,
+    pub made_by: OpenWord<VersionSource>,
+    pub size: Option<i64>,
+    /// Its SHA-256; `None` for a delete.
+    pub seen: Option<String>,
+}
+
+/// What `sync_file_history` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileHistory {
+    pub file: FileEntry,
+    pub versions: Vec<FileHistoryEntry>,
+    pub text: Option<String>,
+}

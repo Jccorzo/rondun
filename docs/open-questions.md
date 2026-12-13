@@ -568,3 +568,55 @@ G3. **New actions.** `rules::actions::Action` gained `override_gate` ("Let it me
     the person of every claim it changes, or an admin (like taking over work that is still
     running, plan 02, 5); only a `needs_person` verdict can be let through. A decision for the
     owner if it should be any member.
+
+## Project files (plan 07)
+
+PF1. **Where the landed contract differs from plan 07, section 4.** The code is the truth; these
+    are the names that landed with the contract commit.
+    - Answers use `OpenWord<…>`, `Time`, `PersonRef` and `Vec<ActionView>`, like every other
+      view, where the plan wrote `Word<…>`, `Millis`, `UserRef` and `Vec<Allowed>`. Requests use
+      `Word<…>`.
+    - `Current` is tagged by `about`, as it already was, not `type`: a stale write's body is
+      `{"current": {"about": "project_file", "file": …, "conflict_copy": …}}`. `Current` also has
+      `LocalProject(LocalProjectView)`, for a local folder decision refused as `stale`.
+    - `rules::project::RepositoryProjectFacts` names projects by id (`current`, `seen` and
+      `set_repository_project(f, wanted)` take `String`/`&str`), since `rules` has no `api`
+      types. A move asked by someone who isn't an admin person is refused before `seen` is
+      compared.
+    - `rules::project_file::Reader` is `{ role, surface, via_cloud_key }`: `role: None` is "not
+      a member", so there is no second `is_member` flag, and no user id (`owner_is_reader` is
+      passed instead).
+    - `file_step(from, status, mv)` takes the read status too, and `FileMove::Restore` carries
+      `seen`, `head` and `version: Option<VersionStatus>`; `Delete` carries `seen` and `head`.
+    - `file_actions(status, is_open_conflict, visibility, owner_is_reader, reader)` and
+      `version_actions(…)`; `project_actions`, `shortcut_actions`, `repository_project_actions`,
+      `local_project_actions`; `check_project_delete(actor)`, `check_prefix(prefix)`,
+      `prefix_covers(prefix, path)`.
+    - `shortcut_step(from: Option<ShortcutState>, …)`: `None` is "doesn't exist yet". A PUT
+      again on a removed shortcut's id is `wrong_state` ("Add it again with a new id").
+    - `write()` doesn't run `check_path`: the caller does, first, with the request's path.
+      A write with a new file id to a path a live file has, with the same content as that
+      file's head, is `Unchanged` (not a conflict copy): the answer names the file that has
+      the path, so the caller learns its id.
+    - `push_refusal_settles` also leaves a 5xx (`internal`, `unavailable`, `no_answer`,
+      `local_store`) pending: those aren't refusals of the write.
+    - New, not in the plan: the list `project_file_version_source` (`VersionSource`: `folder`,
+      `tool`, `plan`, `team`), the words of the store's `made_by`, used by
+      `LocalFileVersion.made_by` and `FileHistoryEntry.made_by`; `PlanStep` is the list
+      `session_plan_step`, with `PlanStep::from_tool(word)`; constants `SCAN_EVERY`,
+      `FULL_SCAN_EVERY`, `SEND_PER_PASS`, `LIST_LIMIT`, `TEAM_FULL`, `MARKER`; helpers
+      `settled`, `delete_left`, `restorable_until`, `owner_allowed`, `among_newest`,
+      `within_keep`, `utc_minute`, `stale_message`; `BRIEFING_LINE_MAX`.
+    - `api::routes::PROJECT_ROUTES`, `LOCAL_PROJECT_ROUTES` and `CLOUD_KEY_PROJECT_ROUTES` list
+      the new routes. The route-path test exempts `Local` routes from "a path with
+      `/repositories/` starts with the repository prefix".
+    - Added on request: `ProjectView.open_conflicts` (P7) and `LocalFileView.plan_of` (P5), both
+      `#[serde(default)]`.
+    - `LocalProjectFiles` is `{ project: ProjectRef, files, more }`; `LocalProjects`,
+      `LocalFileVersions { file, versions }`. `ReadOnlyPlace { project, prefix }`;
+      `FileHistoryEntry.version` is this machine's number (`n`).
+    - `briefing_line` puts the paragraph on one line (no hard wraps), and with more than three
+      shortcuts lists fewer than three if that is what keeps it under 700 bytes. A folder path
+      longer than the whole budget can't be cut, so the line can then pass 700 bytes.
+    - `conflict_path` treats an extension longer than 15 bytes as part of the name, and puts a
+      copy that can't fit in its folder (path over 400 bytes) at the top of the project.

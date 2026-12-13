@@ -179,6 +179,11 @@ impl LocalRoutes {
                     None => self.apply(s, agent, &r),
                 })
             }
+            _ if api::routes::LOCAL_PROJECT_ROUTES.contains(&name) => refuse(
+                Code::Unavailable,
+                "Project files aren't built in this version yet.",
+                None,
+            ),
             _ => return None,
         })
     }
