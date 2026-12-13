@@ -109,6 +109,7 @@ impl Deadline {
     }
 
     /// Moves the deadline to `at`, never earlier than it is.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the files step uses it next"))]
     pub(crate) fn extend_to(&self, at: Instant) {
         let mut g = match self.0.lock() {
             Ok(g) => g,
@@ -213,6 +214,17 @@ fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deadline_only_moves_later() {
+        let now = Instant::now();
+        let d = Deadline::new(now + Duration::from_millis(20));
+        d.extend_to(now);
+        assert_eq!(d.get(), now + Duration::from_millis(20));
+        d.extend_to(now + Duration::from_millis(40));
+        d.wait();
+        assert!(Instant::now() >= now + Duration::from_millis(40));
+    }
 
     #[test]
     fn end_events_get_the_short_budget() {
