@@ -12,7 +12,7 @@
 //! Locks are taken on a separate `.lock` file, never on the file itself: on Windows a lock keeps
 //! others from reading the locked bytes. A lock goes away when its process ends, however it ends.
 
-use crate::Folders;
+use crate::{Folders, Os};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -216,6 +216,39 @@ impl CoreLock {
     }
 }
 
+/// Paths longer than this many UTF-16 units get the `\\?\` form on Windows. Windows' old limit
+/// is 260 with the file name; 240 leaves room for the temporary name [`replace_file`] makes.
+const LONG_PATH: usize = 240;
+
+/// `path` in a form this system can open whatever its length (plan 07, 5.7). On Windows a path
+/// longer than 240 characters gets `\\?\` in front (`\\?\UNC\` for a share), so the old
+/// 260-character limit doesn't apply; such a path must be absolute, and its `/` become `\`.
+/// Elsewhere, and for a short or relative path, it is returned as it is.
+pub fn long_path(path: &Path) -> PathBuf {
+    match long_path_text(Os::current(), &path.to_string_lossy()) {
+        Some(long) => PathBuf::from(long),
+        None => path.to_owned(),
+    }
+}
+
+/// The text of [`long_path`] for `os`, or `None` when the path stays as it is. Pure, so every
+/// system's rule is tested on any of them.
+fn long_path_text(os: Os, text: &str) -> Option<String> {
+    if os != Os::Windows || text.encode_utf16().count() <= LONG_PATH {
+        return None;
+    }
+    let text = text.replace('/', "\\");
+    if text.starts_with(r"\\?\") || text.starts_with(r"\\.\") {
+        return None;
+    }
+    if let Some(share) = text.strip_prefix(r"\\") {
+        return Some(format!(r"\\?\UNC\{share}"));
+    }
+    let b = text.as_bytes();
+    let absolute = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    absolute.then(|| format!(r"\\?\{text}"))
+}
+
 /// Creates a folder and its parents, with mode `0700` on Unix for the folder itself. On Windows a
 /// folder under the user's profile is already private to them; its access list isn't changed.
 pub fn make_private_dir(path: &Path) -> io::Result<()> {
@@ -292,6 +325,51 @@ mod tests {
         );
         make_private_dir(&dir.path().join("p")).unwrap();
         assert_eq!(is_private(&dir.path().join("p")).unwrap(), Some(true));
+    }
+
+    #[test]
+    fn a_long_windows_path_gets_the_long_form_and_others_stay() {
+        let long = format!(r"C:\Users\ana\agent-sync\projects\shop\{}", "a".repeat(240));
+        assert_eq!(
+            long_path_text(Os::Windows, &long),
+            Some(format!(r"\\?\{long}"))
+        );
+        let mixed = format!("C:/Users/ana/{}", "b".repeat(240));
+        assert_eq!(
+            long_path_text(Os::Windows, &mixed),
+            Some(format!(r"\\?\C:\Users\ana\{}", "b".repeat(240)))
+        );
+        let share = format!(r"\\server\share\{}", "c".repeat(240));
+        assert_eq!(
+            long_path_text(Os::Windows, &share),
+            Some(format!(r"\\?\UNC\server\share\{}", "c".repeat(240)))
+        );
+        let already = format!(r"\\?\C:\{}", "d".repeat(240));
+        assert_eq!(long_path_text(Os::Windows, &already), None);
+        assert_eq!(long_path_text(Os::Windows, &"e".repeat(300)), None);
+        assert_eq!(long_path_text(Os::Windows, r"C:\Users\ana\short.md"), None);
+        assert_eq!(
+            long_path_text(Os::MacOs, &format!("/{}", "f".repeat(300))),
+            None
+        );
+        assert_eq!(
+            long_path_text(Os::Linux, &format!("/{}", "f".repeat(300))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_long_path_is_written_and_read() {
+        let dir = TestDir::new("long");
+        let mut folder = dir.path().to_owned();
+        for n in 0..6 {
+            folder.push(format!("{n}{}", "x".repeat(60)));
+        }
+        let file = folder.join("notes.md");
+        assert!(file.to_string_lossy().len() > LONG_PATH);
+        fs::create_dir_all(long_path(&folder)).unwrap();
+        replace_file(&long_path(&file), b"long").unwrap();
+        assert_eq!(fs::read(long_path(&file)).unwrap(), b"long");
     }
 
     #[test]
