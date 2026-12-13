@@ -34,6 +34,10 @@ closed_list! {
         Expired = "expired", "This ran out.",
         /// The team would have no owner left.
         LastOwner = "last_owner", "A team needs an owner. Make someone else owner first.",
+        /// Another active project of the team has that name.
+        NameTaken = "name_taken", "Another project of this team has that name.",
+        /// A project file write would pass a limit of the project or the team.
+        QuotaFull = "quota_full", "This project is full (2,000 files or 200 MiB). Delete files or old versions you don't need.",
         /// The caller may not do this.
         NotAllowed = "not_allowed", "You can't do this.",
         /// The caller is not a member of the team any more.
@@ -74,7 +78,9 @@ impl Code {
             | Code::AlreadyAnswered
             | Code::WrongState
             | Code::Expired
-            | Code::LastOwner => 409,
+            | Code::LastOwner
+            | Code::NameTaken
+            | Code::QuotaFull => 409,
             Code::NotAllowed | Code::NotMember => 403,
             Code::SignedOut => 401,
             Code::NotFound => 404,

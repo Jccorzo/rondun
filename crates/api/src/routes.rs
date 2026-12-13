@@ -123,7 +123,82 @@ routes! {
     "local_repositories" Get  "/v0/local/repositories" - => "RepositoriesAnswer" Local,
     "local_tool_preview" Post "/v0/local/tools/{tool}/preview" "SetupPreviewRequest" => "SetupPreviewViewAnswer" Local,
     "local_tool_apply"   Post "/v0/local/tools/{tool}/apply" "SetupApply" => "ToolViewAnswer" Local,
+    "projects"           Get  "/v0/teams/{team}/projects" - => "ProjectsAnswer" Both,
+    "project"            Put  "/v0/teams/{team}/projects/{project}" "ProjectPut" => "ProjectViewAnswer" Both,
+    "project_delete"     Post "/v0/teams/{team}/projects/{project}/delete" "ProjectDelete" => "ProjectViewAnswer" Browser,
+    "repository_project" Get  "/v0/teams/{team}/repositories/{repository}/project" - => "RepositoryProjectAnswer" Both,
+    "repository_project_set" Put "/v0/teams/{team}/repositories/{repository}/project" "RepositoryProjectSet" => "RepositoryProjectAnswer" Both,
+    "shortcut"           Put  "/v0/teams/{team}/repositories/{repository}/shortcuts/{shortcut}" "ShortcutPut" => "ShortcutViewAnswer" Both,
+    "shortcut_remove"    Post "/v0/teams/{team}/repositories/{repository}/shortcuts/{shortcut}/remove" - => "ShortcutViewAnswer" Both,
+    "cloud_key_scope"    Get  "/v0/cloud-key" - => "CloudKeyScopeAnswer" Machine,
+    "project_changes"    Get  "/v0/teams/{team}/projects/{project}/changes" - => "ProjectChangesAnswer" Both,
+    "project_files"      Get  "/v0/teams/{team}/projects/{project}/files" - => "ProjectFilesAnswer" Both,
+    "project_file"       Get  "/v0/teams/{team}/projects/{project}/files/{file}" - => "ProjectFileContentAnswer" Both,
+    "project_file_versions" Get "/v0/teams/{team}/projects/{project}/files/{file}/versions" - => "ProjectFileVersionsAnswer" Both,
+    "project_file_write" Put  "/v0/teams/{team}/projects/{project}/files/{file}/writes/{write}" "ProjectFileWrite" => "ProjectFileWrittenAnswer" Both,
+    "project_file_delete" Post "/v0/teams/{team}/projects/{project}/files/{file}/delete" "ProjectFileDelete" => "ProjectFileViewAnswer" Both,
+    "project_file_restore" Post "/v0/teams/{team}/projects/{project}/files/{file}/restore" "ProjectFileRestore" => "ProjectFileViewAnswer" Both,
+    "project_file_resolve" Post "/v0/teams/{team}/projects/{project}/files/{file}/resolve" "ProjectFileResolve" => "ProjectFileViewAnswer" Both,
+    "project_file_share" Post "/v0/teams/{team}/projects/{project}/files/{file}/share" "ProjectFileShare" => "ProjectFileViewAnswer" Both,
+    "local_projects"     Get  "/v0/local/projects" - => "LocalProjectsAnswer" Local,
+    "local_project_files" Get "/v0/local/projects/{project}/files" - => "LocalProjectFilesAnswer" Local,
+    "local_project_file_versions" Get "/v0/local/projects/{project}/files/{file}/versions" - => "LocalFileVersionsAnswer" Local,
+    "local_project_file_restore" Post "/v0/local/projects/{project}/files/{file}/restore" "LocalFileRestore" => "LocalFileViewAnswer" Local,
+    "local_project_folder" Post "/v0/local/projects/{project}/folder" "FolderDecision" => "LocalProjectViewAnswer" Local,
+    "local_project_follow" Post "/v0/local/projects/{project}/follow" "FollowSet" => "LocalProjectViewAnswer" Local,
+    "local_project_share" Post "/v0/local/projects/{project}/share" "ProjectShare" => "LocalProjectViewAnswer" Local,
+    "local_project_sync" Post "/v0/local/projects/{project}/sync" - => "LocalProjectViewAnswer" Local,
+    "local_repository_project" Put "/v0/local/repositories/{repository}/project" "RepositoryProjectSet" => "LocalProjectViewAnswer" Local,
+    "local_shortcut"     Put  "/v0/local/repositories/{repository}/shortcuts/{shortcut}" "ShortcutPut" => "ShortcutViewAnswer" Local,
+    "local_shortcut_remove" Post "/v0/local/repositories/{repository}/shortcuts/{shortcut}/remove" - => "ShortcutViewAnswer" Local,
 }
+
+/// The routes of project files that a cloud key may call with its team's id (plan 07, 4.3):
+/// the handler then checks `rules::project::agent_reach` for the key's repository.
+pub const CLOUD_KEY_PROJECT_ROUTES: &[&str] = &[
+    "project_changes",
+    "project_files",
+    "project_file",
+    "project_file_versions",
+    "project_file_write",
+];
+
+/// The local socket routes of project files (plan 07, 4.6).
+pub const LOCAL_PROJECT_ROUTES: &[&str] = &[
+    "local_projects",
+    "local_project_files",
+    "local_project_file_versions",
+    "local_project_file_restore",
+    "local_project_folder",
+    "local_project_follow",
+    "local_project_share",
+    "local_project_sync",
+    "local_repository_project",
+    "local_shortcut",
+    "local_shortcut_remove",
+];
+
+/// The team routes of projects and project files (plan 07, 4.3). The local core doesn't serve
+/// them for the team `local`: on one machine the folder is the interface.
+pub const PROJECT_ROUTES: &[&str] = &[
+    "projects",
+    "project",
+    "project_delete",
+    "repository_project",
+    "repository_project_set",
+    "shortcut",
+    "shortcut_remove",
+    "cloud_key_scope",
+    "project_changes",
+    "project_files",
+    "project_file",
+    "project_file_versions",
+    "project_file_write",
+    "project_file_delete",
+    "project_file_restore",
+    "project_file_resolve",
+    "project_file_share",
+];
 
 /// The route of a name.
 pub fn route(name: &str) -> Option<&'static Route> {
@@ -251,9 +326,30 @@ mod tests {
                 r.path
             );
             assert!(r.path.starts_with("/v0/"), "{}", r.path);
-            if r.path.contains("/repositories/") {
+            if r.path.contains("/repositories/") && r.caller != Caller::Local {
                 assert!(r.path.starts_with(REPOSITORY), "{}", r.path);
             }
+        }
+    }
+
+    #[test]
+    fn the_project_route_lists_name_routes_that_exist() {
+        for name in PROJECT_ROUTES
+            .iter()
+            .chain(LOCAL_PROJECT_ROUTES)
+            .chain(CLOUD_KEY_PROJECT_ROUTES)
+        {
+            assert!(route(name).is_some(), "{name}");
+        }
+        for name in CLOUD_KEY_PROJECT_ROUTES {
+            assert!(PROJECT_ROUTES.contains(name), "{name}");
+        }
+        for name in LOCAL_PROJECT_ROUTES {
+            assert_eq!(route(name).unwrap().caller, Caller::Local, "{name}");
+        }
+        // No project route uses the server's storage links path.
+        for r in ROUTES {
+            assert!(!r.path.starts_with("/v0/files"), "{}", r.name);
         }
     }
 

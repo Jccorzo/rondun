@@ -79,6 +79,30 @@ pub const TOOLS: &[Tool] = &[
         input: "SuggestNoteInput",
         answer: "NoteViewAnswer",
     },
+    Tool {
+        name: "sync_files_list",
+        description: "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects.",
+        input: "FilesListInput",
+        answer: "FilesList",
+    },
+    Tool {
+        name: "sync_file_read",
+        description: "Read one project file as text. Returns `seen`, which you pass to sync_file_write.",
+        input: "FileReadInput",
+        answer: "FileRead",
+    },
+    Tool {
+        name: "sync_file_write",
+        description: "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Save plans as personal/plans/<name>.md.",
+        input: "FileWriteInput",
+        answer: "FileWritten",
+    },
+    Tool {
+        name: "sync_file_history",
+        description: "The saved versions of one project file, newest first, and the text of one of them.",
+        input: "FileHistoryInput",
+        answer: "FileHistory",
+    },
 ];
 
 /// `sync_board`.
@@ -155,6 +179,10 @@ pub struct ConfirmInput {
     pub failed: String,
     pub next: String,
     pub test_result: String,
+    /// Which steps of the stopped agent's plan are left, and what you would change. Required
+    /// when the handover has a plan.md.
+    #[serde(default)]
+    pub plan: Option<String>,
 }
 
 /// `sync_handoff`.
@@ -190,6 +218,10 @@ pub fn input_schema(tool: &str) -> Option<serde_json::Value> {
         "sync_confirm" => s::<ConfirmInput>(),
         "sync_handoff" => s::<HandoffInput>(),
         "sync_suggest_note" => s::<SuggestNoteInput>(),
+        "sync_files_list" => s::<crate::project::FilesListInput>(),
+        "sync_file_read" => s::<crate::project::FileReadInput>(),
+        "sync_file_write" => s::<crate::project::FileWriteInput>(),
+        "sync_file_history" => s::<crate::project::FileHistoryInput>(),
         _ => return None,
     })
 }

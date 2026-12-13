@@ -1,0 +1,22 @@
+{
+  "actions": [
+    {
+      "action": "remove_shortcut",
+      "allowed": true
+    }
+  ],
+  "created_at": 1797076800000,
+  "created_by": {
+    "id": "b0b00000-0000-4000-8000-000000000002",
+    "name": "Bob"
+  },
+  "id": "5c0e0000-0000-4000-8000-000000000001",
+  "prefix": "design/",
+  "repository": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+  "server_time": 1797163200000,
+  "source": {
+    "id": "9a0e0000-0000-4000-8000-000000000002",
+    "name": "brand"
+  },
+  "status": "lapsed"
+}

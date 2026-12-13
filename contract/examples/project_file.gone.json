@@ -1,0 +1,60 @@
+{
+  "actions": [
+    {
+      "action": "write_file",
+      "allowed": false,
+      "reason": "It is gone."
+    },
+    {
+      "action": "delete_file",
+      "allowed": false,
+      "reason": "It is gone."
+    },
+    {
+      "action": "restore_file",
+      "allowed": false,
+      "reason": "It is gone."
+    },
+    {
+      "action": "keep_both",
+      "allowed": false,
+      "reason": "It isn't an open conflict copy."
+    },
+    {
+      "action": "use_copy",
+      "allowed": false,
+      "reason": "It isn't an open conflict copy."
+    },
+    {
+      "action": "share_file",
+      "allowed": false,
+      "reason": "The team has it already."
+    }
+  ],
+  "changed_at": 1797162900000,
+  "changed_by": {
+    "cloud": false,
+    "machine": "Ana's MacBook",
+    "session": "5e55a1c0-0000-4000-8000-000000000001",
+    "surface": "agent",
+    "user": {
+      "id": "a0a00000-0000-4000-8000-000000000001",
+      "name": "Ana"
+    }
+  },
+  "conflict_of": null,
+  "executable": false,
+  "id": "f11e0000-0000-4000-8000-000000000001",
+  "kind": "delete",
+  "open_conflicts": 0,
+  "path": "notes/rollout.md",
+  "project": "9a0e0000-0000-4000-8000-000000000001",
+  "restorable_until": null,
+  "seq": 41,
+  "server_time": 1797163200000,
+  "sha256": null,
+  "size": null,
+  "status": "gone",
+  "version": 8,
+  "visibility": "team"
+}

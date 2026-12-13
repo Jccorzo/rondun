@@ -24,7 +24,23 @@
         "revoke_invitation",
         "revoke_cloud_key",
         "override_gate",
-        "tie_installation"
+        "tie_installation",
+        "write_file",
+        "delete_file",
+        "restore_file",
+        "restore_version",
+        "keep_both",
+        "use_copy",
+        "share_file",
+        "create_project",
+        "delete_project",
+        "move_repository",
+        "create_shortcut",
+        "remove_shortcut",
+        "follow_project",
+        "unfollow_project",
+        "put_back",
+        "confirm_deletes"
       ],
       "type": "string",
       "x-labels": {
@@ -34,22 +50,38 @@
         "change_settings": "Change settings",
         "claim": "Take",
         "close": "Close",
+        "confirm_deletes": "Yes, they are deleted",
+        "create_project": "New project",
+        "create_shortcut": "Add shortcut",
         "delete_checkpoint": "Delete saved work",
+        "delete_file": "Delete",
+        "delete_project": "Delete project",
+        "follow_project": "Keep on this machine",
         "hold_back": "Hold back",
         "invite": "Invite someone",
+        "keep_both": "Keep both",
+        "move_repository": "Move to another project",
         "override_gate": "Let it merge",
+        "put_back": "Put the files back",
         "reject_note": "Decline",
         "release": "Let go",
         "remove_machine": "Remove this machine",
         "remove_member": "Remove from the team",
+        "remove_shortcut": "Remove shortcut",
         "reopen": "Allow taking again",
+        "restore_file": "Restore",
+        "restore_version": "Restore this version",
         "retire_note": "Retire",
         "revoke": "Stop this session",
         "revoke_cloud_key": "Revoke this key",
         "revoke_invitation": "Revoke",
+        "share_file": "Share with the team",
         "take_over": "Take over",
         "tie_installation": "Connect to this team",
-        "withdraw": "Withdraw"
+        "unfollow_project": "Stop keeping on this machine",
+        "use_copy": "Use this version",
+        "withdraw": "Withdraw",
+        "write_file": "Save"
       }
     },
     "ActionOrUnknown": {
@@ -1106,6 +1138,51 @@
       "description": "A cloud key's id (a UUID, made by the browser that creates it).",
       "type": "string"
     },
+    "CloudKeyScopeAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "person": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "repository_name": {
+          "type": "string"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "shortcuts": {
+          "items": {
+            "$ref": "#/$defs/ShortcutView"
+          },
+          "type": "array"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "server_time",
+        "team",
+        "repository",
+        "repository_name",
+        "person",
+        "shortcuts"
+      ],
+      "type": "object"
+    },
     "CloudKeyStatus": {
       "enum": [
         "active",
@@ -1286,6 +1363,14 @@
         "next": {
           "type": "string"
         },
+        "plan": {
+          "default": null,
+          "description": "Which steps of the stopped agent's plan are left, and what you would change. Required\nwhen the handover has a plan.md.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "session": {
           "$ref": "#/$defs/SessionHandle"
         },
@@ -1300,6 +1385,28 @@
         "failed",
         "next",
         "test_result"
+      ],
+      "type": "object"
+    },
+    "ConflictOf": {
+      "description": "The file a conflict copy was meant for.",
+      "properties": {
+        "base_version": {
+          "description": "The version its writer had seen.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "path",
+        "base_version"
       ],
       "type": "object"
     },
@@ -1528,6 +1635,62 @@
             "about"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ProjectFileNow",
+          "description": "For a project file write refused as `stale`: the file now, and the copy that keeps the\ncaller's content.",
+          "properties": {
+            "about": {
+              "const": "project_file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ProjectView",
+          "description": "For `name_taken`, `id_reused` and a repository move refused as `stale`: the project in\nthe way.",
+          "properties": {
+            "about": {
+              "const": "project",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ShortcutView",
+          "description": "For a shortcut refused as `id_reused`: the shortcut with that id.",
+          "properties": {
+            "about": {
+              "const": "shortcut",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/LocalProjectView",
+          "description": "For a local folder decision refused as `stale`: the project on this machine now.",
+          "properties": {
+            "about": {
+              "const": "local_project",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1704,6 +1867,243 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "FileAuthor": {
+      "description": "Who made a version.",
+      "properties": {
+        "cloud": {
+          "type": "boolean"
+        },
+        "machine": {
+          "description": "The machine's name; `None` for a browser or a cloud key.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "surface": {
+          "$ref": "#/$defs/SurfaceOrUnknown"
+        },
+        "user": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None` when the account is gone (\"someone who left\")."
+        }
+      },
+      "required": [
+        "cloud",
+        "surface"
+      ],
+      "type": "object"
+    },
+    "FileCounts": {
+      "description": "How many files of a project on this machine stand where.",
+      "properties": {
+        "conflicts": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "files": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "held_back": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "incoming": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "pending": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "refused": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "files",
+        "pending",
+        "held_back",
+        "conflicts",
+        "refused",
+        "incoming"
+      ],
+      "type": "object"
+    },
+    "FileEntry": {
+      "description": "One file, as a tool shows it.",
+      "properties": {
+        "changed_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "conflict_of": {
+          "description": "Set for a conflict copy: the path it was meant for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "held": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileHeldOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it isn't sent, when it isn't."
+        },
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "seen": {
+          "description": "The SHA-256 of the content on this machine: pass it as `seen` to write.",
+          "type": "string"
+        },
+        "size": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "visibility": {
+          "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
+        },
+        "word": {
+          "$ref": "#/$defs/ProjectFileWordOrUnknown"
+        }
+      },
+      "required": [
+        "project",
+        "path",
+        "visibility",
+        "size",
+        "changed_at",
+        "word",
+        "read_only",
+        "seen"
+      ],
+      "type": "object"
+    },
+    "FileHistory": {
+      "description": "What `sync_file_history` answers.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/FileEntry"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/FileHistoryEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "file",
+        "versions"
+      ],
+      "type": "object"
+    },
+    "FileHistoryEntry": {
+      "description": "One version in `sync_file_history`, newest first.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectFileVersionKindOrUnknown"
+        },
+        "made_by": {
+          "$ref": "#/$defs/ProjectFileVersionSourceOrUnknown"
+        },
+        "seen": {
+          "description": "Its SHA-256; `None` for a delete.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "This machine's number for it: pass it as `version` to read it.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "kind",
+        "at",
+        "made_by"
+      ],
+      "type": "object"
+    },
+    "FileHistoryInput": {
+      "description": "`sync_file_history`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        },
+        "version": {
+          "description": "Also return this version's text.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "path"
+      ],
+      "type": "object"
+    },
     "FileLink": {
       "description": "A link to upload or download one file.",
       "properties": {
@@ -1721,6 +2121,205 @@
         "name",
         "url",
         "expires_at"
+      ],
+      "type": "object"
+    },
+    "FileRead": {
+      "description": "What `sync_file_read` answers.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/FileEntry"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "text"
+      ],
+      "type": "object"
+    },
+    "FileReadInput": {
+      "description": "`sync_file_read`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        },
+        "version": {
+          "description": "A number from sync_file_history. Default: the content now.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "path"
+      ],
+      "type": "object"
+    },
+    "FileWriteId": {
+      "description": "One attempt to save a project file (a UUID, made by the caller): a retry sends the same id\nand gets the same answer.",
+      "type": "string"
+    },
+    "FileWriteInput": {
+      "description": "`sync_file_write`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "seen": {
+          "description": "`seen` from your last read or list of this file. Leave out only for a new file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "path",
+        "text"
+      ],
+      "type": "object"
+    },
+    "FileWritten": {
+      "description": "What `sync_file_write` answers.",
+      "properties": {
+        "created": {
+          "type": "boolean"
+        },
+        "file": {
+          "$ref": "#/$defs/FileEntry"
+        }
+      },
+      "required": [
+        "file",
+        "created"
+      ],
+      "type": "object"
+    },
+    "FilesEvent": {
+      "description": "The socket event after anything changed for a project: `{\"type\":\"files\",\"project\":\"…\"}`.",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "type": "object"
+    },
+    "FilesList": {
+      "description": "What `sync_files_list` answers.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/FileEntry"
+          },
+          "type": "array"
+        },
+        "folder": {
+          "description": "The folder on this machine, as a full path. `None` when the project isn't kept here.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "more": {
+          "description": "True when there were more than 500; narrow the prefix.",
+          "type": "boolean"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "read_only": {
+          "description": "Other places this session may read.",
+          "items": {
+            "$ref": "#/$defs/ReadOnlyPlace"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "project",
+        "files",
+        "read_only",
+        "more"
+      ],
+      "type": "object"
+    },
+    "FilesListInput": {
+      "description": "`sync_files_list`.",
+      "properties": {
+        "prefix": {
+          "description": "Only paths that start with this. Example: \"plans/\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "description": "Another project's name, to list what a shortcut shows. Default: this repository's project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "FolderDecision": {
+      "description": "`POST /v0/local/projects/{project}/folder`: the person's decision on a missing folder.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/ProjectFolderChoice"
+        },
+        "seen": {
+          "$ref": "#/$defs/ProjectFolder",
+          "description": "The folder's state the person saw; another one now is `stale`."
+        }
+      },
+      "required": [
+        "decision",
+        "seen"
+      ],
+      "type": "object"
+    },
+    "FollowSet": {
+      "description": "`POST /v0/local/projects/{project}/follow`.",
+      "properties": {
+        "follow": {
+          "$ref": "#/$defs/ProjectFollow"
+        }
+      },
+      "required": [
+        "follow"
       ],
       "type": "object"
     },
@@ -3081,6 +3680,501 @@
       ],
       "type": "object"
     },
+    "LocalFileRestore": {
+      "description": "`POST …/files/{file}/restore` on the socket: write an old content as a new edit.",
+      "properties": {
+        "n": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "seen": {
+          "description": "The content on disk the person saw; `None`: no file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "n"
+      ],
+      "type": "object"
+    },
+    "LocalFileVersion": {
+      "description": "One content in this machine's history of a file.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "kept": {
+          "description": "Its bytes are still in the blob folder.",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectFileVersionKindOrUnknown"
+        },
+        "made_by": {
+          "$ref": "#/$defs/ProjectFileVersionSourceOrUnknown"
+        },
+        "n": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "server_version": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "n",
+        "kind",
+        "at",
+        "made_by",
+        "kept"
+      ],
+      "type": "object"
+    },
+    "LocalFileVersionsAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/LocalFileView"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/LocalFileVersion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "file",
+        "versions"
+      ],
+      "type": "object"
+    },
+    "LocalFileView": {
+      "description": "A file as this machine has it.",
+      "properties": {
+        "changed_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "conflict_of": {
+          "description": "The path of the file a conflict copy was meant for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "held": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileHeldOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "plan_of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The session whose saved plan this file is."
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The server's refusal, for `refused`."
+        },
+        "seen": {
+          "description": "The SHA-256 of the content on disk: what a restore sends as `seen`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "visibility": {
+          "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
+        },
+        "word": {
+          "$ref": "#/$defs/ProjectFileWordOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "visibility",
+        "word",
+        "changed_at"
+      ],
+      "type": "object"
+    },
+    "LocalFileViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "changed_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "conflict_of": {
+          "description": "The path of the file a conflict copy was meant for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "held": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileHeldOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "plan_of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The session whose saved plan this file is."
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The server's refusal, for `refused`."
+        },
+        "seen": {
+          "description": "The SHA-256 of the content on disk: what a restore sends as `seen`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "size": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "visibility": {
+          "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
+        },
+        "word": {
+          "$ref": "#/$defs/ProjectFileWordOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "path",
+        "visibility",
+        "word",
+        "changed_at"
+      ],
+      "type": "object"
+    },
+    "LocalProjectFilesAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/LocalFileView"
+          },
+          "type": "array"
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "project",
+        "files",
+        "more"
+      ],
+      "type": "object"
+    },
+    "LocalProjectView": {
+      "description": "A project as this machine keeps it.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "counts": {
+          "$ref": "#/$defs/FileCounts"
+        },
+        "folder": {
+          "description": "The folder's full path on this machine.",
+          "type": "string"
+        },
+        "folder_state": {
+          "$ref": "#/$defs/ProjectFolderOrUnknown"
+        },
+        "follow": {
+          "$ref": "#/$defs/ProjectFollowOrUnknown"
+        },
+        "home": {
+          "$ref": "#/$defs/HomeOrUnknown"
+        },
+        "last_sync_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "missing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MissingFiles"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "repositories": {
+          "items": {
+            "$ref": "#/$defs/RepositoryRef"
+          },
+          "type": "array"
+        },
+        "shortcuts": {
+          "items": {
+            "$ref": "#/$defs/ShortcutView"
+          },
+          "type": "array"
+        },
+        "stopped": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why sending stopped for the whole project, if it did."
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "home",
+        "follow",
+        "folder",
+        "folder_state",
+        "repositories",
+        "shortcuts",
+        "counts",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "LocalProjectViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "counts": {
+          "$ref": "#/$defs/FileCounts"
+        },
+        "folder": {
+          "description": "The folder's full path on this machine.",
+          "type": "string"
+        },
+        "folder_state": {
+          "$ref": "#/$defs/ProjectFolderOrUnknown"
+        },
+        "follow": {
+          "$ref": "#/$defs/ProjectFollowOrUnknown"
+        },
+        "home": {
+          "$ref": "#/$defs/HomeOrUnknown"
+        },
+        "last_sync_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "missing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MissingFiles"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "repositories": {
+          "items": {
+            "$ref": "#/$defs/RepositoryRef"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "shortcuts": {
+          "items": {
+            "$ref": "#/$defs/ShortcutView"
+          },
+          "type": "array"
+        },
+        "stopped": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why sending stopped for the whole project, if it did."
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "server_time",
+        "project",
+        "home",
+        "follow",
+        "folder",
+        "folder_state",
+        "repositories",
+        "shortcuts",
+        "counts",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "LocalProjectsAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/LocalProjectView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "projects"
+      ],
+      "type": "object"
+    },
     "LocalRepository": {
       "description": "A repository this machine watches, with its folder.",
       "properties": {
@@ -3844,6 +4938,26 @@
       ],
       "type": "string"
     },
+    "MissingFiles": {
+      "description": "For a folder at `many_missing`: how many files are gone, and up to 20 of their paths.",
+      "properties": {
+        "count": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "count",
+        "paths"
+      ],
+      "type": "object"
+    },
     "NoteCounts": {
       "description": "The counts of the notes screen.",
       "properties": {
@@ -4307,6 +5421,1104 @@
       ],
       "type": "object"
     },
+    "ProjectChangesAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "files": {
+          "description": "Files changed after the cursor that the caller may see, oldest change first.",
+          "items": {
+            "$ref": "#/$defs/ProjectFileView"
+          },
+          "type": "array"
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "next_after": {
+          "description": "Send this as `after` next time.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "reset": {
+          "description": "True when `after` was beyond the project's newest change: start again from 0.",
+          "type": "boolean"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "project",
+        "files",
+        "next_after",
+        "more",
+        "reset"
+      ],
+      "type": "object"
+    },
+    "ProjectDelete": {
+      "description": "`POST …/projects/{project}/delete`. `name` must equal the project's name.",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProjectFileContentAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "content": {
+          "description": "Base64.",
+          "type": "string"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileView"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "version": {
+          "$ref": "#/$defs/ProjectFileVersionView"
+        }
+      },
+      "required": [
+        "server_time",
+        "file",
+        "version",
+        "content"
+      ],
+      "type": "object"
+    },
+    "ProjectFileDelete": {
+      "description": "`POST …/files/{file}/delete`.",
+      "properties": {
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "write": {
+          "$ref": "#/$defs/FileWriteId"
+        }
+      },
+      "required": [
+        "write",
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFileHeld": {
+      "enum": [
+        "secret",
+        "secret_file",
+        "too_large",
+        "bad_name"
+      ],
+      "type": "string",
+      "x-labels": {
+        "bad_name": "Its name can't be used on every system",
+        "secret": "It holds a secret",
+        "secret_file": "Key and .env files stay on this machine",
+        "too_large": "It is over 1 MiB"
+      }
+    },
+    "ProjectFileHeldOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileHeld"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFileId": {
+      "description": "A project file's id (a UUID, made by the machine or browser that creates the file).",
+      "type": "string"
+    },
+    "ProjectFileNow": {
+      "description": "The `current` of a write refused as `stale`: the file now, and the copy that keeps the\ncaller's content. `conflict_copy` is `None` for a delete or restore refused as `stale`.",
+      "properties": {
+        "conflict_copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileView"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "ProjectFileResolve": {
+      "description": "`POST …/files/{file}/resolve`, on a conflict copy.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ProjectFileResolve2"
+        },
+        "seen_original": {
+          "description": "For `use_copy`: the original's version the person saw.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "write": {
+          "$ref": "#/$defs/FileWriteId"
+        }
+      },
+      "required": [
+        "write",
+        "action"
+      ],
+      "type": "object"
+    },
+    "ProjectFileResolve2": {
+      "enum": [
+        "keep_both",
+        "use_copy"
+      ],
+      "type": "string",
+      "x-labels": {
+        "keep_both": "Keep both",
+        "use_copy": "Use this version"
+      }
+    },
+    "ProjectFileRestore": {
+      "description": "`POST …/files/{file}/restore`.",
+      "properties": {
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "version": {
+          "description": "The version whose content comes back. `None`: undo the delete.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "write": {
+          "$ref": "#/$defs/FileWriteId"
+        }
+      },
+      "required": [
+        "write",
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFileShare": {
+      "description": "`POST …/files/{file}/share`: a personal file becomes a new team file.",
+      "properties": {
+        "new_file": {
+          "$ref": "#/$defs/ProjectFileId",
+          "description": "The id of the new team file."
+        },
+        "path": {
+          "description": "Where it goes. `None`: the same path without `personal/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "write": {
+          "$ref": "#/$defs/FileWriteId"
+        }
+      },
+      "required": [
+        "write",
+        "new_file",
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFileStatus": {
+      "enum": [
+        "live",
+        "deleted",
+        "gone"
+      ],
+      "type": "string",
+      "x-labels": {
+        "deleted": "Deleted",
+        "gone": "Gone",
+        "live": "In the project"
+      }
+    },
+    "ProjectFileStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFileVersionKind": {
+      "enum": [
+        "write",
+        "delete",
+        "restore"
+      ],
+      "type": "string",
+      "x-labels": {
+        "delete": "Deleted",
+        "restore": "Restored",
+        "write": "Saved"
+      }
+    },
+    "ProjectFileVersionKindOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileVersionKind"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFileVersionSource": {
+      "enum": [
+        "folder",
+        "tool",
+        "plan",
+        "team"
+      ],
+      "type": "string",
+      "x-labels": {
+        "folder": "Found in the folder",
+        "plan": "Saved session plan",
+        "team": "From the team",
+        "tool": "Written by an agent"
+      }
+    },
+    "ProjectFileVersionSourceOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileVersionSource"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFileVersionStatus": {
+      "enum": [
+        "stored",
+        "expired",
+        "purged"
+      ],
+      "type": "string",
+      "x-labels": {
+        "expired": "No longer kept",
+        "purged": "No longer kept",
+        "stored": "Kept"
+      }
+    },
+    "ProjectFileVersionStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileVersionStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFileVersionView": {
+      "description": "One version of a file.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "base_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "by": {
+          "$ref": "#/$defs/FileAuthor"
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectFileVersionKindOrUnknown"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectFileVersionStatusOrUnknown"
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "write": {
+          "$ref": "#/$defs/FileWriteId"
+        }
+      },
+      "required": [
+        "write",
+        "version",
+        "kind",
+        "status",
+        "base_version",
+        "executable",
+        "at",
+        "by",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ProjectFileVersionsAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ProjectFileView"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/ProjectFileVersionView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "file",
+        "versions"
+      ],
+      "type": "object"
+    },
+    "ProjectFileView": {
+      "description": "One file of a project, at its newest version.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "changed_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "changed_by": {
+          "$ref": "#/$defs/FileAuthor"
+        },
+        "conflict_of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConflictOf"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set while this file is an unresolved conflict copy."
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectFileVersionKindOrUnknown"
+        },
+        "open_conflicts": {
+          "description": "How many unresolved conflict copies this file has.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "restorable_until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When a deleted file stops being restorable."
+        },
+        "seq": {
+          "description": "The project's change number of that version.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "sha256": {
+          "description": "Lower-case hex.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "`None` when the newest version is a delete.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectFileStatusOrUnknown"
+        },
+        "version": {
+          "description": "The newest version.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "visibility": {
+          "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "path",
+        "visibility",
+        "status",
+        "version",
+        "kind",
+        "seq",
+        "executable",
+        "changed_at",
+        "changed_by",
+        "open_conflicts",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ProjectFileViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "changed_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "changed_by": {
+          "$ref": "#/$defs/FileAuthor"
+        },
+        "conflict_of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConflictOf"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set while this file is an unresolved conflict copy."
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectFileVersionKindOrUnknown"
+        },
+        "open_conflicts": {
+          "description": "How many unresolved conflict copies this file has.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "restorable_until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When a deleted file stops being restorable."
+        },
+        "seq": {
+          "description": "The project's change number of that version.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "sha256": {
+          "description": "Lower-case hex.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "`None` when the newest version is a delete.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectFileStatusOrUnknown"
+        },
+        "version": {
+          "description": "The newest version.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "visibility": {
+          "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "project",
+        "path",
+        "visibility",
+        "status",
+        "version",
+        "kind",
+        "seq",
+        "executable",
+        "changed_at",
+        "changed_by",
+        "open_conflicts",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ProjectFileVisibility": {
+      "enum": [
+        "personal",
+        "team"
+      ],
+      "type": "string",
+      "x-labels": {
+        "personal": "Only you",
+        "team": "The team"
+      }
+    },
+    "ProjectFileVisibilityOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileVisibility"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFileWord": {
+      "enum": [
+        "only_here",
+        "pending",
+        "synced",
+        "incoming",
+        "held_back",
+        "refused",
+        "conflict"
+      ],
+      "type": "string",
+      "x-labels": {
+        "conflict": "Conflict: both versions kept",
+        "held_back": "Not sent",
+        "incoming": "A newer version is coming",
+        "only_here": "Only on this machine",
+        "pending": "Waiting to send",
+        "refused": "Refused by the team server",
+        "synced": "Up to date"
+      }
+    },
+    "ProjectFileWordOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileWord"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFileWrite": {
+      "description": "`PUT …/files/{file}/writes/{write}`: one save. A retry sends the same write id and bytes.",
+      "properties": {
+        "base_version": {
+          "description": "The version the caller saw. 0: none.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "content": {
+          "description": "Base64.",
+          "type": "string"
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sha256": {
+          "description": "SHA-256 of the bytes, lower-case hex. The server checks it: `bad_input` if it differs.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "base_version",
+        "content",
+        "sha256",
+        "executable"
+      ],
+      "type": "object"
+    },
+    "ProjectFileWrittenAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "created": {
+          "type": "boolean"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileView"
+        },
+        "restored": {
+          "description": "True when the file was deleted and this write brought it back.",
+          "type": "boolean"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "unchanged": {
+          "description": "True when the file already had this content and nothing was stored.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "server_time",
+        "file",
+        "created",
+        "restored",
+        "unchanged"
+      ],
+      "type": "object"
+    },
+    "ProjectFilesAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/ProjectFileView"
+          },
+          "type": "array"
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectView"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "project",
+        "files",
+        "more"
+      ],
+      "type": "object"
+    },
+    "ProjectFolder": {
+      "enum": [
+        "ok",
+        "missing",
+        "many_missing"
+      ],
+      "type": "string",
+      "x-labels": {
+        "many_missing": "Many files are gone",
+        "missing": "Folder not found",
+        "ok": "In place"
+      }
+    },
+    "ProjectFolderChoice": {
+      "enum": [
+        "put_back",
+        "delete_them"
+      ],
+      "type": "string",
+      "x-labels": {
+        "delete_them": "Yes, they are deleted",
+        "put_back": "Put the files back"
+      }
+    },
+    "ProjectFolderOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFolder"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFollow": {
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string",
+      "x-labels": {
+        "off": "Not kept on this machine",
+        "on": "Kept on this machine"
+      }
+    },
+    "ProjectFollowOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFollow"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectId": {
+      "description": "A project's id (a UUID, made by whoever proposes the project).",
+      "type": "string"
+    },
+    "ProjectPut": {
+      "description": "`PUT …/projects/{project}`: make a project with the id the caller made.",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProjectRef": {
+      "description": "A project, as answers name it.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProjectShare": {
+      "description": "`POST /v0/local/projects/{project}/share`.",
+      "properties": {
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "team"
+      ],
+      "type": "object"
+    },
+    "ProjectState": {
+      "enum": [
+        "active",
+        "deleting",
+        "deleted"
+      ],
+      "type": "string",
+      "x-labels": {
+        "active": "Active",
+        "deleted": "Deleted",
+        "deleting": "Deleting"
+      }
+    },
+    "ProjectStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectView": {
+      "description": "A project of a team.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "live_files": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "max_files": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "open_conflicts": {
+          "default": 0,
+          "description": "Open conflict copies in the project that this reader may see.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "repositories": {
+          "items": {
+            "$ref": "#/$defs/RepositoryRef"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "The project's newest change number.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ProjectStateOrUnknown"
+        },
+        "stored_bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "id",
+        "team",
+        "name",
+        "state",
+        "repositories",
+        "seq",
+        "live_files",
+        "stored_bytes",
+        "max_files",
+        "max_bytes",
+        "created_at",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ProjectViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "live_files": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "max_bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "max_files": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "open_conflicts": {
+          "default": 0,
+          "description": "Open conflict copies in the project that this reader may see.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "repositories": {
+          "items": {
+            "$ref": "#/$defs/RepositoryRef"
+          },
+          "type": "array"
+        },
+        "seq": {
+          "description": "The project's newest change number.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/ProjectStateOrUnknown"
+        },
+        "stored_bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "team",
+        "name",
+        "state",
+        "repositories",
+        "seq",
+        "live_files",
+        "stored_bytes",
+        "max_files",
+        "max_bytes",
+        "created_at",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ProjectsAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/ProjectView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "projects"
+      ],
+      "type": "object"
+    },
+    "ReadOnlyPlace": {
+      "description": "One place of another project this session may read.",
+      "properties": {
+        "prefix": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "prefix"
+      ],
+      "type": "object"
+    },
     "RefusalCode": {
       "enum": [
         "item_taken",
@@ -4322,6 +6534,8 @@
         "wrong_state",
         "expired",
         "last_owner",
+        "name_taken",
+        "quota_full",
         "not_allowed",
         "not_member",
         "signed_out",
@@ -4344,11 +6558,13 @@
         "item_taken": "Someone else holds this item.",
         "last_owner": "A team needs an owner. Make someone else owner first.",
         "local_store": "agent-sync's store on this machine failed. Try again.",
+        "name_taken": "Another project of this team has that name.",
         "no_answer": "The team server didn't answer. Try again when it can be reached.",
         "not_allowed": "You can't do this.",
         "not_found": "Not found.",
         "not_member": "You are not in this team any more.",
         "path_held": "Another claim holds this path.",
+        "quota_full": "This project is full (2,000 files or 200 MiB). Delete files or old versions you don't need.",
         "session_busy": "This session already holds another item. Release it first.",
         "session_over": "This session is over. Stop writing; don't start a new session by itself.",
         "signed_out": "Sign in again.",
@@ -4417,6 +6633,64 @@
     "RepositoryId": {
       "description": "A repository's id (a UUID, made by the machine).",
       "type": "string"
+    },
+    "RepositoryProjectAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "attached_now": {
+          "description": "False when the repository already had a project and it was returned instead.",
+          "type": "boolean"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectView"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "shortcuts": {
+          "items": {
+            "$ref": "#/$defs/ShortcutView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "project",
+        "shortcuts",
+        "attached_now"
+      ],
+      "type": "object"
+    },
+    "RepositoryProjectSet": {
+      "description": "`PUT …/repositories/{repository}/project`.",
+      "properties": {
+        "name": {
+          "description": "The name, when `project` doesn't exist yet.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "seen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project the caller saw the repository in. Set only to move it."
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "type": "object"
     },
     "RepositoryRef": {
       "description": "A repository, as answers name it.",
@@ -5111,6 +7385,156 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "ShortcutId": {
+      "description": "A shortcut's id (a UUID, made by the person's browser, app or command).",
+      "type": "string"
+    },
+    "ShortcutPut": {
+      "description": "`PUT …/repositories/{repository}/shortcuts/{shortcut}`.",
+      "properties": {
+        "prefix": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "source",
+        "prefix"
+      ],
+      "type": "object"
+    },
+    "ShortcutStatus": {
+      "enum": [
+        "active",
+        "lapsed",
+        "source_gone",
+        "removed"
+      ],
+      "type": "string",
+      "x-labels": {
+        "active": "Active",
+        "lapsed": "Its maker left the team",
+        "removed": "Removed",
+        "source_gone": "The other project was deleted"
+      }
+    },
+    "ShortcutStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ShortcutStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ShortcutView": {
+      "description": "A read-only view, for one repository's agents, of a folder or file of another project.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "created_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ShortcutId"
+        },
+        "prefix": {
+          "description": "`''`: the whole project; `design/`: a folder; `plans/rollout.md`: one file.",
+          "type": "string"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "source": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "status": {
+          "$ref": "#/$defs/ShortcutStatusOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "repository",
+        "source",
+        "prefix",
+        "status",
+        "created_at",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ShortcutViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "created_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ShortcutId"
+        },
+        "prefix": {
+          "description": "`''`: the whole project; `design/`: a folder; `plans/rollout.md`: one file.",
+          "type": "string"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "source": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "status": {
+          "$ref": "#/$defs/ShortcutStatusOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "repository",
+        "source",
+        "prefix",
+        "status",
+        "created_at",
+        "actions"
+      ],
+      "type": "object"
+    },
     "SignInAnswer": {
       "description": "The code to show, and where the person approves it.",
       "properties": {
@@ -5274,6 +7698,20 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/FilesEvent",
+          "description": "Something changed for a project on this machine: reload its files.",
+          "properties": {
+            "type": {
+              "const": "files",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5323,6 +7761,32 @@
         "body"
       ],
       "type": "object"
+    },
+    "Surface": {
+      "enum": [
+        "browser",
+        "app",
+        "command",
+        "agent"
+      ],
+      "type": "string",
+      "x-labels": {
+        "agent": "Agent",
+        "app": "Desktop app",
+        "browser": "Browser",
+        "command": "Command"
+      }
+    },
+    "SurfaceOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Surface"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "TakeoverAccept": {
       "description": "`POST /takeovers/{takeover}:accept`: the new session.",
@@ -5385,6 +7849,13 @@
         },
         "next": {
           "type": "string"
+        },
+        "plan": {
+          "description": "Which steps of the stopped agent's plan are left, in the new agent's words.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "session": {
           "$ref": "#/$defs/SessionId"
@@ -6949,6 +9420,70 @@
         {
           "label": "Connect to this team",
           "word": "tie_installation"
+        },
+        {
+          "label": "Save",
+          "word": "write_file"
+        },
+        {
+          "label": "Delete",
+          "word": "delete_file"
+        },
+        {
+          "label": "Restore",
+          "word": "restore_file"
+        },
+        {
+          "label": "Restore this version",
+          "word": "restore_version"
+        },
+        {
+          "label": "Keep both",
+          "word": "keep_both"
+        },
+        {
+          "label": "Use this version",
+          "word": "use_copy"
+        },
+        {
+          "label": "Share with the team",
+          "word": "share_file"
+        },
+        {
+          "label": "New project",
+          "word": "create_project"
+        },
+        {
+          "label": "Delete project",
+          "word": "delete_project"
+        },
+        {
+          "label": "Move to another project",
+          "word": "move_repository"
+        },
+        {
+          "label": "Add shortcut",
+          "word": "create_shortcut"
+        },
+        {
+          "label": "Remove shortcut",
+          "word": "remove_shortcut"
+        },
+        {
+          "label": "Keep on this machine",
+          "word": "follow_project"
+        },
+        {
+          "label": "Stop keeping on this machine",
+          "word": "unfollow_project"
+        },
+        {
+          "label": "Put the files back",
+          "word": "put_back"
+        },
+        {
+          "label": "Yes, they are deleted",
+          "word": "confirm_deletes"
         }
       ]
     },
@@ -7031,6 +9566,14 @@
           "word": "last_owner"
         },
         {
+          "label": "Another project of this team has that name.",
+          "word": "name_taken"
+        },
+        {
+          "label": "This project is full (2,000 files or 200 MiB). Delete files or old versions you don't need.",
+          "word": "quota_full"
+        },
+        {
           "label": "You can't do this.",
           "word": "not_allowed"
         },
@@ -7069,6 +9612,346 @@
         {
           "label": "agent-sync's store on this machine failed. Try again.",
           "word": "local_store"
+        }
+      ]
+    },
+    {
+      "list": "project_state",
+      "type": "ProjectState",
+      "words": [
+        {
+          "label": "Active",
+          "word": "active"
+        },
+        {
+          "label": "Deleting",
+          "word": "deleting"
+        },
+        {
+          "label": "Deleted",
+          "word": "deleted"
+        }
+      ]
+    },
+    {
+      "list": "shortcut_state",
+      "type": "ShortcutState",
+      "words": [
+        {
+          "label": "Active",
+          "word": "active"
+        },
+        {
+          "label": "Removed",
+          "word": "removed"
+        }
+      ]
+    },
+    {
+      "list": "shortcut_status",
+      "type": "ShortcutStatus",
+      "words": [
+        {
+          "label": "Active",
+          "word": "active"
+        },
+        {
+          "label": "Its maker left the team",
+          "word": "lapsed"
+        },
+        {
+          "label": "The other project was deleted",
+          "word": "source_gone"
+        },
+        {
+          "label": "Removed",
+          "word": "removed"
+        }
+      ]
+    },
+    {
+      "list": "project_folder",
+      "type": "ProjectFolder",
+      "words": [
+        {
+          "label": "In place",
+          "word": "ok"
+        },
+        {
+          "label": "Folder not found",
+          "word": "missing"
+        },
+        {
+          "label": "Many files are gone",
+          "word": "many_missing"
+        }
+      ]
+    },
+    {
+      "list": "project_folder_choice",
+      "type": "ProjectFolderChoice",
+      "words": [
+        {
+          "label": "Put the files back",
+          "word": "put_back"
+        },
+        {
+          "label": "Yes, they are deleted",
+          "word": "delete_them"
+        }
+      ]
+    },
+    {
+      "list": "project_follow",
+      "type": "ProjectFollow",
+      "words": [
+        {
+          "label": "Kept on this machine",
+          "word": "on"
+        },
+        {
+          "label": "Not kept on this machine",
+          "word": "off"
+        }
+      ]
+    },
+    {
+      "list": "project_file_state",
+      "type": "ProjectFileState",
+      "words": [
+        {
+          "label": "In the project",
+          "word": "live"
+        },
+        {
+          "label": "Deleted",
+          "word": "deleted"
+        },
+        {
+          "label": "Gone",
+          "word": "purged"
+        }
+      ]
+    },
+    {
+      "list": "project_file_status",
+      "type": "ProjectFileStatus",
+      "words": [
+        {
+          "label": "In the project",
+          "word": "live"
+        },
+        {
+          "label": "Deleted",
+          "word": "deleted"
+        },
+        {
+          "label": "Gone",
+          "word": "gone"
+        }
+      ]
+    },
+    {
+      "list": "project_file_version_kind",
+      "type": "ProjectFileVersionKind",
+      "words": [
+        {
+          "label": "Saved",
+          "word": "write"
+        },
+        {
+          "label": "Deleted",
+          "word": "delete"
+        },
+        {
+          "label": "Restored",
+          "word": "restore"
+        }
+      ]
+    },
+    {
+      "list": "project_file_version_state",
+      "type": "ProjectFileVersionState",
+      "words": [
+        {
+          "label": "Kept",
+          "word": "stored"
+        },
+        {
+          "label": "No longer kept",
+          "word": "purged"
+        }
+      ]
+    },
+    {
+      "list": "project_file_version_status",
+      "type": "ProjectFileVersionStatus",
+      "words": [
+        {
+          "label": "Kept",
+          "word": "stored"
+        },
+        {
+          "label": "No longer kept",
+          "word": "expired"
+        },
+        {
+          "label": "No longer kept",
+          "word": "purged"
+        }
+      ]
+    },
+    {
+      "list": "project_file_visibility",
+      "type": "ProjectFileVisibility",
+      "words": [
+        {
+          "label": "Only you",
+          "word": "personal"
+        },
+        {
+          "label": "The team",
+          "word": "team"
+        }
+      ]
+    },
+    {
+      "list": "project_file_sync",
+      "type": "ProjectFileSync",
+      "words": [
+        {
+          "label": "Waiting to send",
+          "word": "pending"
+        },
+        {
+          "label": "Up to date",
+          "word": "synced"
+        },
+        {
+          "label": "Not sent",
+          "word": "held_back"
+        },
+        {
+          "label": "Refused by the team server",
+          "word": "refused"
+        },
+        {
+          "label": "Conflict: both versions kept",
+          "word": "conflict"
+        }
+      ]
+    },
+    {
+      "list": "project_file_word",
+      "type": "ProjectFileWord",
+      "words": [
+        {
+          "label": "Only on this machine",
+          "word": "only_here"
+        },
+        {
+          "label": "Waiting to send",
+          "word": "pending"
+        },
+        {
+          "label": "Up to date",
+          "word": "synced"
+        },
+        {
+          "label": "A newer version is coming",
+          "word": "incoming"
+        },
+        {
+          "label": "Not sent",
+          "word": "held_back"
+        },
+        {
+          "label": "Refused by the team server",
+          "word": "refused"
+        },
+        {
+          "label": "Conflict: both versions kept",
+          "word": "conflict"
+        }
+      ]
+    },
+    {
+      "list": "project_file_held",
+      "type": "ProjectFileHeld",
+      "words": [
+        {
+          "label": "It holds a secret",
+          "word": "secret"
+        },
+        {
+          "label": "Key and .env files stay on this machine",
+          "word": "secret_file"
+        },
+        {
+          "label": "It is over 1 MiB",
+          "word": "too_large"
+        },
+        {
+          "label": "Its name can't be used on every system",
+          "word": "bad_name"
+        }
+      ]
+    },
+    {
+      "list": "project_file_resolve",
+      "type": "ProjectFileResolve",
+      "words": [
+        {
+          "label": "Keep both",
+          "word": "keep_both"
+        },
+        {
+          "label": "Use this version",
+          "word": "use_copy"
+        }
+      ]
+    },
+    {
+      "list": "session_plan_step",
+      "type": "SessionPlanStep",
+      "words": [
+        {
+          "label": "To do",
+          "word": "pending"
+        },
+        {
+          "label": "Doing",
+          "word": "in_progress"
+        },
+        {
+          "label": "Done",
+          "word": "done"
+        },
+        {
+          "label": "Dropped",
+          "word": "dropped"
+        }
+      ]
+    },
+    {
+      "list": "project_file_version_source",
+      "type": "ProjectFileVersionSource",
+      "words": [
+        {
+          "label": "Found in the folder",
+          "word": "folder"
+        },
+        {
+          "label": "Written by an agent",
+          "word": "tool"
+        },
+        {
+          "label": "Saved session plan",
+          "word": "plan"
+        },
+        {
+          "label": "From the team",
+          "word": "team"
         }
       ]
     },
@@ -7583,6 +10466,230 @@
       "name": "local_tool_apply",
       "path": "/v0/local/tools/{tool}/apply",
       "request": "SetupApply"
+    },
+    {
+      "answer": "ProjectsAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "projects",
+      "path": "/v0/teams/{team}/projects",
+      "request": null
+    },
+    {
+      "answer": "ProjectViewAnswer",
+      "caller": "both",
+      "method": "PUT",
+      "name": "project",
+      "path": "/v0/teams/{team}/projects/{project}",
+      "request": "ProjectPut"
+    },
+    {
+      "answer": "ProjectViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "project_delete",
+      "path": "/v0/teams/{team}/projects/{project}/delete",
+      "request": "ProjectDelete"
+    },
+    {
+      "answer": "RepositoryProjectAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "repository_project",
+      "path": "/v0/teams/{team}/repositories/{repository}/project",
+      "request": null
+    },
+    {
+      "answer": "RepositoryProjectAnswer",
+      "caller": "both",
+      "method": "PUT",
+      "name": "repository_project_set",
+      "path": "/v0/teams/{team}/repositories/{repository}/project",
+      "request": "RepositoryProjectSet"
+    },
+    {
+      "answer": "ShortcutViewAnswer",
+      "caller": "both",
+      "method": "PUT",
+      "name": "shortcut",
+      "path": "/v0/teams/{team}/repositories/{repository}/shortcuts/{shortcut}",
+      "request": "ShortcutPut"
+    },
+    {
+      "answer": "ShortcutViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "shortcut_remove",
+      "path": "/v0/teams/{team}/repositories/{repository}/shortcuts/{shortcut}/remove",
+      "request": null
+    },
+    {
+      "answer": "CloudKeyScopeAnswer",
+      "caller": "machine",
+      "method": "GET",
+      "name": "cloud_key_scope",
+      "path": "/v0/cloud-key",
+      "request": null
+    },
+    {
+      "answer": "ProjectChangesAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "project_changes",
+      "path": "/v0/teams/{team}/projects/{project}/changes",
+      "request": null
+    },
+    {
+      "answer": "ProjectFilesAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "project_files",
+      "path": "/v0/teams/{team}/projects/{project}/files",
+      "request": null
+    },
+    {
+      "answer": "ProjectFileContentAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "project_file",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}",
+      "request": null
+    },
+    {
+      "answer": "ProjectFileVersionsAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "project_file_versions",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/versions",
+      "request": null
+    },
+    {
+      "answer": "ProjectFileWrittenAnswer",
+      "caller": "both",
+      "method": "PUT",
+      "name": "project_file_write",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/writes/{write}",
+      "request": "ProjectFileWrite"
+    },
+    {
+      "answer": "ProjectFileViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_delete",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/delete",
+      "request": "ProjectFileDelete"
+    },
+    {
+      "answer": "ProjectFileViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_restore",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/restore",
+      "request": "ProjectFileRestore"
+    },
+    {
+      "answer": "ProjectFileViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_resolve",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/resolve",
+      "request": "ProjectFileResolve"
+    },
+    {
+      "answer": "ProjectFileViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_share",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/share",
+      "request": "ProjectFileShare"
+    },
+    {
+      "answer": "LocalProjectsAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_projects",
+      "path": "/v0/local/projects",
+      "request": null
+    },
+    {
+      "answer": "LocalProjectFilesAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_project_files",
+      "path": "/v0/local/projects/{project}/files",
+      "request": null
+    },
+    {
+      "answer": "LocalFileVersionsAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_project_file_versions",
+      "path": "/v0/local/projects/{project}/files/{file}/versions",
+      "request": null
+    },
+    {
+      "answer": "LocalFileViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_file_restore",
+      "path": "/v0/local/projects/{project}/files/{file}/restore",
+      "request": "LocalFileRestore"
+    },
+    {
+      "answer": "LocalProjectViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_folder",
+      "path": "/v0/local/projects/{project}/folder",
+      "request": "FolderDecision"
+    },
+    {
+      "answer": "LocalProjectViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_follow",
+      "path": "/v0/local/projects/{project}/follow",
+      "request": "FollowSet"
+    },
+    {
+      "answer": "LocalProjectViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_share",
+      "path": "/v0/local/projects/{project}/share",
+      "request": "ProjectShare"
+    },
+    {
+      "answer": "LocalProjectViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_sync",
+      "path": "/v0/local/projects/{project}/sync",
+      "request": null
+    },
+    {
+      "answer": "LocalProjectViewAnswer",
+      "caller": "local",
+      "method": "PUT",
+      "name": "local_repository_project",
+      "path": "/v0/local/repositories/{repository}/project",
+      "request": "RepositoryProjectSet"
+    },
+    {
+      "answer": "ShortcutViewAnswer",
+      "caller": "local",
+      "method": "PUT",
+      "name": "local_shortcut",
+      "path": "/v0/local/repositories/{repository}/shortcuts/{shortcut}",
+      "request": "ShortcutPut"
+    },
+    {
+      "answer": "ShortcutViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_shortcut_remove",
+      "path": "/v0/local/repositories/{repository}/shortcuts/{shortcut}/remove",
+      "request": null
     }
   ],
   "screen_lists": [
@@ -7592,7 +10699,14 @@
     "share_status",
     "message_word",
     "note_word",
-    "connection_word"
+    "connection_word",
+    "project_file_word",
+    "project_file_status",
+    "project_file_version_status",
+    "project_file_visibility",
+    "project_file_held",
+    "shortcut_status",
+    "project_folder"
   ],
   "tools": [
     {
@@ -7648,6 +10762,30 @@
       "description": "Suggest a note for the repository; a person accepts or declines it.",
       "input": "SuggestNoteInput",
       "name": "sync_suggest_note"
+    },
+    {
+      "answer": "FilesList",
+      "description": "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects.",
+      "input": "FilesListInput",
+      "name": "sync_files_list"
+    },
+    {
+      "answer": "FileRead",
+      "description": "Read one project file as text. Returns `seen`, which you pass to sync_file_write.",
+      "input": "FileReadInput",
+      "name": "sync_file_read"
+    },
+    {
+      "answer": "FileWritten",
+      "description": "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Save plans as personal/plans/<name>.md.",
+      "input": "FileWriteInput",
+      "name": "sync_file_write"
+    },
+    {
+      "answer": "FileHistory",
+      "description": "The saved versions of one project file, newest first, and the text of one of them.",
+      "input": "FileHistoryInput",
+      "name": "sync_file_history"
     }
   ],
   "version": "0.1.0"

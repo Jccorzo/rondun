@@ -60,6 +60,22 @@ closed_list! {
         RevokeCloudKey = "revoke_cloud_key", "Revoke this key",
         OverrideGate = "override_gate", "Let it merge",
         TieInstallation = "tie_installation", "Connect to this team",
+        WriteFile = "write_file", "Save",
+        DeleteFile = "delete_file", "Delete",
+        RestoreFile = "restore_file", "Restore",
+        RestoreVersion = "restore_version", "Restore this version",
+        KeepBoth = "keep_both", "Keep both",
+        UseCopy = "use_copy", "Use this version",
+        ShareFile = "share_file", "Share with the team",
+        CreateProject = "create_project", "New project",
+        DeleteProject = "delete_project", "Delete project",
+        MoveRepository = "move_repository", "Move to another project",
+        CreateShortcut = "create_shortcut", "Add shortcut",
+        RemoveShortcut = "remove_shortcut", "Remove shortcut",
+        FollowProject = "follow_project", "Keep on this machine",
+        UnfollowProject = "unfollow_project", "Stop keeping on this machine",
+        PutBack = "put_back", "Put the files back",
+        ConfirmDeletes = "confirm_deletes", "Yes, they are deleted",
     }
 }
 
@@ -84,7 +100,7 @@ pub struct Allowed {
     pub reason: Option<&'static str>,
 }
 
-fn yes(action: Action) -> Allowed {
+pub(crate) fn yes(action: Action) -> Allowed {
     Allowed {
         action,
         allowed: true,
@@ -92,7 +108,7 @@ fn yes(action: Action) -> Allowed {
     }
 }
 
-fn no(action: Action, reason: &'static str) -> Allowed {
+pub(crate) fn no(action: Action, reason: &'static str) -> Allowed {
     Allowed {
         action,
         allowed: false,
@@ -100,9 +116,9 @@ fn no(action: Action, reason: &'static str) -> Allowed {
     }
 }
 
-const NOT_MEMBER: &str = "You are not in this team any more.";
-const IN_BROWSER: &str = "A person does this in the browser.";
-const NOT_FOR_AGENTS: &str = "A person does this, not an agent.";
+pub(crate) const NOT_MEMBER: &str = "You are not in this team any more.";
+pub(crate) const IN_BROWSER: &str = "A person does this in the browser.";
+pub(crate) const NOT_FOR_AGENTS: &str = "A person does this, not an agent.";
 
 /// The facts about an item that its actions depend on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
