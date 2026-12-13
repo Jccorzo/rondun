@@ -36,6 +36,26 @@ pub struct Connection<A: LocalApi> {
     pub poke: Option<Arc<Notify>>,
     /// The socket's own routes (`/v0/local/…`); `None` answers them `404 not_found`.
     pub routes: Option<Arc<crate::local_routes::LocalRoutes>>,
+    /// Projects whose files changed on this machine: each is sent as `{"type":"files"}`, so the
+    /// app reloads that project's list. `None`: no such messages.
+    pub files: Option<broadcast::Receiver<api::ProjectId>>,
+}
+
+/// The next project whose files changed, or never when there is no channel.
+async fn next_files(
+    rx: &mut Option<broadcast::Receiver<api::ProjectId>>,
+) -> Option<api::ProjectId> {
+    let Some(rx) = rx.as_mut() else {
+        return std::future::pending().await;
+    };
+    loop {
+        match rx.recv().await {
+            Ok(p) => return Some(p),
+            // A slow client missed some: it reloads on the next one anyway.
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return None,
+        }
+    }
 }
 
 /// Serves one connection until the client closes it or sends something unreadable.
@@ -86,6 +106,13 @@ where
                     poke.notify_one();
                 }
             }
+            changed = next_files(&mut c.files) => match changed {
+                Some(project) => {
+                    let msg = SocketMessage::Files(api::project::FilesEvent { project });
+                    send(&mut write, &msg).await?;
+                }
+                None => c.files = None,
+            },
             event = c.events.recv() => match event {
                 Ok(e) => send(&mut write, &SocketMessage::Event(e)).await?,
                 // A slow client missed events: it reads again on its own; carry on.
