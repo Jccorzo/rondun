@@ -44,10 +44,15 @@ fn names(dir: &Path) -> Vec<String> {
 fn half_done(t: &Path) -> (PathBuf, PathBuf) {
     let bin = t.join("as").join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let ext = if cfg!(windows) { ".exe" } else { "" };
-    let command = bin.join(format!("agent-sync{ext}"));
+    let command = bin.join(platform::Os::current().command_name());
+    let mut placed = command.file_stem().unwrap().to_owned();
+    placed.push(".new");
+    if let Some(ext) = command.extension() {
+        placed.push(".");
+        placed.push(ext);
+    }
     std::fs::write(&command, b"old").unwrap();
-    std::fs::write(bin.join(format!("agent-sync.new{ext}")), b"new").unwrap();
+    std::fs::write(bin.join(placed), b"new").unwrap();
     std::fs::write(bin.join("update-9.9.9.stamp"), b"9.9.9").unwrap();
     (bin, command)
 }

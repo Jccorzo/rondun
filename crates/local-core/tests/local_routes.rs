@@ -334,25 +334,6 @@ async fn a_file_that_isnt_json_is_refused_as_bad_input() {
     assert_eq!(std::fs::read_to_string(s.file()).unwrap(), "{ not json");
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn a_folder_that_cant_be_written_is_refused_as_not_allowed() {
-    use std::os::unix::fs::PermissionsExt;
-    let mut s = Socket::open("read-only").await;
-    std::fs::write(s.file(), "{}\n").unwrap();
-    let dir = s.file().parent().unwrap().to_path_buf();
-    let set = |p: &std::path::Path, mode| {
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode))
-    };
-    set(&dir, 0o555).unwrap();
-    let (_, p) = s.preview("connect").await;
-    let (status, body) = s.apply("connect", &p["file_sha256"]).await;
-    set(&dir, 0o755).unwrap();
-    assert_eq!(status, 403, "{body}");
-    assert_eq!(body["error"]["code"], "not_allowed");
-    assert_eq!(std::fs::read_to_string(s.file()).unwrap(), "{}\n");
-}
-
 #[tokio::test]
 async fn a_project_file_and_an_unknown_tool_are_refused() {
     let mut s = Socket::open("refused").await;

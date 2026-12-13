@@ -463,6 +463,27 @@ mod tests {
         assert_eq!(folder_of("github.com/acme/shop"), "");
     }
 
+    /// A file the system won't let us write (read-only, or its folder is) is 403 not_allowed;
+    /// one that isn't JSON is 400 bad_input; a change of it made after the preview is 409.
+    #[test]
+    fn the_writers_errors_in_the_apis_words() {
+        let file = PathBuf::from("/home/ana/.claude/settings.json");
+        let denied = Error::Io {
+            file: file.clone(),
+            err: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        let a = refused(&denied, None);
+        assert_eq!(a.status, 403);
+        assert_eq!(a.body["error"]["code"], "not_allowed");
+        let not_json = Error::Unreadable {
+            file: file.clone(),
+            why: settings_writer::Unreadable::NotJson("expected value".into()),
+        };
+        assert_eq!(refused(&not_json, None).status, 400);
+        let changed = Error::ChangedSincePreview { file };
+        assert_eq!(refused(&changed, None).status, 409);
+    }
+
     #[test]
     fn the_whole_file_is_shown_with_no_gap() {
         let before = (1..=20).map(|i| format!("{i}\n")).collect::<String>();
