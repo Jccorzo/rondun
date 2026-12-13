@@ -26,7 +26,7 @@ use crate::clock::Offset;
 use crate::connection::Connection;
 use crate::load::{Failure, Load};
 use crate::login::StartAtLogin;
-use crate::now::{Order, Row, rows};
+use crate::now::{Order, ProjectNames, Row, rows};
 use crate::review::{Folder, Refused, Review, ReviewMove};
 use crate::tray::Tray;
 use crate::work::{Continue, ContinueMove, WorkScreen, continue_command};
@@ -223,7 +223,16 @@ impl AppModel {
 
     /// Every row of every board that has data.
     pub fn rows(&self) -> Vec<Row> {
-        rows(self.boards.values().filter_map(Load::data), self.offset)
+        rows(
+            self.boards.values().filter_map(Load::data),
+            self.offset,
+            &self.project_names(),
+        )
+    }
+
+    /// The name of each repository's project, from the core's list of projects.
+    pub fn project_names(&self) -> ProjectNames {
+        ProjectNames::new()
     }
 
     /// The core's count of what needs the person, summed over the boards.
@@ -736,7 +745,7 @@ impl AppModel {
             if first || !alarming || before.as_deref() == Some(word.as_str()) {
                 continue;
             }
-            let row = rows([board], self.offset)
+            let row = rows([board], self.offset, &self.project_names())
                 .into_iter()
                 .find(|r| r.session == s.id)
                 .expect("the session's row");

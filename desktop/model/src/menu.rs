@@ -164,7 +164,7 @@ mod tests {
             session("waiting", "y2", now - 9),
             session("ended", "e1", now - 10),
         ];
-        let all = rows([&b], Offset(0));
+        let all = rows([&b], Offset(0), &Default::default());
         let m = menu(&all, 2, Millis(now), Offset(0));
         let texts: Vec<_> = m.rows.iter().map(|r| r.text.as_str()).collect();
         assert!(texts[0].starts_with("Stopped"));
