@@ -455,7 +455,7 @@ fn status(c: &mut Ctx) -> Result<(), Stop> {
             n.files, n.pending, n.held_back, n.conflicts, n.refused, n.incoming
         );
         if let Some(why) = &p.stopped {
-            println!("  Sending stopped: {}", why.message);
+            println!("  Stopped: {}", why.message);
         }
         if p.folder_state.known() != Some(FolderState::Ok) {
             println!("  {}", word(&p.folder_state));

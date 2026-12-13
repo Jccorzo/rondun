@@ -26,7 +26,7 @@ pub mod views;
 pub use marker::{MARKER, Marker};
 
 pub use local::{MadeBy, SavedPlan, save_session_plan, write_text};
-pub use sync::{PassOptions, PassReport, pass};
+pub use sync::{PassFailure, PassOptions, PassReport, pass};
 
 use rules::project::FolderState;
 use rules::{Code, Millis, Refusal};

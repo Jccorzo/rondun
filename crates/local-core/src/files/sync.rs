@@ -73,6 +73,39 @@ pub struct PassReport {
     pub left: usize,
     /// Why the pass stopped early, or sending stopped for the whole project.
     pub stopped: Option<Refusal>,
+    /// The error that ended the pass, if one did. The project then reads as stopped
+    /// (`ProjectRow.stopped`) until a pass runs through.
+    pub failed: Option<PassFailure>,
+}
+
+/// An error that ended a pass, and the file it was at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PassFailure {
+    pub path: Option<String>,
+    pub why: Refusal,
+}
+
+impl PassFailure {
+    /// What the project's `stopped` says: the file first, when there is one.
+    pub fn refusal(&self) -> Refusal {
+        match &self.path {
+            Some(path) => {
+                Refusal::with_message(self.why.code, format!("{path}: {}", self.why.message))
+            }
+            None => self.why.clone(),
+        }
+    }
+}
+
+/// Whether sending stopped because the team's storage is full: it is tried again once an hour.
+/// Any other stop is an error, tried again at every pass.
+fn quota_stopped(p: &ProjectRow) -> bool {
+    p.stopped
+        .as_ref()
+        .and_then(|s| s.get("code"))
+        .and_then(|c| c.as_str())
+        .and_then(<Code as rules::ClosedList>::parse)
+        == Some(Code::QuotaFull)
 }
 
 /// When each project last had a scan that read every file (once an hour, 5.3). Kept in memory:
@@ -112,9 +145,31 @@ pub async fn pass(
         report: &mut report,
         blobs: Blobs::new(folders),
         seq: None,
+        at: None,
+        project: project.to_owned(),
     };
-    if let Err(e) = p.run(project).await {
-        p.report.stopped = Some(e.refusal());
+    let result = p.run(project).await;
+    let (at, project) = (p.at.take(), p.project.clone());
+    match result {
+        Ok(()) => {
+            // A pass that runs through ends an error's stop; a full storage stays stopped until
+            // a send is stored.
+            if let Ok(row) = store.project(&project)
+                && row.stopped.is_some()
+                && !quota_stopped(&row)
+            {
+                let _ = store.set_stopped(&project, None);
+            }
+        }
+        Err(e) => {
+            let failed = PassFailure {
+                path: at,
+                why: e.refusal(),
+            };
+            let _ = store.set_stopped(&project, Some(&failed.refusal()));
+            report.stopped = Some(failed.why.clone());
+            report.failed = Some(failed);
+        }
     }
     report
 }
@@ -128,6 +183,10 @@ struct Pass<'a> {
     blobs: Blobs,
     /// The project's newest change number, from the team's list of projects.
     seq: Option<i64>,
+    /// The file the pass is working on, for the log when it fails.
+    at: Option<String>,
+    /// The project's id: joining may change it to the team's.
+    project: String,
 }
 
 fn now() -> Millis {
@@ -192,8 +251,10 @@ impl Pass<'_> {
         }
         // Joining may have given the project the team's id.
         let project = p.id.clone();
+        self.project = project.clone();
         let p = self.store.project(&project)?;
         // 2. The folder.
+        self.at = None;
         if !self.check_folder(&p, &folder)? {
             return Ok(());
         }
@@ -203,17 +264,21 @@ impl Pass<'_> {
             self.place_conflicts(&p, &folder).await?;
         }
         // 3. Scan.
+        self.at = None;
         if !self.scan(&p, &folder)? {
             return Ok(());
         }
         // 4. Send.
         if team && self.options.push {
+            self.at = None;
             self.send(&p, &folder).await?;
         }
         // 5. Fetch.
         if team && self.options.pull {
+            self.at = None;
             self.fetch(&p, &folder).await?;
         }
+        self.at = None;
         if team {
             self.store.set_project_times(&p.id, None, Some(now()))?;
         }
@@ -375,6 +440,7 @@ impl Pass<'_> {
     fn clear_leaving(&mut self, p: &ProjectRow, folder: &Path) -> Result<(), FilesError> {
         let _lock = lock_project(self.folders, &p.id)?;
         for f in self.store.files(&p.id)? {
+            self.at = Some(f.path.clone());
             if f.personal || !f.on_disk || f.sync != FileSync::Synced {
                 continue;
             }
@@ -534,6 +600,7 @@ impl Pass<'_> {
                 }
                 Finding::FinishPull { id, disk } => {
                     let row = self.store.file(&id)?;
+                    self.at = Some(row.path.clone());
                     let stat = DiskStat {
                         sha256: disk.sha256.clone(),
                         size: disk.size,
@@ -551,6 +618,7 @@ impl Pass<'_> {
                     continue;
                 }
             };
+            self.at = Some(change.path.clone());
             match self.store.record_change(&change, now()) {
                 Ok(row) => {
                     self.report.changed += 1;
@@ -573,7 +641,7 @@ impl Pass<'_> {
         let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
             return Ok(());
         };
-        if p.stopped.is_some() && !due(&STOPPED_TRIES, &p.id, Millis::HOUR) {
+        if quota_stopped(p) && !due(&STOPPED_TRIES, &p.id, Millis::HOUR) {
             return Ok(());
         }
         let mut todo: Vec<FileRow> = self
@@ -596,6 +664,7 @@ impl Pass<'_> {
                 self.report.left += 1;
                 continue;
             }
+            self.at = Some(f.path.clone());
             let Some(write) = self.claim(p, &f)? else {
                 continue;
             };
@@ -767,6 +836,7 @@ impl Pass<'_> {
     async fn place_conflicts(&mut self, p: &ProjectRow, folder: &Path) -> Result<(), FilesError> {
         for f in self.store.files(&p.id)? {
             if f.sync == FileSync::Conflict {
+                self.at = Some(f.path.clone());
                 self.place_conflict(p, folder, &f).await?;
             }
         }
@@ -871,6 +941,7 @@ impl Pass<'_> {
                 }
                 let mut whole = true;
                 for view in &page.files {
+                    self.at = Some(view.path.clone());
                     if !self.record_head(p, folder, view)? {
                         whole = false;
                     }
@@ -897,6 +968,7 @@ impl Pass<'_> {
         let _lock = lock_project(self.folders, &p.id)?;
         for f in self.store.files(&p.id)? {
             if f.sync == FileSync::Pending && f.write_id.is_none() && f.head_version > 0 {
+                self.at = Some(f.path.clone());
                 self.store.hold(&f.id, HeldBack::ReadOnly)?;
             }
         }
@@ -961,6 +1033,7 @@ impl Pass<'_> {
                 self.report.left += 1;
                 continue;
             }
+            self.at = Some(f.path.clone());
             if f.head_deleted {
                 self.remove_pulled(p, folder, &f)?;
                 continue;

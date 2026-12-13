@@ -1006,3 +1006,81 @@ async fn a_read_only_file_held_back_takes_the_teams_newer_version() {
     );
     assert_eq!(m.row("design/logo.md").sync, FileSync::Synced);
 }
+
+/// A pass that fails (here: a file's kept bytes went missing, so it can't be sent) says so in
+/// the core's log, once, with the project and the file, and the project reads as stopped, not
+/// as up to date, until a pass runs through again.
+#[tokio::test]
+async fn a_pass_that_fails_is_logged_once_and_the_project_reads_as_stopped() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("a.md", b"one");
+    m.pass_with(&PassOptions {
+        push: false,
+        ..options()
+    })
+    .await;
+    let blobs = local_core::files::blobs::Blobs::new(&m.folders);
+    let blob = blobs.path(&sha256_hex(b"one")).unwrap();
+    std::fs::remove_file(&blob).unwrap();
+
+    let Machine {
+        _home,
+        folders,
+        store,
+        server,
+        project: id,
+    } = m;
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let kept = lines.clone();
+    let local = std::sync::Arc::new(local_core::stored::StoreLocal::new(
+        open_store(&folders),
+        local_core::daemon::system_now,
+    ));
+    let core = local_core::run::Core::new(
+        local,
+        Box::new(move || Some(server.clone())),
+        local_core::daemon::system_now,
+    );
+    let _ = core.files.set(
+        local_core::run::FilesCtx::new(store, folders.clone())
+            .logging_to(move |line| kept.lock().unwrap().push(line.to_owned())),
+    );
+    core.files_round().await;
+    core.files_round().await;
+    let said = lines.lock().unwrap().clone();
+    assert_eq!(said.len(), 1, "once, not at every pass: {said:?}");
+    assert!(
+        said[0].contains("shop") && said[0].contains(&id),
+        "{said:?}"
+    );
+    assert!(said[0].contains("a.md"), "{said:?}");
+    // What the desktop and `agent-sync files` read.
+    let stopped = |folders: &platform::Folders| {
+        let mut s = open_store(folders);
+        local_core::files::views::projects(&mut s, folders, rules::actions::Surface::App)
+            .unwrap()
+            .projects
+            .into_iter()
+            .find(|p| p.project.id.as_str() == id)
+            .unwrap()
+            .stopped
+    };
+    let why = stopped(&folders).expect("the project reads as stopped");
+    assert!(why.message.contains("a.md"), "{why:?}");
+    // The bytes come back: the next pass runs through, and the project runs again.
+    blobs.put(b"one").unwrap();
+    core.files_round().await;
+    assert_eq!(stopped(&folders), None);
+    assert_eq!(
+        on_server(&fake, &project, "a.md")
+            .unwrap()
+            .content
+            .as_deref(),
+        Some(&b"one"[..])
+    );
+    let said = lines.lock().unwrap().clone();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[1].contains("runs again"), "{said:?}");
+}

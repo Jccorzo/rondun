@@ -83,6 +83,8 @@ pub struct FilesCtx {
     pub folders: platform::Folders,
     /// When local history was last pruned (5.8): at start, then once a day.
     pruned: Mutex<Option<std::time::Instant>>,
+    /// Where a line about a project's passes goes: the core's standard error (its log).
+    log: Box<dyn Fn(&str) + Send + std::marker::Sync>,
 }
 
 impl FilesCtx {
@@ -91,7 +93,17 @@ impl FilesCtx {
             store: tokio::sync::Mutex::new(store),
             folders,
             pruned: Mutex::new(None),
+            log: Box::new(|line| eprintln!("{line}")),
         }
+    }
+
+    /// The same, with its log lines going to `log` (tests).
+    pub fn logging_to(
+        mut self,
+        log: impl Fn(&str) + Send + std::marker::Sync + 'static,
+    ) -> FilesCtx {
+        self.log = Box::new(log);
+        self
     }
 }
 
@@ -211,6 +223,35 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             let options = crate::files::PassOptions::core(FILES_PASS_BUDGET);
             let r = crate::files::pass(&mut store, &ctx.folders, &p.id, server.as_ref(), &options)
                 .await;
+            // Said once when a project stops on an error, and once when it runs again; not at
+            // every pass while it stays stopped.
+            let after = store.project(&p.id).ok().and_then(|now| now.stopped);
+            match &r.failed {
+                Some(f) if after != p.stopped || after.is_none() => {
+                    let at = f
+                        .path
+                        .as_deref()
+                        .map(|a| format!(" at {a}"))
+                        .unwrap_or_default();
+                    (ctx.log)(&format!(
+                        "agent-sync core: files: project {} ({}) stopped{at}: {} ({})",
+                        p.name,
+                        p.id,
+                        f.why.message,
+                        rules::ClosedList::as_str(f.why.code)
+                    ));
+                }
+                None if p.stopped.is_some() && after.is_none() => {
+                    (ctx.log)(&format!(
+                        "agent-sync core: files: project {} ({}) runs again",
+                        p.name, p.id
+                    ));
+                }
+                _ => {}
+            }
+            if p.stopped != after {
+                let _ = self.files_changed.send(api::ProjectId::new(&p.id));
+            }
             if r.changed + r.sent + r.fetched + r.conflicts + r.held_back > 0 {
                 // Nobody listening is fine.
                 let _ = self.files_changed.send(api::ProjectId::new(&p.id));

@@ -802,3 +802,12 @@ PF39. **The plan's time.** `plan.md`'s header says when the plan last changed (t
     it. When the conversation gives no time, the checkpoint's time is used. `checkpoint save`
     writes the plan into the project folder after the checkpoint is stored; a failure there is
     said on stderr and doesn't fail the checkpoint.
+
+PF29. **A pass that fails (files-core).** The error ends that project's pass, is written to the
+    core's log once (`agent-sync core: files: project <name> (<id>) stopped at <path>: <message>
+    (<code>)`, and `… runs again` when a pass runs through), and is kept in the project's
+    `stopped`, with the file first in its message. So `agent-sync files` says "Stopped: …" and
+    `LocalProjectView.stopped` carries it to the desktop. No new word was needed: `stopped` was
+    only for a full storage, which is still tried once an hour (`quota_full`); any other stop is
+    tried at every pass and cleared by the first that runs through. If the desktop wants to tell
+    the two apart, it reads `stopped.code`.
