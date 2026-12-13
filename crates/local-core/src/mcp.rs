@@ -40,6 +40,10 @@ pub struct Mcp<'a, A: LocalApi> {
     pub api: &'a A,
     pub now: fn() -> Millis,
     pub new_id: NewId,
+    /// The folder the tool started this server in. A takeover's handover is in its checkout,
+    /// in `.agent-sync/handoff/`; when that has the stopped agent's `plan.md`, `sync_confirm`
+    /// needs a restated plan. `None`: not known.
+    pub folder: Option<std::path::PathBuf>,
 }
 
 /// Serves until standard input closes.
@@ -247,6 +251,15 @@ impl<A: LocalApi> Mcp<'_, A> {
                             "This session took nothing over.",
                         ));
                     };
+                    // The handover had the stopped agent's plan: restating it is required, as
+                    // `checkpoint::handover::parse_restated` requires it of restated.md.
+                    let plan = i.plan.clone().filter(|p| !p.trim().is_empty());
+                    if plan.is_none() && self.handover_has_plan() {
+                        return refusal(Refusal::with_message(
+                            Code::BadInput,
+                            checkpoint::handover::PLAN_MISSING,
+                        ));
+                    }
                     let body = TakeoverConfirm {
                         session: s.session.clone(),
                         goal: i.goal.clone(),
@@ -254,7 +267,7 @@ impl<A: LocalApi> Mcp<'_, A> {
                         failed: i.failed.clone(),
                         next: i.next.clone(),
                         test_result: i.test_result.clone(),
-                        plan: i.plan.clone(),
+                        plan,
                     };
                     self.write("takeover_confirm", s, &[takeover.as_str()], &body)
                 })
@@ -324,6 +337,17 @@ impl<A: LocalApi> Mcp<'_, A> {
         }
     }
 
+    /// Whether the handover in this server's checkout has the stopped agent's `plan.md`.
+    fn handover_has_plan(&self) -> bool {
+        let Some(folder) = &self.folder else {
+            return false;
+        };
+        let top = checkpoint::git::Repo::discover(folder)
+            .map(|r| r.top)
+            .unwrap_or_else(|_| folder.clone());
+        checkpoint::handover::has_plan(&top)
+    }
+
     fn path(&self, name: &str, s: &crate::local::HandleRef, rest: &[&str]) -> (Method, String) {
         let r = route(name).unwrap_or_else(|| panic!("no route {name}"));
         let mut params = vec![s.team.as_str(), s.repository.as_str()];
@@ -387,4 +411,88 @@ pub fn tool_list() -> Vec<Value> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local::{ApiAnswer, HandleRef, LocalResult};
+    use api::RepositoryId;
+    use std::sync::Mutex;
+
+    /// A session that accepted a takeover; it records what is written.
+    #[derive(Default)]
+    struct Taken {
+        written: Mutex<Vec<Value>>,
+    }
+
+    impl LocalApi for Taken {
+        fn answer(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+            self.written
+                .lock()
+                .unwrap()
+                .push(call.body.cloned().unwrap_or(Value::Null));
+            Some(ApiAnswer {
+                status: 200,
+                body: json!({}),
+            })
+        }
+
+        fn session_by_handle(&self, _: &SessionHandle) -> LocalResult<Option<HandleRef>> {
+            Ok(Some(HandleRef {
+                team: "t1".into(),
+                repository: RepositoryId::new("r1"),
+                session: api::SessionId::new("s-new"),
+                item: None,
+                claim: None,
+                takeover: Some(api::TakeoverId::new("tk1")),
+            }))
+        }
+
+        fn item_by_ref(&self, _: &RepositoryId, _: &str) -> LocalResult<Option<api::ItemId>> {
+            Ok(None)
+        }
+    }
+
+    fn confirm(folder: &std::path::Path, plan: Option<&str>) -> (u16, Value, usize) {
+        let api = Taken::default();
+        let mcp = Mcp {
+            api: &api,
+            now: || Millis(0),
+            new_id: || "id".into(),
+            folder: Some(folder.to_path_buf()),
+        };
+        let mut args = json!({"session": "s_new", "goal": "g", "done": "d", "failed": "",
+                              "next": "n", "test_result": "3 passed"});
+        if let Some(p) = plan {
+            args["plan"] = json!(p);
+        }
+        let (status, answer) = mcp.call("sync_confirm", args).unwrap();
+        let written = api.written.lock().unwrap();
+        if let Some(body) = written.first() {
+            assert_eq!(body["plan"].as_str(), plan.filter(|p| !p.trim().is_empty()));
+        }
+        (status, answer, written.len())
+    }
+
+    #[test]
+    fn sync_confirm_needs_the_plan_when_the_handover_has_one() {
+        let dir = std::env::temp_dir().join(format!("agent-sync-mcp-plan-{}", std::process::id()));
+        let handoff = dir.join(checkpoint::handover::DIR);
+        std::fs::create_dir_all(&handoff).unwrap();
+        // No plan in the handover: the Plan part is optional.
+        assert_eq!(confirm(&dir, None).0, 200);
+        std::fs::write(handoff.join(checkpoint::handover::PLAN_FILE), "# Plan\n").unwrap();
+        for missing in [None, Some("  ")] {
+            let (status, answer, written) = confirm(&dir, missing);
+            assert_eq!(status, 400, "{answer}");
+            assert_eq!(
+                answer["error"]["message"],
+                checkpoint::handover::PLAN_MISSING
+            );
+            assert_eq!(written, 0, "nothing is sent");
+        }
+        assert_eq!(confirm(&dir, Some("Add tests is left.")).0, 200);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

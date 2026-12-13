@@ -157,6 +157,7 @@ async fn two_stores_share_one_42_and_two_hours_offline_undo_nothing() {
         api: ana.local.as_ref(),
         now,
         new_id: testkit::server::new_id,
+        folder: None,
     };
     let (status, answer) = mcp
         .call(
@@ -246,6 +247,7 @@ async fn each_queued_write_is_sent_for_whoever_asked() {
         api: ana.local.as_ref(),
         now,
         new_id: testkit::server::new_id,
+        folder: None,
     };
     let (status, answer) = mcp
         .call(
@@ -287,6 +289,7 @@ async fn a_message_the_team_would_refuse_is_refused_at_once() {
         api: ana.local.as_ref(),
         now,
         new_id: testkit::server::new_id,
+        folder: None,
     };
     let (status, answer) = mcp
         .call(
@@ -329,6 +332,7 @@ async fn a_write_by_a_session_that_is_over_is_refused_at_once() {
         api: ana.local.as_ref(),
         now,
         new_id: testkit::server::new_id,
+        folder: None,
     };
     let over = rules::ClosedList::as_str(rules::Code::SessionOver);
     for (tool, args) in [

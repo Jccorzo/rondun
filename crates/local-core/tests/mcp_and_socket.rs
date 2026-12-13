@@ -65,6 +65,7 @@ impl Machine {
             api: &*self.local,
             now: || testkit::NOW.into(),
             new_id,
+            folder: None,
         }
     }
 
@@ -115,6 +116,7 @@ async fn the_tools_are_listed_with_their_schemas() {
         api: &local,
         now: || testkit::NOW.into(),
         new_id,
+        folder: None,
     };
     let init = mcp
         .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)

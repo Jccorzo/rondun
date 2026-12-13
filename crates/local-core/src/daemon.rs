@@ -115,6 +115,7 @@ pub fn run_mcp(folders: &Folders) -> Result<(), String> {
             api: &local,
             now: system_now,
             new_id: || uuid::Uuid::new_v4().to_string(),
+            folder: std::env::current_dir().ok(),
         };
         serve_mcp(tokio::io::stdin(), tokio::io::stdout(), mcp)
             .await
