@@ -10,9 +10,6 @@ use chacha20poly1305 as _;
 
 pub use rules::checkpoint::{CheckpointMode, CheckpointState};
 
-/// The newest bundle format.
-pub const BUNDLE_FORMAT: u32 = 1;
-
 #[cfg(test)]
 mod tests {
     #[test]

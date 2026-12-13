@@ -75,11 +75,14 @@ for attempt in 1 2 3; do
   if git -C "$branch_dir" merge-base --is-ancestor "$base" HEAD; then
     echo "land: $branch already contains main"
   else
-    message="Merge main into $branch"
-    if [ -n "$trailer" ]; then message="$message
+    # The sign-off first and the Claude-Session line last, as on every commit here.
+    signer=$(git -C "$branch_dir" var GIT_COMMITTER_IDENT | sed 's/ [0-9]* [-+][0-9]*$//')
+    message="Merge main into $branch
 
+Signed-off-by: $signer"
+    if [ -n "$trailer" ]; then message="$message
 Claude-Session: $trailer"; fi
-    if ! git -C "$branch_dir" merge --no-ff --signoff -m "$message" "$base"; then
+    if ! git -C "$branch_dir" merge --no-ff -m "$message" "$base"; then
       git -C "$branch_dir" merge --abort || true
       die "main doesn't merge cleanly into $branch: merge it yourself, commit, and run this again"
     fi
