@@ -22,6 +22,7 @@ mod sessions;
 pub mod spool;
 mod takeovers;
 mod team;
+mod tool_events;
 
 pub use claims::{ClaimRow, Taken};
 pub use error::StoreError;
