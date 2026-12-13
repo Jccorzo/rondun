@@ -584,8 +584,10 @@ PF11. **Store version 6 (files-store), where it differs from plan 07, 3.6 and 12
       first. It also keeps the team's head as `head_version`, `head_deleted` and `head_sha256`.
       A CHECK ties `head_sha256` to a live head.
     - A present file may lack its SHA-256 only when held back as `too_large`: its bytes are
-      never read. A `synced` row is either on disk as its base, or gone with the team's head a
-      delete or with no base (a team file not fetched yet).
+      never read. A `synced` row is either on disk as its base, or gone with its base a delete
+      (`base_deleted`, so a newer restore can be incoming) or with no base (a team file not
+      fetched yet). Before the fix the CHECK tied a gone row to the head being a delete, so a
+      restore after a pulled delete broke the fetch page (P8's scenario 12).
     - A delete the server drops (5.5, `DeleteDropped`) leaves the row `synced`, gone, with
       `base_version = 0` and the team's head: exactly the row `record_head` makes for a team
       file never fetched, so the next pass fetches it. Nothing on disk is based on a version
