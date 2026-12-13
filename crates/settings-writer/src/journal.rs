@@ -11,7 +11,6 @@ use crate::jsonc::{self, Node};
 use rules::setup::SetupState;
 use rules::{ClosedList, Millis};
 use std::io;
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// One settings change: one tool, one file.
@@ -73,39 +72,10 @@ impl Journal for MemoryJournal {
     }
 }
 
-/// Rows in one JSON file, written whole under a lock file beside it.
-#[derive(Clone, Debug)]
-pub struct FileJournal {
-    pub path: PathBuf,
-    pub lock: PathBuf,
-}
-
-/// How long a second agent-sync process waits for the journal.
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-impl Journal for FileJournal {
-    fn update(&self, f: &mut dyn FnMut(&mut Vec<Change>)) -> io::Result<()> {
-        let _held = platform::FileLock::acquire(&self.lock, LOCK_WAIT)?;
-        let rows = match std::fs::read(&self.path) {
-            Ok(bytes) => decode(&bytes)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e),
-        };
-        let mut changed = rows.clone();
-        f(&mut changed);
-        if changed != rows {
-            if let Some(dir) = self.path.parent() {
-                platform::make_private_dir(dir)?;
-            }
-            platform::replace_private_file(&self.path, encode(&changed).as_bytes())?;
-        }
-        Ok(())
-    }
-}
-
 const FORMAT: i64 = 1;
 
-/// The journal file's text.
+/// The text of the journal file this crate kept before the store had `setup_changes`; the
+/// command imports such a file once.
 pub fn encode(rows: &[Change]) -> String {
     let row = |c: &Change| {
         J::obj([
