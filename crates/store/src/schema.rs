@@ -16,11 +16,12 @@ use rules::item::{Intake, PullRequestState, Source, TrackerState};
 use rules::repository::{Home, Overlap, UploadState, Watching};
 use rules::session::{Agent, PauseReason, SessionState};
 use rules::sql::{
-    CLAIM_STATUS, ITEM_STATUS, SESSION_STATUS, SESSION_WORD, SHARE_STATUS, check_in, inline,
+    CLAIM_STATUS, FILE_WORD, ITEM_STATUS, SESSION_STATUS, SESSION_WORD, SHARE_STATUS, check_in,
+    inline,
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 5;
+pub const VERSION: i64 = 6;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -31,6 +32,7 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (3, version_3),
     (4, version_4),
     (5, version_tool_process),
+    (6, version_project_files),
 ];
 
 /// The SQL of one version's step.
@@ -476,6 +478,155 @@ CREATE UNIQUE INDEX sessions_generation
     )
 }
 
+/// The SQL that makes version 6 from version 5: project files (plan 07, 3.6). Five tables and
+/// one nullable column; no data changes, since projects are made at first use.
+pub fn version_project_files() -> String {
+    use rules::project::{FolderState, Follow, ShortcutState};
+    use rules::project_file::{FileSync, HeldBack, VersionKind, VersionSource};
+    let machine = Home::Machine.as_str();
+    format!(
+        r#"
+-- A project this machine keeps: its home, its folder, and how far it is in step with the team.
+CREATE TABLE projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL CHECK (length(name) > 0),
+  home TEXT NOT NULL DEFAULT '{machine}' {home},
+  team_id TEXT,
+  follow TEXT NOT NULL DEFAULT '{on}' {follow},
+  -- 1: this machine reaches the project only through shortcuts. Its files are pulled, never
+  -- sent.
+  read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
+  -- The folder: a name under the projects folder, or a full path (a cloud sandbox).
+  folder TEXT NOT NULL UNIQUE CHECK (length(folder) > 0),
+  folder_state TEXT NOT NULL DEFAULT '{ok}' {folder_state},
+  -- The server's change number this machine is current to. Only moves forward.
+  cursor INTEGER NOT NULL DEFAULT 0 CHECK (cursor >= 0),
+  last_scan_at INTEGER,
+  last_sync_at INTEGER,
+  -- Why sending stopped for the whole project (the server's refusal, as JSON); NULL: running.
+  stopped TEXT CHECK (stopped IS NULL OR json_valid(stopped)),
+  CHECK ((home = '{machine}') = (team_id IS NULL))
+) STRICT;
+
+-- The project of each repository: one row per repository, so it is in one project only.
+CREATE TABLE project_repositories (
+  repository_id TEXT PRIMARY KEY REFERENCES repositories ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE
+) STRICT;
+CREATE INDEX project_repositories_project ON project_repositories (project_id);
+
+CREATE TABLE project_shortcuts (
+  id TEXT PRIMARY KEY,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  source_project_id TEXT NOT NULL,
+  source_name TEXT NOT NULL,
+  prefix TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT '{active}' {shortcut_state},
+  -- For a team repository: the server's last answer. Always 1 for a local one.
+  maker_is_member INTEGER NOT NULL DEFAULT 1 CHECK (maker_is_member IN (0, 1)),
+  source_live INTEGER NOT NULL DEFAULT 1 CHECK (source_live IN (0, 1))
+) STRICT;
+CREATE UNIQUE INDEX project_shortcuts_one ON project_shortcuts
+  (repository_id, source_project_id, prefix) WHERE state = '{active}';
+
+CREATE TABLE project_files (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE,
+  path TEXT NOT NULL CHECK (length(path) > 0),
+  path_key TEXT NOT NULL,
+  personal INTEGER NOT NULL CHECK (personal IN (0, 1)),
+  -- What the last scan found on disk. A file over 1 MiB is present without a hash: its bytes
+  -- are never read.
+  disk TEXT NOT NULL CHECK (disk IN ('present','gone')),
+  disk_sha256 TEXT, disk_size INTEGER, disk_mtime_ns INTEGER,
+  executable INTEGER NOT NULL DEFAULT 0 CHECK (executable IN (0, 1)),
+  -- The server version the disk's content is based on, and that version's SHA-256. 0: none.
+  base_version INTEGER NOT NULL DEFAULT 0 CHECK (base_version >= 0),
+  base_sha256 TEXT,
+  -- The newest server version this machine knows of, and whether it is a delete.
+  head_version INTEGER NOT NULL DEFAULT 0 CHECK (head_version >= base_version),
+  head_deleted INTEGER NOT NULL DEFAULT 0 CHECK (head_deleted IN (0, 1)),
+  -- That version's SHA-256, so a fetch cut short after the file was replaced is finished here
+  -- rather than taken for an edit.
+  head_sha256 TEXT,
+  sync TEXT NOT NULL DEFAULT '{pending}' {sync},
+  held TEXT {held},
+  -- The server's answer: the refusal, or the 409 with the conflict copy.
+  answer TEXT CHECK (answer IS NULL OR json_valid(answer)),
+  -- A write being sent: its id and exactly what it sends (no SHA-256: a delete). Kept until the
+  -- server answers, so a retry sends the same bytes.
+  write_id TEXT, write_sha256 TEXT, write_base INTEGER, write_executable INTEGER
+    CHECK (write_executable IS NULL OR write_executable IN (0, 1)),
+  conflict_of TEXT,
+  -- This file is the saved plan of that session.
+  plan_of_session TEXT UNIQUE,
+  changed_at INTEGER NOT NULL,
+  CHECK (personal = (path_key LIKE 'personal/%')),
+  CHECK (disk = 'present' OR disk_sha256 IS NULL),
+  CHECK (disk = 'gone' OR disk_sha256 IS NOT NULL OR held = '{too_large}'),
+  CHECK ((sync = '{held_back}') = (held IS NOT NULL)),
+  CHECK ((sync IN ('{refused}','{conflict}')) = (answer IS NOT NULL)),
+  -- Up to date: gone with the team's head a delete, or a file the team has that never was
+  -- here; or on disk exactly as its base.
+  CHECK (sync <> '{synced}' OR (disk = 'gone' AND (head_deleted = 1 OR base_version = 0))
+         OR (disk = 'present' AND disk_sha256 = base_sha256)),
+  CHECK ((head_version = 0 OR head_deleted = 1) = (head_sha256 IS NULL)),
+  CHECK (head_version > 0 OR head_deleted = 0),
+  CHECK ((write_id IS NULL) = (write_base IS NULL)),
+  CHECK ((write_id IS NULL) = (write_executable IS NULL)),
+  CHECK (write_id IS NOT NULL OR write_sha256 IS NULL),
+  -- A conflict keeps the write the server answered with its copy.
+  CHECK (sync <> '{conflict}' OR write_id IS NOT NULL)
+) STRICT;
+-- One file per path. A second file that differs only by letter case (possible on Linux) is
+-- held back as `bad_name` and stays outside this index.
+CREATE UNIQUE INDEX project_files_path ON project_files (project_id, path_key)
+  WHERE disk = 'present' AND (held IS NULL OR held <> '{bad_name}');
+CREATE INDEX project_files_sync ON project_files (project_id, sync);
+CREATE UNIQUE INDEX project_files_write ON project_files (write_id) WHERE write_id IS NOT NULL;
+
+-- Every content this machine saw for a file: its own saves and the versions it pulled.
+CREATE TABLE project_file_versions (
+  file_id TEXT NOT NULL REFERENCES project_files ON DELETE CASCADE,
+  n INTEGER NOT NULL CHECK (n > 0),
+  kind TEXT NOT NULL {kind},
+  sha256 TEXT, size INTEGER,
+  executable INTEGER NOT NULL DEFAULT 0 CHECK (executable IN (0, 1)),
+  at INTEGER NOT NULL,
+  made_by TEXT NOT NULL {made_by},
+  session_id TEXT,
+  -- The server's number for this content, once known.
+  server_version INTEGER,
+  PRIMARY KEY (file_id, n),
+  CHECK ((kind = '{delete}') = (sha256 IS NULL)),
+  CHECK ((sha256 IS NULL) = (size IS NULL))
+) STRICT;
+
+-- When this session was told where the project files are. Set once.
+ALTER TABLE sessions ADD COLUMN files_line_at INTEGER;
+"#,
+        home = check_in::<Home>("home"),
+        on = Follow::On.as_str(),
+        follow = check_in::<Follow>("follow"),
+        ok = FolderState::Ok.as_str(),
+        folder_state = check_in::<FolderState>("folder_state"),
+        active = ShortcutState::Active.as_str(),
+        shortcut_state = check_in::<ShortcutState>("state"),
+        pending = FileSync::Pending.as_str(),
+        sync = check_in::<FileSync>("sync"),
+        held = check_in_or_null::<HeldBack>("held"),
+        too_large = HeldBack::TooLarge.as_str(),
+        bad_name = HeldBack::BadName.as_str(),
+        held_back = FileSync::HeldBack.as_str(),
+        refused = FileSync::Refused.as_str(),
+        conflict = FileSync::Conflict.as_str(),
+        synced = FileSync::Synced.as_str(),
+        kind = check_in::<VersionKind>("kind"),
+        made_by = check_in::<VersionSource>("made_by"),
+        delete = VersionKind::Delete.as_str(),
+    )
+}
+
 /// The TEMP clock and views, made on every connection.
 pub fn views() -> String {
     let now = "(SELECT now FROM temp.clock)";
@@ -504,6 +655,14 @@ pub fn views() -> String {
     let session_share = inline(&SHARE_STATUS, &["r.home", &last_upload("s.id")]);
     let item_share = inline(&SHARE_STATUS, &["r.home", &last_upload("i.id")]);
     let held = ClaimState::Held.as_str();
+    let file_word = inline(
+        &FILE_WORD,
+        &[
+            "p.home",
+            "f.sync",
+            "(f.head_version > f.base_version AND NOT (f.head_deleted = 1 AND f.disk = 'gone'))",
+        ],
+    );
     format!(
         r#"
 CREATE TEMP TABLE clock (one INTEGER PRIMARY KEY CHECK (one = 1), now INTEGER NOT NULL);
@@ -523,6 +682,12 @@ SELECT i.*, hc.id AS claim_id, hc.session_id AS holder, hc.status AS claim_statu
 FROM main.items i
   JOIN main.repositories r ON r.id = i.repository_id
   LEFT JOIN temp.claim_now hc ON hc.item_id = i.id AND hc.state = '{held}';
+
+-- The word a screen shows for a file on this machine, from the one rule. `incoming`: the team
+-- has a newer version than the one on disk.
+CREATE TEMP VIEW project_file_words AS
+SELECT f.id, f.project_id, f.path, {file_word} AS word
+FROM main.project_files f JOIN main.projects p ON p.id = f.project_id;
 "#
     )
 }
@@ -907,6 +1072,47 @@ INSERT INTO setup_changes (id, tool, file, sha_before, pieces, created, created_
             r#"
 INSERT INTO tool_processes (session_id, pid, started, seen_at)
   VALUES ('sess-working', 4242, 1700000000, 2000);
+"#,
+        ),
+        (
+            6,
+            r#"
+INSERT INTO projects (id, name, folder) VALUES ('proj-here', 'notes', 'notes');
+INSERT INTO projects (id, name, home, team_id, folder, cursor)
+  VALUES ('proj-team', 'shop', 'team', 'team-1', 'shop', 12);
+INSERT INTO projects (id, name, home, team_id, read_only, folder)
+  VALUES ('proj-lib', 'lib', 'team', 'team-1', 1, 'lib');
+INSERT INTO project_repositories (repository_id, project_id) VALUES ('repo-here', 'proj-here');
+INSERT INTO project_repositories (repository_id, project_id) VALUES ('repo-team', 'proj-team');
+INSERT INTO project_shortcuts (id, repository_id, source_project_id, source_name, prefix)
+  VALUES ('short-1', 'repo-team', 'proj-lib', 'lib', 'docs/');
+-- Synced, with two versions.
+INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_sha256,
+    disk_size, base_version, base_sha256, head_version, head_sha256, sync, changed_at)
+  VALUES ('file-synced', 'proj-team', 'docs/a.md', 'docs/a.md', 0, 'present', 'aa', 2, 2, 'aa',
+    2, 'aa', 'synced', 100);
+INSERT INTO project_file_versions (file_id, n, kind, sha256, size, at, made_by, server_version)
+  VALUES ('file-synced', 1, 'write', 'a0', 1, 50, 'folder', 1),
+         ('file-synced', 2, 'write', 'aa', 2, 100, 'team', 2);
+-- Pending, with its write claimed.
+INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_sha256,
+    disk_size, base_version, base_sha256, head_version, head_sha256, sync, write_id, write_sha256,
+    write_base, write_executable, changed_at)
+  VALUES ('file-pending', 'proj-team', 'Notes.md', 'notes.md', 0, 'present', 'bb', 3, 1, 'b0',
+    1, 'b0', 'pending', 'write-1', 'bb', 1, 0, 200);
+-- Held back: too large, never read.
+INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_size, sync,
+    held, changed_at)
+  VALUES ('file-big', 'proj-team', 'big.bin', 'big.bin', 0, 'present', 2000000, 'held_back',
+    'too_large', 300);
+-- A conflict: the server's 409 is kept with the write it answered.
+INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_sha256,
+    disk_size, base_version, base_sha256, head_version, head_sha256, sync, answer, write_id,
+    write_sha256, write_base, write_executable, plan_of_session, changed_at)
+  VALUES ('file-conflict', 'proj-team', 'personal/plan.md', 'personal/plan.md', 1, 'present',
+    'cc', 4, 1, 'c0', 3, 'c3', 'conflict', '{"error":{"code":"stale"}}', 'write-2', 'cc', 1, 0,
+    'sess-working', 400);
+UPDATE sessions SET files_line_at = 2500 WHERE id = 'sess-working';
 "#,
         ),
     ];

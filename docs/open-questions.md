@@ -571,6 +571,44 @@ G3. **New actions.** `rules::actions::Action` gained `override_gate` ("Let it me
 
 ## Project files (plan 07)
 
+PF0. **The contract commits (for P6).** C1 is 03b6ce7 with 765a271, on `main` as 95aab75. The
+    second contract commit is e23db8f: `SyncMove::DeleteDropped`, `FileWriteInput.project`,
+    file tool inputs that refuse unknown keys, `LocalProjectView.share_to`,
+    `LocalFileView.secret` (see PF1).
+PF11. **Store version 6 (files-store), where it differs from plan 07, 3.6 and 12.2.** The code is
+    the truth.
+    - `projects.read_only` (0/1, P4): a project reached only through shortcuts. Its files are
+      held back as `read_only` and pulled, never sent. `seen_project` leaves it 0; P4 sets it.
+    - `project_files` keeps the write in flight whole (`write_id`, `write_sha256`, `write_base`,
+      `write_executable`; `write_sha256` NULL is a delete), so a resend is byte for byte the
+      first. It also keeps the team's head as `head_version`, `head_deleted` and `head_sha256`.
+      A CHECK ties `head_sha256` to a live head.
+    - A present file may lack its SHA-256 only when held back as `too_large`: its bytes are
+      never read. A `synced` row is either on disk as its base, or gone with the team's head a
+      delete or with no base (a team file not fetched yet).
+    - A delete the server drops (5.5, `DeleteDropped`) leaves the row `synced`, gone, with
+      `base_version = 0` and the team's head: exactly the row `record_head` makes for a team
+      file never fetched, so the next pass fetches it. Nothing on disk is based on a version
+      any more, so 0 is the true base, not a stand-in. If a new file was made at the path
+      meanwhile, it stays `pending` on its old base and meets the team's version as a conflict.
+    - `record_change` decides `too_large`, `bad_name` (`check_path`, or a twin by letter case)
+      and `read_only` itself. The core holds secrets with `hold`.
+    - `settle_write` with a write id no row holds is `not_found` and changes nothing. If the
+      server answered with another file id, the row and its history take that id.
+    - `record_head` answers `HeadSeen` (`Current`, `Fetch`, `Remove`, `Later`, `PathTaken`).
+      `pulled(id, version, sha256: Option, on_disk: Option, now)` also records a pulled
+      delete.
+    - `adopt_project` refuses with `stale` when both projects have a file at one path.
+    - `left_cleared` deletes the team rows gone from disk with no write in flight, whatever
+      their sync, but only while the project's home is `leaving`. The rest become this
+      machine's again.
+    - `prune_file_history` removes gone rows only when the team's head is a delete, or the file
+      never reached the team.
+    - Also in the store: `create_project`, `project_repositories`, `seen_project` (first sight
+      of a project the team has), `reset_cursor`, `set_project_times`, `shortcuts`,
+      `move_aside`.
+    - Left to P4: `take_files_line` (and its test, `the_files_line_is_taken_once_per_session`)
+      and `keep_cloud_projects`. The column `sessions.files_line_at` is in version 6.
 PF1. **Where the landed contract differs from plan 07, section 4.** The code is the truth; these
     are the names that landed with the contract commit.
     - Answers use `OpenWord<…>`, `Time`, `PersonRef` and `Vec<ActionView>`, like every other
@@ -624,6 +662,14 @@ PF1. **Where the landed contract differs from plan 07, section 4.** The code is 
       longer than the whole budget can't be cut, so the line can then pass 700 bytes.
     - `conflict_path` treats an extension longer than 15 bytes as part of the name, and puts a
       copy that can't fit in its folder (path over 400 bytes) at the top of the project.
+    - Second contract commit: `SyncMove::DeleteDropped { disk_is_what_was_sent }` (5.5, a
+      delete answered `stale` with no conflict copy: `pending → synced` when the file is still
+      gone here, else it stays `pending` on its old base). `FileWriteInput.project` (only the
+      repository's own project can be written; P2 refuses another with `not_allowed`). The four
+      file tools' inputs refuse a key they don't know (`deny_unknown_fields`); the older tools'
+      inputs and the wire types between client and server are as they were.
+      `LocalProjectView.share_to: Option<TeamRef>` and `LocalFileView.secret` (the kind of
+      secret, as a phrase) answer the desktop's PF5, items 1 and 3; both default to none.
 
 PF21. **A read-only project in a sandbox needs one more word and one more move (for P1's second
     contract commit).** In a cloud sandbox the source project of a shortcut is pulled read-only
@@ -634,3 +680,37 @@ PF21. **A read-only project in a sandbox needs one more word and one more move (
     place, each by `rules`.
     **Settled** by P1 in 765a271: `HeldBack::ReadOnly` and `(held_back, Pulled) -> synced` are in
     the contract; files-core holds such an edit back as `read_only` and the fetch replaces it.
+
+PF5. **The desktop's Files screen (files-desktop).** Decided while building it; the owner may
+    decide otherwise.
+    1. **Share offer.** `LocalProjectView` says a project lives on this machine and that one of
+       its repositories is in a team, but not which team, so the app can't send
+       `local_project_share` (it needs a `TeamId`). It shows "These files are only on this
+       computer, and repository … is in a team now" with the command
+       `agent-sync files share <project> --team <team>` and a Copy button. To get the [Share]
+       button of plan 07, 10.2, the contract would need the team a share would go to (for
+       example `share_to: Option<TeamRef>` on `LocalProjectView`).
+    2. **"Open in the web app" for a conflict** isn't shown: the app doesn't know the team
+       server's web address. [Show both in the folder] is (GPUI's `reveal_path`).
+    3. **A secret's kind** ("an AWS access key") isn't in `LocalFileView`, so a held-back file
+       says "it holds a secret", the `HeldBack` label.
+    4. **"Computer" and "machine".** The app's own sentences say "this computer", as the rest of
+       the app does; `rules`' words say "this machine" ("Only on this machine", "Kept on this
+       machine"), and the app shows those as they are. One of the two should change; `rules`
+       owns its words.
+    5. **Busy.** A button (a folder decision, the follow switch, a restore) stays busy until the
+       core answered *and* the list read after that answer is on screen, so nothing shows a
+       state the core didn't send, and a switch never flips back and forth
+       (`desktop_model::files::Act`). A refusal or 409 is said beside that button only.
+    6. **The number beside the icon** doesn't count project files: it is the core's count of
+       work that needs the person, and the app never counts a list itself. The menu gets one
+       line, "Project files need you", and Now one row, for the three kinds that need a
+       decision (folder missing, many gone, two versions kept).
+    7. **Which file lists are read:** the opened project's, those whose counts show a conflict,
+       a refusal or a held-back file (to name them on top), and the project of the work that is
+       open (for its plan). Not every project's.
+    8. **A shortcut's read-only file** (`held = read_only`) is listed with its word but never as
+       something that needs the person.
+    9. **"The plan" in Continue** is listed when this machine has the session's saved plan file
+       (`LocalFileView.plan_of`). The app can't see whether a checkpoint holds `plan.md`; the
+       saved file is the same plan.
