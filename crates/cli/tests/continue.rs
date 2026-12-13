@@ -331,3 +331,180 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
 
     let _ = std::fs::remove_dir_all(&w.root);
 }
+
+/// Every file under `dir` named `name`.
+fn find_named(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(find_named(&p, name));
+        } else if e.file_name() == name {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_stopped_agents_plan_reaches_the_next_agent_who_must_restate_it() {
+    let w = World::new("plan");
+    let root_key = format!("path:{}", w.work.display());
+    let mut s = w.store();
+    let mut seq = 0;
+    let mut next = || {
+        seq += 1;
+        seq
+    };
+    let mut old = FakeAgent::new(&w.home.join(".claude/projects/work"), "conv-plan");
+    let start = s
+        .apply_event(&event(&old, HookEvent::Start, next(), &root_key), now())
+        .unwrap();
+    let old_id = start.session.unwrap().id;
+    old.user("Add a `stats` command. Plan first.");
+    old.write(&w.work, "src/stats.rs", "pub fn stats() -> usize { 0 }\n");
+    let mut after = event(&old, HookEvent::AfterTools, next(), &root_key);
+    after.paths = vec!["src/stats.rs".into()];
+    let item = s.apply_event(&after, now()).unwrap().item.unwrap();
+
+    // Plan mode, as Claude Code writes it: the plan file in the tool's own folder, the approved
+    // ExitPlanMode call, and a task list. A memory file the plan must never carry.
+    let plans = w.home.join(".claude/plans");
+    std::fs::create_dir_all(&plans).unwrap();
+    let plan_path = plans.join("stats.md");
+    let plan = "# Stats\n\n1. Count words.\n2. Print JSON with `word_count`.\n";
+    std::fs::write(&plan_path, plan).unwrap();
+    let memory = w.home.join(".claude/projects/work/memory/MEMORY.md");
+    std::fs::create_dir_all(memory.parent().unwrap()).unwrap();
+    std::fs::write(&memory, "MEMORY-MARKER-77aa\n").unwrap();
+    let lines = [
+        serde_json::json!({"type":"assistant","timestamp":"2026-12-13T03:10:00Z","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"m1","name":"Read","input":{"file_path": memory.to_string_lossy()}}]}}),
+        serde_json::json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"m1","content":"MEMORY-MARKER-77aa"}]}}),
+        serde_json::json!({"type":"assistant","timestamp":"2026-12-13T03:11:00Z","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"e1","name":"ExitPlanMode","input":{"plan": plan, "planFilePath": plan_path.to_string_lossy()}}]}}),
+        serde_json::json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"e1","content":"User has approved your plan. You can now start coding."}]}}),
+        serde_json::json!({"type":"assistant","timestamp":"2026-12-13T03:12:00Z","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"c1","name":"TaskCreate","input":{"subject":"Count words","description":"","activeForm":"Counting"}}]}}),
+        serde_json::json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"c1","content":"Task #1 created successfully: Count words"}]},"toolUseResult":{"task":{"id":"1","subject":"Count words"}}}),
+    ];
+    let mut lines_text = std::fs::read_to_string(&old.transcript).unwrap();
+    for l in lines {
+        lines_text.push_str(&l.to_string());
+        lines_text.push('\n');
+    }
+    std::fs::write(&old.transcript, lines_text).unwrap();
+
+    let out = w.agent_sync(
+        &w.work,
+        &[
+            "checkpoint",
+            "save",
+            "--session",
+            &old_id,
+            "--agent",
+            "claude-code",
+            "--item",
+            &item,
+            "--transcript",
+            old.transcript.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    // The checkpoint has its plan.md: the approved plan and the steps, and nothing else of the
+    // tool's folder.
+    let saved = find_named(&w.sync_home, "plan.md");
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    let saved = std::fs::read_to_string(&saved[0]).unwrap();
+    assert!(
+        saved.contains("## Plan (approved by the person)\n\n# Stats\n\n1. Count words."),
+        "{saved}"
+    );
+    assert!(saved.contains("- [ ] Count words"), "{saved}");
+    assert!(!saved.contains("MEMORY-MARKER-77aa"));
+    assert!(!saved.contains(&*w.home.to_string_lossy()));
+
+    let out = w.agent_sync(
+        &w.work,
+        &["continue", "--with", "claude-code", "--print"],
+        &[],
+    );
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    let takeover = said
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("Takeover ")?
+                .split(' ')
+                .next()
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("no takeover in: {said}"));
+    let folder = said
+        .lines()
+        .find_map(|l| l.strip_prefix("Code restored into a new worktree: "))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("no worktree in: {said}"));
+    let handoff = folder.join(".agent-sync/handoff");
+    assert_eq!(
+        std::fs::read_to_string(handoff.join("plan.md")).unwrap(),
+        saved
+    );
+    let summary = std::fs::read_to_string(handoff.join("summary.md")).unwrap();
+    assert!(summary.find("## Plan of the stopped agent") < summary.find("**Stopped agent:**"));
+    for f in ["summary.md", "commands.md", "conversation.md", "plan.md"] {
+        let t = std::fs::read_to_string(handoff.join(f)).unwrap();
+        assert!(!t.contains("MEMORY-MARKER-77aa"), "the memory reached {f}");
+        assert!(
+            !t.contains("ExitPlanMode"),
+            "the plan mode call reached {f}"
+        );
+    }
+
+    // The new session must restate the plan too.
+    let new = FakeAgent::new(&w.home.join(".claude/projects/continue"), "conv-new2");
+    let started = s
+        .apply_event(&event(&new, HookEvent::Start, next(), &root_key), now())
+        .unwrap();
+    let new_id = started.session.unwrap().id;
+    s.accept_takeover(&takeover, &new_id, Some(1), now())
+        .unwrap();
+    let rest =
+        "## Done\nNothing yet.\n## Failed\nnothing\n## Next\nCount words.\n## Tests\n0 run\n";
+    std::fs::write(
+        handoff.join("restated.md"),
+        format!("## Goal\nA stats command.\n{rest}"),
+    )
+    .unwrap();
+    let refused = w.agent_sync(
+        &folder,
+        &["checkpoint", "confirm"],
+        &[("AGENT_SYNC_TAKEOVER", &takeover)],
+    );
+    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused));
+    assert!(text(&refused).contains("Restate the plan too: which steps are left."));
+    std::fs::write(
+        handoff.join("restated.md"),
+        format!("## Goal\nA stats command.\n## Plan\nBoth steps are left.\n{rest}"),
+    )
+    .unwrap();
+    let ok = w.agent_sync(
+        &folder,
+        &["checkpoint", "confirm"],
+        &[("AGENT_SYNC_TAKEOVER", &takeover)],
+    );
+    assert!(ok.status.success(), "{}", text(&ok));
+    let t = s.takeover(&takeover, now()).unwrap();
+    assert_eq!(t.state, TakeoverState::Confirmed);
+    assert!(
+        t.restated
+            .unwrap()
+            .contains("\"plan\":\"Both steps are left.\"")
+    );
+
+    let _ = std::fs::remove_dir_all(&w.root);
+}

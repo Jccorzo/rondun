@@ -22,6 +22,7 @@ pub mod git;
 pub mod handover;
 pub mod redact;
 pub mod restore;
+pub mod session_plan;
 pub mod shelf;
 pub mod tests_run;
 pub mod trailer;

@@ -12,7 +12,7 @@ use api::feed::{FeedKind, POLL_EVERY_MS};
 use api::local::{RepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView};
 use api::project::{
     FolderDecision, FollowSet, LocalFileRestore, LocalFileVersions, LocalProjectFiles,
-    LocalProjects,
+    LocalProjects, ProjectShare,
 };
 use api::requests::{Board, One, TakeoverOffer, ToolsAnswer};
 use api::routes::{self, Method};
@@ -226,6 +226,12 @@ pub enum Msg {
         follow: Follow,
         now: Millis,
     },
+    /// [Share with <team>]: the team the person saw offered.
+    ShareProject {
+        project: ProjectId,
+        team: api::TeamId,
+        now: Millis,
+    },
     RestoreVersion {
         project: ProjectId,
         file: ProjectFileId,
@@ -376,6 +382,7 @@ impl AppModel {
 
     fn read_projects(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
         let g = self.ask(out, Target::Projects, "local_projects", &[], None);
+        self.files.changed_since_read = false;
         self.files.projects = std::mem::take(&mut self.files.projects).request(g, now);
         g
     }
@@ -704,7 +711,9 @@ impl AppModel {
             }
             Msg::FilesChanged { project, now } => {
                 self.now = now;
-                if !self.files.projects.is_waiting() {
+                if self.files.projects.is_waiting() {
+                    self.files.changed_since_read = true;
+                } else {
                     self.read_projects(&mut out, now);
                 }
                 if self.files.lists.contains_key(&project) {
@@ -761,6 +770,23 @@ impl AppModel {
                         Button::Folder,
                         ProjectAsk::Folder(choice),
                         "local_project_folder",
+                        serde_json::to_value(body).expect("JSON"),
+                    );
+                }
+            }
+            Msg::ShareProject {
+                project,
+                team,
+                now: _,
+            } => {
+                if self.files.project(&project).is_some() {
+                    let body = ProjectShare { team: team.clone() };
+                    self.press(
+                        &mut out,
+                        project,
+                        Button::Share,
+                        ProjectAsk::Share(team),
+                        "local_project_share",
                         serde_json::to_value(body).expect("JSON"),
                     );
                 }
@@ -1058,6 +1084,9 @@ impl AppModel {
                 self.files.projects = std::mem::take(&mut self.files.projects).answer(id, r, now);
                 if self.files.projects.generation() != id {
                     return;
+                }
+                if self.files.changed_since_read {
+                    self.read_projects(out, now);
                 }
                 // The read every busy button waits for, if it was asked after its answer.
                 for act in self.files.acts.values_mut() {

@@ -12,7 +12,7 @@ use checkpoint::facts::ItemRef;
 use checkpoint::git::Repo;
 use checkpoint::handover::{self, Handover, TAKEOVER_VAR};
 use checkpoint::redact::Redactor;
-use checkpoint::{Saved, Shelf, Take, TakeError, restore, transcript};
+use checkpoint::{Saved, Shelf, Take, TakeError, restore, session_plan, transcript};
 use rules::session::{Agent, SessionWord};
 use rules::takeover::TakeoverReason;
 use rules::{ClosedList, Millis};
@@ -289,6 +289,20 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
         title: None,
     }));
     let redactor = redactor_for(&repo.top);
+    // The session's plan, read from its tool's conversation (the one narrow exception to the
+    // tool's private folder: `checkpoint::session_plan`), as the text of `plan.md`.
+    let plan = transcript.as_deref().and_then(|path| {
+        let home = platform::Vars::from_process().ok()?.home?;
+        session_plan::plan_md(
+            agent,
+            path,
+            &home,
+            session,
+            item_ref.as_ref(),
+            now,
+            &redactor,
+        )
+    });
     let saved = shelf()?.take(Take {
         session,
         agent,
@@ -299,10 +313,14 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
         transcript_path: transcript.as_deref(),
         hook_prompts: prompts,
         redactor: &redactor,
+        plan: plan.as_deref(),
     });
     match saved {
         Ok(s) => {
             println!("Saved checkpoint {} of session {session}.", s.seq());
+            if let Some(text) = &plan {
+                save_plan_in_project(session, text, now);
+            }
             Ok(Exit::Done)
         }
         Err(TakeError::Busy) => {
@@ -310,6 +328,25 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
             Ok(Exit::Done)
         }
         Err(e) => Err(unexpected(e)),
+    }
+}
+
+/// Puts the session's plan into its repository's project folder as a personal file
+/// (`local_core::files::save_session_plan`), with or without the core and a server: the core
+/// finds it at its next scan. The text is already redacted and cut. A failure is said and
+/// doesn't fail the checkpoint, which already has the plan.
+fn save_plan_in_project(session: &str, text: &str, now: Millis) {
+    let saved = folders().and_then(|f| {
+        let mut store = open_store()?;
+        local_core::files::save_session_plan(&mut store, &f, session, text, now)
+            .map_err(|e| unexpected(e.refusal().message))
+    });
+    match saved {
+        Ok(Some(p)) => println!("Saved the session's plan as {}.", p.full_path.display()),
+        Ok(None) => {}
+        Err(Failure(_, why)) => {
+            eprintln!("agent-sync: the session's plan wasn't saved in the project: {why}")
+        }
     }
 }
 
@@ -461,6 +498,7 @@ fn continue_work(
             conversation,
             drift,
             folder: &folder,
+            plan: saved.plan().as_deref(),
         },
         &redactor_for(&folder),
     );
@@ -605,6 +643,9 @@ fn continue_from_team(
     std::fs::create_dir_all(&dir).map_err(unexpected)?;
     let bundle_path = dir.join(checkpoint::capture::BUNDLE_FILE);
     platform::replace_file(&bundle_path, &bundle.bytes).map_err(unexpected)?;
+    // The plan travels in every sharing mode.
+    let plan =
+        file(checkpoint::shelf::PLAN_FILE).map(|f| String::from_utf8_lossy(&f.bytes).into_owned());
     let conversation = match file(checkpoint::shelf::CONVERSATION_FILE) {
         Some(f) => transcript::from_team(&f.bytes),
         None => Err(facts
@@ -663,6 +704,7 @@ fn continue_from_team(
             // Restored just now: in this folder it is as it was at the checkpoint.
             drift: launch.here.then(Vec::new),
             folder: &folder,
+            plan: plan.as_deref(),
         },
         &redactor_for(&folder),
     );
@@ -788,6 +830,7 @@ fn confirm() -> Done {
                 failed: restated.failed,
                 next: restated.next,
                 test_result: restated.test_result,
+                plan: restated.plan,
             },
             now(),
         )

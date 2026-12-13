@@ -43,13 +43,17 @@ fn need(n: &NeedProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElem
             on_action,
         ));
     }
-    if let Some(command) = &n.command {
-        buttons = buttons.child(parts::copyable(
-            &format!("command-{}", n.id),
-            command,
-            pal,
-            on_action,
-        ));
+    if let Some((team, label)) = &n.share {
+        buttons = buttons.child(
+            parts::primary(
+                SharedString::from(format!("share-{}", n.id)),
+                label.clone(),
+                Action::ShareProject(n.project.clone(), team.clone()),
+                on_action,
+            )
+            .loading(n.busy)
+            .disabled(off),
+        );
     }
     v_flex()
         .id(SharedString::from(format!("need-{}", n.id)))
