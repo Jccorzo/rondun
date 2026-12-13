@@ -12,6 +12,7 @@
 
 mod board;
 mod claims;
+pub mod copies;
 mod error;
 mod items;
 mod machine;
@@ -86,6 +87,12 @@ impl Store {
     }
 
     fn setup(conn: Connection) -> Result<Store> {
+        Store::setup_with(conn, schema::MIGRATIONS, schema::VERSION)
+    }
+
+    /// [`Store::setup`] with the migration steps up to `target`: the real ones, or in a test
+    /// one that fails on purpose.
+    fn setup_with(conn: Connection, steps: &[(i64, schema::Step)], target: i64) -> Result<Store> {
         conn.busy_timeout(LOCK_WAIT)?;
         // WAL: many readers, one writer. FULL: each commit is on disk (plan 01, section 2).
         let mode: String = conn
@@ -94,37 +101,45 @@ impl Store {
         let _ = mode; // `memory` for an in-memory store.
         conn.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
         let mut store = Store { conn };
-        store.migrate()?;
+        store.migrate(steps, target)?;
         store.conn.execute_batch(&schema::views())?;
         Ok(store)
     }
 
-    fn migrate(&mut self) -> Result<()> {
+    fn migrate(&mut self, steps: &[(i64, schema::Step)], target: i64) -> Result<()> {
         let version: i64 = self
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == schema::VERSION {
+        if version == target {
             return Ok(());
         }
-        if version > schema::VERSION {
+        if version > target {
             return Err(StoreError::NewerSchema(version));
         }
         // A step may make a table again (SQLite can't change a column in place): with foreign
         // keys on, dropping the old table would delete every row that refers to it. They can
         // only be turned off outside a transaction; they are checked and turned on again after.
         self.conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
-        let migrated = self.migrate_steps();
+        let migrated = self.migrate_steps(steps, target);
         self.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         migrated
     }
 
-    fn migrate_steps(&mut self) -> Result<()> {
+    fn migrate_steps(&mut self, steps: &[(i64, schema::Step)], target: i64) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another process may have migrated while this one waited for the lock.
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        for (step, sql) in schema::MIGRATIONS {
+        // A store that has data and is about to change is copied first, under this same lock
+        // ([`copies`]). A new store, or one another process migrated meanwhile, isn't.
+        if version > 0
+            && version < target
+            && let Some(path) = tx.path().filter(|p| !p.is_empty())
+        {
+            copies::take(std::path::Path::new(path), version)?;
+        }
+        for (step, sql) in steps {
             if version < *step {
                 tx.execute_batch(&sql())?;
             }
@@ -139,7 +154,7 @@ impl Store {
                 format!("After the migration, {table} has rows that refer to nothing."),
             )));
         }
-        tx.execute_batch(&format!("PRAGMA user_version = {}", schema::VERSION))?;
+        tx.execute_batch(&format!("PRAGMA user_version = {target}"))?;
         tx.commit()?;
         Ok(())
     }
@@ -345,5 +360,122 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, schema::VERSION);
+    }
+
+    /// A store with a repository in a temporary folder, at the current schema.
+    fn store_with_a_row(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("as-store-{name}-{}", new_id()));
+        let path = dir.join(FILE_NAME);
+        let s = Store::open(&path).unwrap();
+        s.conn()
+            .execute(
+                "INSERT INTO repositories (id, root_key, name) VALUES ('r', 'github:1', 'shop')",
+                [],
+            )
+            .unwrap();
+        drop(s);
+        (dir, path)
+    }
+
+    /// Opens the store at `path` as a program whose schema goes one step past this one's, with
+    /// `step` as that step.
+    fn open_as_newer(path: &Path, extra: &[(i64, schema::Step)]) -> Result<Store> {
+        let conn = Connection::open(path).unwrap();
+        let mut steps = schema::MIGRATIONS.to_vec();
+        steps.extend_from_slice(extra);
+        let target = steps.last().unwrap().0;
+        Store::setup_with(conn, &steps, target)
+    }
+
+    fn version_of(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn repositories(conn: &Connection) -> i64 {
+        conn.query_row("SELECT count(*) FROM repositories", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// A newer program whose migration fails half way: the store is left as it was, and the
+    /// copy taken before it opens in the old program with its rows.
+    #[test]
+    fn a_failed_migration_leaves_the_store_and_a_copy_the_old_program_opens() {
+        fn broken() -> String {
+            "CREATE TABLE extra (id TEXT); INSERT INTO nowhere VALUES (1);".into()
+        }
+        let (dir, path) = store_with_a_row("broken");
+        assert!(open_as_newer(&path, &[(schema::VERSION + 1, broken)]).is_err());
+
+        // The store: rolled back, and the old program opens it.
+        let old = Store::open(&path).unwrap();
+        assert_eq!(version_of(old.conn()), schema::VERSION);
+        assert_eq!(repositories(old.conn()), 1);
+        let extra: i64 = old
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'extra'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(extra, 0);
+        drop(old);
+
+        // The copy: one file, the old schema, the same rows, and the old program opens it.
+        let copies = copies::list(&path).unwrap();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let (copy, held) = &copies[0];
+        assert_eq!(*held, schema::VERSION);
+        let names: Vec<String> = std::fs::read_dir(copies::folder(&path))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names.len(),
+            1,
+            "no part or journal file beside it: {names:?}"
+        );
+        let from_copy = Store::open(copy).unwrap();
+        assert_eq!(version_of(from_copy.conn()), schema::VERSION);
+        assert_eq!(repositories(from_copy.conn()), 1);
+        drop(from_copy);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Each migration of a store with data is copied first; the newest three copies stay. A new
+    /// store and one already current aren't copied.
+    #[test]
+    fn the_newest_three_copies_stay() {
+        fn nothing() -> String {
+            "SELECT 1;".into()
+        }
+        let (dir, path) = store_with_a_row("keep");
+        assert!(copies::list(&path).unwrap().is_empty(), "a new store");
+        drop(Store::open(&path).unwrap());
+        assert!(copies::list(&path).unwrap().is_empty(), "already current");
+
+        let v = schema::VERSION;
+        let mut extra: Vec<(i64, schema::Step)> = Vec::new();
+        for n in 1..=5 {
+            extra.push((v + n, nothing));
+            let s = open_as_newer(&path, &extra).unwrap();
+            assert_eq!(version_of(s.conn()), v + n);
+        }
+        let held: Vec<i64> = copies::list(&path)
+            .unwrap()
+            .into_iter()
+            .map(|(_, h)| h)
+            .collect();
+        assert_eq!(held, [v + 4, v + 3, v + 2], "newest first");
+        // A part file a crash left is deleted by the next copy.
+        std::fs::write(copies::folder(&path).join(".local-copy.part"), b"half").unwrap();
+        extra.push((v + 6, nothing));
+        drop(open_as_newer(&path, &extra).unwrap());
+        assert_eq!(
+            std::fs::read_dir(copies::folder(&path)).unwrap().count(),
+            copies::KEEP
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
