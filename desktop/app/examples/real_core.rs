@@ -117,6 +117,21 @@ impl World {
         address
     }
 
+    /// Runs `agent-sync <args>` in this world's repository, as a person would.
+    fn cli(&self, args: &[&str]) {
+        let mut cmd = Command::new(&self.bin);
+        cmd.args(args).current_dir(self.dir.join("shop"));
+        self.env(&mut cmd);
+        let o = cmd.output().unwrap();
+        println!(
+            "agent-sync {}: {}\n{}{}",
+            args.join(" "),
+            o.status,
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+
     /// Runs one recorded hook event, with its folder moved into this world's repository.
     fn hook(&self, name: &str, session: &str) {
         let s = testkit::hooks::sample(name);
@@ -246,7 +261,9 @@ fn shoot(cx: &mut HeadlessAppContext, model: &AppModel, out: &Path, name: &str) 
 
 /// Files against the real core: the repository's project, a file put in its folder, the
 /// folder removed by hand, and "Put the files back".
-fn files(app: &mut App, cx: &mut HeadlessAppContext, out: &Path) {
+fn files(world: &World, app: &mut App, cx: &mut HeadlessAppContext, out: &Path) {
+    // The repository's project, as `agent-sync files project` makes it.
+    world.cli(&["files", "project", "shop"]);
     app.send(Msg::Show {
         section: Section::Files,
         now: desktop::now(),
@@ -276,7 +293,11 @@ fn files(app: &mut App, cx: &mut HeadlessAppContext, out: &Path) {
             .iter()
             .any(|f| f.path == "notes/idea.md")
     };
-    for _ in 0..3 {
+    for _ in 0..4 {
+        if found(&app.model) {
+            break;
+        }
+        world.cli(&["files", "sync"]);
         app.settle("a file in the folder", found);
     }
     shoot(cx, &app.model, out, "real-files-project");
@@ -295,7 +316,11 @@ fn files(app: &mut App, cx: &mut HeadlessAppContext, out: &Path) {
             .first()
             .is_some_and(|v| v.folder_state.known() == Some(rules::project::FolderState::Missing))
     };
-    for _ in 0..3 {
+    for _ in 0..4 {
+        if missing(&app.model) {
+            break;
+        }
+        world.cli(&["files", "sync"]);
         app.settle("the folder missing", missing);
     }
     shoot(cx, &app.model, out, "real-files-folder-missing");
@@ -453,7 +478,7 @@ fn main() {
     });
     app.settle("history", |_| true);
     shoot(&mut cx, &app.model, &out, "real-history");
-    files(&mut app, &mut cx, &out);
+    files(&world, &mut app, &mut cx, &out);
     println!(
         "core log:\n{}",
         std::fs::read_to_string(world.dir.join("core.log")).unwrap_or_default()

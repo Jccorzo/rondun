@@ -20,5 +20,7 @@ AGENT_SYNC_BIN=target/debug/agent-sync \
 `files-*.png`, `now-files-need-you-light.png` and `work-with-plan-light.png` are the Files
 screen's scenes (project files): up to date, many files gone from the folder, two versions
 kept, a file held back, the offer to share with a team, and a file's local history. Against
-the real core, `real_core.rs` also draws `real-files-*.png` and puts a removed folder back,
-once the core's file routes are in.
+the real core, `real_core.rs` makes the repository's project (`agent-sync files project shop`),
+puts a file in its folder (`real-files-project`), removes the folder by hand
+(`real-files-folder-missing`) and presses Put the files back (`real-files-put-back`): the
+folder and the file are back on disk.
