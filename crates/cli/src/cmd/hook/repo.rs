@@ -1,0 +1,181 @@
+//! The repository a tool works in: its top folder, and the key that names it in the store
+//! (`RepositorySpec::root_key`). Read from files, without starting `git`: a hook lives a few
+//! milliseconds.
+
+use std::path::{Path, PathBuf};
+
+/// A repository found from a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repo {
+    /// The top folder of the checkout: the folder that holds `.git`.
+    pub root: PathBuf,
+    /// The cleaned address of `origin`, such as `github.com/owner/name`, or `path:<root>` with
+    /// `/` between names when the repository has no `origin`.
+    pub root_key: String,
+    /// The last name of the address or of the folder.
+    pub name: String,
+}
+
+/// The repository that holds `start`, by the nearest folder up that has `.git` (a folder, or a
+/// file as a worktree has).
+pub fn find(start: &Path) -> Option<Repo> {
+    let root = start
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())?
+        .to_path_buf();
+    let remote = git_dir_config(&root.join(".git")).and_then(|config| origin_url(&config));
+    let key = remote.as_deref().and_then(clean_remote);
+    let root_text = root.to_string_lossy().replace('\\', "/");
+    let name = match &key {
+        Some(k) => k.rsplit('/').next().unwrap_or(k).to_string(),
+        None => root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root_text.clone()),
+    };
+    Some(Repo {
+        root_key: key.unwrap_or_else(|| format!("path:{root_text}")),
+        root,
+        name,
+    })
+}
+
+/// The text of the repository's `config`: in `.git/`, or for a worktree in the common folder its
+/// `.git` file leads to.
+fn git_dir_config(dot_git: &Path) -> Option<String> {
+    let dir = if dot_git.is_dir() {
+        dot_git.to_path_buf()
+    } else {
+        let text = std::fs::read_to_string(dot_git).ok()?;
+        let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+        let gitdir = dot_git.parent()?.join(gitdir);
+        match std::fs::read_to_string(gitdir.join("commondir")) {
+            Ok(common) => gitdir.join(common.trim()),
+            Err(_) => gitdir,
+        }
+    };
+    std::fs::read_to_string(dir.join("config")).ok()
+}
+
+/// The `url` of `[remote "origin"]` in a git config.
+fn origin_url(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_origin = line.replace(' ', "") == "[remote\"origin\"]";
+            continue;
+        }
+        if in_origin
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == "url"
+        {
+            return Some(v.trim().trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
+/// A remote address without its scheme, user, password, port, `.git` and trailing `/`, the host
+/// in small letters: `https://u:p@GitHub.com/o/r.git` and `git@github.com:o/r` both give
+/// `github.com/o/r`. `None` for a local path.
+pub fn clean_remote(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (rest, scp) = match url.split_once("://") {
+        Some((scheme, rest)) if scheme != "file" => (rest, false),
+        Some(_) => return None,
+        // `user@host:path`, not a Windows drive (`C:\…`) or a plain path.
+        None if url.contains(':') && !url.starts_with('/') && url.find(':') > Some(1) => {
+            (url, true)
+        }
+        None => return None,
+    };
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
+    let (host, path) = if scp {
+        rest.split_once(':')?
+    } else {
+        rest.split_once('/')?
+    };
+    let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if host.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(format!("{host}/{path}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remotes_are_cleaned_to_one_key() {
+        for url in [
+            "https://github.com/owner/shop.git",
+            "https://user:secret@GitHub.com/owner/shop",
+            "git@github.com:owner/shop.git",
+            "ssh://git@github.com:22/owner/shop.git",
+            "github.com:owner/shop/",
+        ] {
+            assert_eq!(
+                clean_remote(url).as_deref(),
+                Some("github.com/owner/shop"),
+                "{url}"
+            );
+        }
+        for local in [
+            "/srv/git/shop.git",
+            "file:///srv/git/shop",
+            "C:\\git\\shop",
+            "../shop",
+        ] {
+            assert_eq!(clean_remote(local), None, "{local}");
+        }
+    }
+
+    #[test]
+    fn origin_is_read_from_the_config() {
+        let config = "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = https://x.org/a/b\n[remote \"origin\"]\n\turl = git@github.com:o/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
+        assert_eq!(
+            origin_url(config).as_deref(),
+            Some("git@github.com:o/r.git")
+        );
+        assert_eq!(origin_url("[core]\n"), None);
+    }
+
+    #[test]
+    fn a_folder_inside_a_checkout_finds_its_top() {
+        let dir = std::env::temp_dir().join(format!("agent-sync-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("shop/.git")).unwrap();
+        std::fs::create_dir_all(dir.join("shop/src/deep")).unwrap();
+        std::fs::write(
+            dir.join("shop/.git/config"),
+            "[remote \"origin\"]\n\turl = https://github.com/o/shop.git\n",
+        )
+        .unwrap();
+        let repo = find(&dir.join("shop/src/deep")).unwrap();
+        assert_eq!(repo.root, dir.join("shop"));
+        assert_eq!(repo.root_key, "github.com/o/shop");
+        assert_eq!(repo.name, "shop");
+        // A worktree: `.git` is a file that leads to the main repository's config.
+        std::fs::create_dir_all(dir.join("shop/.git/worktrees/wt")).unwrap();
+        std::fs::write(dir.join("shop/.git/worktrees/wt/commondir"), "../..\n").unwrap();
+        std::fs::create_dir_all(dir.join("wt")).unwrap();
+        std::fs::write(
+            dir.join("wt/.git"),
+            format!("gitdir: {}\n", dir.join("shop/.git/worktrees/wt").display()),
+        )
+        .unwrap();
+        let wt = find(&dir.join("wt")).unwrap();
+        assert_eq!(wt.root_key, "github.com/o/shop");
+        // No origin: the folder names it.
+        std::fs::create_dir_all(dir.join("plain/.git")).unwrap();
+        let plain = find(&dir.join("plain")).unwrap();
+        assert!(plain.root_key.starts_with("path:"), "{}", plain.root_key);
+        assert!(plain.root_key.ends_with("/plain"));
+        assert!(!plain.root_key.contains('\\'));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
