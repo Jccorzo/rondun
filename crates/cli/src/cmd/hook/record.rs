@@ -54,6 +54,16 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
     if answer.outcome == store::EventOutcome::Refused {
         return Some(Recorded { reply, then: None });
     }
+    // The tool's process, so a commit made below it names this session (open question G1).
+    if let Some(tool) = platform::tool_process()
+        && let Some(mut store) = open(&folders)
+    {
+        let tool = store::ToolProcess {
+            pid: tool.pid,
+            started: tool.started,
+        };
+        let _ = store.note_tool_process(&session.id, tool, now);
+    }
     match ev.event {
         HookEvent::Start => {
             if let Some(id) = std::env::var(checkpoint::handover::TAKEOVER_VAR)
