@@ -1,0 +1,321 @@
+//! Writes made on this machine without the core: a tool's write and a session's saved plan
+//! (plan 07, 4.4 and 7.4). Each takes the project's lock, checks the disk against what the
+//! caller saw, keeps the new bytes in the blob folder, replaces the file whole, and records the
+//! change in one transaction. The core sends it later.
+
+use super::blobs::{Blobs, sha256_hex};
+use super::{FilesError, folder_of, lock_project, ready_folder};
+use rules::project_file::{self as pf, HeldBack, VersionSource};
+use rules::{Code, Millis, Refusal};
+use std::path::PathBuf;
+use store::{DiskChange, DiskStat, FileRow, Store};
+
+/// Who made a write: a tool (`tool`), a saved plan (`plan`) or the folder (`folder`).
+pub type MadeBy = VersionSource;
+
+/// The sentence for a write that a person's edit raced: nothing was written.
+pub const STALE_WRITE: &str = "The file changed since you read it (or you didn't read it). \
+Read it again, merge your change, and write with the new `seen`.";
+
+/// Where a session's plan was saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedPlan {
+    pub project: String,
+    pub file: String,
+    /// The path in the project, such as `personal/plans/2026-12-13-42-add-csv-export.md`.
+    pub path: String,
+    /// The file on this machine.
+    pub full_path: PathBuf,
+}
+
+fn bad(message: impl Into<String>) -> FilesError {
+    FilesError::Refused(Refusal::with_message(Code::BadInput, message))
+}
+
+/// Creates or replaces one file of `project` with `text` (plan 07, 4.4). `seen` must be the
+/// SHA-256 of what is on disk now (`None`: no file there), else `stale` and nothing is written.
+/// Text that holds a secret is written, and held back from the team. The caller pokes the core.
+#[allow(clippy::too_many_arguments)]
+pub fn write_text(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    path: &str,
+    text: &str,
+    seen: Option<&str>,
+    made_by: MadeBy,
+    session: Option<&str>,
+    now: Millis,
+) -> Result<FileRow, FilesError> {
+    write_bytes(
+        store,
+        folders,
+        project,
+        path,
+        text.as_bytes(),
+        seen,
+        made_by,
+        session,
+        now,
+    )
+}
+
+/// [`write_text`] for any bytes: a version restored from the history may be binary.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_bytes(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    path: &str,
+    bytes: &[u8],
+    seen: Option<&str>,
+    made_by: MadeBy,
+    session: Option<&str>,
+    now: Millis,
+) -> Result<FileRow, FilesError> {
+    pf::check_path(path)?;
+    if pf::ignored(path) {
+        return Err(bad(format!(
+            "{path} is a name agent-sync never keeps (an editor's or a system's file)."
+        )));
+    }
+    if bytes.len() > pf::MAX_FILE_BYTES {
+        return Err(bad(
+            "The text is over 1 MiB: project files are at most 1 MiB.",
+        ));
+    }
+    let p = store.project(project)?;
+    if p.read_only {
+        return Err(FilesError::Refused(Refusal::with_message(
+            Code::NotAllowed,
+            "A shortcut is read only. Write in this repository's project.",
+        )));
+    }
+    let folder = folder_of(folders, &p);
+    let _lock = lock_project(folders, project)?;
+    ready_folder(store, &p, &folder)?;
+    let row = store.file_at(project, path)?;
+    // On a disk that ignores case, the file keeps the name it has.
+    let path = match &row {
+        Some(r) if r.on_disk && pf::path_key(&r.path) == pf::path_key(path) => r.path.clone(),
+        _ => path.to_owned(),
+    };
+    let disk = folder.join(&path);
+    let long = platform::long_path(&disk);
+    let blobs = Blobs::new(folders);
+    let on_disk = match std::fs::symlink_metadata(&long) {
+        Ok(m) if m.is_file() => Some((std::fs::read(&long)?, m)),
+        Ok(_) => return Err(bad(format!("{path} isn't a plain file."))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let now_sha = on_disk.as_ref().map(|(b, _)| sha256_hex(b));
+    if now_sha.as_deref() != seen {
+        return Err(FilesError::Refused(Refusal::with_message(
+            Code::Stale,
+            STALE_WRITE,
+        )));
+    }
+    let executable = row.as_ref().is_some_and(|r| r.executable);
+    // What is on disk now, if the scan hasn't seen it yet: recorded first, so it is in the
+    // history and the blob folder before it is replaced (I1).
+    let mut recorded = row.as_ref().and_then(|r| r.disk_sha256.clone());
+    if let Some((bytes, meta)) = &on_disk
+        && recorded != now_sha
+        && bytes.len() <= pf::MAX_FILE_BYTES
+    {
+        blobs.put(bytes)?;
+        store.record_change(
+            &DiskChange {
+                project: project.to_owned(),
+                path: path.clone(),
+                new_id: uuid::Uuid::new_v4().to_string(),
+                content: Some(DiskStat {
+                    sha256: now_sha.clone(),
+                    size: bytes.len() as i64,
+                    mtime_ns: super::scan::mtime_ns(meta),
+                    executable: platform::is_executable(meta).unwrap_or(executable),
+                }),
+                seen: recorded.clone(),
+                made_by: VersionSource::Folder,
+                session: None,
+            },
+            now,
+        )?;
+        recorded = now_sha.clone();
+    }
+    let sha = blobs.put(bytes)?;
+    if let Some(parent) = long.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    platform::replace_file(&long, bytes)?;
+    let meta = std::fs::symlink_metadata(&long)?;
+    let written = store.record_change(
+        &DiskChange {
+            project: project.to_owned(),
+            path: path.clone(),
+            new_id: uuid::Uuid::new_v4().to_string(),
+            content: Some(DiskStat {
+                sha256: Some(sha),
+                size: bytes.len() as i64,
+                mtime_ns: super::scan::mtime_ns(&meta),
+                executable,
+            }),
+            seen: recorded,
+            made_by,
+            session: session.map(str::to_owned),
+        },
+        now,
+    )?;
+    hold_secret(store, written, &path, bytes)
+}
+
+/// Holds a pending file back when its name or its bytes hold a secret (plan 07, 9.2), so the
+/// writer learns it at once. The send checks again before every send.
+pub(crate) fn hold_secret(
+    store: &mut Store,
+    row: FileRow,
+    path: &str,
+    bytes: &[u8],
+) -> Result<FileRow, FilesError> {
+    if row.write_id.is_some() || row.sync != pf::FileSync::Pending {
+        return Ok(row);
+    }
+    let why = if checkpoint::redact::always_left_out(path).is_some() {
+        HeldBack::SecretFile
+    } else if checkpoint::redact::Redactor::new()
+        .holds_secret(&String::from_utf8_lossy(bytes))
+        .is_some()
+    {
+        HeldBack::Secret
+    } else {
+        return Ok(row);
+    };
+    Ok(store.hold(&row.id, why)?)
+}
+
+/// Writes this session's plan into its repository's project folder, as one personal file
+/// (plan 07, 7.4). Does nothing when the text equals what was saved last. A saved plan the
+/// person edited is never overwritten: the plan goes on in a new file, `…-2.md`.
+pub fn save_session_plan(
+    store: &mut Store,
+    folders: &platform::Folders,
+    session: &str,
+    text: &str,
+    now: Millis,
+) -> Result<Option<SavedPlan>, FilesError> {
+    let s = store.session(session, now)?;
+    let project = super::project_of_repository(store, folders, &s.repository_id, now)?;
+    let folder = folder_of(folders, &project);
+    let sha = sha256_hex(text.as_bytes());
+    let mut path = None;
+    if let Some(f) = store.session_plan_file(&s.id)? {
+        let last = store
+            .versions(&f.id)?
+            .into_iter()
+            .find(|v| v.made_by == VersionSource::Plan)
+            .and_then(|v| v.sha256);
+        let disk = std::fs::read(platform::long_path(&folder.join(&f.path)))
+            .ok()
+            .map(|b| sha256_hex(&b));
+        if disk.is_some() && disk == last {
+            if last.as_deref() == Some(sha.as_str()) {
+                return Ok(None);
+            }
+            let row = write_text(
+                store,
+                folders,
+                &project.id,
+                &f.path,
+                text,
+                disk.as_deref(),
+                VersionSource::Plan,
+                Some(&s.id),
+                now,
+            )?;
+            return Ok(Some(saved(&folder, &project.id, row)));
+        }
+        // The person edited it, or removed it: the plan goes on in a new file.
+        path = Some(next_free(store, &project.id, &f.path, &folder)?);
+    }
+    let path = match path {
+        Some(p) => p,
+        None => {
+            let date = &pf::utc_minute(s.started_at)[..10];
+            let name = match store.held_claim(&s.id, now)? {
+                Some(c) => {
+                    let item = store.item(&c.item_id, now)?;
+                    match item.number {
+                        Some(n) => {
+                            format!("{n}-{}", cut(&rules::project::name_from(&item.title), 40))
+                        }
+                        None => cut(&rules::project::name_from(&item.title), 40),
+                    }
+                }
+                None => s.handle.clone(),
+            };
+            let mut p = pf::plan_path(date, &name);
+            if store.file_at(&project.id, &p)?.is_some() || folder.join(&p).exists() {
+                p = format!("{}-{}.md", p.trim_end_matches(".md"), s.handle);
+            }
+            if store.file_at(&project.id, &p)?.is_some() || folder.join(&p).exists() {
+                p = next_free(store, &project.id, &p, &folder)?;
+            }
+            p
+        }
+    };
+    let row = write_text(
+        store,
+        folders,
+        &project.id,
+        &path,
+        text,
+        None,
+        VersionSource::Plan,
+        Some(&s.id),
+        now,
+    )?;
+    store.set_session_plan_file(&s.id, &row.id)?;
+    Ok(Some(saved(&folder, &project.id, row)))
+}
+
+fn saved(folder: &std::path::Path, project: &str, row: FileRow) -> SavedPlan {
+    SavedPlan {
+        project: project.to_owned(),
+        full_path: folder.join(&row.path),
+        file: row.id,
+        path: row.path,
+    }
+}
+
+fn cut(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].trim_end_matches('-').to_owned()
+}
+
+/// `a.md` → the first of `a-2.md`, `a-3.md`… that no file has, here or on disk.
+fn next_free(
+    store: &mut Store,
+    project: &str,
+    path: &str,
+    folder: &std::path::Path,
+) -> Result<String, FilesError> {
+    let stem = path.trim_end_matches(".md");
+    // A path already ending in `-<n>` goes on from n.
+    let (base, from) = match stem.rsplit_once('-') {
+        Some((b, n)) if n.parse::<u32>().is_ok_and(|n| n >= 2) => {
+            (b, n.parse::<u32>().unwrap_or(2) + 1)
+        }
+        _ => (stem, 2),
+    };
+    for n in from.. {
+        let p = format!("{base}-{n}.md");
+        if store.file_at(project, &p)?.is_none() && !folder.join(&p).exists() {
+            return Ok(p);
+        }
+    }
+    unreachable!("a free name is always found")
+}

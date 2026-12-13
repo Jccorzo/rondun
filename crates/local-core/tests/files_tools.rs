@@ -1,0 +1,344 @@
+//! The four project file tools through the MCP server, answered from the store and the folder
+//! with no core running (plan 07, 4.4 and 11.3).
+
+use api::Word;
+
+use local_core::mcp::Mcp;
+use local_core::stored::StoreLocal;
+use rules::Millis;
+use rules::session::{Agent, HookEvent};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use store::Store;
+use testkit::server::new_id;
+
+const T0: Millis = Millis(1_800_000_000_000);
+
+fn now() -> Millis {
+    T0
+}
+
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Setup {
+    _home: Temp,
+    local: StoreLocal,
+    folders: platform::Folders,
+}
+
+impl Setup {
+    fn new() -> Setup {
+        let root = std::env::temp_dir().join(format!("as-files-tools-{}", new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let vars = platform::Vars {
+            agent_sync_home: Some(root.clone()),
+            user_id: Some("test".into()),
+            ..platform::Vars::default()
+        };
+        let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+        std::fs::create_dir_all(folders.data()).unwrap();
+        let store = Store::open(&folders.data().join(store::FILE_NAME)).unwrap();
+        let local = StoreLocal::new(store, now);
+        local.keep_files_in(folders.clone());
+        Setup {
+            _home: Temp(root),
+            local,
+            folders,
+        }
+    }
+
+    /// A session started in a repository of this machine; its handle.
+    fn session(&self, repository: &str, conversation: &str) -> String {
+        let event = store::Event {
+            root_key: format!("path:/work/{repository}"),
+            repository_name: repository.into(),
+            agent: Word(Agent::ClaudeCode),
+            external_id: conversation.into(),
+            parent_id: None,
+            event: Word(HookEvent::Start),
+            reason: None,
+            attended: None,
+            at: T0.0,
+            seq: 1,
+            paths: vec![],
+            title: None,
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: true,
+            transcript_path: None,
+            prompt: None,
+            folder: Some(format!("/work/{repository}")),
+        };
+        let answer = self
+            .local
+            .with(|s, now| s.apply_event(&event, now))
+            .unwrap();
+        answer.session.expect("a session").handle
+    }
+
+    fn call(&self, tool: &str, args: Value) -> Result<(u16, Value), String> {
+        let mcp = Mcp {
+            api: &self.local,
+            now,
+            new_id,
+        };
+        mcp.call(tool, args)
+    }
+
+    fn ok(&self, tool: &str, args: Value) -> Value {
+        let (status, body) = self.call(tool, args).unwrap();
+        assert_eq!(status, 200, "{tool}: {body}");
+        body
+    }
+
+    fn folder_of(&self, repository: &str) -> PathBuf {
+        self.local.with(|s, now| {
+            let r = s
+                .repository_by_key(&format!("path:/work/{repository}"), now)
+                .unwrap()
+                .unwrap();
+            let p = s.project_of(&r.id).unwrap().unwrap();
+            local_core::files::folder_of(&self.folders, &p)
+        })
+    }
+}
+
+#[test]
+fn the_tools_list_read_and_write_a_file_in_the_repositorys_project() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    // The project is made at first use; nothing in it yet.
+    let list = s.ok("sync_files_list", json!({"session": h}));
+    assert_eq!(list["project"]["name"], "shop");
+    assert_eq!(list["files"], json!([]));
+    let w = s.ok(
+        "sync_file_write",
+        json!({"session": h, "path": "personal/plans/rollout.md", "text": "# Plan\n"}),
+    );
+    assert_eq!(w["created"], true);
+    assert_eq!(w["file"]["visibility"], "personal");
+    let folder = s.folder_of("shop");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("personal/plans/rollout.md")).unwrap(),
+        "# Plan\n"
+    );
+    let r = s.ok(
+        "sync_file_read",
+        json!({"session": h, "path": "personal/plans/rollout.md"}),
+    );
+    assert_eq!(r["text"], "# Plan\n");
+    let seen = r["file"]["seen"].as_str().unwrap().to_owned();
+    let w2 = s.ok(
+        "sync_file_write",
+        json!({"session": h, "path": "personal/plans/rollout.md", "text": "# Plan\n- step\n", "seen": seen}),
+    );
+    assert_eq!(w2["created"], false);
+    let hist = s.ok(
+        "sync_file_history",
+        json!({"session": h, "path": "personal/plans/rollout.md", "version": 1}),
+    );
+    assert_eq!(hist["versions"].as_array().unwrap().len(), 2);
+    assert_eq!(hist["versions"][0]["made_by"], "tool");
+    assert_eq!(hist["text"], "# Plan\n");
+    let list = s.ok(
+        "sync_files_list",
+        json!({"session": h, "prefix": "personal/"}),
+    );
+    assert_eq!(list["files"].as_array().unwrap().len(), 1);
+    assert_eq!(list["folder"].as_str().unwrap(), folder.to_string_lossy());
+}
+
+#[test]
+fn a_write_without_the_seen_content_is_refused_and_writes_nothing() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    s.ok(
+        "sync_file_write",
+        json!({"session": h, "path": "notes.md", "text": "one"}),
+    );
+    let (status, body) = s
+        .call(
+            "sync_file_write",
+            json!({"session": h, "path": "notes.md", "text": "two"}),
+        )
+        .unwrap();
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "stale");
+    // A person edits the file: the agent's `seen` is old now.
+    let folder = s.folder_of("shop");
+    let r = s.ok("sync_file_read", json!({"session": h, "path": "notes.md"}));
+    std::fs::write(folder.join("notes.md"), "a person's edit").unwrap();
+    let (status, _) = s
+        .call(
+            "sync_file_write",
+            json!({"session": h, "path": "notes.md", "text": "three", "seen": r["file"]["seen"]}),
+        )
+        .unwrap();
+    assert_eq!(status, 409);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "a person's edit"
+    );
+    // No conflict copy, nothing else in the folder.
+    let names: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != ".agent-sync-project")
+        .collect();
+    assert_eq!(names, ["notes.md"]);
+}
+
+#[test]
+fn a_write_through_a_shortcut_is_refused() {
+    let s = Setup::new();
+    let shop = s.session("shop", "c1");
+    let brand = s.session("brand", "c2");
+    s.ok(
+        "sync_file_write",
+        json!({"session": brand, "path": "design/logo.md", "text": "brand's"}),
+    );
+    // A shortcut from shop into brand's design/.
+    s.local.with(|st, now| {
+        let shop_repo = st
+            .repository_by_key("path:/work/shop", now)
+            .unwrap()
+            .unwrap();
+        let brand_repo = st
+            .repository_by_key("path:/work/brand", now)
+            .unwrap()
+            .unwrap();
+        let brand_project = st.project_of(&brand_repo.id).unwrap().unwrap();
+        st.put_shortcut(&new_id(), &shop_repo.id, &brand_project.id, "design/")
+            .unwrap();
+    });
+    // It can be read through the shortcut.
+    let r = s.ok(
+        "sync_file_read",
+        json!({"session": shop, "path": "design/logo.md", "project": "brand"}),
+    );
+    assert_eq!(r["text"], "brand's");
+    assert_eq!(r["file"]["read_only"], true);
+    let (status, body) = s
+        .call(
+            "sync_file_write",
+            json!({"session": shop, "project": "brand", "path": "design/logo.md", "text": "mine"}),
+        )
+        .unwrap();
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["code"], "not_allowed");
+    assert_eq!(
+        body["error"]["message"],
+        "A shortcut is read only. Write in this repository's project."
+    );
+    // Nothing written in either project.
+    assert_eq!(
+        std::fs::read_to_string(s.folder_of("brand").join("design/logo.md")).unwrap(),
+        "brand's"
+    );
+    assert!(!s.folder_of("shop").join("design/logo.md").exists());
+    // A key the tool doesn't know is refused, never dropped.
+    assert!(
+        s.call(
+            "sync_file_write",
+            json!({"session": shop, "projekt": "brand", "path": "design/logo.md", "text": "x"}),
+        )
+        .is_err()
+    );
+    assert!(!s.folder_of("shop").join("design/logo.md").exists());
+}
+
+#[test]
+fn the_tools_work_while_the_core_is_down() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    // No core: nothing listens on its address.
+    assert!(platform::socket::connect_blocking(s.folders.core_address()).is_err());
+    s.ok(
+        "sync_file_write",
+        json!({"session": h, "path": "plans/next.md", "text": "next"}),
+    );
+    // The change waits in the store for the core.
+    let pending = s.local.with(|st, now| {
+        let r = st
+            .repository_by_key("path:/work/shop", now)
+            .unwrap()
+            .unwrap();
+        let p = st.project_of(&r.id).unwrap().unwrap();
+        st.file_at(&p.id, "plans/next.md").unwrap().unwrap().sync
+    });
+    assert_eq!(pending, rules::project_file::FileSync::Pending);
+}
+
+#[test]
+fn a_binary_file_is_not_read_as_text() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    s.ok("sync_files_list", json!({"session": h}));
+    let folder = s.folder_of("shop");
+    std::fs::write(
+        folder.join("logo.png"),
+        [0x89, b'P', b'N', b'G', 0xff, 0xfe],
+    )
+    .unwrap();
+    // The scan records it (as the core would).
+    s.local.with(|st, now| {
+        let r = st
+            .repository_by_key("path:/work/shop", now)
+            .unwrap()
+            .unwrap();
+        let p = st.project_of(&r.id).unwrap().unwrap();
+        let bytes = std::fs::read(folder.join("logo.png")).unwrap();
+        let sha = local_core::files::blobs::Blobs::new(&s.folders)
+            .put(&bytes)
+            .unwrap();
+        st.record_change(
+            &store::DiskChange {
+                project: p.id,
+                path: "logo.png".into(),
+                new_id: new_id(),
+                content: Some(store::DiskStat {
+                    sha256: Some(sha),
+                    size: bytes.len() as i64,
+                    mtime_ns: 1,
+                    executable: false,
+                }),
+                seen: None,
+                made_by: rules::project_file::VersionSource::Folder,
+                session: None,
+            },
+            now,
+        )
+        .unwrap();
+    });
+    let (status, body) = s
+        .call("sync_file_read", json!({"session": h, "path": "logo.png"}))
+        .unwrap();
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "bad_input");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("This file isn't text. Open it from the folder: "),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_secret_is_written_here_and_held_back_with_a_sentence() {
+    let s = Setup::new();
+    let h = s.session("shop", "c1");
+    let w = s.ok(
+        "sync_file_write",
+        json!({"session": h, "path": "notes.md", "text": "token ghp_abcdefghijklmnopqrstuvwxyz0123456789\n"}),
+    );
+    assert_eq!(w["file"]["held"], "secret");
+    assert_eq!(
+        w["message"],
+        "Saved on this machine. Not sent to the team: it holds a secret."
+    );
+}

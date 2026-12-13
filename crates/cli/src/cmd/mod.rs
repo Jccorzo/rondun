@@ -6,6 +6,7 @@ pub mod checkpoint;
 pub mod cloud;
 pub mod connect;
 pub mod core;
+pub mod files;
 pub mod hook;
 pub mod mcp;
 pub mod team;
