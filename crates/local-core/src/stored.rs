@@ -387,6 +387,27 @@ impl Local for StoreLocal {
     }
 }
 
+/// The session that makes a queued write, as its body names it: the server refuses the write
+/// with `session_over` once that session is over, so the store refuses it before queueing.
+fn writing_session(route: &str, body: &serde_json::Value) -> Option<String> {
+    use api::requests::{
+        AnswerRequest, HandoffPut, MessagePut, NotePut, TakeoverAccept, TakeoverConfirm,
+    };
+    fn parse<T: serde::de::DeserializeOwned>(body: &serde_json::Value) -> Option<T> {
+        serde_json::from_value(body.clone()).ok()
+    }
+    let session = match route {
+        "message" => parse::<MessagePut>(body)?.from_session?,
+        "message_answer" => parse::<AnswerRequest>(body)?.session?,
+        "note" => parse::<NotePut>(body)?.session,
+        "handoff" => parse::<HandoffPut>(body)?.session,
+        "takeover_accept" => parse::<TakeoverAccept>(body)?.session,
+        "takeover_confirm" => parse::<TakeoverConfirm>(body)?.session,
+        _ => return None,
+    };
+    Some(session.as_str().to_owned())
+}
+
 /// The team's own checks of a queued write's body, from `rules`, the ones the server makes
 /// before anything else: a refusal here is the one the server would give.
 fn refused_before_queueing(route: &str, body: Option<&serde_json::Value>) -> Option<Refusal> {
@@ -429,9 +450,28 @@ impl crate::local::LocalApi for StoreLocal {
                 let params: Vec<&str> = matched.params[2..].to_vec();
                 let entity = params.first().copied().unwrap_or(repo.id.as_str());
                 let body = call.body.cloned().unwrap_or(serde_json::Value::Null);
+                let by = writing_session(name, &body);
                 Some(
-                    match self.with(|s, now| {
-                        s.enqueue_request(&repo.id, name, &params, &body, entity, call.surface, now)
+                    match self.with(|s, now| match &by {
+                        Some(session) => s.enqueue_session_request(
+                            session,
+                            &repo.id,
+                            name,
+                            &params,
+                            &body,
+                            entity,
+                            call.surface,
+                            now,
+                        ),
+                        None => s.enqueue_request(
+                            &repo.id,
+                            name,
+                            &params,
+                            &body,
+                            entity,
+                            call.surface,
+                            now,
+                        ),
                     }) {
                         Ok(seq) => waiting(seq),
                         Err(e) => error_answer(e, None),

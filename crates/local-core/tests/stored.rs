@@ -309,3 +309,42 @@ async fn a_message_the_team_would_refuse_is_refused_at_once() {
         .unwrap();
     assert_eq!(status, 202, "{answer}");
 }
+
+/// A write by a session that is over (taken over, revoked or ended) is refused at once with
+/// `session_over`, as the team would refuse it. Before, the old session's answer to a question
+/// got 202 "waiting", and the refusal stayed in the outbox where its agent never saw it.
+#[tokio::test]
+async fn a_write_by_a_session_that_is_over_is_refused_at_once() {
+    let fake = FakeServer::start().await;
+    CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+    let ana_person = fake.add_person("Ana");
+    let team = fake.add_team(&ana_person);
+    let ana = Machine::new(&fake, &ana_person, &team, "ana-mac");
+    ana.core().round().await.unwrap();
+    let session = ana.event("conv-ana", HookEvent::Start, 1).session.unwrap();
+    ana.core().round().await.unwrap();
+    ana.event("conv-ana", HookEvent::End, 2);
+    let before = ana.pending();
+    let mcp = Mcp {
+        api: ana.local.as_ref(),
+        now,
+        new_id: testkit::server::new_id,
+    };
+    let over = rules::ClosedList::as_str(rules::Code::SessionOver);
+    for (tool, args) in [
+        (
+            "sync_message",
+            serde_json::json!({"session": session.handle, "kind": "notice", "body": "Done here."}),
+        ),
+        (
+            "sync_answer",
+            serde_json::json!({"session": session.handle, "message": testkit::server::new_id(),
+                               "answer": "Keep GitHub."}),
+        ),
+    ] {
+        let (status, answer) = mcp.call(tool, args).unwrap();
+        assert_eq!(status, 409, "{tool}: {answer}");
+        assert_eq!(answer["error"]["code"], over, "{tool}: {answer}");
+    }
+    assert_eq!(ana.pending(), before, "nothing queued");
+}
