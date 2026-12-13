@@ -87,6 +87,15 @@ pub(crate) fn set_executable(_: &Path, _on: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Needs Developer Mode or the right to make links; without it this fails, as Windows does.
+pub(crate) fn make_link(target: &Path, link: &Path) -> io::Result<()> {
+    if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link)
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
+
 pub(crate) fn rename_may_succeed_later(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }

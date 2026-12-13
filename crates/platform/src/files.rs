@@ -267,6 +267,12 @@ pub fn set_executable(path: &Path, on: bool) -> io::Result<()> {
     crate::sys::set_executable(path, on)
 }
 
+/// Makes a symbolic link at `link` to `target`. Tests use it to check links are never followed;
+/// on Windows it fails without the right to make links.
+pub fn make_link(target: &Path, link: &Path) -> io::Result<()> {
+    crate::sys::make_link(target, link)
+}
+
 /// Creates a folder and its parents, with mode `0700` on Unix for the folder itself. On Windows a
 /// folder under the user's profile is already private to them; its access list isn't changed.
 pub fn make_private_dir(path: &Path) -> io::Result<()> {

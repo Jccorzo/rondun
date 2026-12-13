@@ -49,6 +49,10 @@ pub(crate) fn set_executable(path: &Path, on: bool) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn make_link(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
 pub(crate) fn rename_may_succeed_later(_: &io::Error) -> bool {
     false
 }
