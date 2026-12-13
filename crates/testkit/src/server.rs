@@ -110,6 +110,18 @@ impl FakeServer {
         }
     }
 
+    /// The `agent-sync-surface` header of each request to `route` so far, in order (`None`:
+    /// no header, the command's).
+    pub fn surfaces(&self, route: &str) -> Vec<Option<String>> {
+        self.with(|w| {
+            w.surfaces
+                .iter()
+                .filter(|(r, _)| r == route)
+                .map(|(_, s)| s.clone())
+                .collect()
+        })
+    }
+
     /// The oldest client version the server accepts from now on: an older one gets 426
     /// `update_required` on every route but `version`, as the server answers.
     pub fn require_client(&self, minimum: Version) {
@@ -396,6 +408,8 @@ struct World {
     url: String,
     /// Set by [`FakeServer::require_client`].
     minimum_client: Option<Version>,
+    /// Each request's route and its `agent-sync-surface` header, in order.
+    surfaces: Vec<(String, Option<String>)>,
     people: HashMap<UserId, String>,
     teams: HashMap<TeamId, BTreeMap<UserId, Role>>,
     machines: HashMap<MachineId, Machine>,
@@ -454,6 +468,7 @@ impl World {
         World {
             url,
             minimum_client: None,
+            surfaces: Vec::new(),
             people: HashMap::new(),
             teams: HashMap::new(),
             machines: HashMap::new(),
@@ -788,6 +803,12 @@ async fn serve(
         .path_and_query()
         .map(|p| p.as_str().to_owned())
         .unwrap_or_default();
+    // The header's name: `api::SURFACE_HEADER` once the contract has it.
+    let surface = req
+        .headers()
+        .get("agent-sync-surface")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let client = req
         .headers()
         .get(api::VERSION_HEADER)
@@ -829,6 +850,8 @@ async fn serve(
                 }
                 Some(matched) => {
                     *w.counts.entry(matched.route.name.to_owned()).or_default() += 1;
+                    w.surfaces
+                        .push((matched.route.name.to_owned(), surface.clone()));
                     route(&mut w, &matched, token.as_deref(), &body, now)
                 }
                 None => refusal(Refusal::new(Code::NotFound)),
