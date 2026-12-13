@@ -1721,8 +1721,16 @@ dependencies = [
  "desktop-native",
  "desktop-views",
  "gpui-kit",
+ "platform",
+ "reqwest",
+ "ring",
  "rules",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
  "testkit",
+ "tokio",
  "uuid",
 ]
 
@@ -1731,6 +1739,7 @@ name = "desktop-link"
 version = "0.1.0"
 dependencies = [
  "api",
+ "platform",
  "rules",
  "serde_json",
  "testkit",
@@ -6007,6 +6016,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "platform"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "secret-service",
  "security-framework",
  "tokio",

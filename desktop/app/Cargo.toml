@@ -20,6 +20,14 @@ desktop-views.workspace = true
 desktop-native.workspace = true
 gpui-kit.workspace = true
 uuid.workspace = true
+platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+ring.workspace = true
 
 [dev-dependencies]
 testkit.workspace = true
