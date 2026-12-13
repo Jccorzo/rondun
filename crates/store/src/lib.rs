@@ -17,6 +17,8 @@ mod error;
 mod items;
 mod machine;
 mod outbox;
+mod project_files;
+mod projects;
 mod repositories;
 pub mod schema;
 mod sessions;
@@ -32,6 +34,10 @@ pub use error::StoreError;
 pub use items::ItemRow;
 pub use machine::MachineCheck;
 pub use outbox::{OutboxKind, OutboxRow};
+pub use project_files::{
+    DiskChange, DiskStat, FileRow, HeadSeen, PendingWrite, VersionRow, WriteAnswer,
+};
+pub use projects::{ProjectRow, ShortcutRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
 pub use setup::{SHA_OF_NOTHING, SetupChangeRow};

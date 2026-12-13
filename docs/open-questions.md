@@ -571,6 +571,44 @@ G3. **New actions.** `rules::actions::Action` gained `override_gate` ("Let it me
 
 ## Project files (plan 07)
 
+PF0. **The contract commits (for P6).** C1 is 03b6ce7 with 765a271, on `main` as 95aab75. The
+    second contract commit is e23db8f: `SyncMove::DeleteDropped`, `FileWriteInput.project`,
+    file tool inputs that refuse unknown keys, `LocalProjectView.share_to`,
+    `LocalFileView.secret` (see PF1).
+PF11. **Store version 6 (files-store), where it differs from plan 07, 3.6 and 12.2.** The code is
+    the truth.
+    - `projects.read_only` (0/1, P4): a project reached only through shortcuts. Its files are
+      held back as `read_only` and pulled, never sent. `seen_project` leaves it 0; P4 sets it.
+    - `project_files` keeps the write in flight whole (`write_id`, `write_sha256`, `write_base`,
+      `write_executable`; `write_sha256` NULL is a delete), so a resend is byte for byte the
+      first. It also keeps the team's head as `head_version`, `head_deleted` and `head_sha256`.
+      A CHECK ties `head_sha256` to a live head.
+    - A present file may lack its SHA-256 only when held back as `too_large`: its bytes are
+      never read. A `synced` row is either on disk as its base, or gone with the team's head a
+      delete or with no base (a team file not fetched yet).
+    - A delete the server drops (5.5, `DeleteDropped`) leaves the row `synced`, gone, with
+      `base_version = 0` and the team's head: exactly the row `record_head` makes for a team
+      file never fetched, so the next pass fetches it. Nothing on disk is based on a version
+      any more, so 0 is the true base, not a stand-in. If a new file was made at the path
+      meanwhile, it stays `pending` on its old base and meets the team's version as a conflict.
+    - `record_change` decides `too_large`, `bad_name` (`check_path`, or a twin by letter case)
+      and `read_only` itself. The core holds secrets with `hold`.
+    - `settle_write` with a write id no row holds is `not_found` and changes nothing. If the
+      server answered with another file id, the row and its history take that id.
+    - `record_head` answers `HeadSeen` (`Current`, `Fetch`, `Remove`, `Later`, `PathTaken`).
+      `pulled(id, version, sha256: Option, on_disk: Option, now)` also records a pulled
+      delete.
+    - `adopt_project` refuses with `stale` when both projects have a file at one path.
+    - `left_cleared` deletes the team rows gone from disk with no write in flight, whatever
+      their sync, but only while the project's home is `leaving`. The rest become this
+      machine's again.
+    - `prune_file_history` removes gone rows only when the team's head is a delete, or the file
+      never reached the team.
+    - Also in the store: `create_project`, `project_repositories`, `seen_project` (first sight
+      of a project the team has), `reset_cursor`, `set_project_times`, `shortcuts`,
+      `move_aside`.
+    - Left to P4: `take_files_line` (and its test, `the_files_line_is_taken_once_per_session`)
+      and `keep_cloud_projects`. The column `sessions.files_line_at` is in version 6.
 PF1. **Where the landed contract differs from plan 07, section 4.** The code is the truth; these
     are the names that landed with the contract commit.
     - Answers use `OpenWord<…>`, `Time`, `PersonRef` and `Vec<ActionView>`, like every other
