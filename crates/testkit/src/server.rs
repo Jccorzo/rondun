@@ -229,6 +229,19 @@ impl FakeServer {
         })
     }
 
+    /// Sets a repository's checkpoint setting (`code` until set).
+    pub fn set_checkpoints(
+        &self,
+        repository: &RepositoryId,
+        setting: rules::repository::CheckpointSetting,
+    ) {
+        self.with(|w| {
+            if let Some(r) = w.repositories.get_mut(repository) {
+                r.checkpoints = setting;
+            }
+        })
+    }
+
     /// The state of a session as stored.
     pub fn session_state(&self, session: &SessionId) -> Option<SessionState> {
         self.with(|w| w.sessions.get(session).map(|s| s.state))
@@ -306,6 +319,7 @@ struct Repo {
     name: String,
     lease: Millis,
     idle_lease: Millis,
+    checkpoints: rules::repository::CheckpointSetting,
     events: Vec<api::feed::FeedEvent>,
 }
 
@@ -982,6 +996,28 @@ fn route(
             now,
         ),
         "item_checkpoint" => item_checkpoint(w, &ItemId::new(p("item")), now),
+        "settings" => {
+            let r = &w.repositories[&repo];
+            let view = SettingsView {
+                repository: w.repository_ref(&repo),
+                overlap: rules::repository::Overlap::Warn.into(),
+                checkpoints: r.checkpoints.into(),
+                lease_ms: r.lease.0,
+                idle_lease_ms: r.idle_lease.0,
+                version: 1,
+                changed_by: None,
+                changed_at: None,
+                admins: Vec::new(),
+                actions: Vec::new(),
+            };
+            (
+                200,
+                json(&One {
+                    server_time: now.into(),
+                    view,
+                }),
+            )
+        }
         _ => refusal(Refusal::with_message(
             Code::NotFound,
             format!("The test server doesn't answer {name}."),
@@ -1093,6 +1129,7 @@ fn join(
                     name: req.name.clone(),
                     lease: rules::repository::LEASE_DEFAULT,
                     idle_lease: rules::repository::IDLE_LEASE_DEFAULT,
+                    checkpoints: rules::repository::CheckpointSetting::Code,
                     events: Vec::new(),
                 },
             );
