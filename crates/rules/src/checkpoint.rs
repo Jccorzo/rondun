@@ -141,13 +141,6 @@ pub fn newest_readable(checkpoints: &[(i64, CheckpointState, Millis)], now: Mill
         .max()
 }
 
-/// How long the team server keeps a checkpoint, counted from its begin. Past it, every reader
-/// treats it as gone. The server's retention and the client's uploads both read this.
-pub const SERVER_KEEP: Millis = Millis::days(30);
-/// The team server keeps the newest this many stored checkpoints of each session; older ones are
-/// deleted by its sweep. The client never sends one older than the newest it sent.
-pub const SERVER_KEEP_PER_SESSION: usize = 3;
-
 closed_list! {
     /// Whether a checkpoint saved on a machine has reached the team server (plan 01, 6: the core
     /// uploads what the hooks save). Kept beside the checkpoint on the machine; only the core's
@@ -209,7 +202,8 @@ pub struct UploadPlan {
 /// Per session: the newest checkpoint is the only one sent. Every older one still waiting is
 /// skipped, and so is everything older than the newest one already sent, refused or skipped.
 /// So the server gets the session's checkpoints in order, never an older one after a newer
-/// one, and what it keeps ([`SERVER_KEEP_PER_SESSION`]) is the newest the machine saved.
+/// one, and what it keeps ([`kept`]: three newer code ones end an older one) is the newest the
+/// machine saved.
 /// Each entry is `(seq, upload)`.
 pub fn upload_plan(list: &[(i64, CheckpointUpload)]) -> UploadPlan {
     let Some(&(newest, newest_upload)) = list.iter().max_by_key(|(seq, _)| *seq) else {
