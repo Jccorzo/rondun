@@ -355,6 +355,33 @@ impl Store {
             enqueue_request(tx, repository, route, params, body, entity, surface, now)
         })
     }
+
+    /// [`Store::enqueue_request`] for a write `session` makes. A session that is over (taken
+    /// over, revoked or ended) gets `session_over` in the same write, as the server would answer
+    /// it, so its agent hears it now instead of a "waiting". A session this store doesn't know
+    /// is left to the server.
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_session_request(
+        &mut self,
+        session: &str,
+        repository: &str,
+        route: &str,
+        params: &[&str],
+        body: &serde_json::Value,
+        entity: &str,
+        surface: Surface,
+        now: Millis,
+    ) -> Result<i64> {
+        self.write(now, |tx| {
+            match crate::sessions::find(tx, session) {
+                Ok(s) if !s.state.is_open() => return Err(Refusal::new(Code::SessionOver).into()),
+                Ok(_) => {}
+                Err(e) if e.code() == Some(Code::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+            enqueue_request(tx, repository, route, params, body, entity, surface, now)
+        })
+    }
 }
 
 #[cfg(test)]
