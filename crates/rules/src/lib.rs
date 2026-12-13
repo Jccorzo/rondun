@@ -178,6 +178,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<claim::EditVerdict>(),
         info::<checkpoint::CheckpointState>(),
         info::<checkpoint::CheckpointMode>(),
+        info::<checkpoint::ConversationAccess>(),
         info::<takeover::TakeoverState>(),
         info::<takeover::TakeoverReason>(),
         info::<message::MessageKind>(),

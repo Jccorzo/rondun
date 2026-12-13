@@ -95,6 +95,10 @@ pub const LEASE_BOUNDS: (Millis, Millis) = (Millis::minutes(5), Millis::hours(2)
 /// The bounds of `idle_lease` (`CHECK (idle_lease BETWEEN '5 minutes' AND '24 hours')`).
 pub const IDLE_LEASE_BOUNDS: (Millis, Millis) = (Millis::minutes(5), Millis::hours(24));
 
+/// The bounds of `keep`, how long checkpoints are kept after their session's last event: an
+/// admin shortens the 30 days of `checkpoint::KEEP_AFTER_LAST_EVENT`, never lengthens them.
+pub const KEEP_BOUNDS: (Millis, Millis) = (Millis::DAY, crate::checkpoint::KEEP_AFTER_LAST_EVENT);
+
 /// A repository's settings, as an admin saves them in the browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -102,6 +106,8 @@ pub struct Settings {
     pub checkpoints: CheckpointSetting,
     pub lease: Millis,
     pub idle_lease: Millis,
+    /// How long checkpoints are kept after their session's last event ([`KEEP_BOUNDS`]).
+    pub keep: Millis,
 }
 
 impl Default for Settings {
@@ -111,7 +117,26 @@ impl Default for Settings {
             checkpoints: CheckpointSetting::Code,
             lease: LEASE_DEFAULT,
             idle_lease: IDLE_LEASE_DEFAULT,
+            keep: crate::checkpoint::KEEP_AFTER_LAST_EVENT,
         }
+    }
+}
+
+/// What a change of the checkpoint setting deletes, at once (plan 01, 6: turning conversations
+/// off also deletes the ones already stored). Each `true` is a cut: what was saved before it is
+/// gone (`checkpoint::KeepFacts::code_cut_at`, `conversation_cut_at`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SettingCuts {
+    pub code: bool,
+    pub conversations: bool,
+}
+
+/// The cuts of moving the checkpoint setting from `old` to `new`: what `new` no longer allows.
+pub fn setting_cuts(old: CheckpointSetting, new: CheckpointSetting) -> SettingCuts {
+    use CheckpointSetting as C;
+    SettingCuts {
+        code: old != C::Off && new == C::Off,
+        conversations: old == C::Conversation && new != C::Conversation,
     }
 }
 
@@ -132,6 +157,12 @@ pub fn save_settings(
         return Err(Refusal::with_message(
             Code::BadInput,
             "The waiting lease must be between 5 minutes and 24 hours.",
+        ));
+    }
+    if !within(new.keep, KEEP_BOUNDS) {
+        return Err(Refusal::with_message(
+            Code::BadInput,
+            "Checkpoints are kept between 1 and 30 days.",
         ));
     }
     crate::refusal::check_version(seen_version, current_version)
@@ -247,6 +278,43 @@ mod tests {
             ..ok
         };
         assert_eq!(save_settings(&long, 1, 1).unwrap_err().code, Code::BadInput);
+        let forever = Settings {
+            keep: Millis::days(31),
+            ..ok
+        };
+        assert_eq!(
+            save_settings(&forever, 1, 1).unwrap_err().code,
+            Code::BadInput
+        );
+    }
+
+    #[test]
+    fn turning_storage_down_cuts_what_was_stored() {
+        use CheckpointSetting as C;
+        let cuts = |a, b| setting_cuts(a, b);
+        assert_eq!(
+            cuts(C::Conversation, C::Code),
+            SettingCuts {
+                code: false,
+                conversations: true
+            }
+        );
+        assert_eq!(
+            cuts(C::Conversation, C::Off),
+            SettingCuts {
+                code: true,
+                conversations: true
+            }
+        );
+        assert_eq!(
+            cuts(C::Code, C::Off),
+            SettingCuts {
+                code: true,
+                conversations: false
+            }
+        );
+        assert_eq!(cuts(C::Off, C::Conversation), SettingCuts::default());
+        assert_eq!(cuts(C::Code, C::Code), SettingCuts::default());
     }
 
     #[test]

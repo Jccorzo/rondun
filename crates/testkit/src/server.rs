@@ -672,6 +672,7 @@ impl World {
             answered_at: m.answered_at.map(Into::into),
             due_at: m.due_at.map(Into::into),
             created_at: m.created_at.into(),
+            shown_at: None,
             actions: Vec::new(),
         }
     }
@@ -1356,6 +1357,8 @@ fn briefing(w: &World, session: &SessionId, now: Millis) -> Answer {
             item: item.map(|i| w.item_view(&i, now)),
             takeover,
             handoff: None,
+            // The fake keeps no receipts: every message reads as new.
+            new_messages: messages.iter().map(|m| m.id.clone()).collect(),
             messages,
             notes: Vec::new(),
             text,

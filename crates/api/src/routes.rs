@@ -80,6 +80,8 @@ routes! {
     "checkpoint_commit"  Post "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}/commit" "CheckpointCommit" => "CheckpointViewAnswer" Machine,
     "checkpoint_delete"  Post "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}/delete" - => "CheckpointViewAnswer" Both,
     "item_checkpoint"    Get  "/v0/teams/{team}/repositories/{repository}/items/{item}/checkpoint" - => "ItemCheckpointAnswer" Machine,
+    "session_checkpoints" Get "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints" - => "CheckpointsAnswer" Browser,
+    "checkpoint_read"    Get  "/v0/teams/{team}/repositories/{repository}/sessions/{session}/checkpoints/{seq}" - => "CheckpointReadAnswer" Browser,
     "takeover_offer"     Put  "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}" "TakeoverOffer" => "TakeoverViewAnswer" Both,
     "takeover_accept"    Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/accept" "TakeoverAccept" => "TakeoverAcceptAnswer" Machine,
     "takeover_confirm"   Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/confirm" "TakeoverConfirm" => "TakeoverViewAnswer" Machine,
