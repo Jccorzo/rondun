@@ -20,9 +20,9 @@ pub enum OutboxKind {
     Join,
     /// One `api::requests::Change` for `POST /batch`.
     Change,
-    /// Any other machine route: `{"route": name, "params": [...], "body": {...}}`, where `route`
-    /// is a name in `api::ROUTES` and `params` fill the placeholders after `{team}` and
-    /// `{repository}`.
+    /// Any other machine route: `{"route": name, "params": [...], "body": {...}, "surface": word}`,
+    /// where `route` is a name in `api::ROUTES`, `params` fill the placeholders after `{team}`
+    /// and `{repository}`, and `surface` (`rules::actions::Surface`) says who asked.
     Request,
 }
 
@@ -230,6 +230,59 @@ pub(crate) fn settle(
     if n != 1 {
         return Err(Refusal::new(Code::Stale).into());
     }
+    if to == UploadState::Refused {
+        tell_the_agent(tx, seq, refusal.unwrap_or_default())?;
+    }
+    Ok(())
+}
+
+/// An agent's queued write that the team refused: the session that asked hears it, with the
+/// refusal's words, in the context of its next hook event (`pending_warning`). It was told
+/// "waiting" when it asked, and must not go on believing the write took.
+fn tell_the_agent(tx: &Transaction<'_>, seq: i64, refusal: &str) -> Result<()> {
+    let (kind, body): (String, String) =
+        tx.query_row("SELECT kind, body FROM outbox WHERE seq = ?1", [seq], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    if OutboxKind::parse(&kind)? != OutboxKind::Request {
+        return Ok(());
+    }
+    let row: serde_json::Value = serde_json::from_str(&body)?;
+    let surface = row["surface"].as_str().unwrap_or(Surface::Agent.as_str());
+    if surface != Surface::Agent.as_str() {
+        return Ok(());
+    }
+    let asked = &row["body"];
+    let Some(session) = asked["session"]
+        .as_str()
+        .or_else(|| asked["from_session"].as_str())
+    else {
+        return Ok(());
+    };
+    let words = serde_json::from_str::<api::ErrorBody>(refusal)
+        .map(|b| b.error.message)
+        .unwrap_or_else(|_| refusal.to_owned());
+    let what = match row["route"].as_str().unwrap_or_default() {
+        "claim" => "taking the item",
+        "claim_release" => "letting the item go",
+        "claim_paths" => "declaring the paths",
+        "message" => "the message",
+        "message_answer" => "the answer",
+        "message_withdraw" => "withdrawing the message",
+        "takeover_offer" | "takeover_accept" | "takeover_confirm" | "takeover_cancel" => {
+            "the takeover"
+        }
+        "handoff" => "the handoff",
+        "note" => "the note",
+        _ => "a change",
+    };
+    let line = format!("The team refused {what} this session asked for: {words}");
+    tx.execute(
+        "UPDATE sessions SET pending_warning = CASE
+           WHEN pending_warning IS NULL THEN ?1 ELSE pending_warning || char(10) || ?1 END
+         WHERE id = ?2",
+        params![line, session],
+    )?;
     Ok(())
 }
 
@@ -377,5 +430,67 @@ mod tests {
             Some(r#"{"code":"not_allowed"}"#)
         );
         assert_eq!(s.session(&a.id, T0).unwrap().share, ShareStatus::Refused);
+    }
+
+    /// The agent asked, was told "waiting", and the team refused: its next hook event that
+    /// carries context says so, with the refusal's words. What the person asked from the command
+    /// isn't told to the agent. Before, the refusal stayed in the outbox row.
+    #[test]
+    fn a_refused_write_is_told_to_the_agent_that_asked() {
+        let mut s = store();
+        let r = repo(&mut s);
+        s.move_home(&r.id, HomeMove::ConfirmJoin, Some(("t1", "tr1")), T0)
+            .unwrap();
+        s.move_home(
+            &r.id,
+            HomeMove::JoinAnswered {
+                pending_from_join: 0,
+            },
+            None,
+            T0,
+        )
+        .unwrap();
+        let a = s
+            .apply_event(&event(HookEvent::Start, 1), T0)
+            .unwrap()
+            .session
+            .unwrap();
+        let body =
+            serde_json::json!({ "kind": "question", "from_session": a.id, "body": "Merge?" });
+        let by_agent = s
+            .enqueue_request(&r.id, "message", &["m1"], &body, "m1", Surface::Agent, T0)
+            .unwrap();
+        let by_person = s
+            .enqueue_request(&r.id, "message", &["m2"], &body, "m2", Surface::Command, T0)
+            .unwrap();
+        let refusal = serde_json::to_string(&api::ErrorBody::from_refusal(
+            &Refusal::with_message(Code::BadInput, "A question needs a due time."),
+            None,
+        ))
+        .unwrap();
+        let rows = s.pending(&r.id, 10, T0).unwrap();
+        for row in rows.iter().filter(|r| r.kind == OutboxKind::Change) {
+            s.settle(row.seq, UploadState::Accepted, None, T0).unwrap();
+        }
+        s.settle(by_agent, UploadState::Refused, Some(&refusal), T0)
+            .unwrap();
+        s.settle(by_person, UploadState::Refused, Some(&refusal), T0)
+            .unwrap();
+        let told = s
+            .apply_event(&event(HookEvent::Prompt, 2), T0)
+            .unwrap()
+            .context
+            .expect("the agent is told");
+        assert_eq!(
+            told,
+            "The team refused the message this session asked for: A question needs a due time."
+        );
+        // Said once.
+        assert_eq!(
+            s.apply_event(&event(HookEvent::Prompt, 3), T0)
+                .unwrap()
+                .context,
+            None
+        );
     }
 }
