@@ -35,7 +35,9 @@ use api::{ItemId, RepositoryId, SessionId};
 use checkpoint::shelf::{CONVERSATION_FILE, SettleError, team_facts_file};
 use checkpoint::{Saved, Shelf};
 use rules::Millis;
-use rules::checkpoint::{CheckpointMode, UploadMove, UploadSkip, upload_plan};
+use rules::checkpoint::{
+    CheckpointMode, UploadMove, UploadSkip, is_conversation_file, upload_plan,
+};
 use rules::repository::{CheckpointSetting, Home};
 use std::collections::HashMap;
 
@@ -310,7 +312,3 @@ fn outgoing(
         files,
     })
 }
-
-fn is_conversation_file(n: &str) -> bool {
-    n.starts_with("conversation")
-} // TEMPSHIM

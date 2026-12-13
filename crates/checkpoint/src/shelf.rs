@@ -964,7 +964,7 @@ mod tests {
 
     #[test]
     fn only_the_conversation_file_is_named_as_one() {
-        let is_conversation_file = |n: &str| n.starts_with("conversation"); // TEMPSHIM
+        use rules::checkpoint::is_conversation_file;
         assert!(is_conversation_file(CONVERSATION_FILE));
         for mode in [CheckpointMode::Code, CheckpointMode::Conversation] {
             assert!(!is_conversation_file(&team_facts_file(mode)));
