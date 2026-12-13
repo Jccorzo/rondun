@@ -11,6 +11,7 @@ publish.workspace = true
 rules.workspace = true
 api.workspace = true
 store.workspace = true
+settings-writer.workspace = true
 checkpoint.workspace = true
 platform.workspace = true
 tokio.workspace = true
