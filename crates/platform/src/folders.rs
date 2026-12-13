@@ -6,6 +6,7 @@
 //! | the command | `~/.agent-sync/bin/agent-sync` | the same | `%USERPROFILE%\.agent-sync\bin\agent-sync.exe` |
 //! | run (socket, core lock) | `~/.agent-sync/run` | `$XDG_RUNTIME_DIR/agent-sync`, else `~/.agent-sync/run` | `%LOCALAPPDATA%\agent-sync\run` |
 //! | the core's address | `run/core.sock` | `run/core.sock` | `\\.\pipe\agent-sync-<user SID>` |
+//! | project files (plan 07, 5.1) | `~/agent-sync/projects` | the same | `%USERPROFILE%\agent-sync\projects` |
 //!
 //! The layout is a pure function of the system and its variables ([`Folders::resolve`]), so every
 //! system's layout is tested on any of them. With [`crate::HOME_VARIABLE`] set, everything moves
@@ -95,6 +96,7 @@ pub struct Folders {
     data: PathBuf,
     dot: PathBuf,
     run: PathBuf,
+    projects: PathBuf,
     address: CoreAddress,
 }
 
@@ -147,6 +149,7 @@ impl Folders {
                 data: root.join("data"),
                 dot: root.clone(),
                 run,
+                projects: root.join("projects"),
                 address,
             });
         }
@@ -155,6 +158,9 @@ impl Folders {
             Os::MacOs | Os::Linux => missing("HOME"),
         })?;
         let dot = home.join(".agent-sync");
+        // In the home folder itself: not ~/Documents or the Desktop (macOS asks for permission,
+        // iCloud may sync them), not ~/Library (people don't look there), not inside OneDrive.
+        let projects = home.join(APP_FOLDER).join("projects");
         match os {
             Os::MacOs => {
                 let run = dot.join("run");
@@ -167,6 +173,7 @@ impl Folders {
                     address: CoreAddress::Socket(run.join("core.sock")),
                     dot,
                     run,
+                    projects,
                 })
             }
             Os::Linux => {
@@ -184,6 +191,7 @@ impl Folders {
                     address: CoreAddress::Socket(run.join("core.sock")),
                     dot,
                     run,
+                    projects,
                 })
             }
             Os::Windows => {
@@ -202,6 +210,7 @@ impl Folders {
                     data,
                     address: CoreAddress::Pipe(format!(r"\\.\pipe\agent-sync-{user}")),
                     dot,
+                    projects,
                 })
             }
         }
@@ -241,6 +250,13 @@ impl Folders {
     /// The fallback for secrets on a system without a secret store ([`crate::secrets`]).
     pub fn secrets(&self) -> PathBuf {
         self.data.join("secrets")
+    }
+
+    /// The folder of project files: one folder per project under it, plain files a person opens
+    /// in any editor. `~/agent-sync/projects` (or `%USERPROFILE%\agent-sync\projects`). Not
+    /// created here: the core makes a project's folder when it first needs it.
+    pub fn projects(&self) -> &Path {
+        &self.projects
     }
 
     /// `~/.agent-sync` (or `%USERPROFILE%\.agent-sync`).
@@ -310,6 +326,7 @@ mod tests {
             f.spool(),
             Path::new("/Users/ana/Library/Application Support/agent-sync/spool")
         );
+        assert_eq!(f.projects(), Path::new("/Users/ana/agent-sync/projects"));
     }
 
     #[test]
@@ -317,6 +334,7 @@ mod tests {
         let plain = Folders::resolve(Os::Linux, &vars("/home/ana")).unwrap();
         assert_eq!(plain.data(), Path::new("/home/ana/.local/share/agent-sync"));
         assert_eq!(plain.run(), Path::new("/home/ana/.agent-sync/run"));
+        assert_eq!(plain.projects(), Path::new("/home/ana/agent-sync/projects"));
         assert_eq!(
             plain.command(),
             Path::new("/home/ana/.agent-sync/bin/agent-sync")
@@ -368,6 +386,12 @@ mod tests {
         assert!(f.command().ends_with("agent-sync.exe"));
         assert!(f.command().starts_with(r"C:\Users\ana"));
         assert_eq!(
+            f.projects(),
+            Path::new(r"C:\Users\ana")
+                .join("agent-sync")
+                .join("projects")
+        );
+        assert_eq!(
             f.core_address(),
             &CoreAddress::Pipe(r"\\.\pipe\agent-sync-S-1-5-21-1-2-3-1001".into())
         );
@@ -388,6 +412,7 @@ mod tests {
         let f = Folders::resolve(Os::MacOs, &v("/tmp/t1")).unwrap();
         assert_eq!(f.data(), Path::new("/tmp/t1/data"));
         assert_eq!(f.command(), Path::new("/tmp/t1/bin/agent-sync"));
+        assert_eq!(f.projects(), Path::new("/tmp/t1/projects"));
         assert_eq!(
             f.core_address(),
             &CoreAddress::Socket("/tmp/t1/run/core.sock".into())

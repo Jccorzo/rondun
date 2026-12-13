@@ -5519,11 +5519,13 @@
         "secret",
         "secret_file",
         "too_large",
-        "bad_name"
+        "bad_name",
+        "read_only"
       ],
       "type": "string",
       "x-labels": {
         "bad_name": "Its name can't be used on every system",
+        "read_only": "From another project: read only",
         "secret": "It holds a secret",
         "secret_file": "Key and .env files stay on this machine",
         "too_large": "It is over 1 MiB"
@@ -9894,6 +9896,10 @@
         {
           "label": "Its name can't be used on every system",
           "word": "bad_name"
+        },
+        {
+          "label": "From another project: read only",
+          "word": "read_only"
         }
       ]
     },
