@@ -1,0 +1,60 @@
+{
+  "actions": [
+    {
+      "action": "write_file",
+      "allowed": true
+    },
+    {
+      "action": "delete_file",
+      "allowed": true
+    },
+    {
+      "action": "restore_file",
+      "allowed": false,
+      "reason": "It isn't deleted."
+    },
+    {
+      "action": "keep_both",
+      "allowed": true
+    },
+    {
+      "action": "use_copy",
+      "allowed": true
+    },
+    {
+      "action": "share_file",
+      "allowed": false,
+      "reason": "The team has it already."
+    }
+  ],
+  "changed_at": 1797163140000,
+  "changed_by": {
+    "cloud": false,
+    "machine": "Ana's MacBook",
+    "session": "5e55a1c0-0000-4000-8000-000000000001",
+    "surface": "agent",
+    "user": {
+      "id": "a0a00000-0000-4000-8000-000000000001",
+      "name": "Ana"
+    }
+  },
+  "conflict_of": {
+    "base_version": 6,
+    "file": "f11e0000-0000-4000-8000-000000000001",
+    "path": "notes/rollout.md"
+  },
+  "executable": false,
+  "id": "f11e0000-0000-4000-8000-000000000002",
+  "kind": "write",
+  "open_conflicts": 0,
+  "path": "notes/rollout (conflict, ana-s-macbook, 2026-12-13 1159).md",
+  "project": "9a0e0000-0000-4000-8000-000000000001",
+  "restorable_until": null,
+  "seq": 42,
+  "server_time": 1797163200000,
+  "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "size": 2311,
+  "status": "live",
+  "version": 1,
+  "visibility": "team"
+}

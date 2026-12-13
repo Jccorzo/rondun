@@ -254,6 +254,7 @@ impl<A: LocalApi> Mcp<'_, A> {
                         failed: i.failed.clone(),
                         next: i.next.clone(),
                         test_result: i.test_result.clone(),
+                        plan: i.plan.clone(),
                     };
                     self.write("takeover_confirm", s, &[takeover.as_str()], &body)
                 })
@@ -297,6 +298,12 @@ impl<A: LocalApi> Mcp<'_, A> {
                     Ok(found) => (200, serde_json::to_value(found).unwrap_or(Value::Null)),
                     Err(r) => refusal(r),
                 })
+            }
+            "sync_files_list" | "sync_file_read" | "sync_file_write" | "sync_file_history" => {
+                refusal(Refusal::with_message(
+                    Code::Unavailable,
+                    "Project files aren't built in this version yet.",
+                ))
             }
             _ => return Err(format!("unknown tool {tool}")),
         })

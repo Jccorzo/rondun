@@ -1,0 +1,927 @@
+//! A project: a group of repositories in a team, with one tree of files (plan 07, sections 3.1 to
+//! 3.4, 3.8, 3.9 and 4.5). Its home on a machine, which project a repository is in, shortcuts
+//! into other projects, the folder on a machine, and whether a machine follows it.
+//!
+//! People reach every project of their team. Projects limit agents: an agent reaches its own
+//! repository's project, and other projects only through an active shortcut, read only
+//! ([`agent_reach`]). Nothing about reach is stored; every request works it out again.
+
+use crate::actions::{
+    Action, Actor, Allowed, IN_BROWSER, NOT_FOR_AGENTS, NOT_MEMBER, Surface, no, yes,
+};
+use crate::closed_list;
+use crate::people::Role;
+use crate::project_file::{Visibility, check_path, path_key, visibility};
+use crate::refusal::{Code, Refusal, refuse};
+use crate::repository::Home;
+
+closed_list! {
+    /// A project's stored state on the team server. Its sealed data key exists exactly while it
+    /// is `active`.
+    pub enum ProjectState("project_state") {
+        Active = "active", "Active",
+        Deleting = "deleting", "Deleting",
+        Deleted = "deleted", "Deleted",
+    }
+}
+
+closed_list! {
+    /// A shortcut's stored state.
+    pub enum ShortcutState("shortcut_state") {
+        Active = "active", "Active",
+        Removed = "removed", "Removed",
+    }
+}
+
+closed_list! {
+    /// A shortcut as every reader sees it. `lapsed` and `source_gone` are decided on read
+    /// ([`shortcut_status`]).
+    pub enum ShortcutStatus("shortcut_status") {
+        Active = "active", "Active",
+        Lapsed = "lapsed", "Its maker left the team",
+        SourceGone = "source_gone", "The other project was deleted",
+        Removed = "removed", "Removed",
+    }
+}
+
+closed_list! {
+    /// The project's folder on this machine. Stored in the store's `projects.folder_state`.
+    pub enum FolderState("project_folder") {
+        Ok = "ok", "In place",
+        /// The folder, or its `.agent-sync-project` file, isn't there.
+        Missing = "missing", "Folder not found",
+        /// So many files are gone at once that it may be a mistake.
+        ManyMissing = "many_missing", "Many files are gone",
+    }
+}
+
+closed_list! {
+    /// A person's answer when the folder is missing or many files are gone.
+    pub enum FolderChoice("project_folder_choice") {
+        PutBack = "put_back", "Put the files back",
+        DeleteThem = "delete_them", "Yes, they are deleted",
+    }
+}
+
+closed_list! {
+    /// Whether a project is synced to this machine. A row never disappears by itself: this
+    /// column decides, never "is there a row".
+    pub enum Follow("project_follow") {
+        On = "on", "Kept on this machine",
+        Off = "off", "Not kept on this machine",
+    }
+}
+
+// ---- 3.1 Project ----
+
+/// A move of a project's stored state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectMove {
+    /// An admin deletes it, in the browser. Its key is cleared in the same write.
+    Delete,
+    /// The sweep cleared every content.
+    Cleared,
+}
+
+/// The one function that moves a project's stored state. Repeating a delete gives the same
+/// answer.
+pub fn project_step(from: ProjectState, mv: ProjectMove) -> Result<ProjectState, Refusal> {
+    use ProjectState as S;
+    match (from, mv) {
+        (S::Active | S::Deleting, ProjectMove::Delete) => Ok(S::Deleting),
+        (S::Deleted, ProjectMove::Delete) => Ok(S::Deleted),
+        (S::Deleting | S::Deleted, ProjectMove::Cleared) => Ok(S::Deleted),
+        (S::Active, ProjectMove::Cleared) => refuse(Code::WrongState),
+    }
+}
+
+/// The guard of who deletes a project: a member who is an admin, in the browser. Read under the
+/// team's lock.
+pub fn check_project_delete(actor: &Actor) -> Result<(), Refusal> {
+    match project_actions(ProjectState::Active, actor)[0] {
+        Allowed { allowed: true, .. } => Ok(()),
+        _ if actor.role.is_none() => refuse(Code::NotMember),
+        Allowed { reason, .. } => Err(Refusal::with_message(
+            Code::NotAllowed,
+            reason.unwrap_or("You can't do this."),
+        )),
+    }
+}
+
+/// The buttons of a project, for this actor.
+pub fn project_actions(state: ProjectState, actor: &Actor) -> Vec<Allowed> {
+    let a = Action::DeleteProject;
+    let verdict = if actor.role.is_none() {
+        no(a, NOT_MEMBER)
+    } else if state != ProjectState::Active {
+        no(a, "It is being deleted already.")
+    } else if actor.surface != Surface::Browser {
+        no(a, IN_BROWSER)
+    } else if !actor.role.is_some_and(Role::is_admin) {
+        no(a, "Only an admin deletes a project.")
+    } else {
+        yes(a)
+    };
+    vec![verdict]
+}
+
+/// Whether a name is a project's name: 1 to 63 characters of `a-z`, `0-9` and `-`, starting with
+/// a letter or a digit. The name is also the folder's name.
+pub fn check_name(name: &str) -> Result<(), Refusal> {
+    let ok = !name.is_empty()
+        && name.len() <= 63
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Refusal::with_message(
+            Code::BadInput,
+            "A project's name is 1 to 63 characters of a-z, 0-9 and -, and starts with a letter or a digit.",
+        ))
+    }
+}
+
+/// A project's name made from any text, such as a repository's name: lower case, every other
+/// character becomes `-`, runs of `-` become one, no `-` at either end, at most 63 characters.
+/// An empty result is `project`. The result always passes [`check_name`].
+pub fn name_from(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        let c = if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            c
+        } else {
+            '-'
+        };
+        if c == '-' && (out.is_empty() || out.ends_with('-')) {
+            continue;
+        }
+        out.push(c);
+    }
+    out.truncate(63);
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "project".to_owned()
+    } else {
+        out
+    }
+}
+
+/// The `n`th name to try when `name` is taken: `next_name("shop", 2)` is `shop-2`, cut so it
+/// still fits 63 characters.
+pub fn next_name(name: &str, n: u32) -> String {
+    let suffix = format!("-{n}");
+    let mut base = name_from(name);
+    base.truncate(63 - suffix.len());
+    while base.ends_with('-') {
+        base.pop();
+    }
+    format!("{base}{suffix}")
+}
+
+// ---- 3.2 A project's home on a machine ----
+
+/// A move of a project's home on a machine. The same four words as a repository's home.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectHomeMove {
+    /// The person shares a project of this machine with a team. `machine → joining`.
+    Share,
+    /// The server answered the project's PUT: it exists there now. `joining → team`.
+    Joined,
+    /// The server refused it (`name_taken`, `not_allowed`), or the person cancels.
+    /// `joining → machine`.
+    JoinRefused,
+    /// The server says "not a member" or "no such project", or the person leaves.
+    /// `team → leaving`.
+    Leave,
+    /// Clean copies of the team's files are removed from this machine. `leaving → machine`.
+    LeftCleared,
+}
+
+/// The one function that moves a project's home on a machine. The store puts `from` in its
+/// `WHERE`. A repeated answer (`Joined` on `team`, `Leave` on `leaving`) changes nothing.
+pub fn project_home_step(from: Home, mv: ProjectHomeMove) -> Result<Home, Refusal> {
+    use ProjectHomeMove as M;
+    match (from, mv) {
+        (Home::Machine, M::Share) => Ok(Home::Joining),
+        (Home::Joining | Home::Team, M::Joined) => Ok(Home::Team),
+        (Home::Joining, M::JoinRefused) => Ok(Home::Machine),
+        (Home::Team | Home::Leaving, M::Leave) => Ok(Home::Leaving),
+        (Home::Leaving, M::LeftCleared) => Ok(Home::Machine),
+        _ => refuse(Code::WrongState),
+    }
+}
+
+// ---- 3.3 A repository's project ----
+
+/// What `PUT …/repositories/{repository}/project` finds, read under the locks. Projects are
+/// named by their ids.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryProjectFacts {
+    /// Surface and role, re-read under the team's lock.
+    pub actor: Actor,
+    /// The repository's project now.
+    pub current: Option<String>,
+    /// The project named in the request exists and is active.
+    pub wanted_exists: bool,
+    /// It is in the repository's team (meaningful only when it exists).
+    pub wanted_same_team: bool,
+    /// The project the caller saw the repository in, when it asks for a move.
+    pub seen: Option<String>,
+}
+
+/// What setting a repository's project does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetOutcome {
+    /// The repository had no project: the row is inserted (and the project made, if new).
+    Attached,
+    /// Nothing changes: the answer is the project it is in. This is how two machines that both
+    /// propose a default project end with one.
+    Same,
+    /// An admin moved it from the project they saw.
+    Moved,
+}
+
+/// The one function that decides a repository's project (plan 07, 3.3). A repository is in
+/// exactly one project; only an admin, as a person, moves it, and only from the project they saw.
+pub fn set_repository_project(
+    f: &RepositoryProjectFacts,
+    wanted: &str,
+) -> Result<SetOutcome, Refusal> {
+    if f.actor.role.is_none() {
+        return refuse(Code::NotMember);
+    }
+    if f.wanted_exists && !f.wanted_same_team {
+        return refuse(Code::NotFound);
+    }
+    let Some(current) = f.current.as_deref() else {
+        return Ok(SetOutcome::Attached);
+    };
+    let Some(seen) = f.seen.as_deref() else {
+        return Ok(SetOutcome::Same);
+    };
+    if current == wanted {
+        return Ok(SetOutcome::Same);
+    }
+    if !f.actor.surface.is_person() || !f.actor.role.is_some_and(Role::is_admin) {
+        return Err(Refusal::with_message(
+            Code::NotAllowed,
+            "Only an admin moves a repository to another project.",
+        ));
+    }
+    if seen != current {
+        return refuse(Code::Stale);
+    }
+    Ok(SetOutcome::Moved)
+}
+
+/// The button to move a repository to another project, for this actor.
+pub fn repository_project_actions(actor: &Actor) -> Vec<Allowed> {
+    let a = Action::MoveRepository;
+    let verdict = if actor.role.is_none() {
+        no(a, NOT_MEMBER)
+    } else if !actor.surface.is_person() {
+        no(a, NOT_FOR_AGENTS)
+    } else if !actor.role.is_some_and(Role::is_admin) {
+        no(a, "Only an admin moves a repository to another project.")
+    } else {
+        yes(a)
+    };
+    vec![verdict]
+}
+
+// ---- 3.4 Shortcut ----
+
+/// A shortcut as every reader sees it (the twin of the SQL rule `shortcut_status`). It works only
+/// while its maker is in the team and its source project is active.
+pub fn shortcut_status(
+    state: ShortcutState,
+    maker_is_member: bool,
+    source_live: bool,
+) -> ShortcutStatus {
+    match state {
+        ShortcutState::Removed => ShortcutStatus::Removed,
+        ShortcutState::Active if !source_live => ShortcutStatus::SourceGone,
+        ShortcutState::Active if !maker_is_member => ShortcutStatus::Lapsed,
+        ShortcutState::Active => ShortcutStatus::Active,
+    }
+}
+
+/// A move of a shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutMove {
+    Create,
+    Remove,
+}
+
+/// The one function that moves a shortcut. `from: None`: it doesn't exist yet. Only a person
+/// adds one; its maker or an admin removes it. A `PUT` again with the same id and content, or a
+/// second remove, gives the same state; the caller compares the content for `id_reused`.
+pub fn shortcut_step(
+    from: Option<ShortcutState>,
+    mv: ShortcutMove,
+    actor: &Actor,
+    is_maker: bool,
+) -> Result<ShortcutState, Refusal> {
+    if actor.role.is_none() {
+        return refuse(Code::NotMember);
+    }
+    match mv {
+        ShortcutMove::Create => {
+            if !actor.surface.is_person() {
+                return Err(Refusal::with_message(
+                    Code::NotAllowed,
+                    "Only a person adds a shortcut.",
+                ));
+            }
+            match from {
+                None | Some(ShortcutState::Active) => Ok(ShortcutState::Active),
+                Some(ShortcutState::Removed) => Err(Refusal::with_message(
+                    Code::WrongState,
+                    "This shortcut was removed. Add it again with a new id.",
+                )),
+            }
+        }
+        ShortcutMove::Remove => {
+            if !actor.surface.is_person() {
+                return Err(Refusal::with_message(
+                    Code::NotAllowed,
+                    "Only a person removes a shortcut.",
+                ));
+            }
+            if !(is_maker || actor.role.is_some_and(Role::is_admin)) {
+                return Err(Refusal::with_message(
+                    Code::NotAllowed,
+                    "Only its maker or an admin removes a shortcut.",
+                ));
+            }
+            match from {
+                None => refuse(Code::NotFound),
+                Some(_) => Ok(ShortcutState::Removed),
+            }
+        }
+    }
+}
+
+/// Whether `prefix` can be a shortcut's prefix: empty (the whole project), or a path that passes
+/// [`check_path`] once a trailing `/` is taken off, and isn't under `personal/`.
+pub fn check_prefix(prefix: &str) -> Result<(), Refusal> {
+    if prefix.is_empty() {
+        return Ok(());
+    }
+    let bare = prefix.strip_suffix('/').unwrap_or(prefix);
+    check_path(bare)?;
+    if path_key(bare) == "personal" || visibility(bare) == Visibility::Personal {
+        return Err(Refusal::with_message(
+            Code::BadInput,
+            "A shortcut never shows personal/ files.",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a shortcut with `prefix` shows `path`: the whole project for `''`; for a prefix, the
+/// path itself and everything under it. Letter case doesn't count, as for any path.
+pub fn prefix_covers(prefix: &str, path: &str) -> bool {
+    let prefix = path_key(prefix.strip_suffix('/').unwrap_or(prefix));
+    if prefix.is_empty() {
+        return true;
+    }
+    let path = path_key(path);
+    path == prefix
+        || path
+            .strip_prefix(prefix.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The buttons of a shortcut, for this actor.
+pub fn shortcut_actions(status: ShortcutStatus, is_maker: bool, actor: &Actor) -> Vec<Allowed> {
+    let a = Action::RemoveShortcut;
+    let verdict = if actor.role.is_none() {
+        no(a, NOT_MEMBER)
+    } else if status == ShortcutStatus::Removed {
+        no(a, "It is removed already.")
+    } else if !actor.surface.is_person() {
+        no(a, NOT_FOR_AGENTS)
+    } else if is_maker || actor.role.is_some_and(Role::is_admin) {
+        yes(a)
+    } else {
+        no(a, "Only its maker or an admin removes it.")
+    };
+    vec![verdict]
+}
+
+/// What an agent of one repository reaches: its own project's id, and for each shortcut whose
+/// status is `active`, the source project's id and the prefix.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scope {
+    pub own: Option<String>,
+    pub shortcuts: Vec<(String, String)>,
+}
+
+/// How far an agent reaches one path of one project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Write,
+    Read,
+    None,
+}
+
+/// What an agent (or a cloud key) of a repository may do with `path` in `project`: write in its
+/// own project; read a team path under an active shortcut's prefix; nothing else. Never
+/// `personal/` through a shortcut. Whether a personal file is the agent's person's own is
+/// [`crate::project_file::can_read`]'s.
+pub fn agent_reach(scope: &Scope, project: &str, path: &str) -> Reach {
+    if scope.own.as_deref() == Some(project) {
+        return Reach::Write;
+    }
+    if visibility(path) == Visibility::Personal {
+        return Reach::None;
+    }
+    if scope
+        .shortcuts
+        .iter()
+        .any(|(source, prefix)| source == project && prefix_covers(prefix, path))
+    {
+        Reach::Read
+    } else {
+        Reach::None
+    }
+}
+
+// ---- 3.8 The project folder on a machine ----
+
+/// A move of the folder's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderMove {
+    /// A scan finds no folder, or no marker file in it.
+    NotFound,
+    /// A scan finds [`many_missing`] true.
+    ManyGone,
+    /// The person says "they are deleted".
+    DeleteThem,
+    /// The person says "put them back".
+    PutBack,
+    /// A scan finds the folder with its marker again.
+    FoundAgain,
+}
+
+impl From<FolderChoice> for FolderMove {
+    fn from(c: FolderChoice) -> FolderMove {
+        match c {
+            FolderChoice::PutBack => FolderMove::PutBack,
+            FolderChoice::DeleteThem => FolderMove::DeleteThem,
+        }
+    }
+}
+
+/// The one function that moves a project folder's state. A person decides `DeleteThem` and
+/// `PutBack` (the caller checks it is a person); the scan the rest. A repeated scan finding
+/// changes nothing.
+pub fn folder_step(from: FolderState, mv: FolderMove) -> Result<FolderState, Refusal> {
+    use FolderMove as M;
+    use FolderState as S;
+    match (from, mv) {
+        (S::Ok | S::Missing | S::ManyMissing, M::NotFound) => Ok(S::Missing),
+        (S::Ok | S::ManyMissing, M::ManyGone) => Ok(S::ManyMissing),
+        (S::Missing | S::ManyMissing, M::DeleteThem | M::PutBack) => Ok(S::Ok),
+        (S::Ok | S::Missing, M::FoundAgain) => Ok(S::Ok),
+        _ => refuse(Code::WrongState),
+    }
+}
+
+/// Whether so many files are gone at once that it may be a mistake: 10 or more that didn't
+/// reappear under another path, and more than half of all the folder's tracked files.
+pub fn many_missing(tracked: usize, gone_unmatched: usize) -> bool {
+    gone_unmatched >= 10 && gone_unmatched * 2 > tracked
+}
+
+// ---- 3.9 Following ----
+
+/// The one function that turns following a project on or off. Both moves are allowed, from a
+/// person.
+pub fn follow_step(from: Follow, to: Follow, actor: &Actor) -> Result<Follow, Refusal> {
+    let _ = from;
+    if !actor.surface.is_person() {
+        return Err(Refusal::with_message(
+            Code::NotAllowed,
+            "Ask your person to run this.",
+        ));
+    }
+    Ok(to)
+}
+
+/// The buttons of a project on this machine: follow or not, and the person's decision on a
+/// missing folder.
+pub fn local_project_actions(follow: Follow, folder: FolderState, actor: &Actor) -> Vec<Allowed> {
+    let person = |a: Action, ok: Result<(), &'static str>| match ok {
+        _ if !actor.surface.is_person() => no(a, NOT_FOR_AGENTS),
+        Ok(()) => yes(a),
+        Err(why) => no(a, why),
+    };
+    let needs = if folder == FolderState::Ok {
+        Err("The folder is in place.")
+    } else {
+        Ok(())
+    };
+    vec![
+        person(
+            Action::FollowProject,
+            if follow == Follow::On {
+                Err("It is kept here already.")
+            } else {
+                Ok(())
+            },
+        ),
+        person(
+            Action::UnfollowProject,
+            if follow == Follow::Off {
+                Err("It isn't kept here.")
+            } else {
+                Ok(())
+            },
+        ),
+        person(Action::PutBack, needs),
+        person(Action::ConfirmDeletes, needs),
+    ]
+}
+
+// ---- 4.5 The line an agent is told ----
+
+/// The most bytes of the line, when the folder paths are of a usual length.
+pub const BRIEFING_LINE_MAX: usize = 700;
+
+/// The line an agent is told at the start of a session about its project's files (plan 07, 4.5).
+/// `folder`: the project's folder, ending with `/`, as the agent should use it (a full path on a
+/// laptop, `.agent-sync/files/<project>/` in a sandbox); `project`: its name; `read_only`: the
+/// folders of active shortcuts, each ending with `/`. `tools`: the `sync_file_*` tools are there;
+/// `cloud`: a sandbox, where files are sent when each turn ends. With more than three shortcuts
+/// it lists three (fewer if the line would pass [`BRIEFING_LINE_MAX`]) and says how many more.
+pub fn briefing_line(
+    folder: &str,
+    project: &str,
+    read_only: &[String],
+    tools: bool,
+    cloud: bool,
+) -> String {
+    let mut first = format!("Project files (not in git): {folder}");
+    if cloud {
+        let parent = folder
+            .strip_suffix('/')
+            .unwrap_or(folder)
+            .strip_suffix(project)
+            .unwrap_or(folder);
+        first.push_str(&format!("   (list: {parent}README.md)"));
+    }
+    let mut how = String::from(
+        "Plans, documents and scripts for this project live there. Read and write them as normal files",
+    );
+    if tools {
+        how.push_str(", or use the sync_file_* tools");
+    }
+    if cloud {
+        how.push_str("; they are sent to the team when each turn ends");
+    }
+    how.push_str(
+        ". Files under personal/ are only your person's; the rest is shared with the team. Save your plan there as personal/plans/<name>.md, not in the repository. ",
+    );
+    how.push_str(if cloud {
+        "Never `git add` anything under .agent-sync/."
+    } else {
+        "Never copy these files into a commit."
+    });
+    let head = format!("{first}\n{how}");
+    if read_only.is_empty() {
+        return head;
+    }
+    let line = |shown: usize| {
+        let mut s = format!(
+            "{head}\nRead only, from other projects: {}",
+            read_only[..shown].join(", ")
+        );
+        let more = read_only.len() - shown;
+        if more > 0 {
+            if shown > 0 {
+                s.push_str(", ");
+            }
+            s.push_str(&format!("and {more} more: see the list"));
+        }
+        s
+    };
+    let mut shown = read_only.len().min(3);
+    while shown > 0 && line(shown).len() > BRIEFING_LINE_MAX {
+        shown -= 1;
+    }
+    line(shown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ClosedList;
+
+    fn actor(surface: Surface, role: Option<Role>) -> Actor {
+        Actor {
+            surface,
+            role,
+            is_holders_person: false,
+            is_sender: false,
+        }
+    }
+
+    fn facts(current: Option<&str>, seen: Option<&str>, a: Actor) -> RepositoryProjectFacts {
+        RepositoryProjectFacts {
+            actor: a,
+            current: current.map(str::to_owned),
+            wanted_exists: true,
+            wanted_same_team: true,
+            seen: seen.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_shortcut_is_lapsed_when_its_maker_left_and_source_gone_wins() {
+        use ShortcutState as S;
+        use ShortcutStatus as T;
+        assert_eq!(shortcut_status(S::Active, true, true), T::Active);
+        assert_eq!(shortcut_status(S::Active, false, true), T::Lapsed);
+        assert_eq!(shortcut_status(S::Active, true, false), T::SourceGone);
+        assert_eq!(shortcut_status(S::Active, false, false), T::SourceGone);
+        for m in [false, true] {
+            for l in [false, true] {
+                assert_eq!(shortcut_status(S::Removed, m, l), T::Removed);
+            }
+        }
+    }
+
+    #[test]
+    fn an_agent_reaches_its_own_project_and_only_team_paths_under_a_shortcut() {
+        let scope = Scope {
+            own: Some("shop".into()),
+            shortcuts: vec![
+                ("brand".into(), "design/".into()),
+                ("ops".into(), "plans/rollout.md".into()),
+                ("all".into(), String::new()),
+            ],
+        };
+        assert_eq!(agent_reach(&scope, "shop", "personal/x.md"), Reach::Write);
+        assert_eq!(agent_reach(&scope, "shop", "notes.md"), Reach::Write);
+        assert_eq!(agent_reach(&scope, "brand", "design/logo.svg"), Reach::Read);
+        assert_eq!(agent_reach(&scope, "brand", "Design/a/b.md"), Reach::Read);
+        assert_eq!(agent_reach(&scope, "brand", "designs/x.md"), Reach::None);
+        assert_eq!(agent_reach(&scope, "brand", "notes.md"), Reach::None);
+        assert_eq!(agent_reach(&scope, "ops", "plans/rollout.md"), Reach::Read);
+        assert_eq!(
+            agent_reach(&scope, "ops", "plans/rollout.md.bak"),
+            Reach::None
+        );
+        assert_eq!(agent_reach(&scope, "all", "x/y.md"), Reach::Read);
+        assert_eq!(agent_reach(&scope, "all", "personal/x.md"), Reach::None);
+        assert_eq!(agent_reach(&scope, "all", "PERSONAL/x.md"), Reach::None);
+        assert_eq!(agent_reach(&scope, "payroll", "x.md"), Reach::None);
+        assert_eq!(agent_reach(&Scope::default(), "shop", "x.md"), Reach::None);
+        assert!(check_prefix("personal/").is_err());
+        assert!(check_prefix("Personal/plans/").is_err());
+        assert!(check_prefix("personal").is_err());
+        assert!(check_prefix("design/").is_ok());
+        assert!(check_prefix("").is_ok());
+        assert!(check_prefix("../x/").is_err());
+    }
+
+    #[test]
+    fn a_repository_gets_one_project_and_the_second_proposal_gets_the_first() {
+        let agent = actor(Surface::Agent, Some(Role::Member));
+        let mut f = facts(None, None, agent);
+        f.wanted_exists = false;
+        assert_eq!(set_repository_project(&f, "p1"), Ok(SetOutcome::Attached));
+        // The second machine proposes its own default: it gets the first one's.
+        let f = facts(Some("p1"), None, agent);
+        assert_eq!(set_repository_project(&f, "p2"), Ok(SetOutcome::Same));
+        assert_eq!(set_repository_project(&f, "p1"), Ok(SetOutcome::Same));
+        // A project of another team reads as not found.
+        let mut f = facts(None, None, agent);
+        f.wanted_same_team = false;
+        assert_eq!(
+            set_repository_project(&f, "x").unwrap_err().code,
+            Code::NotFound
+        );
+        let f = facts(None, None, actor(Surface::Browser, None));
+        assert_eq!(
+            set_repository_project(&f, "x").unwrap_err().code,
+            Code::NotMember
+        );
+    }
+
+    #[test]
+    fn only_an_admin_moves_a_repository_and_only_from_the_project_they_saw() {
+        let admin = actor(Surface::Browser, Some(Role::Admin));
+        assert_eq!(
+            set_repository_project(&facts(Some("p"), Some("p"), admin), "q"),
+            Ok(SetOutcome::Moved)
+        );
+        assert_eq!(
+            set_repository_project(&facts(Some("p"), Some("o"), admin), "q")
+                .unwrap_err()
+                .code,
+            Code::Stale
+        );
+        let command = actor(Surface::Command, Some(Role::Owner));
+        assert_eq!(
+            set_repository_project(&facts(Some("p"), Some("p"), command), "q"),
+            Ok(SetOutcome::Moved)
+        );
+        for a in [
+            actor(Surface::Browser, Some(Role::Member)),
+            actor(Surface::Agent, Some(Role::Owner)),
+        ] {
+            let r = set_repository_project(&facts(Some("p"), Some("p"), a), "q").unwrap_err();
+            assert_eq!(r.code, Code::NotAllowed);
+            assert!(!repository_project_actions(&a)[0].allowed);
+        }
+        assert!(repository_project_actions(&admin)[0].allowed);
+    }
+
+    #[test]
+    fn ten_files_gone_and_more_than_half_is_many_missing_and_nine_is_not() {
+        assert!(many_missing(10, 10));
+        assert!(many_missing(19, 10));
+        assert!(!many_missing(20, 10));
+        assert!(!many_missing(9, 9));
+        assert!(!many_missing(12, 9));
+        assert!(many_missing(2_000, 1_001));
+    }
+
+    #[test]
+    fn the_folder_waits_for_a_persons_decision() {
+        use FolderMove as M;
+        use FolderState as S;
+        assert_eq!(folder_step(S::Ok, M::NotFound), Ok(S::Missing));
+        assert_eq!(folder_step(S::Ok, M::ManyGone), Ok(S::ManyMissing));
+        assert_eq!(folder_step(S::Missing, M::FoundAgain), Ok(S::Ok));
+        assert!(folder_step(S::ManyMissing, M::FoundAgain).is_err());
+        for from in [S::Missing, S::ManyMissing] {
+            for c in FolderChoice::ALL {
+                assert_eq!(folder_step(from, (*c).into()), Ok(S::Ok));
+            }
+        }
+        assert!(folder_step(S::Ok, M::PutBack).is_err());
+        assert!(folder_step(S::Missing, M::ManyGone).is_err());
+        let agent = actor(Surface::Agent, Some(Role::Owner));
+        assert!(
+            local_project_actions(Follow::On, S::Missing, &agent)
+                .iter()
+                .all(|a| !a.allowed)
+        );
+        let me = actor(Surface::App, Some(Role::Owner));
+        let acts = local_project_actions(Follow::On, S::Missing, &me);
+        assert_eq!(acts.iter().filter(|a| a.allowed).count(), 3);
+        assert!(follow_step(Follow::On, Follow::Off, &agent).is_err());
+        assert_eq!(follow_step(Follow::On, Follow::Off, &me), Ok(Follow::Off));
+    }
+
+    #[test]
+    fn homes_move_one_step_at_a_time() {
+        use ProjectHomeMove as M;
+        assert_eq!(
+            project_home_step(Home::Machine, M::Share),
+            Ok(Home::Joining)
+        );
+        assert_eq!(project_home_step(Home::Joining, M::Joined), Ok(Home::Team));
+        assert_eq!(project_home_step(Home::Team, M::Joined), Ok(Home::Team));
+        assert_eq!(
+            project_home_step(Home::Joining, M::JoinRefused),
+            Ok(Home::Machine)
+        );
+        assert_eq!(project_home_step(Home::Team, M::Leave), Ok(Home::Leaving));
+        assert_eq!(
+            project_home_step(Home::Leaving, M::LeftCleared),
+            Ok(Home::Machine)
+        );
+        assert!(project_home_step(Home::Machine, M::Joined).is_err());
+        assert!(project_home_step(Home::Team, M::Share).is_err());
+        assert!(project_home_step(Home::Machine, M::Leave).is_err());
+    }
+
+    #[test]
+    fn a_project_is_deleted_once_by_an_admin_in_the_browser() {
+        assert_eq!(
+            project_step(ProjectState::Active, ProjectMove::Delete),
+            Ok(ProjectState::Deleting)
+        );
+        assert_eq!(
+            project_step(ProjectState::Deleting, ProjectMove::Delete),
+            Ok(ProjectState::Deleting)
+        );
+        assert_eq!(
+            project_step(ProjectState::Deleting, ProjectMove::Cleared),
+            Ok(ProjectState::Deleted)
+        );
+        assert!(project_step(ProjectState::Active, ProjectMove::Cleared).is_err());
+        assert!(check_project_delete(&actor(Surface::Browser, Some(Role::Admin))).is_ok());
+        assert_eq!(
+            check_project_delete(&actor(Surface::App, Some(Role::Owner)))
+                .unwrap_err()
+                .code,
+            Code::NotAllowed
+        );
+        assert_eq!(
+            check_project_delete(&actor(Surface::Browser, Some(Role::Member)))
+                .unwrap_err()
+                .code,
+            Code::NotAllowed
+        );
+        assert_eq!(
+            check_project_delete(&actor(Surface::Browser, None))
+                .unwrap_err()
+                .code,
+            Code::NotMember
+        );
+    }
+
+    #[test]
+    fn names_are_made_safe_and_numbered() {
+        assert_eq!(name_from("My Shop!"), "my-shop");
+        assert_eq!(name_from("--agent_sync--rs--"), "agent-sync-rs");
+        assert_eq!(name_from("Ünïcödé"), "n-c-d");
+        assert_eq!(name_from("!!!"), "project");
+        assert_eq!(name_from(""), "project");
+        let long = "a".repeat(100);
+        assert!(check_name(&name_from(&long)).is_ok());
+        assert_eq!(next_name("shop", 2), "shop-2");
+        let n = next_name(&"b".repeat(63), 12);
+        assert_eq!(n.len(), 63);
+        assert!(n.ends_with("-12"));
+        assert!(check_name(&n).is_ok());
+        for bad in ["", "-a", "A", "a_b", &"c".repeat(64)] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_briefing_line_fits_700_bytes_with_ten_shortcuts() {
+        let folder = "/Users/ana/agent-sync/projects/shop/";
+        let places: Vec<String> = (0..10)
+            .map(|i| format!("/Users/ana/agent-sync/projects/brand-{i}/design/"))
+            .collect();
+        let line = briefing_line(folder, "shop", &places, true, false);
+        assert!(
+            line.len() <= BRIEFING_LINE_MAX,
+            "{} bytes:\n{line}",
+            line.len()
+        );
+        assert!(line.contains("and 7 more: see the list"), "{line}");
+        assert!(
+            line.starts_with("Project files (not in git): /Users/ana/agent-sync/projects/shop/\n")
+        );
+        assert!(line.contains("or use the sync_file_* tools"));
+        assert!(line.contains("Never copy these files into a commit."));
+        let alone = briefing_line(folder, "shop", &[], true, false);
+        assert_eq!(alone.lines().count(), 2);
+        let cloud = briefing_line(
+            ".agent-sync/files/shop/",
+            "shop",
+            &[".agent-sync/files/brand/design/".into()],
+            false,
+            true,
+        );
+        assert!(cloud.starts_with(
+            "Project files (not in git): .agent-sync/files/shop/   (list: .agent-sync/files/README.md)\n"
+        ), "{cloud}");
+        assert!(cloud.contains("they are sent to the team when each turn ends"));
+        assert!(cloud.contains("Never `git add` anything under .agent-sync/."));
+        assert!(!cloud.contains("sync_file_"));
+        assert!(cloud.ends_with("Read only, from other projects: .agent-sync/files/brand/design/"));
+        assert!(cloud.len() <= BRIEFING_LINE_MAX);
+    }
+
+    #[test]
+    fn every_refused_project_action_says_why() {
+        for s in Surface::ALL {
+            for role in [None, Some(Role::Member), Some(Role::Admin)] {
+                let a = actor(*s, role);
+                let mut all = Vec::new();
+                for st in ProjectState::ALL {
+                    all.extend(project_actions(*st, &a));
+                }
+                for st in ShortcutStatus::ALL {
+                    for m in [false, true] {
+                        all.extend(shortcut_actions(*st, m, &a));
+                    }
+                }
+                for f in Follow::ALL {
+                    for fs in FolderState::ALL {
+                        all.extend(local_project_actions(*f, *fs, &a));
+                    }
+                }
+                all.extend(repository_project_actions(&a));
+                for x in all {
+                    assert_eq!(x.allowed, x.reason.is_none(), "{x:?}");
+                }
+            }
+        }
+    }
+}

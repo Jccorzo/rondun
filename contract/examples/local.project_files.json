@@ -1,0 +1,104 @@
+{
+  "files": [
+    {
+      "changed_at": 1797163020000,
+      "conflict_of": null,
+      "held": null,
+      "id": "f11e0000-0000-4000-8000-000000000001",
+      "path": "notes/rollout.md",
+      "plan_of": null,
+      "refused": null,
+      "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 2311,
+      "visibility": "team",
+      "word": "only_here"
+    },
+    {
+      "changed_at": 1797163020000,
+      "conflict_of": null,
+      "held": null,
+      "id": "f11e0000-0000-4000-8000-000000000001",
+      "path": "notes/rollout.md",
+      "plan_of": null,
+      "refused": null,
+      "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 2311,
+      "visibility": "team",
+      "word": "pending"
+    },
+    {
+      "changed_at": 1797163020000,
+      "conflict_of": null,
+      "held": null,
+      "id": "f11e0000-0000-4000-8000-000000000001",
+      "path": "personal/plans/2026-12-13-42-add-csv-export.md",
+      "plan_of": "5e55a1c0-0000-4000-8000-000000000001",
+      "refused": null,
+      "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 2311,
+      "visibility": "personal",
+      "word": "synced"
+    },
+    {
+      "changed_at": 1797163020000,
+      "conflict_of": null,
+      "held": null,
+      "id": "f11e0000-0000-4000-8000-000000000001",
+      "path": "notes/rollout.md",
+      "plan_of": null,
+      "refused": null,
+      "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 2311,
+      "visibility": "team",
+      "word": "incoming"
+    },
+    {
+      "changed_at": 1797163020000,
+      "conflict_of": null,
+      "held": "secret",
+      "id": "f11e0000-0000-4000-8000-000000000001",
+      "path": "notes/rollout.md",
+      "plan_of": null,
+      "refused": null,
+      "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 2311,
+      "visibility": "team",
+      "word": "held_back"
+    },
+    {
+      "changed_at": 1797163020000,
+      "conflict_of": null,
+      "held": null,
+      "id": "f11e0000-0000-4000-8000-000000000001",
+      "path": "notes/rollout.md",
+      "plan_of": null,
+      "refused": {
+        "code": "quota_full",
+        "message": "This project is full (2,000 files or 200 MiB). Delete files or old versions you don't need."
+      },
+      "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 2311,
+      "visibility": "team",
+      "word": "refused"
+    },
+    {
+      "changed_at": 1797163020000,
+      "conflict_of": null,
+      "held": null,
+      "id": "f11e0000-0000-4000-8000-000000000001",
+      "path": "notes/rollout.md",
+      "plan_of": null,
+      "refused": null,
+      "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 2311,
+      "visibility": "team",
+      "word": "conflict"
+    }
+  ],
+  "more": false,
+  "project": {
+    "id": "9a0e0000-0000-4000-8000-000000000001",
+    "name": "shop"
+  },
+  "server_time": 1797163200000
+}

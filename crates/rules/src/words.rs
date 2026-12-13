@@ -8,6 +8,8 @@ pub use crate::claim::ClaimStatus;
 pub use crate::item::ItemStatus;
 pub use crate::message::MessageWord;
 pub use crate::note::NoteWord;
+pub use crate::project::{FolderState, ShortcutStatus};
+pub use crate::project_file::{FileStatus, FileWord, HeldBack, VersionStatus, Visibility};
 pub use crate::repository::ShareStatus;
 pub use crate::session::SessionWord;
 pub use crate::setup::ConnectionWord;
@@ -33,6 +35,13 @@ pub fn screen_words() -> Vec<ListInfo> {
         info::<MessageWord>(),
         info::<NoteWord>(),
         info::<ConnectionWord>(),
+        info::<FileWord>(),
+        info::<FileStatus>(),
+        info::<VersionStatus>(),
+        info::<Visibility>(),
+        info::<HeldBack>(),
+        info::<ShortcutStatus>(),
+        info::<FolderState>(),
     ]
 }
 
@@ -68,6 +77,6 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 7);
+        assert_eq!(screen_words().len(), 14);
     }
 }
