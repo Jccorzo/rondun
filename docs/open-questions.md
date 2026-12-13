@@ -73,6 +73,56 @@ decides. Add new ones at the end; when one is decided, write the decision and th
     `request` (`{"route", "params", "body"}` for any other machine route). Item ids are mapped to
     the team's when read, by replacing every string equal to a mapped local id.
 
+## The core (local-core)
+
+Numbered C1, C2, … so they don't collide with the list above.
+
+C1. **What the core asks the store.** `local_core::local::Local` (outbox, join, leaving, feed
+    position, the team's copy) and `LocalApi` (the socket's and the MCP tools' requests) are traits
+    in `local-core`, because `store` can't depend on `local-core`. `local_core::stored::StoreLocal`
+    implements them on `store::Store`; `local_core::memory::MemoryLocal` in memory, for tests.
+C2. **A write that waits.** In a team repository a claim, message or answer made by an agent or
+    the app is recorded in the outbox and answered `202 {"share": "waiting", "outbox": n}`; the
+    final answer (201, or 409 with the current state) is the row's, once the core sent it. `api`
+    has no type for the 202 body yet.
+C3. **Checkpoint manifest and sizes.** `local_core::upload::manifest` is one line per file,
+    `sha256 size name` of the file before encryption, sorted by name; its SHA-256 is
+    `manifest_sha256`. The sizes sent at the begin are of the encrypted files (32 bytes more each:
+    `checkpoint::crypt`'s mark, nonce and tag), which is what the server finds in the bucket; the
+    `sha256` of each file is of its content before encryption, since the key comes after the
+    begin. The server's checkpoint routes should check sizes the same way.
+C4. **TLS provider.** rustls 0.23.48 marks `crypto::ring::default_provider` deprecated (no
+    post-quantum key exchange). The only provider with it, aws-lc-rs, builds C code with cmake, so
+    the core keeps ring, like hushrun, with `#[allow(deprecated)]`.
+C5. **The surface header.** Calls made for an agent or for the app send `agent-sync-surface:
+    agent|app` (the server's name). The constant lives in `local_core::net::SURFACE_HEADER` until
+    `api` names it.
+C6. **The team server's address.** The public repository names no server. `sign-in` takes
+    `--server <url>` or `AGENT_SYNC_SERVER`, and keeps it beside the database for the core.
+C7. **The copy is the whole board.** When the feed has events, the core reads `GET /board` again
+    and saves it whole, with the feed number. Reading only the changed things is left for later.
+C8. **Cancelling a join.** `joining → machine` needs "records already sent are withdrawn", and
+    no route withdraws them, so cancelling isn't built. A join that can't finish stays `joining`.
+C9. **Words the core answers with that `rules` doesn't list.** The socket answers `503` with
+    code `no_answer` when the team server didn't answer, and `500` with `local_store` when the
+    store failed (busy, a broken file). Both are `OpenWord::Unknown` today; `rules::Code` could
+    name them.
+C10. **Paths of a team claim.** `store::Store::set_paths` doesn't queue `claim_paths`; the core
+    queues it right after, in a second write. A crash between the two leaves the paths only on
+    this machine. The store could queue it in the same write, as it does for claims.
+C11. **Accepted rows keep no answer.** The store keeps the server's answer only for a refused
+    row, so `Local::outcome` of an accepted row has no body (a takeover's `from_seq`, a
+    message's id). The checkpoint to continue is read again with `GET …/items/{item}/checkpoint`.
+C12. **A second copy on one Mac shares the Keychain.** `AGENT_SYNC_HOME` moves every folder, but
+    `platform::secrets::system` on macOS is always the login Keychain, so two copies share the
+    machine token's name. The core reads the token only once a server address is set.
+C13. **The machine's name at sign-in** is `--name`, else the `HOSTNAME` or `COMPUTERNAME`
+    variable, else "this machine". `platform` could read the system's name.
+C14. **Signing in again after a removal.** The server answers `409 wrong_state` to a sign-in
+    with the id of a removed or signed-out machine; the client then needs a new machine id. The
+    store makes a new id only for a cloned disk (`check_machine`); it needs a call to make a new
+    one on purpose.
+
 ## Hooks and adapters
 
 Numbered H1, H2, … so they don't collide with the list above.

@@ -1,0 +1,437 @@
+//! The core on the real local store: [`Local`] and [`LocalApi`] over `store::Store`.
+//!
+//! Every move happens in the store's own write, guarded by the old state; this file only
+//! translates. The store takes `now` on every call: the core's clock.
+
+use crate::local::{
+    ApiAnswer, ApiCall, HandleRef, Local, LocalError, LocalResult, OUTBOX_ROUTES, Outgoing,
+    Pending, Repo, Settled, waiting,
+};
+use api::error::Current;
+use api::requests::{
+    Board, ClaimAnswer, ClaimRequest, JoinAnswer, One, PathsRequest, ReleaseRequest,
+};
+use api::views::{ClaimView, PathView};
+use api::{ErrorBody, MachineId, RepositoryId, TeamId};
+use rules::repository::{Home, UploadState};
+use rules::{Code, Millis, Refusal};
+use std::sync::Mutex;
+use store::{ClaimRow, OutboxKind, RepositoryRow, Store, StoreError};
+
+/// The store, shared by the core's tasks.
+pub struct StoreLocal {
+    store: Mutex<Store>,
+    now: fn() -> Millis,
+}
+
+fn local_err(e: StoreError) -> LocalError {
+    LocalError(e.to_string())
+}
+
+/// The answer for a store error: a refusal is the server's same status and body. Anything
+/// else (the store busy, a broken file) is a 500 with the code `local_store`, which `rules`
+/// doesn't list (docs/open-questions.md).
+fn error_answer(e: StoreError, current: Option<Current>) -> ApiAnswer {
+    match e {
+        StoreError::Refused(r) => {
+            let body = ErrorBody::from_refusal(&r, current);
+            json(body.http_status(), &body)
+        }
+        other => json(
+            500,
+            &ErrorBody {
+                error: api::ErrorDetail {
+                    code: api::OpenWord::Unknown("local_store".into()),
+                    message: other.to_string(),
+                },
+                current: None,
+            },
+        ),
+    }
+}
+
+fn json<T: serde::Serialize>(status: u16, value: &T) -> ApiAnswer {
+    ApiAnswer {
+        status,
+        body: serde_json::to_value(value).unwrap_or_default(),
+    }
+}
+
+fn repo(row: RepositoryRow) -> Repo {
+    Repo {
+        id: RepositoryId::new(row.id),
+        home: row.home,
+        team: row.team_id.map(TeamId::new),
+        team_repository: row.team_repository_id.map(RepositoryId::new),
+    }
+}
+
+fn claim_view(c: &ClaimRow, paths: Vec<PathView>) -> ClaimView {
+    ClaimView {
+        id: api::ClaimId::new(&c.id),
+        item: api::ItemId::new(&c.item_id),
+        session: api::SessionId::new(&c.session_id),
+        status: c.status.into(),
+        lease_until: c.lease_until.into(),
+        paths,
+        paths_version: c.paths_version,
+    }
+}
+
+impl StoreLocal {
+    pub fn new(store: Store, now: fn() -> Millis) -> StoreLocal {
+        StoreLocal {
+            store: Mutex::new(store),
+            now,
+        }
+    }
+
+    /// Reads back what hooks spooled while the store was busy, and ends claims whose lease ran
+    /// out. Whether anything moved, so the core sends it.
+    pub fn tidy(&self, spool: &std::path::Path) -> bool {
+        self.with(|s, now| {
+            let drained = s.drain_spool(spool, now).map(|d| d.done).unwrap_or(0);
+            let swept = s.sweep_claims(now).unwrap_or(0);
+            drained + swept > 0
+        })
+    }
+
+    /// Runs `f` on the store with the core's clock.
+    pub fn with<T>(&self, f: impl FnOnce(&mut Store, Millis) -> T) -> T {
+        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut store, (self.now)())
+    }
+
+    /// The repository a path's `{team}` and `{repository}` name: `local` and this machine's id
+    /// for a repository at home here, or its team and either id for a team's.
+    fn repo_for_path(&self, team: &str, repository: &str) -> Option<RepositoryRow> {
+        let rows = self.with(|s, now| s.repositories(now)).ok()?;
+        rows.into_iter().find(|r| {
+            let named = r.id == repository || r.team_repository_id.as_deref() == Some(repository);
+            let team_ok = match r.home {
+                Home::Machine => team == api::LOCAL_TEAM,
+                _ => r.team_id.as_deref() == Some(team),
+            };
+            named && team_ok
+        })
+    }
+
+    fn board(&self, repository: &str, call: &ApiCall<'_>) -> Result<Board, StoreError> {
+        self.with(|s, now| s.board(repository, call.surface, now))
+    }
+
+    fn item_view(&self, repository: &str, item: &str, call: &ApiCall<'_>) -> Option<Current> {
+        let board = self.board(repository, call).ok()?;
+        board
+            .items
+            .into_iter()
+            .find(|i| i.id.as_str() == item)
+            .map(Current::Item)
+    }
+
+    fn claim(&self, repo: &RepositoryRow, claim: &str, call: &ApiCall<'_>) -> ApiAnswer {
+        let Some(Ok(req)) = call
+            .body
+            .map(|b| serde_json::from_value::<ClaimRequest>(b.clone()))
+        else {
+            return bad_input("The body is a ClaimRequest.");
+        };
+        let taken =
+            self.with(|s, now| s.claim(req.item.as_str(), req.session.as_str(), Some(claim), now));
+        match taken {
+            Ok(t) => {
+                let status = match t {
+                    store::Taken::Created(_) => 201,
+                    store::Taken::AlreadyYours(_) => 200,
+                };
+                let Some(Current::Item(item)) = self.item_view(&repo.id, req.item.as_str(), call)
+                else {
+                    return bad_input("No such item.");
+                };
+                json(
+                    status,
+                    &ClaimAnswer {
+                        server_time: (self.now)().into(),
+                        claim: claim_view(t.claim(), Vec::new()),
+                        item,
+                    },
+                )
+            }
+            Err(e) => {
+                let current = self.item_view(&repo.id, req.item.as_str(), call);
+                error_answer(e, current)
+            }
+        }
+    }
+
+    fn release(&self, call: &ApiCall<'_>) -> ApiAnswer {
+        let Some(Ok(req)) = call
+            .body
+            .map(|b| serde_json::from_value::<ReleaseRequest>(b.clone()))
+        else {
+            return bad_input("The body is a ReleaseRequest.");
+        };
+        match self.with(|s, now| s.release(req.session.as_str(), now)) {
+            Ok(Some(c)) => json(
+                200,
+                &One {
+                    server_time: (self.now)().into(),
+                    view: claim_view(&c, Vec::new()),
+                },
+            ),
+            Ok(None) => error_answer(
+                StoreError::Refused(Refusal::with_message(
+                    Code::NotFound,
+                    "This session holds nothing.",
+                )),
+                None,
+            ),
+            Err(e) => error_answer(e, None),
+        }
+    }
+
+    fn paths(&self, repo: &RepositoryRow, claim: &str, call: &ApiCall<'_>) -> ApiAnswer {
+        let Some(Ok(req)) = call
+            .body
+            .map(|b| serde_json::from_value::<PathsRequest>(b.clone()))
+        else {
+            return bad_input("The body is a PathsRequest.");
+        };
+        let paths: Vec<_> = req
+            .paths
+            .iter()
+            .map(|p| (p.path.clone(), p.mode.0))
+            .collect();
+        let set = self.with(|s, now| {
+            let row = s.set_paths(req.session.as_str(), &paths, req.seen_version, now)?;
+            if repo.home != Home::Machine {
+                // The team decides too: the request goes in the outbox, with the same body.
+                s.enqueue_request(
+                    &repo.id,
+                    "claim_paths",
+                    &[claim],
+                    call.body.unwrap_or(&serde_json::Value::Null),
+                    claim,
+                    now,
+                )?;
+            }
+            Ok::<_, StoreError>(row)
+        });
+        match set {
+            Ok(c) => json(
+                200,
+                &One {
+                    server_time: (self.now)().into(),
+                    view: claim_view(
+                        &c,
+                        paths
+                            .into_iter()
+                            .map(|(path, mode)| PathView {
+                                path,
+                                mode: mode.into(),
+                            })
+                            .collect(),
+                    ),
+                },
+            ),
+            Err(e) => error_answer(e, None),
+        }
+    }
+}
+
+fn bad_input(message: &str) -> ApiAnswer {
+    error_answer(
+        StoreError::Refused(Refusal::with_message(Code::BadInput, message)),
+        None,
+    )
+}
+
+impl Local for StoreLocal {
+    fn machine(&self) -> LocalResult<MachineId> {
+        self.with(|s, now| s.machine_id(now))
+            .map(MachineId::new)
+            .map_err(local_err)
+    }
+
+    fn team_repositories(&self) -> LocalResult<Vec<Repo>> {
+        self.with(|s, now| s.team_repositories(now))
+            .map(|rows| rows.into_iter().map(repo).collect())
+            .map_err(local_err)
+    }
+
+    fn pending(&self, repository: &RepositoryId, limit: usize) -> LocalResult<Vec<Pending>> {
+        let rows = self
+            .with(|s, now| s.pending(repository.as_str(), limit, now))
+            .map_err(local_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let send = match row.kind {
+                OutboxKind::Join => serde_json::from_value(row.body).map(Outgoing::Join),
+                OutboxKind::Change => serde_json::from_value(row.body).map(Outgoing::Change),
+                OutboxKind::Request => {
+                    let name = row.body["route"].as_str().unwrap_or_default();
+                    let Some(route) = api::ROUTES.iter().find(|r| r.name == name) else {
+                        // A row this version can't send: it would block every row after it.
+                        let body = ErrorBody::from_refusal(
+                            &Refusal::with_message(
+                                Code::BadInput,
+                                format!("No route `{name}` in this version."),
+                            ),
+                            None,
+                        );
+                        self.settle(row.seq, Settled::Refused(body))?;
+                        continue;
+                    };
+                    let params = row.body["params"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|p| p.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Ok(Outgoing::Request {
+                        route: route.name,
+                        params,
+                        body: row.body["body"].clone(),
+                    })
+                }
+            };
+            let send = send.map_err(|e| LocalError(format!("outbox row {}: {e}", row.seq)))?;
+            out.push(Pending { seq: row.seq, send });
+        }
+        Ok(out)
+    }
+
+    fn settle(&self, seq: i64, outcome: Settled) -> LocalResult<()> {
+        let (state, answer) = match outcome {
+            Settled::Accepted(_) => (UploadState::Accepted, None),
+            Settled::Refused(body) => (
+                UploadState::Refused,
+                Some(serde_json::to_string(&body).map_err(|e| LocalError(e.to_string()))?),
+            ),
+        };
+        self.with(|s, now| s.settle(seq, state, answer.as_deref(), now))
+            .map_err(local_err)
+    }
+
+    fn join_answered(&self, seq: i64, answer: &JoinAnswer) -> LocalResult<()> {
+        self.with(|s, now| s.join_answered(seq, answer, now))
+            .map(|_| ())
+            .map_err(local_err)
+    }
+
+    fn not_a_member(&self, repository: &RepositoryId) -> LocalResult<()> {
+        self.with(|s, now| s.not_a_member(repository.as_str(), now))
+            .map(|_| ())
+            .map_err(local_err)
+    }
+
+    fn feed_position(&self, repository: &RepositoryId) -> LocalResult<i64> {
+        self.with(|s, now| s.feed_position(repository.as_str(), now))
+            .map_err(local_err)
+    }
+
+    fn save_copy(
+        &self,
+        repository: &RepositoryId,
+        board: &Board,
+        last_seq: i64,
+        as_of: Millis,
+    ) -> LocalResult<()> {
+        // `false`: a newer copy is there already, which is what the compare and set is for.
+        self.with(|s, now| s.save_copy(repository.as_str(), board, last_seq, as_of, now))
+            .map(|_| ())
+            .map_err(local_err)
+    }
+
+    fn outcome(&self, seq: i64) -> LocalResult<Option<Settled>> {
+        let row = self
+            .with(|s, now| s.outbox_row(seq, now))
+            .map_err(local_err)?;
+        Ok(match row.upload {
+            UploadState::Pending => None,
+            UploadState::Accepted => Some(Settled::Accepted(serde_json::Value::Null)),
+            UploadState::Refused => {
+                let body = row
+                    .answer
+                    .as_deref()
+                    .and_then(|a| serde_json::from_str(a).ok())
+                    .unwrap_or_else(|| ErrorBody::from_refusal(&Refusal::new(Code::Stale), None));
+                Some(Settled::Refused(body))
+            }
+        })
+    }
+}
+
+impl crate::local::LocalApi for StoreLocal {
+    fn answer(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        let matched = api::routes::find(call.method, call.path)?;
+        let repo = self.repo_for_path(matched.param("team")?, matched.param("repository")?)?;
+        let name = matched.route.name;
+        match name {
+            "board" => Some(match self.board(&repo.id, call) {
+                Ok(b) => json(200, &b),
+                Err(e) => error_answer(e, None),
+            }),
+            "claim" => Some(self.claim(&repo, matched.param("claim")?, call)),
+            "claim_release" => Some(self.release(call)),
+            "claim_paths" => Some(self.paths(&repo, matched.param("claim")?, call)),
+            _ if repo.home != Home::Machine && OUTBOX_ROUTES.contains(&name) => {
+                let params: Vec<&str> = matched.params[2..].to_vec();
+                let entity = params.first().copied().unwrap_or(repo.id.as_str());
+                let body = call.body.cloned().unwrap_or(serde_json::Value::Null);
+                Some(
+                    match self.with(|s, now| {
+                        s.enqueue_request(&repo.id, name, &params, &body, entity, now)
+                    }) {
+                        Ok(seq) => waiting(seq),
+                        Err(e) => error_answer(e, None),
+                    },
+                )
+            }
+            // Messages, takeovers and notes of a repository at home here aren't in the store
+            // yet; a team's reads beyond the board go to the server.
+            _ => None,
+        }
+    }
+
+    fn session_by_handle(&self, handle: &api::SessionHandle) -> LocalResult<Option<HandleRef>> {
+        let found = self.with(|s, now| {
+            let session = match s.session(handle.as_str(), now) {
+                Ok(session) => session,
+                Err(e) if e.code() == Some(Code::NotFound) => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            let repo = s.repository(&session.repository_id, now)?;
+            let claim = s.held_claim(&session.id, now)?;
+            Ok(Some((session, repo, claim)))
+        });
+        let Some((session, repo, claim)) = found.map_err(local_err)? else {
+            return Ok(None);
+        };
+        Ok(Some(HandleRef {
+            team: match repo.home {
+                Home::Machine => api::LOCAL_TEAM.to_owned(),
+                _ => repo.team_id.clone().unwrap_or_default(),
+            },
+            repository: RepositoryId::new(&repo.id),
+            session: api::SessionId::new(&session.id),
+            item: claim.as_ref().map(|c| api::ItemId::new(&c.item_id)),
+            claim: claim.as_ref().map(|c| api::ClaimId::new(&c.id)),
+            takeover: None,
+        }))
+    }
+
+    fn item_by_ref(
+        &self,
+        repository: &RepositoryId,
+        text: &str,
+    ) -> LocalResult<Option<api::ItemId>> {
+        match self.with(|s, now| s.item_by_ref(repository.as_str(), text, now)) {
+            Ok(item) => Ok(Some(api::ItemId::new(item.id))),
+            Err(e) if e.code() == Some(Code::NotFound) => Ok(None),
+            Err(e) => Err(local_err(e)),
+        }
+    }
+}
