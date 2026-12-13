@@ -54,12 +54,6 @@ impl From<Exit> for ExitCode {
     }
 }
 
-/// What a stub command says until its area is built.
-pub(crate) fn not_built(what: &str) -> Exit {
-    eprintln!("agent-sync {what}: not built yet");
-    Exit::Unexpected
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
