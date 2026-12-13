@@ -1,0 +1,316 @@
+//! The checkpoint outbox: the core uploads each checkpoint the hooks save for a team repository
+//! (plan 01, 6: "`local-core` uploads what it makes").
+//!
+//! The state of each upload is a file beside the checkpoint (`checkpoint::shelf::UploadRecord`,
+//! `rules::checkpoint::CheckpointUpload`): `waiting` when saved, then `sent`, `refused` or
+//! `skipped`, moved only by [`pass`] through `rules::checkpoint::checkpoint_upload_step`, under
+//! the session's lock, written whole.
+//!
+//! A pass first deletes on the server what the person deleted here (`agent-sync checkpoint
+//! delete` leaves `<seq>.withdraw.json`, `withdrawing`): deleted, not found or any refusal but
+//! not-member, signed-out and update-required settles it (`rules::checkpoint::withdraw_settles`);
+//! no answer leaves it for the next pass. Then, for every session with checkpoints on this
+//! machine whose repository is a team's:
+//!
+//! 1. it waits while the repository's outbox has rows to send, so a checkpoint never reaches
+//!    the server before the session events saved before it;
+//! 2. `rules::checkpoint::upload_plan` picks the newest checkpoint to send and skips the older
+//!    waiting ones as superseded;
+//! 3. it reads the repository's setting: `off` skips it; `code` sends the facts without prompt
+//!    or answer text, and the bundle; `conversation` adds the redacted conversation;
+//! 4. it uploads (`upload::upload`) and settles the record with the server's answer.
+//!
+//! What is sent is written into the checkpoint's folder at the first try and read back at each
+//! retry, so a retry sends the same bytes and the server answers the same. No answer leaves the
+//! record `waiting`: the next pass, or the first pass after the core starts again, sends it
+//! again. That is the startup pass that finishes a half-done upload.
+
+use crate::local::{Local, LocalError};
+use crate::net::{Reply, Server};
+use crate::sync::Stop;
+use crate::upload::{self, Outgoing, PlainFile, TransferError};
+use api::requests::One;
+use api::views::{CheckpointView, SettingsView};
+use api::{ItemId, RepositoryId, SessionId};
+use checkpoint::shelf::{CONVERSATION_FILE, SettleError, team_facts_file};
+use checkpoint::{Saved, Shelf};
+use rules::Millis;
+use rules::checkpoint::{CheckpointMode, UploadMove, UploadSkip, upload_plan};
+use rules::repository::{CheckpointSetting, Home};
+use std::collections::HashMap;
+
+/// What one pass did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pass {
+    /// `(session, seq)` stored on the server in this pass.
+    pub sent: Vec<(String, i64)>,
+    pub refused: Vec<(String, i64)>,
+    pub skipped: Vec<(String, i64)>,
+    /// Deleted on the server after the person deleted them here.
+    pub withdrawn: Vec<(String, i64)>,
+}
+
+/// Uploads what is due. Stops at the first upload without an answer: it is tried again later.
+pub async fn pass<L: Local>(
+    local: &L,
+    server: &Server,
+    shelf: &Shelf,
+    now: Millis,
+) -> Result<Pass, Stop> {
+    let mut done = Pass::default();
+    let repos: HashMap<RepositoryId, crate::local::Repo> = local
+        .team_repositories()?
+        .into_iter()
+        .filter(|r| r.home == Home::Team)
+        .map(|r| (r.id.clone(), r))
+        .collect();
+    // First what the person deleted here: before any upload, so nothing deleted is sent.
+    for (session, seq) in shelf.withdrawals() {
+        let team = match local.session_repository(&SessionId::new(&session))? {
+            Some(r) => repos.get(&r).and_then(|r| r.server_segments()),
+            None => None,
+        };
+        // Not a team repository's (or no longer): no server of this machine has it.
+        let Some((team, team_repo)) = team else {
+            settle_withdrawal(shelf, &session, seq)?;
+            continue;
+        };
+        let seq_text = seq.to_string();
+        match server
+            .route::<(), One<CheckpointView>>(
+                "checkpoint_delete",
+                &[team, team_repo, session.as_str(), seq_text.as_str()],
+                None,
+                None,
+            )
+            .await
+        {
+            Reply::Done { .. } => {}
+            Reply::Refused { body, .. }
+                if body
+                    .error
+                    .code
+                    .known()
+                    .is_none_or(rules::checkpoint::withdraw_settles) => {}
+            Reply::Refused { .. } => return Ok(done),
+            Reply::NoAnswer(why) => return Err(Stop::NoAnswer(why)),
+            Reply::SignedOut => return Err(Stop::SignedOut),
+            Reply::UpdateRequired(body) => return Err(Stop::UpdateRequired(Box::new(body))),
+            Reply::NotMember(_) => return Ok(done),
+        }
+        settle_withdrawal(shelf, &session, seq)?;
+        done.withdrawn.push((session, seq));
+    }
+    let mut settings: HashMap<RepositoryId, Option<CheckpointSetting>> = HashMap::new();
+    let mut busy: HashMap<RepositoryId, bool> = HashMap::new();
+    for session in shelf.sessions() {
+        let list = shelf.uploads(&session, now);
+        if list.is_empty() {
+            continue;
+        }
+        let Some(repo_id) = local.session_repository(&SessionId::new(&session))? else {
+            continue;
+        };
+        let Some(repo) = repos.get(&repo_id) else {
+            continue;
+        };
+        let Some((team, team_repo)) = repo.server_segments() else {
+            continue;
+        };
+        if *busy
+            .entry(repo_id.clone())
+            .or_insert(!local.pending(&repo_id, 1)?.is_empty())
+        {
+            continue;
+        }
+        let plan = upload_plan(&list);
+        for seq in plan.superseded {
+            if settle(
+                shelf,
+                &session,
+                seq,
+                UploadMove::Skip(UploadSkip::Superseded),
+                None,
+                now,
+            )? {
+                done.skipped.push((session.clone(), seq));
+            }
+        }
+        let Some(seq) = plan.send else {
+            continue;
+        };
+        let Some(saved) = shelf.load(&session, seq) else {
+            continue;
+        };
+        let setting = match settings.get(&repo_id) {
+            Some(s) => *s,
+            None => {
+                let s = setting(server, team, team_repo).await?;
+                settings.insert(repo_id.clone(), s);
+                s
+            }
+        };
+        let mode = match setting {
+            // The server gave no setting it knows: leave it for later.
+            None => continue,
+            Some(CheckpointSetting::Off) => {
+                if settle(
+                    shelf,
+                    &session,
+                    seq,
+                    UploadMove::Skip(UploadSkip::Off),
+                    None,
+                    now,
+                )? {
+                    done.skipped.push((session.clone(), seq));
+                }
+                continue;
+            }
+            Some(CheckpointSetting::Code) => CheckpointMode::Code,
+            Some(CheckpointSetting::Conversation) => CheckpointMode::Conversation,
+        };
+        let item = match &saved.facts.item {
+            Some(i) => Some(local.shared_item(&repo_id, &ItemId::new(&i.id))?),
+            None => None,
+        };
+        let out = match outgoing(shelf, &saved, mode, item) {
+            Ok(o) => o,
+            Err(SettleError::Busy) => continue,
+            Err(e) => return Err(Stop::Local(LocalError(e.to_string()))),
+        };
+        match upload::upload(server, team, team_repo, &out).await {
+            Ok(_) => {
+                if settle(shelf, &session, seq, UploadMove::Stored, None, now)? {
+                    done.sent.push((session.clone(), seq));
+                }
+            }
+            Err(TransferError::Refused(body)) => {
+                let code = body.error.code.known();
+                if code.is_some_and(|c| !rules::checkpoint::upload_refusal_settles(c)) {
+                    // Not a member, signed out, update required: the sending loop handles it.
+                    return Ok(done);
+                }
+                let answer = serde_json::to_string(&body).ok();
+                if settle(shelf, &session, seq, UploadMove::Refused, answer, now)? {
+                    done.refused.push((session.clone(), seq));
+                }
+            }
+            Err(TransferError::NoAnswer(why)) | Err(TransferError::Damaged(why)) => {
+                return Err(Stop::NoAnswer(why));
+            }
+        }
+    }
+    Ok(done)
+}
+
+fn settle_withdrawal(shelf: &Shelf, session: &str, seq: i64) -> Result<(), Stop> {
+    match shelf.settle_withdrawal(session, seq) {
+        // Busy: the next pass settles it; the server answers the same again.
+        Ok(()) | Err(SettleError::Busy) => Ok(()),
+        Err(e) => Err(Stop::Local(LocalError(e.to_string()))),
+    }
+}
+
+/// Moves one record. `false`: it was busy (a checkpoint being saved) or is gone; the next pass
+/// looks again.
+fn settle(
+    shelf: &Shelf,
+    session: &str,
+    seq: i64,
+    mv: UploadMove,
+    answer: Option<String>,
+    now: Millis,
+) -> Result<bool, Stop> {
+    match shelf.settle_upload(session, seq, mv, answer, now) {
+        Ok(_) => Ok(true),
+        Err(SettleError::Busy | SettleError::Gone) => Ok(false),
+        Err(e) => Err(Stop::Local(LocalError(e.to_string()))),
+    }
+}
+
+/// The repository's checkpoint setting. `None`: a word this client doesn't know.
+async fn setting(
+    server: &Server,
+    team: &str,
+    repository: &str,
+) -> Result<Option<CheckpointSetting>, Stop> {
+    match server
+        .route::<(), One<SettingsView>>("settings", &[team, repository], None, None)
+        .await
+    {
+        Reply::Done { answer, .. } => Ok(answer.view.checkpoints.known()),
+        Reply::NoAnswer(why) => Err(Stop::NoAnswer(why)),
+        Reply::SignedOut => Err(Stop::SignedOut),
+        Reply::UpdateRequired(body) => Err(Stop::UpdateRequired(Box::new(body))),
+        Reply::NotMember(_) | Reply::Refused { .. } => Ok(None),
+    }
+}
+
+/// What a checkpoint sends in `mode` (the repository's setting now), made once per mode and
+/// kept in its folder, so a retry in the same mode sends the same bytes. A setting lowered to
+/// `code` between two tries sends the code facts, never the conversation prepared before.
+fn outgoing(
+    shelf: &Shelf,
+    saved: &Saved,
+    mode: CheckpointMode,
+    item: Option<ItemId>,
+) -> Result<Outgoing, SettleError> {
+    let session = saved.facts.session.clone();
+    let seq = saved.seq();
+    let io = |e: serde_json::Error| SettleError::Io(std::io::Error::other(e));
+    let folder = std::path::PathBuf::from(&saved.facts.folder);
+    let redactor = checkpoint::redact::Redactor::for_checkout(&folder);
+    let mut files = vec![PlainFile {
+        name: checkpoint::capture::BUNDLE_FILE.to_owned(),
+        bytes: std::fs::read(saved.bundle())?,
+    }];
+    let mut missing = None;
+    if mode == CheckpointMode::Conversation {
+        let mut why = String::new();
+        let conversation = shelf.prepare(&session, seq, CONVERSATION_FILE, || {
+            match checkpoint::transcript::for_team(&saved.facts, &redactor) {
+                Ok(text) => text.into_bytes(),
+                Err(e) => {
+                    why = e;
+                    Vec::new()
+                }
+            }
+        })?;
+        if conversation.is_empty() {
+            missing = Some(format!(
+                "the conversation stayed on its machine: {}",
+                if why.is_empty() {
+                    "it couldn't be read"
+                } else {
+                    why.as_str()
+                }
+            ));
+        } else {
+            files.push(PlainFile {
+                name: CONVERSATION_FILE.to_owned(),
+                bytes: conversation,
+            });
+        }
+    }
+    // The server refuses a conversation file in a code checkpoint.
+    files.retain(|f| mode == CheckpointMode::Conversation || !is_conversation_file(&f.name));
+    let facts = shelf.prepare(&session, seq, &team_facts_file(mode), || {
+        let mut f = saved.facts.for_team(mode, &redactor);
+        f.missing.extend(missing);
+        serde_json::to_vec(&f).expect("facts serialize")
+    })?;
+    let facts: serde_json::Value = serde_json::from_slice(&facts).map_err(io)?;
+    Ok(Outgoing {
+        session: SessionId::new(&session),
+        seq,
+        item,
+        mode,
+        base_sha: saved.manifest.base_sha.clone(),
+        facts,
+        files,
+    })
+}
+
+fn is_conversation_file(n: &str) -> bool {
+    n.starts_with("conversation")
+} // TEMPSHIM

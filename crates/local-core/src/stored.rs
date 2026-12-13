@@ -362,6 +362,21 @@ impl Local for StoreLocal {
             }
         })
     }
+
+    fn session_repository(&self, session: &api::SessionId) -> LocalResult<Option<RepositoryId>> {
+        match self.with(|s, now| s.session(session.as_str(), now)) {
+            Ok(row) => Ok(Some(RepositoryId::new(row.repository_id))),
+            Err(e) if e.code() == Some(Code::NotFound) => Ok(None),
+            Err(e) => Err(local_err(e)),
+        }
+    }
+
+    fn shared_item(&self, repo: &RepositoryId, item: &api::ItemId) -> LocalResult<api::ItemId> {
+        let shared = self
+            .with(|s, now| s.shared_id(repo.as_str(), item.as_str(), now))
+            .map_err(local_err)?;
+        Ok(shared.map(api::ItemId::new).unwrap_or_else(|| item.clone()))
+    }
 }
 
 impl crate::local::LocalApi for StoreLocal {

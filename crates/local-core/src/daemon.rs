@@ -62,6 +62,9 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         let listener = platform::socket::CoreListener::bind(folders.core_address(), &lock)
             .map_err(|e| format!("the core's socket {}: {e}", folders.core_address()))?;
         let core = Core::new(local.clone(), find, system_now);
+        let _ = core
+            .shelf
+            .set(checkpoint::Shelf::new(folders.checkpoints()));
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let stopped = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
             let _ = rx.wait_for(|s| *s).await;
