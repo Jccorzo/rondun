@@ -14,10 +14,10 @@
 use std::collections::BTreeMap;
 
 use api::project::{
-    LocalFileVersions, LocalFileView, LocalProjectFiles, LocalProjectView, LocalProjects,
+    LocalFileVersions, LocalFileView, LocalProjectFiles, LocalProjectView, LocalProjects, TeamRef,
 };
 use api::views::ActionView;
-use api::{OpenWord, ProjectFileId, ProjectId, SessionId};
+use api::{OpenWord, ProjectFileId, ProjectId, SessionId, TeamId};
 use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
@@ -171,6 +171,7 @@ impl<A: Clone> Act<A> {
 pub enum Button {
     Folder,
     Follow,
+    Share,
 }
 
 /// What a project's button asked the core for.
@@ -178,6 +179,7 @@ pub enum Button {
 pub enum ProjectAsk {
     Folder(FolderChoice),
     Follow(Follow),
+    Share(TeamId),
 }
 
 /// A file's local history, open below its row, and its restore button.
@@ -200,6 +202,9 @@ pub struct Files {
     pub open: Option<ProjectId>,
     pub history: Option<FileHistory>,
     pub acts: BTreeMap<(ProjectId, Button), Act<ProjectAsk>>,
+    /// The core said a project changed after the projects read now out was sent: its answer
+    /// may be from before, so one more read follows it. Cleared by every read sent.
+    pub changed_since_read: bool,
 }
 
 /// The kinds of things Files puts on top, in the order they show.
@@ -246,8 +251,8 @@ pub struct Need {
     pub names: Vec<String>,
     /// A file to show in the system's file manager.
     pub reveal: Option<String>,
-    /// A command the person runs, with a Copy button.
-    pub command: Option<String>,
+    /// The team the core offers to share the project with: [Share with <team>].
+    pub share: Option<TeamRef>,
 }
 
 /// The tone of a file's word. Green only for what is true right now: the file is up to date.
@@ -426,7 +431,7 @@ impl Files {
                 text,
                 names: Vec::new(),
                 reveal: None,
-                command: None,
+                share: None,
             };
             match v.folder_state.known() {
                 Some(FolderState::Missing) => out.push(need(
@@ -482,9 +487,14 @@ impl Files {
                         format!(
                             "{} wasn't sent: {}.",
                             f.path,
-                            f.held
-                                .as_ref()
-                                .map_or_else(|| "it stays here".into(), |h| in_sentence(&label(h)))
+                            match (f.held.as_ref().and_then(OpenWord::known), &f.secret) {
+                                (Some(rules::project_file::HeldBack::Secret), Some(kind)) =>
+                                    format!("it holds {kind}"),
+                                _ => f.held.as_ref().map_or_else(
+                                    || "it stays here".into(),
+                                    |h| in_sentence(&label(h)),
+                                ),
+                            }
                         ),
                     )),
                     _ => {}
@@ -503,20 +513,24 @@ impl Files {
                 n.reveal = Some(full_path(&v.folder, &path));
                 out.push(n);
             }
-            if v.home.known() == Some(Home::Machine)
-                && let Some(r) = v
+            // The core says when there is an offer, and to which team.
+            if let Some(team) = &v.share_to {
+                let text = match v
                     .repositories
                     .iter()
                     .find(|r| r.home.known() == Some(Home::Team))
-            {
-                let mut n = need(
-                    NeedKind::ShareOffer,
-                    format!(
-                        "These files are only on this computer, and repository {} is in a team now. To share them with the team, run:",
-                        r.name
+                {
+                    Some(r) => format!(
+                        "The files of project {name} are only on this computer, and its repository {} is in team {} now.",
+                        r.name, team.name
                     ),
-                );
-                n.command = Some(format!("agent-sync files share {name} --team <team>"));
+                    None => format!(
+                        "The files of project {name} are only on this computer. Team {} could have them too.",
+                        team.name
+                    ),
+                };
+                let mut n = need(NeedKind::ShareOffer, text);
+                n.share = Some(team.clone());
                 out.push(n);
             }
         }
@@ -701,7 +715,11 @@ impl Files {
             .map(|(i, n)| {
                 let v = self.project(&n.project);
                 let folder = matches!(n.kind, NeedKind::FolderMissing | NeedKind::ManyMissing);
-                let act = self.act(&n.project, Button::Folder).filter(|_| folder);
+                let act = match n.kind {
+                    _ if folder => self.act(&n.project, Button::Folder),
+                    NeedKind::ShareOffer => self.act(&n.project, Button::Share),
+                    _ => None,
+                };
                 NeedProps {
                     id: format!("{i}"),
                     project: n.project.as_str().to_owned(),
@@ -716,7 +734,9 @@ impl Files {
                         Vec::new()
                     },
                     reveal: n.reveal,
-                    command: n.command,
+                    share: n
+                        .share
+                        .map(|t| (t.id.as_str().to_owned(), format!("Share with {}", t.name))),
                     names: n.names,
                     busy: act.is_some_and(Act::busy),
                     said: act.and_then(Act::sentence),
@@ -785,8 +805,8 @@ pub struct NeedProps {
     pub choices: Vec<(String, String)>,
     /// [Show both in the folder]: the file's full path.
     pub reveal: Option<String>,
-    /// A command for the person to run, with a Copy button.
-    pub command: Option<String>,
+    /// [Share with <team>]: the team's id and the button's label.
+    pub share: Option<(String, String)>,
     /// A button of this row is waiting for the core.
     pub busy: bool,
     /// What happened to the last press, when it didn't happen.

@@ -692,10 +692,15 @@ PF5. **The desktop's Files screen (files-desktop).** Decided while building it; 
        `agent-sync files share <project> --team <team>` and a Copy button. To get the [Share]
        button of plan 07, 10.2, the contract would need the team a share would go to (for
        example `share_to: Option<TeamRef>` on `LocalProjectView`).
+       **Settled** in 68230c9: the second contract commit (e23db8f) added `share_to`; the offer
+       names the team and has [Share with <team>], which sends `local_project_share`. No
+       `share_to`, no offer.
     2. **"Open in the web app" for a conflict** isn't shown: the app doesn't know the team
        server's web address. [Show both in the folder] is (GPUI's `reveal_path`).
     3. **A secret's kind** ("an AWS access key") isn't in `LocalFileView`, so a held-back file
        says "it holds a secret", the `HeldBack` label.
+       **Settled** in 68230c9: `LocalFileView.secret` (e23db8f) is used when the core sends it
+       ("it holds an AWS access key"); without it the label stays.
     4. **"Computer" and "machine".** The app's own sentences say "this computer", as the rest of
        the app does; `rules`' words say "this machine" ("Only on this machine", "Kept on this
        machine"), and the app shows those as they are. One of the two should change; `rules`
