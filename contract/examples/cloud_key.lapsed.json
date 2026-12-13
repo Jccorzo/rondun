@@ -1,0 +1,20 @@
+{
+  "actions": [
+    {
+      "action": "revoke_cloud_key",
+      "allowed": true
+    }
+  ],
+  "cloud": "claude-code",
+  "created_at": 1797163200000,
+  "created_by": {
+    "id": "a0a00000-0000-4000-8000-000000000001",
+    "name": "Ana"
+  },
+  "expires_at": 1804939200000,
+  "id": "c10d0000-0000-4000-8000-000000000001",
+  "repository": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+  "server_time": 1797163200000,
+  "status": "lapsed",
+  "visible_in_sandbox": false
+}
