@@ -1,0 +1,44 @@
+{
+  "source": "documented",
+  "note": "Grok Build terminal hooks reference (docs.grok.com/build/features/hooks) and the docs embedded in grok 1.0.112, read 2026-12-13. Not recorded: grok runs project hooks only in a folder trusted in the person's own ~/.grok, and a temporary HOME has no sign-in. grok also runs hooks from `.cursor/hooks.json` and sends them the input Cursor sends",
+  "agent_flag": "cursor",
+  "event_arg": "preToolUse",
+  "env": {
+    "GROK_HOOK_EVENT": "pre_tool_use",
+    "GROK_HOOK_NAME": "agent-sync",
+    "GROK_SESSION_ID": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "GROK_WORKSPACE_ROOT": "/Users/someone/work/shop",
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop"
+  },
+  "input": {
+    "conversation_id": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "generation_id": "",
+    "session_id": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "hook_event_name": "preToolUse",
+    "cursor_version": "grok-1.0.112",
+    "workspace_roots": [
+      "/Users/someone/work/shop"
+    ],
+    "transcript_path": null,
+    "user_email": null,
+    "model": "grok-code-2",
+    "tool_name": "StrReplace",
+    "tool_input": {
+      "path": "src/app.rs",
+      "old_string": "a",
+      "new_string": "b"
+    },
+    "tool_use_id": "call_g1",
+    "cwd": "/Users/someone/work/shop"
+  },
+  "expect": {
+    "agent": "cursor",
+    "session": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "root": "/Users/someone/work/shop",
+    "event": "before_edit",
+    "paths": [
+      "src/app.rs"
+    ],
+    "tool_call": "call_g1"
+  }
+}
