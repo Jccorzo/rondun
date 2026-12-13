@@ -127,6 +127,12 @@ C14. **Signing in again after a removal.** The server answers `409 wrong_state` 
     with the id of a removed or signed-out machine; the client then needs a new machine id. The
     store makes a new id only for a cloned disk (`check_machine`); it needs a call to make a new
     one on purpose.
+    **Settled 2026-12-13 (d7a0e51, b897481, f194f82, cb6072d):** `store::Store::replace_machine_id`
+    makes a new id under the store's lock, only while the id is still the refused one.
+    `local_core::signin::sign_in_here` calls it on `409 wrong_state` and signs in again, once,
+    with a new code; `sign-in` says why a second code is shown. Tested against the test server
+    and, with `AGENT_SYNC_TEST_SERVER_BIN` and `AGENT_SYNC_TEST_DATABASE_URL`, against the real
+    one (`local-core/tests/real_sign_in.rs`; the machine removes itself, which the server allows).
 
 ## Hooks and adapters
 
