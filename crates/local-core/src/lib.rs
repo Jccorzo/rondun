@@ -41,8 +41,6 @@ pub mod upload;
 
 // Dependency edges of the crate map, used by the code to come.
 use tokio as _;
-// Project file contents travel as base64 (`files::push`, `files::pull`).
-use base64 as _;
 
 /// How long the core waits before it sends the outbox again, at most (plan 01, 4.4).
 pub const MAX_RETRY: rules::Millis = rules::Millis::minutes(5);

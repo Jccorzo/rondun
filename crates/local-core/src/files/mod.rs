@@ -6,11 +6,13 @@
 //! - [`blobs`]: every content a file had on this machine, once, under its SHA-256;
 //! - [`scan`]: walking a project folder without following links, and recording what changed;
 //! - [`marker`]: the `.agent-sync-project` file that ties a folder to its project;
+//! - [`push`]: what is held back, what a write sends, and how each answer is sorted;
 //! - [`cloud`]: the files of a cloud sandbox, beside its checkout.
 
 pub mod blobs;
 pub mod cloud;
 pub mod marker;
+pub mod push;
 pub mod scan;
 
 pub use marker::{MARKER, Marker};
