@@ -828,3 +828,48 @@ async fn the_cores_round_passes_over_each_followed_project_and_says_which_change
     core.files_round().await;
     assert_eq!(changed.try_recv().unwrap().as_str(), p.id);
 }
+
+#[tokio::test]
+async fn a_device_name_is_held_back() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let at = m.folder().join("aux.md");
+    // Windows can't make such a file at all: nothing to hold back there.
+    if std::fs::write(&at, b"x").is_err() {
+        return;
+    }
+    settle(&at);
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    assert_eq!(m.row("aux.md").held, Some(HeldBack::BadName));
+    assert!(on_server(&fake, &project, "aux.md").is_none());
+}
+
+#[tokio::test]
+async fn two_names_that_differ_by_case_are_one_file() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("Notes.md", b"one");
+    m.pass().await;
+    let folder = m.folder();
+    std::fs::write(folder.join("notes.md"), b"two").unwrap();
+    settle(&folder.join("notes.md"));
+    let ignores_case = std::fs::read(folder.join("Notes.md")).unwrap() == b"two";
+    let r = m.pass().await;
+    if ignores_case {
+        // One file, which keeps its name: the edit is sent as Notes.md.
+        assert_eq!(r.sent, 1, "{r:?}");
+        let files = fake.project_files(&project);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "Notes.md");
+        assert_eq!(files[0].content.as_deref(), Some(&b"two"[..]));
+    } else {
+        // Two files on this disk: the second is held back, never sent.
+        assert_eq!(r.sent, 0, "{r:?}");
+        assert_eq!(m.row("notes.md").held, Some(HeldBack::BadName));
+        assert_eq!(fake.project_files(&project).len(), 1);
+    }
+}
