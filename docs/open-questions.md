@@ -288,6 +288,14 @@ S1. **Where settings changes are recorded.** Plan 01, 2 puts the `setup_changes`
     writer reaches them only through the `settings_writer::Journal` trait, whose one method
     loads, changes and saves under one lock. When the store adds the table, implement `Journal`
     over it and import the file once.
+    **Settled 2026-12-13 (0ac8dd0, efd05bf):** the store has `setup_changes` (schema version 3, states
+    from `rules::setup`, CHECKs and one live change per tool and file). The command's
+    `StoreJournal` implements `Journal` over it, one write per call. At each start of a
+    settings command, `<data>/setup-changes.json` is imported in one write, then renamed to
+    `setup-changes.imported-<ms>.json`; a row already in the store is kept as it is. An older
+    agent-sync that still writes the file after the import would start a new file, imported at
+    the next run; a live row in it that clashes with a live row of the store stops the import
+    with an error.
 S2. **A piece someone else removed.** Plan 01's table has no move for an applied change whose
     piece is no longer in the file (the person deleted it, or the file). Without one, that row
     would block every later connect. `rules::setup::SetupMove::Gone` (`applied → undone`, nothing
