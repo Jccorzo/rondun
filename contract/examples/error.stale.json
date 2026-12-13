@@ -1,4 +1,38 @@
 {
+  "current": {
+    "about": "settings",
+    "actions": [
+      {
+        "action": "change_settings",
+        "allowed": true
+      }
+    ],
+    "admins": [
+      {
+        "id": "a0a00000-0000-4000-8000-000000000001",
+        "name": "Ana"
+      },
+      {
+        "id": "b0b00000-0000-4000-8000-000000000002",
+        "name": "Bob"
+      }
+    ],
+    "changed_at": 1797157200000,
+    "changed_by": {
+      "id": "b0b00000-0000-4000-8000-000000000002",
+      "name": "Bob"
+    },
+    "checkpoints": "code",
+    "idle_lease_ms": 7200000,
+    "lease_ms": 900000,
+    "overlap": "warn",
+    "repository": {
+      "home": "team",
+      "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+      "name": "shop"
+    },
+    "version": 4
+  },
   "error": {
     "code": "stale",
     "message": "This changed since you read it. Nothing was saved."

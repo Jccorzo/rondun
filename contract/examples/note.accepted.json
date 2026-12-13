@@ -17,11 +17,21 @@
     }
   ],
   "body": "Run the checkout tests with --test-threads=1: they share a port.",
+  "decided_at": 1797091200000,
+  "decided_by": {
+    "id": "b0b00000-0000-4000-8000-000000000002",
+    "name": "Bob"
+  },
   "id": "7e7e0000-0000-4000-8000-000000000001",
   "path": "src/checkout/",
   "review_after": 1799755200000,
   "server_time": 1797163200000,
+  "suggested_at": 1797076800000,
   "suggested_by": "5e55a1c0-0000-4000-8000-000000000001",
-  "version": 1,
+  "suggested_person": {
+    "id": "a0a00000-0000-4000-8000-000000000001",
+    "name": "Ana"
+  },
+  "version": 2,
   "word": "accepted"
 }
