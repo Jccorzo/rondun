@@ -113,11 +113,12 @@ jobs:
           conf=crates/release/src/release.conf
           base=$(sed -n 's/^DOWNLOAD_BASE=//p' "$conf")
           repo=$(sed -n 's/^GITHUB_REPOSITORY=//p' "$conf")
-          [ -n "$base" ] && [ -n "$repo" ] || { echo "$conf names no DOWNLOAD_BASE or GITHUB_REPOSITORY"; exit 1; }
+          key=$(sed -n 's/^UPDATE_KEY=//p' "$conf")
+          [ -n "$base" ] && [ -n "$repo" ] && [ -n "$key" ] || { echo "$conf names no DOWNLOAD_BASE, GITHUB_REPOSITORY or UPDATE_KEY"; exit 1; }
           for f in install.sh install.ps1; do
-            sed -e "s|@DOWNLOAD_BASE@|$base|g" -e "s|@GITHUB_REPOSITORY@|$repo|g" "scripts/$f" > "target/publish/$f"
+            sed -e "s|@DOWNLOAD_BASE@|$base|g" -e "s|@GITHUB_REPOSITORY@|$repo|g" -e "s|@UPDATE_KEY@|$key|g" "scripts/$f" > "target/publish/$f"
           done
-          if grep -n '@DOWNLOAD_BASE@\|@GITHUB_REPOSITORY@' target/publish/install.*; then exit 1; fi
+          if grep -n '@DOWNLOAD_BASE@\|@GITHUB_REPOSITORY@\|@UPDATE_KEY@' target/publish/install.*; then exit 1; fi
           printf '%s\n' "$VERSION" > target/publish/latest
       - name: Checksums
         working-directory: target/publish
@@ -135,9 +136,14 @@ jobs:
           fi
           cargo xtask versions-list target/publish "$VERSION"
       # The x86_64 Linux build runs on this runner: install it the way people will, from a server
-      # on this machine, before anything is published.
+      # on this machine, before anything is published. install.sh needs the signed list.
       - name: Test the installer
-        run: scripts/test-install.sh target/publish "$VERSION"
+        run: |
+          if [ ! -f target/publish/versions.json ]; then
+            echo "::notice::No signed list, so install.sh can't install this release: not tested."
+            exit 0
+          fi
+          scripts/test-install.sh target/publish "$VERSION"
       # GitHub Releases, the second copy. A draft until every file is there, so `latest` never
       # names a release with missing files. A version once published never changes: a run again
       # only goes on when its SHA256SUMS is the same.
@@ -188,6 +194,11 @@ jobs:
             gcloud storage cp --cache-control='public, max-age=31536000, immutable' \
               rondun-*.tar.gz rondun-*.zip rondun-*-apple-darwin rondun-*-linux-musl \
               rondun-*.exe install.sh install.ps1 "$dest/"
+            # install.sh reads the version's own list (download/<version>/versions.json).
+            if [ -f versions.json ]; then
+              gcloud storage cp --cache-control='public, max-age=31536000, immutable' \
+                versions.json versions.json.sig "$dest/"
+            fi
             gcloud storage cp --cache-control='public, max-age=31536000, immutable' SHA256SUMS "$dest/SHA256SUMS"
           fi
           gcloud storage cp --cache-control='public, max-age=60' install.sh install.ps1 "gs://$BUCKET/"

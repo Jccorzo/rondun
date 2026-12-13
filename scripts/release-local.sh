@@ -1,0 +1,137 @@
+#!/bin/sh
+# Builds, signs and writes a beta release on the owner's Mac, without CI:
+#
+#   scripts/release-local.sh <out folder> [<version>]
+#
+# The version defaults to the workspace's (Cargo.toml). It builds, on an Apple silicon Mac:
+#   - rondun for aarch64-apple-darwin, and the desktop app as rondun.app, signed ad hoc
+#     (`codesign --sign -`): no Apple developer ID and no notarization yet;
+#   - rondun for x86_64-unknown-linux-musl, with cargo-zigbuild (`cargo install cargo-zigbuild`,
+#     `brew install zig`, `rustup target add x86_64-unknown-linux-musl`).
+# Then it writes, in <out folder>:
+#   download/<version>/  rondun-<target> (the program the updater and install.sh take),
+#                        rondun-<target>.tar.gz (what the cloud install script takes),
+#                        rondun.app-aarch64-apple-darwin.tar.gz, versions.json and .sig,
+#                        install.sh, SHA256SUMS
+#   download/versions.json and .sig   the updater's list (the same bytes)
+#   download/latest                   the version
+#   install.sh                        filled in with release.conf's DOWNLOAD_BASE and UPDATE_KEY
+# deploy/vm/publish-downloads.sh in the private repository publishes that folder.
+#
+# The list is signed with the key in RONDUN_RELEASE_KEY (default
+# ~/.config/rondun-release/update-signing-key: the 32-byte ed25519 seed in hex, mode 600). It is
+# read into UPDATE_SIGNING_KEY for `cargo xtask versions-list`, which signs only when its public
+# half is release.conf's UPDATE_KEY, and is never printed.
+#
+# A version folder is written once: if download/<version> is there already, nothing is built.
+# The folder is made beside it under another name and renamed into place when whole; then the
+# files that point at it (the lists, install.sh, latest) are each replaced by a rename. Last,
+# scripts/test-install.sh installs it from a server on this machine.
+set -eu
+
+[ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: $0 <out folder> [<version>]" >&2; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+version=${2:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)}
+say() { printf 'release-local: %s\n' "$*" >&2; }
+die() { say "$*"; exit 1; }
+
+case $version in ''|*[!0-9.]*|.*|*.|*..*) die "\"$version\" isn't a version such as 1.2.3" ;; esac
+[ "$(uname -sm)" = "Darwin arm64" ] || die "builds on an Apple silicon Mac only"
+key_file=${RONDUN_RELEASE_KEY:-$HOME/.config/rondun-release/update-signing-key}
+[ -f "$key_file" ] || die "no signing key at $key_file"
+case "$(stat -f %Lp "$key_file")" in 600|400) ;; *) die "$key_file must be mode 600" ;; esac
+if [ -n "$(git -C "$root" status --porcelain)" ] && [ "${RONDUN_RELEASE_DIRTY:-}" != 1 ]; then
+  die "the tree has uncommitted changes; commit them, or set RONDUN_RELEASE_DIRTY=1"
+fi
+final="$out/download/$version"
+[ ! -e "$final" ] || die "$final exists: a published version never changes. Use a new version."
+command -v cargo-zigbuild >/dev/null 2>&1 || die "needs cargo-zigbuild (cargo install cargo-zigbuild) and zig"
+
+conf="$root/crates/release/src/release.conf"
+base=$(sed -n 's/^DOWNLOAD_BASE=//p' "$conf")
+key=$(sed -n 's/^UPDATE_KEY=//p' "$conf")
+[ -n "$base" ] && [ -n "$key" ] || die "$conf names no DOWNLOAD_BASE or UPDATE_KEY"
+case $base in *.invalid|*.invalid/*) die "$conf's DOWNLOAD_BASE is still the placeholder" ;; esac
+
+mac=aarch64-apple-darwin
+linux=x86_64-unknown-linux-musl
+
+say "building rondun $version for $mac, the desktop app, and rondun for $linux"
+(
+  cd "$root"
+  cargo build --release --locked -p cli --bin rondun
+  cargo desktop-release
+  cargo zigbuild --release --locked -p cli --bin rondun --target "$linux"
+)
+mac_bin="$root/target/release/rondun"
+desktop_bin="$root/target/release/rondun-desktop"
+linux_bin="$root/target/$linux/release/rondun"
+"$mac_bin" --version | grep -q "$version" || die "the built rondun doesn't say $version"
+file "$linux_bin" | grep -q "ELF 64-bit.*x86-64" || die "$linux_bin isn't an x86-64 Linux program"
+
+stage="$out/download/.$version.part.$$"
+work=$(mktemp -d 2>/dev/null || mktemp -d -t release-local)
+cleanup() { rm -rf "$work" "$stage"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+mkdir -p "$stage"
+
+# The programs, and an archive of each with the notices (what dist's archives hold).
+for pair in "$mac:$mac_bin" "$linux:$linux_bin"; do
+  target=${pair%%:*} bin=${pair#*:}
+  cp "$bin" "$stage/rondun-$target"
+  chmod 755 "$stage/rondun-$target"
+  dir="$work/rondun-$target"
+  mkdir -p "$dir"
+  cp "$bin" "$dir/rondun"
+  for f in README.md LICENSE NOTICE THIRD-PARTY-NOTICES.md TRADEMARKS.md; do
+    [ ! -f "$root/$f" ] || cp "$root/$f" "$dir/"
+  done
+  COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$stage/rondun-$target.tar.gz" -C "$work" "rondun-$target"
+done
+
+# rondun.app, as desktop/packaging/macos/build.sh lays it out, signed ad hoc.
+app="$work/app/rondun.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$desktop_bin" "$app/Contents/MacOS/rondun-desktop"
+sed "s/@VERSION@/$version/g" "$root/desktop/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
+codesign --force --sign - --timestamp=none "$app"
+codesign --verify --strict "$app"
+COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$stage/rondun.app-$mac.tar.gz" -C "$work/app" rondun.app
+
+# install.sh with the download base and the key.
+for f in install.sh; do
+  sed -e "s|@DOWNLOAD_BASE@|$base|g" -e "s|@UPDATE_KEY@|$key|g" "$root/scripts/$f" > "$stage/$f"
+  ! grep -n '@DOWNLOAD_BASE@\|@UPDATE_KEY@' "$stage/$f" || die "$f still has a placeholder"
+done
+
+# The signed list. The key goes in through the environment only.
+(
+  cd "$root"
+  UPDATE_SIGNING_KEY=$(tr -d ' \r\n' < "$key_file")
+  export UPDATE_SIGNING_KEY
+  cargo xtask versions-list "$stage" "$version" --targets "$mac,$linux"
+)
+
+(
+  cd "$stage"
+  shasum -a 256 rondun-* install.sh versions.json versions.json.sig > SHA256SUMS
+)
+
+# The version folder, whole, then what points at it.
+mv "$stage" "$final"
+put() { # source destination
+  cp "$1" "$2.part.$$"
+  mv -f "$2.part.$$" "$2"
+}
+put "$final/versions.json.sig" "$out/download/versions.json.sig"
+put "$final/versions.json" "$out/download/versions.json"
+put "$final/install.sh" "$out/install.sh"
+printf '%s\n' "$version" > "$out/download/latest.part.$$"
+mv -f "$out/download/latest.part.$$" "$out/download/latest"
+
+say "wrote $final; testing install.sh against it"
+"$root/scripts/test-install.sh" "$final" "$version"
+say "done: rondun $version in $out (publish it with the private repository's deploy/vm/publish-downloads.sh $out)"
