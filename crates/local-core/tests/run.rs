@@ -198,6 +198,12 @@ async fn a_refused_token_is_not_sent_again_and_a_new_sign_in_is_picked_up() {
         local.home(&repo) == rules::repository::Home::Team
     })
     .await;
+    // The round that joined has ended: until then the health still says "signed out" from
+    // before, and the wait for the 401 below would end at once.
+    eventually("the round that joined to end", || {
+        core.health.lock().unwrap().stopped.is_none()
+    })
+    .await;
 
     // The machine is removed on the server: 401, and the core stops sending that token.
     fake.remove_machine(&machine);
