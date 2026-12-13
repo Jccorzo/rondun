@@ -1,0 +1,21 @@
+{
+  "person": {
+    "id": "a0a00000-0000-4000-8000-000000000001",
+    "name": "Ana"
+  },
+  "server_time": 1797163200000,
+  "teams": [
+    {
+      "id": "7ea40000-0000-4000-8000-000000000001",
+      "name": "Acme",
+      "repositories": [
+        {
+          "home": "team",
+          "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+          "name": "shop"
+        }
+      ],
+      "role": "owner"
+    }
+  ]
+}

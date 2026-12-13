@@ -14,9 +14,16 @@ store.workspace = true
 checkpoint.workspace = true
 platform.workspace = true
 tokio.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 testkit.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true
