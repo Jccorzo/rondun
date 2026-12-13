@@ -56,3 +56,19 @@ decides. Add new ones at the end; when one is decided, write the decision and th
 17. **Action paths.** Plan 01, 4.1 writes actions as `{claim}:release`. Axum (matchit) matches
     one parameter per segment and no text after it, so actions are their own segment:
     `/claims/{claim}/release`. A test in `api::routes` keeps every path that way.
+18. **The store's views read the time.** SQLite views can't take a parameter, and `claim_status`
+    and `session_word` depend on `now`. The store makes them TEMP views on every connection, from
+    `rules::sql`, reading `now` from a one-row TEMP table that each read sets first. A verdict
+    that depends on time is computed on read; `sqlite3` on `local.db` sees only the tables.
+19. **Events of an unknown conversation.** Tools don't always send a start (agent-sync connected
+    mid-conversation), so any event but `end` starts the session. Event order uses `Event.seq`,
+    which the hook takes from the clock in nanoseconds: a late event (from the spool) never undoes
+    a newer one, but two processes with a clock step backwards could order wrongly.
+20. **The team's copy is the board's JSON.** `store::Store::save_copy` keeps the last `Board` the
+    core read, with its feed number and `as_of`, and `board()` answers with it for a team
+    repository. Teammates' claimed paths aren't in `Board`, so the edit check before an edit
+    doesn't see them yet: it needs a claims-with-paths read from the server, or paths in
+    `ClaimView` on the board.
+21. **Outbox rows.** Kinds are `join` (a `JoinRequest`), `change` (one `Change` for `/batch`) and
+    `request` (`{"route", "params", "body"}` for any other machine route). Item ids are mapped to
+    the team's when read, by replacing every string equal to a mapped local id.
