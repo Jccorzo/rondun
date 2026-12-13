@@ -5,6 +5,7 @@
 //! crate, which every scope that uses it includes whole.
 
 pub mod hooks;
+pub mod server;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
