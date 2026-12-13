@@ -15,8 +15,8 @@
 //! - [`spawn_detached`]: a short process that outlives the hook that started it, with no window;
 //! - [`hardware_id`]: the machine's own id, to notice a cloned disk;
 //! - [`login`]: starting the desktop app at login;
-//! - [`replace_program`] and [`finish_update`]: a new version of a program put in place while
-//!   copies of it run, a running `.exe` included;
+//! - [`replace_program`], [`ProgramUpdate`] and [`finish_update`]: a new version of a program
+//!   put in place while copies of it run, a running `.exe` included;
 //! - [`utc_offset_minutes`]: the local wall clock's offset from UTC at a moment.
 
 mod files;
@@ -37,7 +37,7 @@ pub use files::{
 pub use folders::{Folders, Os, Vars};
 pub use machine::hardware_id;
 pub use process::{ProcessInfo, ancestors, process_info, spawn_detached, tool_process};
-pub use program::{finish_update, replace_program};
+pub use program::{ProgramUpdate, finish_update, replace_program};
 pub use socket::CoreAddress;
 pub use time::utc_offset_minutes;
 

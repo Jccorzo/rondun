@@ -18,8 +18,10 @@
 //! it), as `~/.agent-sync/bin` does.
 //!
 //! Every step runs under one lock, `.update.lock` in that folder: an update holds it from the
-//! first copy to the last rename, and [`finish_update`] does nothing while another process holds
-//! it. So a copy that starts in the middle of an update never deletes its half-copied or
+//! first copy (or the first byte of a download) to the last rename, and [`finish_update`] does
+//! nothing while another process holds it. [`ProgramUpdate`] is that lock held, with each step
+//! as a method, for an updater that downloads into the part file itself; [`replace_program`]
+//! runs the same steps for a file already on disk. So a copy that starts in the middle of an update never deletes its half-copied or
 //! not-yet-stamped file, and two copies never move the same file twice. Nothing ever writes into
 //! the program's own file: it is only renamed, so whoever starts it gets a whole old or a whole
 //! new program (or, on Windows, none in the instant between the two renames).
@@ -178,27 +180,107 @@ fn lock_path(names: &Names) -> PathBuf {
 }
 
 fn replace_with(new: &Path, target: &Path, version: &str, swap: Swap) -> io::Result<()> {
-    let names = Names::of(target)?;
-    let stamp = names.dir.join(stamp_name(version)?);
-    fs::create_dir_all(&names.dir)?;
-    let _held = crate::FileLock::acquire(&lock_path(&names), UPDATE_WAIT)?;
-    finish_with(target, swap)?;
+    stamp_name(version)?;
+    let update = ProgramUpdate::begin_with(target, UPDATE_WAIT, swap)?;
     // copying: a crash leaves only a part file, which the next run deletes.
-    let part = names.unique("part");
-    let copied = (|| {
-        fs::copy(new, &part)?;
-        crate::sys::make_runnable(&part)?;
-        fs::File::open(&part)?.sync_all()?;
-        // placed: the checked file under its fixed name, then the stamp that says so.
-        rename(&part, &names.placed())?;
-        crate::replace_file(&stamp, version.as_bytes())
-    })();
-    if let Err(e) = copied {
+    let (part, _) = update.part()?;
+    if let Err(e) = fs::copy(new, &part).and_then(|_| update.place(&part, version)) {
         let _ = remove_if_there(&part);
         return Err(e);
     }
-    // swapped, then done.
-    finish_with(target, swap)
+    update.swap()
+}
+
+/// An update of one program, holding the program folder's update lock: each step is a method,
+/// and none runs without the lock. Taking it finishes whatever an earlier update left (a crash,
+/// or a copy that was running). The steps, in order:
+///
+/// 1. [`ProgramUpdate::part`]: a new part file to write the download into. A crash leaves it,
+///    never trusted; the next start deletes it.
+/// 2. [`ProgramUpdate::place`]: the checked part under its fixed name, then the stamp keyed by
+///    its version. From here a crash is finished at the next start.
+/// 3. [`ProgramUpdate::swap`]: the new program moved in, the stamp deleted.
+///
+/// Dropping it releases the lock; a process that dies releases it too.
+pub struct ProgramUpdate {
+    names: Names,
+    swap: Swap,
+    _lock: crate::FileLock,
+}
+
+impl ProgramUpdate {
+    /// Takes the update lock of the program at `target` without waiting: `None` when another
+    /// process holds it, which is updating or finishing an update.
+    pub fn try_begin(target: &Path) -> io::Result<Option<ProgramUpdate>> {
+        let names = Names::of(target)?;
+        fs::create_dir_all(&names.dir)?;
+        let Some(lock) = crate::FileLock::try_acquire(&lock_path(&names))? else {
+            return Ok(None);
+        };
+        let update = ProgramUpdate {
+            names,
+            swap: this_system(),
+            _lock: lock,
+        };
+        finish_with(&update.names.target(), update.swap)?;
+        Ok(Some(update))
+    }
+
+    /// Takes the update lock, waiting at most `wait` for another process to let it go.
+    pub fn begin(target: &Path, wait: Duration) -> io::Result<ProgramUpdate> {
+        ProgramUpdate::begin_with(target, wait, this_system())
+    }
+
+    fn begin_with(target: &Path, wait: Duration, swap: Swap) -> io::Result<ProgramUpdate> {
+        let names = Names::of(target)?;
+        fs::create_dir_all(&names.dir)?;
+        let lock = crate::FileLock::acquire(&lock_path(&names), wait)?;
+        let update = ProgramUpdate {
+            names,
+            swap,
+            _lock: lock,
+        };
+        finish_with(&update.names.target(), update.swap)?;
+        Ok(update)
+    }
+
+    /// The program this update replaces.
+    pub fn target(&self) -> PathBuf {
+        self.names.target()
+    }
+
+    /// A new, empty part file beside the program, open for writing. Whatever is written into it
+    /// is not trusted until [`ProgramUpdate::place`].
+    pub fn part(&self) -> io::Result<(PathBuf, fs::File)> {
+        let path = self.names.unique("part");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok((path, file))
+    }
+
+    /// Puts the checked part file in place as `version`: made runnable, written to disk, moved
+    /// to its fixed name, then the stamp that says it was checked. The caller checks the file
+    /// before this; nothing after it does.
+    pub fn place(&self, part: &Path, version: &str) -> io::Result<()> {
+        let stamp = self.names.dir.join(stamp_name(version)?);
+        crate::sys::make_runnable(part)?;
+        fs::File::open(part)?.sync_all()?;
+        rename(part, &self.names.placed())?;
+        crate::replace_file(&stamp, version.as_bytes())
+    }
+
+    /// Moves the placed program in and deletes the stamp: the update is done. Copies running
+    /// now go on with the old program.
+    pub fn swap(&self) -> io::Result<()> {
+        finish_with(&self.names.target(), self.swap)
+    }
+
+    /// Deletes a part file of this update that won't be placed (its check failed).
+    pub fn discard(&self, part: &Path) -> io::Result<()> {
+        remove_if_there(part)
+    }
 }
 
 /// Finishes an update that a crash stopped half way, and deletes copies nothing runs any more.
@@ -423,6 +505,58 @@ mod tests {
             assert_eq!(fs::read(&target).unwrap(), b"v1");
             assert_eq!(files(&bin), ["agent-sync.exe"]);
         }
+    }
+
+    /// The steps one by one, as an updater that downloads takes them: a second update can't
+    /// begin while the first holds the lock, and a crash after each step is finished by the
+    /// next start.
+    #[test]
+    fn an_update_step_by_step_holds_the_lock_and_a_crash_after_any_step_converges() {
+        use std::io::Write;
+        let (_d, target, _) = setup("steps");
+        let bin = target.parent().unwrap().to_owned();
+
+        // A crash while the download is written: the part file stays until the next start.
+        let update = ProgramUpdate::try_begin(&target).unwrap().unwrap();
+        assert!(
+            ProgramUpdate::try_begin(&target).unwrap().is_none(),
+            "one at a time"
+        );
+        finish_update(&target).unwrap();
+        let (part, mut file) = update.part().unwrap();
+        file.write_all(b"half").unwrap();
+        // The process ends: its file and its lock close.
+        drop(file);
+        drop(update);
+        assert!(part.exists());
+        finish_update(&target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v1");
+        assert_eq!(files(&bin), ["agent-sync.exe"]);
+
+        // A crash after the checked file was placed: the next start moves it in.
+        let update = ProgramUpdate::try_begin(&target).unwrap().unwrap();
+        let (part, mut file) = update.part().unwrap();
+        file.write_all(b"v2").unwrap();
+        drop(file);
+        update.place(&part, "1.2.0").unwrap();
+        drop(update);
+        assert_eq!(fs::read(&target).unwrap(), b"v1");
+        finish_update(&target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v2");
+        assert_eq!(files(&bin), ["agent-sync.exe"]);
+
+        // All the way, and a part whose check failed discarded.
+        let update = ProgramUpdate::try_begin(&target).unwrap().unwrap();
+        let (bad, _) = update.part().unwrap();
+        update.discard(&bad).unwrap();
+        let (part, mut file) = update.part().unwrap();
+        file.write_all(b"v3").unwrap();
+        drop(file);
+        update.place(&part, "1.3.0").unwrap();
+        update.swap().unwrap();
+        drop(update);
+        assert_eq!(fs::read(&target).unwrap(), b"v3");
+        assert_eq!(files(&bin), ["agent-sync.exe"]);
     }
 
     #[test]
