@@ -223,6 +223,12 @@ pub fn make_private_dir(path: &Path) -> io::Result<()> {
     crate::sys::make_private(path)
 }
 
+/// Lets a script be run as a program: mode `0755` on Unix. On Windows git runs hooks through its
+/// own shell, so nothing changes.
+pub fn make_runnable(path: &Path) -> io::Result<()> {
+    crate::sys::make_runnable(path)
+}
+
 /// Whether only this user can read `path`, for `doctor`. `None` where this can't be told
 /// (Windows, for now: plan 05, 9.1 says `doctor` checks the access list; not built).
 pub fn is_private(path: &Path) -> io::Result<Option<bool>> {

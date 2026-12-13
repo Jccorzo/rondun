@@ -41,6 +41,11 @@ pub(crate) fn make_private(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn make_runnable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
 pub(crate) fn is_private(path: &Path) -> io::Result<Option<bool>> {
     Ok(Some(fs::metadata(path)?.permissions().mode() & 0o077 == 0))
 }

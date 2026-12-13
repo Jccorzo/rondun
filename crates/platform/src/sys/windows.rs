@@ -80,6 +80,10 @@ pub(crate) fn make_private(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn make_runnable(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 pub(crate) fn is_private(_: &Path) -> io::Result<Option<bool>> {
     Ok(None)
 }

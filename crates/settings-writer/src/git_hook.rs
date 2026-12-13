@@ -99,17 +99,6 @@ fn lock(dir: &Path) -> io::Result<std::fs::File> {
     Ok(f)
 }
 
-#[cfg(unix)]
-fn make_runnable(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-}
-
-#[cfg(not(unix))]
-fn make_runnable(_path: &Path) -> io::Result<()> {
-    Ok(())
-}
-
 /// Installs the hook in `dir`. Repeated, it does nothing.
 pub fn install(dir: &Path, agent_sync: &Path) -> io::Result<HookState> {
     std::fs::create_dir_all(dir)?;
@@ -124,7 +113,7 @@ pub fn install(dir: &Path, agent_sync: &Path) -> io::Result<HookState> {
         std::fs::rename(&hook, &chained)?;
     }
     platform::replace_file(&hook, script(agent_sync).as_bytes())?;
-    make_runnable(&hook)?;
+    platform::make_runnable(&hook)?;
     Ok(HookState::Installed)
 }
 

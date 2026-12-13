@@ -1,7 +1,8 @@
 //! The commit trailer end to end (open question G1): the real binary as a tool's hook notes the
 //! tool's process (here, this test), then as the repository's `prepare-commit-msg` hook below
 //! that process adds `Agent-Sync-Session: <id>`, once, and only while the session is live.
-#![cfg(unix)]
+//! Where the system's process ancestry isn't read (Windows, for now), no trailer is ever added,
+//! and the test checks only that.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -101,6 +102,10 @@ fn a_commit_below_a_live_session_names_it_once() {
     assert_eq!(w.prepare(&file, &[]), "Fix the login page\n");
 
     w.tool_event("claude-code/session-start", "conv-1");
+    if platform::process_info(std::process::id()).is_none() {
+        assert_eq!(w.prepare(&file, &["message"]), "Fix the login page\n");
+        return;
+    }
     let text = w.prepare(&file, &["message"]);
     let session = rules::github::session_trailer(&text)
         .expect("a trailer")
