@@ -605,6 +605,178 @@ fn add_exclude_line(exclude: &Path, lock: &Path) -> std::io::Result<()> {
     })
 }
 
+// ---- The real sandbox ----
+
+/// Where a checkout's [`CloudState`] is kept: one file per checkout, in `<data>/files/`.
+pub fn state_path(folders: &platform::Folders, top: &Path) -> PathBuf {
+    let key = super::blobs::sha256_hex(top.to_string_lossy().as_bytes());
+    folders
+        .data()
+        .join("files")
+        .join(format!("cloud-{}.json", &key[..16]))
+}
+
+/// The plan a turn's end saves: the session's store id and the plan's text, made when asked.
+pub type PlanText<'a> = Box<dyn FnOnce(Millis) -> Option<(String, String)> + 'a>;
+
+/// The sandbox as the hook and `agent-sync files pull|push` see it: the store, the team server
+/// reached with the cloud key, and one checkout.
+pub struct RealSandbox<'a> {
+    pub store: &'a mut store::Store,
+    pub folders: &'a platform::Folders,
+    pub server: crate::net::Server,
+    /// The checkout's top folder.
+    pub top: PathBuf,
+    /// The store's id of the checkout's repository.
+    pub repository: String,
+    /// The plan a turn's end saves, when the event names a conversation.
+    pub plan: Option<PlanText<'a>>,
+    told: bool,
+}
+
+impl<'a> RealSandbox<'a> {
+    pub fn new(
+        store: &'a mut store::Store,
+        folders: &'a platform::Folders,
+        server: crate::net::Server,
+        top: PathBuf,
+        repository: String,
+    ) -> RealSandbox<'a> {
+        RealSandbox {
+            store,
+            folders,
+            server,
+            top,
+            repository,
+            plan: None,
+            told: false,
+        }
+    }
+}
+
+impl Sandbox for RealSandbox<'_> {
+    fn now(&self) -> Millis {
+        crate::daemon::system_now()
+    }
+
+    async fn scope(&mut self) -> Reply<One<CloudKeyScope>> {
+        self.server
+            .route::<(), _>("cloud_key_scope", &[], None, None)
+            .await
+    }
+
+    async fn attach(
+        &mut self,
+        scope: &CloudKeyScope,
+        set: &RepositoryProjectSet,
+    ) -> Reply<One<RepositoryProject>> {
+        self.server
+            .route(
+                "repository_project_set",
+                &[scope.team.as_str(), scope.repository.as_str()],
+                None,
+                Some(set),
+            )
+            .await
+    }
+
+    fn hide(&mut self) -> FilesPlace {
+        hide_from_git(
+            &self.top,
+            &self.folders.locks().join("files-exclude.lock"),
+            self.folders.projects(),
+        )
+    }
+
+    fn load(&mut self) -> Option<CloudState> {
+        let bytes = std::fs::read(state_path(self.folders, &self.top)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn save(&mut self, state: &CloudState) {
+        let path = state_path(self.folders, &self.top);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(bytes) = serde_json::to_vec_pretty(state) {
+            let _ = platform::replace_file(&path, &bytes);
+        }
+    }
+
+    fn keep(&mut self, state: &CloudState) -> Result<(), String> {
+        let Some(project) = state.project() else {
+            return Err("no project".into());
+        };
+        let folder = |name: &str| state.place.folder(name).to_string_lossy().into_owned();
+        let now = self.now();
+        self.store
+            .keep_cloud_projects(
+                &store::CloudProjects {
+                    repository: &self.repository,
+                    team: state.scope.team.as_str(),
+                    project,
+                    shortcuts: &state.scope.shortcuts,
+                    folder: &folder,
+                },
+                now,
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    async fn pass(
+        &mut self,
+        project: &ProjectRef,
+        push: bool,
+        pull: bool,
+        read_only: bool,
+        deadline: Instant,
+    ) -> Result<(), Stopped> {
+        let options = super::PassOptions {
+            deadline,
+            record_deletes: false,
+            push,
+            pull,
+            first: Some(PLANS_FIRST.to_owned()),
+            read_only,
+        };
+        let report = super::pass(
+            self.store,
+            self.folders,
+            project.id.as_str(),
+            Some(&self.server),
+            &options,
+        )
+        .await;
+        match report.stopped {
+            Some(r) if r.code == rules::Code::SignedOut => Err(Stopped::NoKey),
+            Some(r) => Err(Stopped::Later(r.message)),
+            None => Ok(()),
+        }
+    }
+
+    fn save_plan(&mut self, _project: &ProjectRef) {
+        let now = self.now();
+        let Some((session, text)) = self.plan.take().and_then(|plan| plan(now)) else {
+            return;
+        };
+        let _ = super::save_session_plan(self.store, self.folders, &session, &text, now);
+    }
+
+    fn tidy(&mut self, state: &CloudState) {
+        for (source, _) in state.shortcuts() {
+            read_only_below(&state.place.folder(&source.name));
+        }
+        let _ = write_readme(state);
+    }
+
+    fn tell(&mut self, why: &str) {
+        if !self.told {
+            self.told = true;
+            eprintln!("{why}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
