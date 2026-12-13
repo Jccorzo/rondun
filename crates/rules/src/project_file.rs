@@ -343,7 +343,7 @@ fn cut(s: &str, max: usize) -> &str {
 }
 
 /// The path of a conflict copy (plan 07, 3.7): `notes/rollout.md` becomes
-/// `notes/rollout (conflict, anas-macbook, 2026-12-13 1502).md`. `who` is cleaned by
+/// `notes/rollout (conflict, ana-s-macbook, 2026-12-13 1502).md`. `who` is cleaned by
 /// [`crate::project::name_from`] and cut to 40 characters; `at` is shown in UTC. While
 /// `taken(path)` is true, ` 2`, ` 3`… goes before the closing bracket. For any `path` that passes
 /// [`check_path`], the result does too: a long name is cut, and a copy that can't fit in its
@@ -387,6 +387,18 @@ pub fn conflict_path(path: &str, who: &str, at: Millis, taken: impl Fn(&str) -> 
         }
     }
     unreachable!("some number is free")
+}
+
+/// The name a session's plan gets when the session holds a work item: `<number>-<title>` for an
+/// item with a number, else the title; the title cleaned by [`crate::project::name_from`] and cut
+/// to 40 characters. The core gives it to [`plan_path`].
+pub fn item_plan_name(number: Option<i64>, title: &str) -> String {
+    let title = crate::project::name_from(title);
+    let title = cut(&title, 40).trim_end_matches('-');
+    match number {
+        Some(n) => format!("{n}-{title}"),
+        None => title.to_owned(),
+    }
 }
 
 /// Where a session's saved plan goes: `personal/plans/<date>-<name>.md`. `name` (an item's
@@ -1532,6 +1544,17 @@ mod tests {
     fn plan_paths_pass_check_path_and_stay_personal() {
         let p = plan_path("2026-12-13", "#42 Add CSV export");
         assert_eq!(p, "personal/plans/2026-12-13-42-add-csv-export.md");
+        assert_eq!(
+            plan_path("2026-12-13", &item_plan_name(Some(42), "Add CSV export")),
+            p
+        );
+        assert_eq!(
+            item_plan_name(
+                None,
+                "Checkout fails when the cart is empty, again and again"
+            ),
+            "checkout-fails-when-the-cart-is-empty-ag"
+        );
         assert!(check_path(&p).is_ok());
         assert_eq!(visibility(&p), Visibility::Personal);
         assert!(check_path(&plan_path("2026-12-13", &"x".repeat(500))).is_ok());

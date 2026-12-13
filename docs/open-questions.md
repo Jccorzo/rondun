@@ -910,7 +910,31 @@ PF50. **The files step of an event with no session (files-core).** A second Stop
     repository from the checkout (`ensure_repository`) and runs the step; only the plan, which
     needs the session's transcript, is skipped.
 
-PF51. **How a work item's plan is found on another machine (files-findable).** The line names
+PF51. **Following a project only on this machine (files-contract, files-core).** The Files
+    tab showed "Only on this machine" (the project's `home`, `FileWord::OnlyHere`) beside a
+    switch "Kept on this machine" (`Follow`): two facts that read alike. The Follow words now
+    say "synced" ("Synced on this machine", "Sync on this machine"). A project whose home is
+    this machine is never turned off: `follow_step` and `local_project_actions` take the home
+    and refuse it ("These files are only on this machine."), so the app shows no switch for it.
+    Turning such a project on stays allowed, so one that came back from a team turned off can
+    be synced again (the coordinator asked for both moves refused; while it is on, both are).
+    The follow route now passes the asker to `follow_step`; before, it used a fixed person, so
+    an agent could turn a project off.
+    **Settled** with the coordinator.
+
+PF52. **A held-back secret's kind reads oddly, and the samples show a kind the core never
+    sends (files-core, files-contract).** `push::secret_kind` gives the redactor's rule name
+    ("AWS key id"), and the app says "deploy.sh wasn't sent: it holds AWS key id." The
+    contract's example and the desktop's sample screens say "an AWS access key", a phrase no
+    rule gives. Either the redactor's kinds become phrases ("an AWS access key id"), or the
+    sentence stops treating the kind as a noun phrase ("it holds a secret (AWS key id)").
+    Not changed here.
+
+PF53. **The command copies a word.** `cli/src/cmd/files.rs` writes "Only on this machine" as
+    a literal for `Home::Machine`; it should use `FileWord::OnlyHere.label()` (files-core).
+    **Settled**: it does now.
+
+PF54. **How a work item's plan is found on another machine (files-findable).** The line names
     "A plan for #42 exists: …" when the session's item has a saved plan. There is no column
     from an item to its plans, so the store follows relations it already has: the sessions
     that worked on the item (`claims`, `takeovers` from or to them, and the team board copy's
@@ -922,7 +946,7 @@ PF51. **How a work item's plan is found on another machine (files-findable).** T
     the board or a takeover seen here). A server-side link (the item on each version) would
     close that gap; it needs a server change, so it is left until it is asked for.
 
-PF52. **What the line lists, and how long it looks (files-findable).** Up to 5 files that
+PF55. **What the line lists, and how long it looks (files-findable).** Up to 5 files that
     mention the item (`rules::project_file::mentions_item`: name or first heading) and up to 5
     changed lately, from the repository's own project only, never a held-back file. "Lately"
     is the newest version's time on this machine, so right after a first pull every pulled
@@ -931,7 +955,7 @@ PF52. **What the line lists, and how long it looks (files-findable).** Up to 5 f
     A fresh cloud sandbox says the line before its first fetch, so its start line names only
     what the sandbox already has; the next prompt or compaction sees more.
 
-PF53. **What `sync_files_search` reads (files-findable).** The content the store last recorded
+PF56. **What `sync_files_search` reads (files-findable).** The content the store last recorded
     for a file (its blob), not the folder now: what the scan saw is what was checked for
     secrets. A file edited in the folder in the last few seconds is found by its old text
     until the next scan. It searches text only, not file names.

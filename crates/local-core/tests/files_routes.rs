@@ -111,6 +111,16 @@ impl Setup {
     }
 
     fn ask(&self, name: &str, params: &[&str], body: Option<Value>) -> (u16, Value) {
+        self.ask_as(Surface::App, name, params, body)
+    }
+
+    fn ask_as(
+        &self,
+        surface: Surface,
+        name: &str,
+        params: &[&str],
+        body: Option<Value>,
+    ) -> (u16, Value) {
         let r = api::routes::route(name).unwrap();
         let path = api::routes::fill(r.path, params);
         let a = self
@@ -119,7 +129,7 @@ impl Setup {
                 method: r.method,
                 path: &path,
                 body: body.as_ref(),
-                surface: Surface::App,
+                surface,
             })
             .expect("a local route");
         (a.status, a.body)
@@ -129,6 +139,35 @@ impl Setup {
         self.local
             .with(|s, _| s.file_at(&self.project, "notes.md").unwrap().unwrap().id)
     }
+}
+
+/// Following is a person's decision, and a project only on this machine is never turned off.
+#[test]
+fn follow_goes_through_the_rule() {
+    let s = Setup::new();
+    let p = s.project.as_str();
+    let follow_now = || s.local.with(|st, _| st.project(p).unwrap().follow);
+    let off = || Some(json!({"follow": "off"}));
+
+    let (status, body) = s.ask("local_project_follow", &[p], off());
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["code"], "not_allowed");
+    assert_eq!(
+        body["error"]["message"],
+        rules::project::ONLY_ON_THIS_MACHINE
+    );
+    assert_eq!(follow_now(), rules::project::Follow::On);
+
+    let (status, body) = s.ask("local_project_share", &[p], Some(json!({"team": "t-1"})));
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = s.ask_as(Surface::Agent, "local_project_follow", &[p], off());
+    assert_eq!(status, 403, "an agent can't turn it off: {body}");
+    assert_eq!(body["error"]["code"], "not_allowed");
+    assert_eq!(follow_now(), rules::project::Follow::On);
+
+    let (status, body) = s.ask("local_project_follow", &[p], off());
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(follow_now(), rules::project::Follow::Off);
 }
 
 #[test]
@@ -185,11 +224,6 @@ fn each_local_files_route_answers() {
     );
     answered.push("local_project_file_restore");
 
-    let (status, body) = s.ask("local_project_follow", &[p], Some(json!({"follow": "off"})));
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["follow"], "off");
-    answered.push("local_project_follow");
-
     let (status, body) = s.ask("local_project_sync", &[p], None);
     assert_eq!(status, 200, "{body}");
     answered.push("local_project_sync");
@@ -207,6 +241,12 @@ fn each_local_files_route_answers() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["home"], "joining");
     answered.push("local_project_share");
+
+    // On its way to a team, the project can stop being synced here.
+    let (status, body) = s.ask("local_project_follow", &[p], Some(json!({"follow": "off"})));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["follow"], "off");
+    answered.push("local_project_follow");
 
     let other = new_id();
     let (status, body) = s.ask(

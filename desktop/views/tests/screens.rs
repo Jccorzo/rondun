@@ -88,6 +88,11 @@ fn shoot(
 
 /// Draws the scene in both themes and checks the labels a person (or a screen reader) finds.
 fn check(name: &str, scene: Scene, labels: &[&str]) {
+    check_without(name, scene, labels, &[]);
+}
+
+/// [`check`], and that nothing is labelled as any of `absent`.
+fn check_without(name: &str, scene: Scene, labels: &[&str], absent: &[&str]) {
     let mut cx = context();
     let window = open(&mut cx, &scene);
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
@@ -102,6 +107,12 @@ fn check(name: &str, scene: Scene, labels: &[&str]) {
             assert!(
                 window.try_find_by_label(label).is_some(),
                 "{name}: nothing is labelled {label:?}"
+            );
+        }
+        for label in absent {
+            assert!(
+                window.try_find_by_label(label).is_none(),
+                "{name}: something is labelled {label:?}"
             );
         }
     })
@@ -188,7 +199,7 @@ fn files_up_to_date() {
     check(
         "files-up-to-date",
         scenes::files_up_to_date(),
-        &["shop: Up to date", "Files"],
+        &["shop: Up to date", "Files", "Synced on this machine"],
     );
 }
 
@@ -204,10 +215,12 @@ fn files_waiting() {
 }
 
 fn files_only_here() {
-    check(
+    // Its files are nowhere else: there is no switch to stop syncing them here.
+    check_without(
         "files-only-here",
         scenes::files_only_here(),
         &["shop: Only on this machine"],
+        &["Synced on this machine", "Not synced on this machine"],
     );
 }
 
@@ -267,7 +280,19 @@ fn files_history() {
 }
 
 fn work_with_plan() {
-    check("work-with-plan", scenes::work_with_plan(), &["Continue"]);
+    let scene = scenes::work_with_plan();
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Work(w) = &screen else {
+        panic!("the work is open");
+    };
+    let title = &w.row.as_ref().expect("the work's row").title;
+    let (plan, _) = w.plan.as_ref().expect("the work's plan");
+    assert_eq!(plan, &scenes::stopped_plan());
+    assert!(
+        plan.contains(&rules::project::name_from(title)),
+        "{plan} is named after {title:?}"
+    );
+    check("work-with-plan", scene, &["Continue"]);
 }
 
 fn now_files_need_you() {

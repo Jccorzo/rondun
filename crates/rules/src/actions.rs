@@ -72,8 +72,8 @@ closed_list! {
         MoveRepository = "move_repository", "Move to another project",
         CreateShortcut = "create_shortcut", "Add shortcut",
         RemoveShortcut = "remove_shortcut", "Remove shortcut",
-        FollowProject = "follow_project", "Keep on this machine",
-        UnfollowProject = "unfollow_project", "Stop keeping on this machine",
+        FollowProject = "follow_project", "Sync on this machine",
+        UnfollowProject = "unfollow_project", "Stop syncing on this machine",
         PutBack = "put_back", "Put the files back",
         ConfirmDeletes = "confirm_deletes", "Yes, they are deleted",
     }

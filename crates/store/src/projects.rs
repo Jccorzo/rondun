@@ -124,7 +124,7 @@ fn shortcut(tx: &Transaction<'_>, id: &str) -> Result<Option<ShortcutRow>> {
 }
 
 /// The person on this machine: the store's own decisions (a local repository's project, a
-/// shortcut, following) are a person's; the command and the app check that no agent asks.
+/// shortcut) are a person's; the command and the app check that no agent asks.
 fn person() -> Actor {
     Actor {
         surface: Surface::Command,
@@ -498,15 +498,19 @@ impl Store {
         })
     }
 
-    /// Turns following a project on or off (plan 07, 3.9). A person's decision.
-    pub fn set_follow(&mut self, id: &str, to: Follow) -> Result<ProjectRow> {
+    /// Turns following a project on or off (plan 07, 3.9), as `actor` asks: `follow_step`
+    /// decides, with the home and the state read in this write, and the UPDATE checks both.
+    pub fn set_follow(&mut self, id: &str, to: Follow, actor: &Actor) -> Result<ProjectRow> {
         self.write(Millis::ZERO, |tx| {
             let p = get(tx, id)?;
-            let to = follow_step(p.follow, to, &person())?;
-            tx.execute(
-                "UPDATE projects SET follow = ?3 WHERE id = ?1 AND follow = ?2",
-                params![id, p.follow.as_str(), to.as_str()],
+            let to = follow_step(p.follow, to, p.home, actor)?;
+            let changed = tx.execute(
+                "UPDATE projects SET follow = ?3 WHERE id = ?1 AND follow = ?2 AND home = ?4",
+                params![id, p.follow.as_str(), to.as_str(), p.home.as_str()],
             )?;
+            if changed == 0 {
+                return Err(Refusal::new(Code::Stale).into());
+            }
             get(tx, id)
         })
     }

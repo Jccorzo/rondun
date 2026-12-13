@@ -272,6 +272,28 @@ fn a_409_on_a_folder_decision_reads_again_and_says_so() {
 }
 
 #[test]
+fn a_project_only_on_this_machine_has_no_switch() {
+    let team = project("p1", "alpha", &[], "ok");
+    let mut mine = testkit::example("local.project.share_offer");
+    mine.as_object_mut().unwrap().remove("server_time");
+    mine["project"] = json!({"id": "p2", "name": "beta"});
+    let m = with_projects(&[], &[team, mine]);
+    let row = |name: &str| {
+        files_props(&m)
+            .projects
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap()
+    };
+    assert!(row("alpha").has_follow);
+    assert!(
+        !row("beta").has_follow,
+        "the core allows neither follow action"
+    );
+    assert_eq!(row("beta").sentence, "Only on this machine");
+}
+
+#[test]
 fn only_the_switch_that_failed_goes_back() {
     let mut m = with_projects(
         &[],

@@ -160,6 +160,7 @@ pub fn project_view(
         share_to,
         actions: action_views(local_project_actions(
             p.follow,
+            p.home,
             p.folder_state,
             &actor(surface),
         )),
@@ -365,7 +366,7 @@ pub fn follow(
     body: &FollowSet,
     surface: Surface,
 ) -> Result<LocalProjectView, FilesError> {
-    let p = store.set_follow(project, body.follow.0)?;
+    let p = store.set_follow(project, body.follow.0, &actor(surface))?;
     project_view(store, folders, &p, surface)
 }
 

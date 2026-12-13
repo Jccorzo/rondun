@@ -245,12 +245,7 @@ pub fn save_session_plan(
             let name = match store.held_claim(&s.id, now)? {
                 Some(c) => {
                     let item = store.item(&c.item_id, now)?;
-                    match item.number {
-                        Some(n) => {
-                            format!("{n}-{}", cut(&rules::project::name_from(&item.title), 40))
-                        }
-                        None => cut(&rules::project::name_from(&item.title), 40),
-                    }
+                    pf::item_plan_name(item.number, &item.title)
                 }
                 None => s.handle.clone(),
             };
@@ -286,14 +281,6 @@ fn saved(folder: &std::path::Path, project: &str, row: FileRow) -> SavedPlan {
         file: row.id,
         path: row.path,
     }
-}
-
-fn cut(text: &str, max: usize) -> String {
-    let mut end = text.len().min(max);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].trim_end_matches('-').to_owned()
 }
 
 /// `a.md` → the first of `a-2.md`, `a-3.md`… that no file has, here or on disk.

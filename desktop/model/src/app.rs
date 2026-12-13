@@ -220,7 +220,7 @@ pub enum Msg {
         choice: FolderChoice,
         now: Millis,
     },
-    /// "Kept on this machine", on or off.
+    /// "Synced on this machine", on or off.
     SetFollow {
         project: ProjectId,
         follow: Follow,
