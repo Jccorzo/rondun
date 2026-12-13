@@ -328,6 +328,9 @@ pub struct TakeoverConfirm {
     pub next: String,
     /// The result of running the tests now, compared with the checkpoint's.
     pub test_result: String,
+    /// Which steps of the stopped agent's plan are left, in the new agent's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
 
 // ---- Messages, notes, handoffs ----

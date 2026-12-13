@@ -60,6 +60,15 @@ ids! {
     CloudKeyId,
     /// An outbox change's id (a UUID): a resend carries the same id and gets the same answer.
     ChangeId,
+    /// A project's id (a UUID, made by whoever proposes the project).
+    ProjectId,
+    /// A project file's id (a UUID, made by the machine or browser that creates the file).
+    ProjectFileId,
+    /// One attempt to save a project file (a UUID, made by the caller): a retry sends the same id
+    /// and gets the same answer.
+    FileWriteId,
+    /// A shortcut's id (a UUID, made by the person's browser, app or command).
+    ShortcutId,
 }
 
 /// The team segment of local paths: the local core answers for repositories whose home is this

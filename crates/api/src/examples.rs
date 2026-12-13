@@ -9,6 +9,7 @@
 use crate::common::*;
 use crate::error::{Current, ErrorBody};
 use crate::feed::{FeedAnswer, FeedEvent, FeedKind};
+use crate::project::*;
 use crate::requests::*;
 use crate::version::Version;
 use crate::views::*;
@@ -653,6 +654,9 @@ fn error(code: rules::Code) -> ErrorBody {
         rules::Code::PathHeld => Some(Current::Claim(claim(ClaimStatus::Live))),
         rules::Code::Stale => Some(Current::Settings(settings())),
         rules::Code::UpdateRequired => Some(Current::Version(version_view())),
+        rules::Code::NameTaken => Some(Current::Project(project_view(
+            rules::project::ProjectState::Active,
+        ))),
         _ => None,
     };
     let refusal = match code {
@@ -663,6 +667,438 @@ fn error(code: rules::Code) -> ErrorBody {
         _ => rules::Refusal::new(code),
     };
     ErrorBody::from_refusal(&refusal, current)
+}
+
+// ---- Project files ----
+
+const PROJECT: &str = "9a0e0000-0000-4000-8000-000000000001";
+const BRAND: &str = "9a0e0000-0000-4000-8000-000000000002";
+const FILE: &str = "f11e0000-0000-4000-8000-000000000001";
+const COPY: &str = "f11e0000-0000-4000-8000-000000000002";
+const TEAM: &str = "7ea30000-0000-4000-8000-000000000001";
+
+fn file_reader() -> rules::project_file::Reader {
+    rules::project_file::Reader::from_actor(&browser_reader(), false)
+}
+
+fn project_ref() -> ProjectRef {
+    ProjectRef {
+        id: ProjectId::new(PROJECT),
+        name: "shop".into(),
+    }
+}
+
+fn project_view(state: rules::project::ProjectState) -> ProjectView {
+    ProjectView {
+        id: ProjectId::new(PROJECT),
+        team: TeamId::new(TEAM),
+        name: "shop".into(),
+        state: state.into(),
+        repositories: vec![repository()],
+        seq: 42,
+        live_files: 12,
+        stored_bytes: 81_920,
+        max_files: rules::project_file::MAX_FILES as i64,
+        max_bytes: rules::project_file::MAX_PROJECT_BYTES,
+        open_conflicts: 1,
+        created_at: at(-60 * 24 * 7),
+        actions: action_views(rules::project::project_actions(state, &browser_reader())),
+    }
+}
+
+fn author() -> FileAuthor {
+    FileAuthor {
+        user: Some(ana()),
+        machine: Some("Ana's MacBook".into()),
+        cloud: false,
+        surface: Surface::Agent.into(),
+        session: Some(SessionId::new(SESSION)),
+    }
+}
+
+/// A project file showing `status`, read by an admin in the browser.
+pub fn project_file(status: rules::project_file::FileStatus) -> ProjectFileView {
+    use rules::project_file::{FileStatus, VersionKind, Visibility, file_actions};
+    let deleted = status != FileStatus::Live;
+    ProjectFileView {
+        id: ProjectFileId::new(FILE),
+        project: ProjectId::new(PROJECT),
+        path: "notes/rollout.md".into(),
+        visibility: Visibility::Team.into(),
+        status: status.into(),
+        version: 8,
+        kind: if deleted {
+            VersionKind::Delete
+        } else {
+            VersionKind::Write
+        }
+        .into(),
+        seq: 41,
+        size: (!deleted).then_some(2_311),
+        sha256: (!deleted)
+            .then(|| "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into()),
+        executable: false,
+        changed_at: at(-5),
+        changed_by: author(),
+        conflict_of: None,
+        open_conflicts: i64::from(status == FileStatus::Live),
+        restorable_until: (status == FileStatus::Deleted)
+            .then(|| rules::project_file::restorable_until(at(-5).into()).into()),
+        actions: action_views(file_actions(
+            status,
+            false,
+            Visibility::Team,
+            false,
+            &file_reader(),
+        )),
+    }
+}
+
+fn conflict_copy() -> ProjectFileView {
+    use rules::project_file::{FileStatus, Visibility, file_actions};
+    let mut v = project_file(FileStatus::Live);
+    v.id = ProjectFileId::new(COPY);
+    v.path = rules::project_file::conflict_path(
+        "notes/rollout.md",
+        "Ana's MacBook",
+        at(-1).into(),
+        |_| false,
+    );
+    v.version = 1;
+    v.seq = 42;
+    v.open_conflicts = 0;
+    v.changed_at = at(-1);
+    v.conflict_of = Some(ConflictOf {
+        file: ProjectFileId::new(FILE),
+        path: "notes/rollout.md".into(),
+        base_version: 6,
+    });
+    v.actions = action_views(file_actions(
+        FileStatus::Live,
+        true,
+        Visibility::Team,
+        false,
+        &file_reader(),
+    ));
+    v
+}
+
+fn file_version(n: i64, status: rules::project_file::VersionStatus) -> ProjectFileVersionView {
+    use rules::project_file::{FileStatus, VersionKind, Visibility, version_actions};
+    ProjectFileVersionView {
+        write: FileWriteId::new(format!("e1e00000-0000-4000-8000-{n:012}")),
+        version: n,
+        kind: VersionKind::Write.into(),
+        status: status.into(),
+        base_version: n - 1,
+        size: Some(2_000 + n),
+        sha256: Some(format!("{n:064x}")),
+        executable: false,
+        at: at(-60 * n),
+        by: author(),
+        actions: action_views(version_actions(
+            status,
+            VersionKind::Write,
+            n == 8,
+            FileStatus::Live,
+            Visibility::Team,
+            false,
+            &file_reader(),
+        )),
+    }
+}
+
+/// A shortcut showing `status`.
+pub fn shortcut(status: rules::project::ShortcutStatus) -> ShortcutView {
+    ShortcutView {
+        id: ShortcutId::new("5c0e0000-0000-4000-8000-000000000001"),
+        repository: RepositoryId::new(REPO),
+        source: ProjectRef {
+            id: ProjectId::new(BRAND),
+            name: "brand".into(),
+        },
+        prefix: "design/".into(),
+        status: status.into(),
+        created_by: Some(bob()),
+        created_at: at(-60 * 24),
+        actions: action_views(rules::project::shortcut_actions(
+            status,
+            false,
+            &browser_reader(),
+        )),
+    }
+}
+
+fn local_project(folder: rules::project::FolderState) -> LocalProjectView {
+    use rules::project::{FolderState, Follow, local_project_actions};
+    LocalProjectView {
+        project: project_ref(),
+        home: Home::Team.into(),
+        team: Some(TeamId::new(TEAM)),
+        follow: Follow::On.into(),
+        folder: "/Users/ana/agent-sync/projects/shop".into(),
+        folder_state: folder.into(),
+        missing: (folder == FolderState::ManyMissing).then(|| MissingFiles {
+            count: 14,
+            paths: vec!["notes/rollout.md".into(), "scripts/deploy.sh".into()],
+        }),
+        repositories: vec![repository()],
+        shortcuts: vec![shortcut(rules::project::ShortcutStatus::Active)],
+        counts: FileCounts {
+            files: 12,
+            pending: 1,
+            held_back: 1,
+            conflicts: 1,
+            refused: 0,
+            incoming: 1,
+        },
+        last_sync_at: Some(at(-1)),
+        stopped: None,
+        actions: action_views(local_project_actions(Follow::On, folder, &reader())),
+    }
+}
+
+fn local_file(word: rules::project_file::FileWord) -> LocalFileView {
+    use rules::project_file::{FileWord, HeldBack, Visibility};
+    let plan = word == FileWord::Synced;
+    LocalFileView {
+        id: ProjectFileId::new(FILE),
+        path: if plan {
+            rules::project_file::plan_path("2026-12-13", "#42 Add CSV export")
+        } else {
+            "notes/rollout.md".into()
+        },
+        visibility: if plan {
+            Visibility::Personal
+        } else {
+            Visibility::Team
+        }
+        .into(),
+        word: word.into(),
+        held: (word == FileWord::HeldBack).then(|| HeldBack::Secret.into()),
+        refused: (word == FileWord::Refused).then(|| crate::error::ErrorDetail {
+            code: rules::Code::QuotaFull.into(),
+            message: rules::ClosedList::label(rules::Code::QuotaFull).into(),
+        }),
+        size: Some(2_311),
+        changed_at: at(-3),
+        conflict_of: None,
+        seen: Some("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into()),
+        plan_of: plan.then(|| SessionId::new(SESSION)),
+    }
+}
+
+fn file_entry() -> FileEntry {
+    use rules::project_file::{FileWord, Visibility};
+    FileEntry {
+        project: "shop".into(),
+        path: "notes/rollout.md".into(),
+        visibility: Visibility::Team.into(),
+        size: 2_311,
+        changed_at: at(-3),
+        word: FileWord::Synced.into(),
+        held: None,
+        read_only: false,
+        conflict_of: None,
+        seen: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+    }
+}
+
+fn project_examples(out: &mut Vec<Example>) {
+    use rules::project::{FolderState, ProjectState, ShortcutStatus};
+    use rules::project_file::{FileStatus, FileWord, VersionKind, VersionSource, VersionStatus};
+    for s in ProjectState::ALL {
+        push(out, format!("project.{s}"), &one(project_view(*s)));
+    }
+    push(
+        out,
+        "projects".into(),
+        &one(Projects {
+            projects: vec![project_view(ProjectState::Active)],
+        }),
+    );
+    push(
+        out,
+        "repository_project".into(),
+        &one(RepositoryProject {
+            project: project_view(ProjectState::Active),
+            shortcuts: vec![shortcut(ShortcutStatus::Active)],
+            attached_now: false,
+        }),
+    );
+    for s in ShortcutStatus::ALL {
+        push(out, format!("shortcut.{s}"), &one(shortcut(*s)));
+    }
+    push(
+        out,
+        "cloud_key_scope".into(),
+        &one(CloudKeyScope {
+            team: TeamId::new(TEAM),
+            repository: RepositoryId::new(REPO),
+            repository_name: "shop".into(),
+            person: ana(),
+            project: Some(project_ref()),
+            shortcuts: vec![shortcut(ShortcutStatus::Active)],
+        }),
+    );
+    for s in FileStatus::ALL {
+        push(out, format!("project_file.{s}"), &one(project_file(*s)));
+    }
+    push(
+        out,
+        "project_file.conflict_copy".into(),
+        &one(conflict_copy()),
+    );
+    push(
+        out,
+        "project_changes".into(),
+        &one(ProjectChanges {
+            project: project_ref(),
+            files: vec![project_file(FileStatus::Live), conflict_copy()],
+            next_after: 42,
+            more: false,
+            reset: false,
+        }),
+    );
+    push(
+        out,
+        "project_files".into(),
+        &one(ProjectFiles {
+            project: project_view(ProjectState::Active),
+            files: vec![project_file(FileStatus::Live), conflict_copy()],
+            more: false,
+        }),
+    );
+    push(
+        out,
+        "project_file_content".into(),
+        &one(ProjectFileContent {
+            file: project_file(FileStatus::Live),
+            version: file_version(8, VersionStatus::Stored),
+            content: "IyBSb2xsb3V0Cg==".into(),
+        }),
+    );
+    push(
+        out,
+        "project_file_versions".into(),
+        &one(ProjectFileVersions {
+            file: project_file(FileStatus::Live),
+            versions: VersionStatus::ALL
+                .iter()
+                .zip([8, 7, 6])
+                .map(|(s, n)| file_version(n, *s))
+                .collect(),
+        }),
+    );
+    push(
+        out,
+        "project_file_written".into(),
+        &one(ProjectFileWritten {
+            file: project_file(FileStatus::Live),
+            created: false,
+            restored: false,
+            unchanged: false,
+        }),
+    );
+    let copy = conflict_copy();
+    let stale = ErrorBody::from_refusal(
+        &rules::Refusal::with_message(
+            rules::Code::Stale,
+            rules::project_file::stale_message(&copy.path),
+        ),
+        Some(Current::ProjectFile(ProjectFileNow {
+            file: project_file(FileStatus::Live),
+            conflict_copy: Some(copy),
+        })),
+    );
+    push(out, "error.stale_project_file".into(), &stale);
+    for s in FolderState::ALL {
+        push(out, format!("local.project.{s}"), &one(local_project(*s)));
+    }
+    push(
+        out,
+        "local.projects".into(),
+        &one(LocalProjects {
+            projects: vec![local_project(FolderState::Ok)],
+        }),
+    );
+    push(
+        out,
+        "local.project_files".into(),
+        &one(LocalProjectFiles {
+            project: project_ref(),
+            files: FileWord::ALL.iter().map(|w| local_file(*w)).collect(),
+            more: false,
+        }),
+    );
+    push(
+        out,
+        "local.file_versions".into(),
+        &one(LocalFileVersions {
+            file: local_file(FileWord::Synced),
+            versions: VersionSource::ALL
+                .iter()
+                .zip(1..)
+                .map(|(m, n)| LocalFileVersion {
+                    n,
+                    kind: VersionKind::Write.into(),
+                    at: at(-10 * n),
+                    made_by: (*m).into(),
+                    size: Some(100 * n),
+                    server_version: (*m == VersionSource::Team).then_some(n),
+                    kept: true,
+                })
+                .collect(),
+        }),
+    );
+    push(
+        out,
+        "files_list".into(),
+        &FilesList {
+            project: project_ref(),
+            folder: Some("/Users/ana/agent-sync/projects/shop/".into()),
+            files: vec![file_entry()],
+            read_only: vec![ReadOnlyPlace {
+                project: "brand".into(),
+                prefix: "design/".into(),
+            }],
+            more: false,
+        },
+    );
+    push(
+        out,
+        "file_read".into(),
+        &FileRead {
+            file: file_entry(),
+            text: "# Rollout\n".into(),
+        },
+    );
+    push(
+        out,
+        "file_written".into(),
+        &FileWritten {
+            file: file_entry(),
+            created: true,
+        },
+    );
+    push(
+        out,
+        "file_history".into(),
+        &FileHistory {
+            file: file_entry(),
+            versions: vec![FileHistoryEntry {
+                version: 2,
+                kind: VersionKind::Write.into(),
+                at: at(-3),
+                made_by: VersionSource::Tool.into(),
+                size: Some(2_311),
+                seen: Some(
+                    "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+                ),
+            }],
+            text: None,
+        },
+    );
 }
 
 fn board() -> Board {
@@ -795,6 +1231,7 @@ pub fn all() -> Vec<Example> {
         v
     };
     push(&mut out, "session.unknown_word".into(), &one(unknown));
+    project_examples(&mut out);
     out
 }
 
@@ -827,6 +1264,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unknown.view.word.as_str(), "dreaming");
+    }
+
+    #[test]
+    fn a_stale_write_body_carries_the_file_and_the_conflict_copy() {
+        let all = all();
+        let e = &all
+            .iter()
+            .find(|e| e.name == "error.stale_project_file")
+            .unwrap()
+            .json;
+        assert_eq!(e["error"]["code"], "stale");
+        assert_eq!(e["current"]["about"], "project_file");
+        assert_eq!(e["current"]["file"]["path"], "notes/rollout.md");
+        let copy = &e["current"]["conflict_copy"];
+        assert_eq!(copy["version"], 1);
+        assert_eq!(copy["conflict_of"]["path"], "notes/rollout.md");
+        let path = copy["path"].as_str().unwrap();
+        assert!(
+            path.starts_with("notes/rollout (conflict, ana-s-macbook, 2026-12-13 "),
+            "{path}"
+        );
+        assert!(e["error"]["message"].as_str().unwrap().contains(path));
+        let back: ErrorBody = serde_json::from_value(e.clone()).unwrap();
+        assert_eq!(back.http_status(), 409);
+        let Some(Current::ProjectFile(now)) = back.current else {
+            panic!("current is the file");
+        };
+        assert!(now.conflict_copy.is_some());
     }
 
     #[test]

@@ -9,6 +9,10 @@
 use crate::ClosedList;
 use crate::claim::{ClaimState, ClaimStatus, claim_status, paths_overlap};
 use crate::item::{Intake, TrackerState, item_status};
+use crate::project::{ShortcutState, shortcut_status};
+use crate::project_file::{
+    FileState, FileSync, VersionState, file_status, file_word, version_status,
+};
 use crate::repository::{Home, UploadState, share_status};
 use crate::session::{SessionState, SessionStatus, session_status, session_word};
 use crate::takeover::{TakeoverState, takeover_status};
@@ -96,6 +100,50 @@ pub const TAKEOVER_STATUS: Rule = Rule {
     body: include_str!("sql/takeover_status.sql"),
 };
 
+pub const SHORTCUT_STATUS: Rule = Rule {
+    name: "shortcut_status",
+    params: &[
+        ("state", SqlType::Text),
+        ("maker_is_member", SqlType::Bool),
+        ("source_live", SqlType::Bool),
+    ],
+    returns: SqlType::Text,
+    body: include_str!("sql/shortcut_status.sql"),
+};
+
+pub const FILE_STATUS: Rule = Rule {
+    name: "file_status",
+    params: &[
+        ("state", SqlType::Text),
+        ("delete_left", SqlType::Bool),
+        ("owner_allowed", SqlType::Bool),
+    ],
+    returns: SqlType::Text,
+    body: include_str!("sql/file_status.sql"),
+};
+
+pub const FILE_VERSION_STATUS: Rule = Rule {
+    name: "file_version_status",
+    params: &[
+        ("state", SqlType::Text),
+        ("among_newest", SqlType::Bool),
+        ("within_keep", SqlType::Bool),
+    ],
+    returns: SqlType::Text,
+    body: include_str!("sql/file_version_status.sql"),
+};
+
+pub const FILE_WORD: Rule = Rule {
+    name: "file_word",
+    params: &[
+        ("home", SqlType::Text),
+        ("sync", SqlType::Text),
+        ("incoming", SqlType::Bool),
+    ],
+    returns: SqlType::Text,
+    body: include_str!("sql/file_word.sql"),
+};
+
 /// Every rule, in the order they were added. A database made before a rule was added needs a
 /// migration of its own that creates it ([`postgres_function`] is `CREATE OR REPLACE`).
 pub const RULES: &[Rule] = &[
@@ -106,6 +154,10 @@ pub const RULES: &[Rule] = &[
     SHARE_STATUS,
     PATHS_OVERLAP,
     TAKEOVER_STATUS,
+    SHORTCUT_STATUS,
+    FILE_STATUS,
+    FILE_VERSION_STATUS,
+    FILE_WORD,
 ];
 
 /// The Postgres function for a rule, named `<schema>.r_<name>` (plan 01, 3.1).
@@ -235,7 +287,7 @@ pub const SAMPLE_PATHS: &[&str] = &["a", "a/", "a/b", "a/b/", "a/bc", "ab", "b/"
 /// Inputs that are words run over the whole list of the input's type, plus NULL where the input
 /// may be missing (`item_status`'s claim when the item has no held claim, `share_status`'s
 /// upload when the record has no outbox row). That is 12 + 56 + 72 + 14 + 16 = 170 combinations,
-/// plus 8 of `takeover_status`.
+/// plus 8 of `takeover_status`, and 8 + 12 + 8 + 40 of the project file rules.
 /// Plan 01 reports 138; it doesn't list its inputs. One reading that gives exactly 138 limits
 /// `item_status`'s claim to what a held claim can read as (`live`, `paused`, `expired`, none)
 /// and `share_status`'s home to `machine` and `team`: 12 + 56 + 48 + 14 + 8. This list is a
@@ -318,6 +370,62 @@ pub fn combinations() -> Vec<Case> {
                 args: vec![word(state), Value::Bool(offer_left)],
                 expected: word(takeover_status(state, offer_left)),
             });
+        }
+    }
+    for &state in ShortcutState::ALL {
+        for maker_is_member in bools {
+            for source_live in bools {
+                out.push(Case {
+                    rule: SHORTCUT_STATUS,
+                    args: vec![
+                        word(state),
+                        Value::Bool(maker_is_member),
+                        Value::Bool(source_live),
+                    ],
+                    expected: word(shortcut_status(state, maker_is_member, source_live)),
+                });
+            }
+        }
+    }
+    for &state in FileState::ALL {
+        for delete_left in bools {
+            for owner_allowed in bools {
+                out.push(Case {
+                    rule: FILE_STATUS,
+                    args: vec![
+                        word(state),
+                        Value::Bool(delete_left),
+                        Value::Bool(owner_allowed),
+                    ],
+                    expected: word(file_status(state, delete_left, owner_allowed)),
+                });
+            }
+        }
+    }
+    for &state in VersionState::ALL {
+        for among_newest in bools {
+            for within_keep in bools {
+                out.push(Case {
+                    rule: FILE_VERSION_STATUS,
+                    args: vec![
+                        word(state),
+                        Value::Bool(among_newest),
+                        Value::Bool(within_keep),
+                    ],
+                    expected: word(version_status(state, among_newest, within_keep)),
+                });
+            }
+        }
+    }
+    for &home in Home::ALL {
+        for &sync in FileSync::ALL {
+            for incoming in bools {
+                out.push(Case {
+                    rule: FILE_WORD,
+                    args: vec![word(home), word(sync), Value::Bool(incoming)],
+                    expected: word(file_word(home, sync, incoming)),
+                });
+            }
         }
     }
     for &a in SAMPLE_PATHS {
@@ -420,6 +528,10 @@ mod tests {
         assert_eq!(count(SESSION_WORD), 14);
         assert_eq!(count(SHARE_STATUS), 16);
         assert_eq!(count(TAKEOVER_STATUS), 8);
+        assert_eq!(count(SHORTCUT_STATUS), 8);
+        assert_eq!(count(FILE_STATUS), 12);
+        assert_eq!(count(FILE_VERSION_STATUS), 8);
+        assert_eq!(count(FILE_WORD), 40);
         assert_eq!(
             count(PATHS_OVERLAP),
             SAMPLE_PATHS.len() * SAMPLE_PATHS.len()

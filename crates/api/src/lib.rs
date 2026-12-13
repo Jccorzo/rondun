@@ -13,6 +13,7 @@ pub mod examples;
 pub mod feed;
 pub mod local;
 pub mod mcp;
+pub mod project;
 pub mod requests;
 pub mod routes;
 pub mod schema;
