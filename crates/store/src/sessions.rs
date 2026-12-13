@@ -418,28 +418,6 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         claims::renew(tx, &id, length, now)?;
     }
 
-    if e.event.0 == HookEvent::AfterTools && !e.paths.is_empty() && to.is_open() {
-        for path in &e.paths {
-            tx.execute(
-                "INSERT INTO touches (session_id, path, first_at, last_at) VALUES (?1, ?2, ?3, ?3)
-                 ON CONFLICT (session_id, path) DO UPDATE SET last_at = max(last_at, excluded.last_at)",
-                params![id, path, e.at],
-            )?;
-        }
-        // A session that edits files gets a work item by itself (plan 01, "Work without a
-        // ticket").
-        if item.is_none() {
-            let stored: Option<String> =
-                tx.query_row("SELECT title FROM sessions WHERE id = ?1", [&id], |r| {
-                    r.get(0)
-                })?;
-            let title = stored.unwrap_or_else(|| format!("Work in {}", repo.name));
-            let new_item = crate::items::create_local(tx, &repo.id, &title, Some(&id), now)?;
-            claims::take(tx, &new_item, &id, None, now)?;
-            item = Some(new_item);
-        }
-    }
-
     let mut verdict = None;
     let mut context = None;
     if e.event.0 == HookEvent::BeforeEdit && !e.paths.is_empty() {
@@ -483,6 +461,45 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             reason: e.reason,
         };
         outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
+    }
+
+    // After the event's own change, so the team knows the session before what it touched.
+    if e.event.0 == HookEvent::AfterTools && !e.paths.is_empty() && to.is_open() {
+        for path in &e.paths {
+            tx.execute(
+                "INSERT INTO touches (session_id, path, first_at, last_at) VALUES (?1, ?2, ?3, ?3)
+                 ON CONFLICT (session_id, path) DO UPDATE SET last_at = max(last_at, excluded.last_at)",
+                params![id, path, e.at],
+            )?;
+        }
+        if repo.home != Home::Machine {
+            // What was really edited, so teammates' edit checks see it.
+            let body = api::requests::ChangeBody::Touched {
+                session: api::SessionId::new(&id),
+                paths: e.paths.clone(),
+            };
+            outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
+        }
+        // A session that edits files gets a work item by itself (plan 01, "Work without a
+        // ticket").
+        if item.is_none() {
+            let stored: Option<String> =
+                tx.query_row("SELECT title FROM sessions WHERE id = ?1", [&id], |r| {
+                    r.get(0)
+                })?;
+            let title = stored.unwrap_or_else(|| format!("Work in {}", repo.name));
+            let new_item = crate::items::create_local(tx, &repo.id, &title, Some(&id), now)?;
+            if repo.home != Home::Machine {
+                // The team learns of the item before the claim that names it.
+                let body = api::requests::ChangeBody::ItemCreated {
+                    item: api::ItemId::new(&new_item),
+                    title: title.clone(),
+                };
+                outbox::enqueue_change(tx, &repo.id, &new_item, body, e.seq, Millis(e.at))?;
+            }
+            claims::take(tx, &new_item, &id, None, now)?;
+            item = Some(new_item);
+        }
     }
 
     Ok(EventAnswer {
@@ -753,5 +770,67 @@ pub(crate) mod tests {
         // Said once.
         next.seq = 4;
         assert_eq!(s.apply_event(&next, T0).unwrap().context, None);
+    }
+
+    /// In a team repository, an edit is shared: the files it touched, and the work item it
+    /// started, each before the claim that names it. Before, neither was sent, so teammates'
+    /// edit checks never saw the files and the server refused the claim of an item it didn't
+    /// know.
+    #[test]
+    fn a_team_edit_sends_what_it_touched_and_the_item_before_its_claim() {
+        use rules::repository::HomeMove;
+        let mut s = store();
+        let r = repo(&mut s);
+        s.move_home(&r.id, HomeMove::ConfirmJoin, Some(("t", "tr")), T0)
+            .unwrap();
+        s.move_home(
+            &r.id,
+            HomeMove::JoinAnswered {
+                pending_from_join: 0,
+            },
+            None,
+            T0,
+        )
+        .unwrap();
+        let a = session(s.apply_event(&event(HookEvent::Start, 1), T0).unwrap());
+        let mut edit = event(HookEvent::AfterTools, 2);
+        edit.paths = vec!["src/login.rs".into()];
+        let answer = s.apply_event(&edit, T0).unwrap();
+        let item = answer.item.expect("work without a ticket");
+        let rows = s.pending(&r.id, 10, T0).unwrap();
+        let kinds: Vec<String> = rows
+            .iter()
+            .map(|row| match row.kind {
+                crate::OutboxKind::Change => {
+                    let c: api::requests::Change =
+                        serde_json::from_value(row.body.clone()).unwrap();
+                    match c.body {
+                        api::requests::ChangeBody::SessionEvent { event, .. } => {
+                            format!("event {}", event.0.as_str())
+                        }
+                        api::requests::ChangeBody::Touched { session, paths } => {
+                            assert_eq!(session.as_str(), a.id);
+                            format!("touched {}", paths.join(","))
+                        }
+                        api::requests::ChangeBody::ItemCreated { item: i, .. } => {
+                            assert_eq!(i.as_str(), item);
+                            "item".to_owned()
+                        }
+                        other => format!("{other:?}"),
+                    }
+                }
+                _ => format!("request {}", row.body["route"].as_str().unwrap_or("?")),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "event start",
+                "event after_tools",
+                "touched src/login.rs",
+                "item",
+                "request claim"
+            ]
+        );
     }
 }
