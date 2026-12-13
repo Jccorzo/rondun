@@ -730,7 +730,9 @@ pub(crate) fn save_shortcuts(
                prefix, state, maker_is_member, source_live)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT (id) DO UPDATE SET source_name = excluded.source_name,
-               state = excluded.state, maker_is_member = excluded.maker_is_member,
+               state = CASE WHEN project_shortcuts.state = ?9 THEN project_shortcuts.state
+                            ELSE excluded.state END,
+               maker_is_member = excluded.maker_is_member,
                source_live = excluded.source_live",
             params![
                 s.id.as_str(),
@@ -741,14 +743,21 @@ pub(crate) fn save_shortcuts(
                 state.as_str(),
                 i64::from(status != ShortcutStatus::Lapsed),
                 i64::from(status != ShortcutStatus::SourceGone),
+                // Nothing moves a shortcut out of `removed` (`shortcut_step`): an answer read
+                // before the removal never brings it back.
+                ShortcutState::Removed.as_str(),
             ],
         )?;
         keep.push(s.id.as_str().to_owned());
     }
-    let mut stmt =
-        tx.prepare_cached("SELECT id FROM project_shortcuts WHERE repository_id = ?1")?;
+    // A removed one stays, so a later stale answer that still lists it can't make it again.
+    let mut stmt = tx.prepare_cached(
+        "SELECT id FROM project_shortcuts WHERE repository_id = ?1 AND state <> ?2",
+    )?;
     let ids: Vec<String> = stmt
-        .query_map([repository], |r| r.get(0))?
+        .query_map(params![repository, ShortcutState::Removed.as_str()], |r| {
+            r.get(0)
+        })?
         .collect::<rusqlite::Result<_>>()?;
     for id in ids.iter().filter(|id| !keep.contains(id)) {
         tx.execute("DELETE FROM project_shortcuts WHERE id = ?1", [id])?;

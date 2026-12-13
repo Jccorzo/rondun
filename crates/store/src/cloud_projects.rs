@@ -124,6 +124,33 @@ mod tests {
         }
     }
 
+    /// A removed shortcut stays removed: an answer read before the removal, kept after it,
+    /// never brings it back (`rules::project::shortcut_step` has no move out of `removed`).
+    #[test]
+    fn a_stale_list_never_brings_a_removed_shortcut_back() {
+        let mut s = store();
+        let r = repo(&mut s);
+        let lib = || project("p-lib", "lib");
+        s.save_shortcuts(
+            &r.id,
+            &[shortcut("sc-1", lib(), "", ShortcutStatus::Active)],
+        )
+        .unwrap();
+        s.save_shortcuts(
+            &r.id,
+            &[shortcut("sc-1", lib(), "", ShortcutStatus::Removed)],
+        )
+        .unwrap();
+        s.save_shortcuts(
+            &r.id,
+            &[shortcut("sc-1", lib(), "", ShortcutStatus::Active)],
+        )
+        .unwrap();
+        let all = s.shortcuts(&r.id).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].status, ShortcutStatus::Removed);
+    }
+
     #[test]
     fn a_sandbox_keeps_its_keys_projects_and_again_changes_nothing() {
         let mut s = store();
