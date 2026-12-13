@@ -1017,6 +1017,7 @@ fn route(
                 checkpoints: r.checkpoints.into(),
                 lease_ms: r.lease.0,
                 idle_lease_ms: r.idle_lease.0,
+                checkpoint_keep_ms: api::views::keep_default(),
                 version: 1,
                 changed_by: None,
                 changed_at: None,
