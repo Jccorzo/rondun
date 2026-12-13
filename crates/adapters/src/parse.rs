@@ -110,6 +110,7 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
         tool_call: None,
         turn: None,
         title: None,
+        prompt: None,
         pause: None,
         ran_shell: false,
         attended: None,
@@ -153,7 +154,11 @@ fn claude_like(
     match name {
         "SessionStart" => Ok(HookEvent::Start),
         "UserPromptSubmit" => {
-            ev.title = text(v, &["prompt"]).and_then(|p| redact::title(p, env.pairs()));
+            ev.prompt = text(v, &["prompt"]).map(str::to_string);
+            ev.title = ev
+                .prompt
+                .as_deref()
+                .and_then(|p| redact::title(p, env.pairs()));
             Ok(HookEvent::Prompt)
         }
         "PreToolUse" => {
@@ -246,7 +251,11 @@ fn antigravity(
         // where steps can be injected.
         "PreInvocation" => {
             if v.get("invocationNum").and_then(Value::as_i64) == Some(0) {
-                ev.title = text(v, &["lastUserInput"]).and_then(|p| redact::title(p, env.pairs()));
+                ev.prompt = text(v, &["lastUserInput"]).map(str::to_string);
+                ev.title = ev
+                    .prompt
+                    .as_deref()
+                    .and_then(|p| redact::title(p, env.pairs()));
                 ev.turn = v
                     .get("initialNumSteps")
                     .and_then(Value::as_i64)
@@ -301,7 +310,11 @@ fn cursor(name: &str, v: &Value, env: Env<'_>, ev: &mut Event) -> Result<HookEve
     match name {
         "sessionStart" => Ok(HookEvent::Start),
         "beforeSubmitPrompt" => {
-            ev.title = text(v, &["prompt"]).and_then(|p| redact::title(p, env.pairs()));
+            ev.prompt = text(v, &["prompt"]).map(str::to_string);
+            ev.title = ev
+                .prompt
+                .as_deref()
+                .and_then(|p| redact::title(p, env.pairs()));
             Ok(HookEvent::Prompt)
         }
         "preToolUse" => {

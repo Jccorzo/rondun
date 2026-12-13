@@ -220,7 +220,7 @@ fn inputs_that_dont_read_are_ignored() {
 }
 
 #[test]
-fn a_prompt_keeps_only_its_title_with_secrets_hidden() {
+fn a_prompt_keeps_its_text_and_a_title_with_secrets_hidden() {
     let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
     let password = "correct-horse-battery";
     let input = json!({
@@ -240,8 +240,11 @@ fn a_prompt_keeps_only_its_title_with_secrets_hidden() {
         ev.title.as_deref(),
         Some("Deploy with [redacted] and [redacted]")
     );
-    let debug = format!("{ev:?}");
-    assert!(!debug.contains(&token) && !debug.contains(password) && !debug.contains("second line"));
+    // The handover carries the prompt word for word; screens show only the title.
+    assert_eq!(
+        ev.prompt,
+        Some(format!("Deploy with {token} and {password}\nsecond line"))
+    );
 }
 
 #[test]

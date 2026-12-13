@@ -6,8 +6,9 @@
 //! `std::path::Path`; they become repository paths with `/` before claims and the overlap check
 //! ([`ToolPath::in_repo`]).
 //!
-//! The prompt a person typed is never kept: only its title ([`redact::title`]), with secrets
-//! hidden, leaves this crate.
+//! The prompt a person typed goes to the local store as it is, because a handover carries every
+//! message word for word; screens show only its title ([`redact::title`]), with secrets hidden.
+//! Neither is logged or printed.
 
 mod answer;
 mod detect;
@@ -72,6 +73,8 @@ pub struct Event {
     pub turn: Option<String>,
     /// For a prompt: the title made from its first line, secrets hidden.
     pub title: Option<String>,
+    /// For a prompt: the text as the person typed it, for the handover. Never logged or printed.
+    pub prompt: Option<String>,
     /// For a failed turn: why, as far as the tool says. Unknown reasons are `error`.
     pub pause: Option<PauseReason>,
     /// A shell command ran: files may have changed without an edit event.
