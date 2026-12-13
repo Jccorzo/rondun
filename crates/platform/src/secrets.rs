@@ -69,9 +69,42 @@ pub(crate) fn check_name(name: &str) -> Result<(), SecretError> {
     }
 }
 
-/// The system's store, or [`FileSecrets`] in [`Folders::secrets`] when it has none.
-pub fn system(folders: &Folders) -> Box<dyn Secrets + Send + Sync> {
-    crate::sys::system_secrets().unwrap_or_else(|| Box::new(FileSecrets::new(folders.secrets())))
+/// The variable that chooses where secrets are kept. Unset or empty: the system's store.
+/// `file`: [`FileSecrets`] in [`Folders::secrets`], `0600` files only this user can read. It is
+/// for tests and for a second copy on one machine (with `AGENT_SYNC_HOME`), so the two don't
+/// share the Keychain's machine token. Any other value is an error.
+pub const SECRETS_VARIABLE: &str = "AGENT_SYNC_SECRETS";
+
+/// The system's store, or [`FileSecrets`] in [`Folders::secrets`] when it has none or when
+/// [`SECRETS_VARIABLE`] is `file`. An unknown value of the variable is an error, never a
+/// silent fallback to the other place.
+pub fn system(folders: &Folders) -> Result<Box<dyn Secrets + Send + Sync>, SecretError> {
+    let choice = std::env::var_os(SECRETS_VARIABLE);
+    let choice = match &choice {
+        None => None,
+        Some(v) => Some(
+            v.to_str()
+                .ok_or_else(|| SecretError::Store(format!("{SECRETS_VARIABLE} isn't text")))?,
+        ),
+    };
+    choose(choice, folders, crate::sys::system_secrets)
+}
+
+/// [`system`]'s decision, given the variable's value and the system's store.
+fn choose(
+    choice: Option<&str>,
+    folders: &Folders,
+    system: impl FnOnce() -> Option<Box<dyn Secrets + Send + Sync>>,
+) -> Result<Box<dyn Secrets + Send + Sync>, SecretError> {
+    match choice {
+        None | Some("") => {
+            Ok(system().unwrap_or_else(|| Box::new(FileSecrets::new(folders.secrets()))))
+        }
+        Some("file") => Ok(Box::new(FileSecrets::new(folders.secrets()))),
+        Some(other) => Err(SecretError::Store(format!(
+            "{SECRETS_VARIABLE}={other:?}: the only value is `file` (or leave it unset)"
+        ))),
+    }
 }
 
 /// One file per secret, mode `0600`, in a `0700` folder, each written whole.
@@ -152,6 +185,42 @@ mod tests {
         for bad in ["", "../x", "a/b", ".hidden", "Upper", &"x".repeat(65)] {
             assert!(
                 matches!(s.set(bad, "v"), Err(SecretError::BadName(_))),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_variable_picks_files_and_refuses_unknown_values() {
+        let dir = TestDir::new("secrets-choice");
+        let vars = crate::Vars {
+            agent_sync_home: Some(dir.path().to_owned()),
+            home: Some(dir.path().to_owned()),
+            ..crate::Vars::default()
+        };
+        let folders = Folders::resolve(crate::Os::current(), &vars).unwrap();
+        let never = || -> Option<Box<dyn Secrets + Send + Sync>> {
+            panic!("the system's store isn't asked when `file` is chosen")
+        };
+        assert_eq!(
+            choose(Some("file"), &folders, never).unwrap().place(),
+            Place::File
+        );
+        // No system store: files.
+        assert_eq!(
+            choose(None, &folders, || None).unwrap().place(),
+            Place::File
+        );
+        assert_eq!(
+            choose(Some(""), &folders, || None).unwrap().place(),
+            Place::File
+        );
+        for bad in ["keychain", "File", "files", "0"] {
+            assert!(
+                matches!(
+                    choose(Some(bad), &folders, || None),
+                    Err(SecretError::Store(_))
+                ),
                 "{bad}"
             );
         }

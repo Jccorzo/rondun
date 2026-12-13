@@ -1,0 +1,12 @@
+{
+  "app_id": "123456",
+  "check_name": "agent-sync",
+  "default_branch": "main",
+  "github_repository": "octo/shop",
+  "overlap": "warn",
+  "rulesets": [
+    7
+  ],
+  "server_time": 1797163200000,
+  "setup": "required"
+}

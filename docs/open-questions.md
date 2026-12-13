@@ -110,12 +110,19 @@ C9. **Words the core answers with that `rules` doesn't list.** The socket answer
 C10. **Paths of a team claim.** `store::Store::set_paths` doesn't queue `claim_paths`; the core
     queues it right after, in a second write. A crash between the two leaves the paths only on
     this machine. The store could queue it in the same write, as it does for claims.
+    **Settled 2026-12-13 (b088056, 64263d8):** `set_paths` queues `claim_paths` in its own
+    write, with the session's id and the store's claim id; the core no longer queues it.
 C11. **Accepted rows keep no answer.** The store keeps the server's answer only for a refused
     row, so `Local::outcome` of an accepted row has no body (a takeover's `from_seq`, a
     message's id). The checkpoint to continue is read again with `GET …/items/{item}/checkpoint`.
 C12. **A second copy on one Mac shares the Keychain.** `AGENT_SYNC_HOME` moves every folder, but
     `platform::secrets::system` on macOS is always the login Keychain, so two copies share the
     machine token's name. The core reads the token only once a server address is set.
+    Settled (2026-12-13, checkpoint area): `AGENT_SYNC_SECRETS=file` keeps secrets in `0600`
+    files in the data folder's `secrets/` instead of the system's store
+    (`platform::secrets::SECRETS_VARIABLE`). It is an explicit opt-in for tests and a second
+    copy; any other value is an error, never a fallback. Two copies on one Mac set both
+    `AGENT_SYNC_HOME` and `AGENT_SYNC_SECRETS=file`.
 C13. **The machine's name at sign-in** is `--name`, else the `HOSTNAME` or `COMPUTERNAME`
     variable, else "this machine". `platform` could read the system's name.
 C14. **Signing in again after a removal.** The server answers `409 wrong_state` to a sign-in
@@ -351,3 +358,37 @@ R8. **The server's lowest version, in a sandbox.** The cloud install script asks
     `<server>/v0/version` without a key, so that route must answer without one (it is `Both`
     in `api::ROUTES`). `connect --cloud --server <url>` names the server until the team
     commands store it.
+
+## GitHub App and merge gate (from server-github, 2026-12-13)
+
+G1. **The commit trailer that names a session.** The merge gate refuses a pull request whose
+    head commit's session was taken over or revoked (plan 01, 7). A commit names its session in
+    a trailer, `rules::github::session_trailer_line(session id)` (`Agent-Sync-Session: <id>`),
+    read back with `rules::github::session_trailer`. Nothing writes it yet: the client's commit
+    hook (the commit and push guard) should add it with `git interpret-trailers` for a commit
+    made inside a session, and leave a person's own commits alone. A commit without it is judged
+    by its files alone, like a person's. The trailer proves nothing (anyone can write one); it
+    can only get a pull request refused, never let one through. Owner: whoever builds the commit
+    hook (`adapters` or `checkpoint`).
+G2. **`doctor`'s ruleset and admin checks** (plan 01, 7, "Admins can skip it"; B4). The server
+    side is `GET /v0/teams/{team}/repositories/{repository}/gate-setup` (route `gate_setup`,
+    answer `One<GateSetupView>`, machine token). Its `setup` word (`rules::github::GateSetup`)
+    says whether an active rule on the default branch requires the check `agent-sync` from the
+    App (`required`), from any source (`any_source`: fail, anyone can report it), or not at all
+    (`not_required`: fail), or that the App can't read the repository (`not_mirrored`). Then
+    `doctor` asks GitHub with the person's own login (`gh api`), since only they can:
+    1. `gh api repos/<github_repository>` → `permissions.admin`. `true` fails: "The GitHub
+       account your agents use is an admin of <repo>, so it can merge past the gate." (B4's
+       acceptance test.)
+    2. For each id in `rulesets`: `gh api repos/<github_repository>/rulesets/<id>`. GitHub
+       returns `bypass_actors` only to people who can edit the ruleset; a non-empty list fails
+       ("<n> people or teams may bypass it"), and `current_user_can_bypass` other than `never`
+       fails for this account. Without `bypass_actors` (not an admin), say "an admin of the
+       repository must run `agent-sync doctor` once to check who may bypass it".
+    Owner: `settings-writer` (`cmd/connect.rs`, doctor).
+G3. **New actions.** `rules::actions::Action` gained `override_gate` ("Let it merge") and
+    `tie_installation` ("Connect to this team"), with `gate_actions` and
+    `installation_actions`. Who may let a pull request merge over a live claim: in the browser,
+    the person of every claim it changes, or an admin (like taking over work that is still
+    running, plan 02, 5); only a `needs_person` verdict can be let through. A decision for the
+    owner if it should be any member.

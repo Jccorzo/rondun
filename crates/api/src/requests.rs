@@ -365,6 +365,11 @@ pub struct NotePut {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoteDecision {
     pub seen_version: i64,
+    /// "Edit, then accept" (plan 02, 3.3): the text as the person edited it, 1 to 2048 bytes
+    /// (`rules::note::check_body`). Only with `:accept`. A repeat with the same text answers
+    /// the same; another text on a note already accepted is 409.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 /// `PUT /handoffs/{handoff}`: written by the holder; supersedes the item's current one.
@@ -512,6 +517,32 @@ pub struct NotesAnswer {
 pub struct ToolsAnswer {
     pub server_time: Time,
     pub tools: Vec<ToolView>,
+}
+
+/// `GET …/pulls`: the merge gate's checks of the repository's open pull requests, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GateChecksAnswer {
+    pub server_time: Time,
+    pub checks: Vec<GateCheckView>,
+}
+
+/// `POST …/pulls/{pull}/override`: a person lets a pull request merge, with the head commit and
+/// the claims they saw. When either changed, the answer is 409 with the check as it is now;
+/// the override lapses by itself when a new commit or another claim comes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GateOverride {
+    pub head_sha: String,
+    pub claims: Vec<ClaimId>,
+}
+
+/// `GET /v0/teams/{team}/github/installations`: the installations the person installed on
+/// GitHub, and those tied to this team.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InstallationsAnswer {
+    pub server_time: Time,
+    pub installations: Vec<InstallationView>,
+    /// Where to install the App on GitHub; `None` when the server has no App.
+    pub install_url: Option<String>,
 }
 
 /// An answer that is one view with the answering side's time. Its schema is named after the

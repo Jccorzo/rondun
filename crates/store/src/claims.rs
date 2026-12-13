@@ -7,6 +7,7 @@ use crate::error::word;
 use crate::outbox;
 use crate::repositories::RepositoryRow;
 use crate::{Result, Store, new_id, sessions};
+use api::requests::{PathRequest, PathsRequest};
 use rules::claim::{
     ClaimMove, ClaimState, ClaimStatus, EditVerdict, Holder, PathMode, TakeFacts, TakeOutcome,
     claim_step, edit_verdict, lease_length, renewed_until,
@@ -455,7 +456,9 @@ impl Store {
     }
 
     /// Declares the paths of the session's claim, whole, with the version it saw: two sessions
-    /// can't both hold a path exclusively (`path_held`); an old version is `stale`.
+    /// can't both hold a path exclusively (`path_held`); an old version is `stale`. In a team
+    /// repository the `claim_paths` request goes in the outbox in the same write, so the paths
+    /// are never kept here without the request that shares them.
     pub fn set_paths(
         &mut self,
         session: &str,
@@ -510,6 +513,30 @@ impl Store {
                     "INSERT INTO claim_paths (claim_id, path, mode) VALUES (?1, ?2, ?3)
                      ON CONFLICT (claim_id, path) DO UPDATE SET mode = excluded.mode",
                     params![claim, path, mode.as_str()],
+                )?;
+            }
+            let repo = crate::repositories::get(tx, &s.repository_id)?;
+            if repo.home != Home::Machine {
+                // The team decides too: the same request, sent when the core reaches it.
+                let body = PathsRequest {
+                    session: api::SessionId::new(&s.id),
+                    paths: paths
+                        .iter()
+                        .map(|(path, mode)| PathRequest {
+                            path: path.clone(),
+                            mode: (*mode).into(),
+                        })
+                        .collect(),
+                    seen_version,
+                };
+                outbox::enqueue_request(
+                    tx,
+                    &s.repository_id,
+                    "claim_paths",
+                    &[&claim],
+                    &serde_json::to_value(&body)?,
+                    &claim,
+                    now,
                 )?;
             }
             get(tx, &claim)
@@ -706,6 +733,89 @@ mod tests {
         let row = s.pending(&repo, 10, T0).unwrap().pop().unwrap();
         s.settle(row.seq, UploadState::Accepted, None, T0).unwrap();
         assert_eq!(s.item(&item, T0).unwrap().share, ShareStatus::Shared);
+    }
+
+    fn make_team(s: &mut Store, repo: &str) {
+        use rules::repository::HomeMove;
+        s.move_home(repo, HomeMove::ConfirmJoin, Some(("t", "tr")), T0)
+            .unwrap();
+        s.move_home(
+            repo,
+            HomeMove::JoinAnswered {
+                pending_from_join: 0,
+            },
+            None,
+            T0,
+        )
+        .unwrap();
+    }
+
+    /// The paths of a team claim and the request that shares them are one write. Before, the
+    /// core queued `claim_paths` in a second write, and a crash between the two left the paths
+    /// only on this machine: here the store returns, nothing else runs, and the row must be there.
+    #[test]
+    fn team_paths_are_queued_in_the_same_write() {
+        let mut s = store();
+        let (a, _b, item) = two_sessions(&mut s);
+        let repo = s.session(&a, T0).unwrap().repository_id;
+        make_team(&mut s, &repo);
+        let c = s.claim(&item, &a, None, T0).unwrap();
+        let claim = c.claim().id.clone();
+        s.set_paths(
+            &a,
+            &[("src/".into(), PathMode::Exclusive)],
+            c.claim().paths_version,
+            T0,
+        )
+        .unwrap();
+        // The process stops here: no second write.
+        let rows = s.pending(&repo, 10, T0).unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r.body["route"] == "claim_paths")
+            .expect("claim_paths queued with the paths");
+        assert_eq!(row.entity, claim);
+        assert_eq!(row.body["params"], serde_json::json!([claim]));
+        let body: PathsRequest = serde_json::from_value(row.body["body"].clone()).unwrap();
+        assert_eq!(body.session.as_str(), a);
+        assert_eq!(body.seen_version, c.claim().paths_version);
+        assert_eq!(body.paths[0].path, "src/");
+        assert_eq!(body.paths[0].mode.0, PathMode::Exclusive);
+    }
+
+    /// The other half of one write: when the outbox row can't be written, the paths aren't kept.
+    #[test]
+    fn paths_are_not_kept_when_their_request_cannot_be_queued() {
+        let mut s = store();
+        let (a, _b, item) = two_sessions(&mut s);
+        let repo = s.session(&a, T0).unwrap().repository_id;
+        make_team(&mut s, &repo);
+        let c = s.claim(&item, &a, None, T0).unwrap();
+        s.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER no_outbox BEFORE INSERT ON main.outbox
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+            )
+            .unwrap();
+        assert!(
+            s.set_paths(
+                &a,
+                &[("src/".into(), PathMode::Exclusive)],
+                c.claim().paths_version,
+                T0,
+            )
+            .is_err()
+        );
+        s.conn()
+            .execute_batch("DROP TRIGGER temp.no_outbox")
+            .unwrap();
+        let after = s.held_claim(&a, T0).unwrap().unwrap();
+        assert_eq!(after.paths_version, c.claim().paths_version);
+        let n: i64 = s
+            .conn()
+            .query_row("SELECT count(*) FROM claim_paths", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]
