@@ -36,6 +36,7 @@ pub mod setup;
 pub mod sql;
 pub mod takeover;
 pub mod time;
+pub mod update;
 pub mod words;
 
 pub use refusal::{Code, Refusal};
