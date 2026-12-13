@@ -3,6 +3,7 @@
 
 pub mod board;
 pub mod checkpoint;
+pub mod cloud;
 pub mod connect;
 pub mod core;
 pub mod hook;
