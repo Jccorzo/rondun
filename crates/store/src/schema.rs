@@ -25,7 +25,10 @@ pub const VERSION: i64 = 2;
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
 /// another branch's new version takes the next number (the test refuses two of one number).
-pub const MIGRATIONS: &[(i64, fn() -> String)] = &[(1, version_1), (2, version_2)];
+pub const MIGRATIONS: &[(i64, Step)] = &[(1, version_1), (2, version_2)];
+
+/// The SQL of one version's step.
+pub type Step = fn() -> String;
 
 /// `CHECK (<col> IN (…))`, or NULL.
 fn check_in_or_null<T: ClosedList>(column: &str) -> String {
