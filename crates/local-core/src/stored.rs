@@ -372,6 +372,26 @@ impl Local for StoreLocal {
     }
 }
 
+/// The team's own checks of a queued write's body, from `rules`, the ones the server makes
+/// before anything else: a refusal here is the one the server would give.
+fn refused_before_queueing(route: &str, body: Option<&serde_json::Value>) -> Option<Refusal> {
+    match route {
+        "message" => {
+            let put: api::requests::MessagePut = match body.cloned().map(serde_json::from_value) {
+                Some(Ok(p)) => p,
+                _ => {
+                    return Some(Refusal::with_message(
+                        Code::BadInput,
+                        "The body is a MessagePut.",
+                    ));
+                }
+            };
+            rules::message::send(put.kind.0, &put.body, put.due_at.map(|t| Millis(t.0))).err()
+        }
+        _ => None,
+    }
+}
+
 impl crate::local::LocalApi for StoreLocal {
     fn answer(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
         let matched = api::routes::find(call.method, call.path)?;
@@ -386,6 +406,11 @@ impl crate::local::LocalApi for StoreLocal {
             "claim_release" => Some(self.release(call)),
             "claim_paths" => Some(self.paths(call)),
             _ if repo.home != Home::Machine && OUTBOX_ROUTES.contains(&name) => {
+                // What the team would refuse is refused now, with its words, not after a
+                // "waiting" the asker takes for a success.
+                if let Some(refused) = refused_before_queueing(name, call.body) {
+                    return Some(error_answer(StoreError::Refused(refused), None));
+                }
                 let params: Vec<&str> = matched.params[2..].to_vec();
                 let entity = params.first().copied().unwrap_or(repo.id.as_str());
                 let body = call.body.cloned().unwrap_or(serde_json::Value::Null);

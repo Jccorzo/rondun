@@ -269,3 +269,42 @@ async fn each_queued_write_is_sent_for_whoever_asked() {
         "{batches:?}"
     );
 }
+
+/// A question without a due time is refused by the team, so the tool refuses it at once with
+/// rules' words. Before, the agent got 202 "waiting" and the refusal stayed in the outbox.
+#[tokio::test]
+async fn a_message_the_team_would_refuse_is_refused_at_once() {
+    let fake = FakeServer::start().await;
+    CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+    let ana_person = fake.add_person("Ana");
+    let team = fake.add_team(&ana_person);
+    let ana = Machine::new(&fake, &ana_person, &team, "ana-mac");
+    ana.core().round().await.unwrap();
+    let session = ana.event("conv-ana", HookEvent::Start, 1).session.unwrap();
+    ana.core().round().await.unwrap();
+    let mcp = Mcp {
+        api: ana.local.as_ref(),
+        now,
+        new_id: testkit::server::new_id,
+    };
+    let (status, answer) = mcp
+        .call(
+            "sync_message",
+            serde_json::json!({"session": session.handle, "kind": "question", "body": "Can I merge?"}),
+        )
+        .unwrap();
+    assert_eq!(status, 400, "{answer}");
+    assert!(
+        answer.to_string().contains("A question needs a due time."),
+        "{answer}"
+    );
+    assert_eq!(ana.pending(), 0, "nothing queued");
+    // With a due time it waits for the team.
+    let (status, answer) = mcp
+        .call(
+            "sync_message",
+            serde_json::json!({"session": session.handle, "kind": "question", "body": "Can I merge?", "due_in_minutes": 30}),
+        )
+        .unwrap();
+    assert_eq!(status, 202, "{answer}");
+}
