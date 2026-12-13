@@ -1,0 +1,25 @@
+{
+  "source": "recorded",
+  "note": "Claude Code 2.1.346 on macOS, recorded 2026-12-13 with `claude -p` and project hooks in a throwaway repository",
+  "agent_flag": "claude-code",
+  "event_arg": "SessionStart",
+  "env": {
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "CLAUDECODE": "1",
+    "CLAUDE_CODE_SESSION_ATTENDED": "0"
+  },
+  "input": {
+    "session_id": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "transcript_path": "/Users/someone/.claude/projects/-Users-someone-work-shop/eb96eaea-0bd7-4c74-8ff1-a848839b515d.jsonl",
+    "cwd": "/Users/someone/work/shop",
+    "hook_event_name": "SessionStart",
+    "source": "startup"
+  },
+  "expect": {
+    "agent": "claude-code",
+    "session": "eb96eaea-0bd7-4c74-8ff1-a848839b515d",
+    "root": "/Users/someone/work/shop",
+    "event": "start",
+    "attended": false
+  }
+}

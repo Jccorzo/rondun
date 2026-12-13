@@ -9,6 +9,9 @@ names the commit it came from. Add a line here for every file copied later.
 | File here | hushrun file |
 |---|---|
 | `dist-workspace.toml` | `dist-workspace.toml` |
+| `crates/adapters/src/redact.rs` | `crates/hushrun/src/cmd/wrap.rs` (secret redaction) |
+| `crates/adapters/src/detect.rs` | `crates/hushrun/src/coding_agent.rs` (the idea only) |
+| `crates/cli/src/cmd/hook/input.rs` | `crates/hushrun/src/cmd/hook_input.rs` |
 
 hushrun's licence for them:
 
