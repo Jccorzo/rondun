@@ -4705,7 +4705,9 @@ name = "local-core"
 version = "0.1.0"
 dependencies = [
  "api",
+ "base64 0.22.1",
  "checkpoint",
+ "icu_normalizer",
  "platform",
  "rcgen",
  "reqwest",
@@ -7918,12 +7920,14 @@ name = "testkit"
 version = "0.1.0"
 dependencies = [
  "api",
+ "base64 0.22.1",
  "http-body-util",
  "hyper",
  "hyper-util",
  "rules",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tokio",
  "uuid",
 ]
