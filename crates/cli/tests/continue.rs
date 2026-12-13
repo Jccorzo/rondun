@@ -127,6 +127,7 @@ fn event(agent: &FakeAgent, kind: HookEvent, seq: i64, root_key: &str) -> store:
         carries_context: true,
         transcript_path: Some(agent.transcript.to_string_lossy().into_owned()),
         prompt: None,
+        folder: None,
     }
 }
 

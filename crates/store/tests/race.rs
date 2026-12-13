@@ -55,6 +55,7 @@ fn event(n: u64, kind: HookEvent) -> Event {
         carries_context: true,
         transcript_path: None,
         prompt: None,
+        folder: None,
     }
 }
 

@@ -93,6 +93,7 @@ impl Machine {
             carries_context: true,
             transcript_path: None,
             prompt: None,
+            folder: None,
         };
         self.local
             .with(|s, now| s.apply_event(&event, now))

@@ -296,6 +296,16 @@ pub fn version_3() -> String {
     let kept = quoted(&[SetupState::Applied, SetupState::Undone]);
     format!(
         r#"
+-- The checkout folders a repository was seen in, from hook events: one repository can have
+-- several (worktrees). The app opens the one seen last.
+CREATE TABLE checkouts (
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  folder TEXT NOT NULL CHECK (length(folder) > 0),
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL CHECK (last_seen_at >= first_seen_at),
+  PRIMARY KEY (repository_id, folder)
+) STRICT;
+
 -- One change of one tool's settings file. At most one planned or applied change per tool and
 -- file. A file we created had nothing to copy; a copy is named only once the change is applied.
 CREATE TABLE setup_changes (

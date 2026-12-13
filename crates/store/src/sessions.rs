@@ -74,6 +74,10 @@ pub struct Event {
     /// redacts it before anything leaves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The checkout folder the tool works in (the folder that holds `.git`, as the system
+    /// writes it); a repository can have several (worktrees). Kept even while watching is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 fn yes() -> bool {
@@ -269,6 +273,15 @@ fn start(
 /// Applies one event inside a write. Used by [`Store::apply_event`] and by the spool.
 pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<EventAnswer> {
     let repo = repositories::ensure(tx, &e.repository())?;
+    if let Some(folder) = e.folder.as_deref().filter(|f| !f.is_empty()) {
+        tx.execute(
+            "INSERT INTO checkouts (repository_id, folder, first_seen_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT (repository_id, folder)
+             DO UPDATE SET last_seen_at = max(last_seen_at, excluded.last_seen_at)",
+            params![repo.id, folder, e.at],
+        )?;
+    }
     if repo.watching == Watching::Off {
         return Ok(EventAnswer::nothing(EventOutcome::Ignored, None));
     }
@@ -570,6 +583,7 @@ pub(crate) mod tests {
             carries_context: true,
             transcript_path: None,
             prompt: None,
+            folder: None,
         }
     }
 
@@ -833,5 +847,38 @@ pub(crate) mod tests {
                 "request claim"
             ]
         );
+    }
+
+    /// A repository's checkout folders come from its hook events, the one seen last first, each
+    /// once. Before, the store kept none, and the app's repository list had no folder.
+    #[test]
+    fn the_folders_a_repository_is_worked_in_are_kept() {
+        let mut s = store();
+        let mut first = event(HookEvent::Start, 1);
+        first.folder = Some("/work/app".into());
+        let r = s
+            .apply_event(&first, T0)
+            .unwrap()
+            .session
+            .unwrap()
+            .repository_id;
+        let mut other = event(HookEvent::Prompt, 2);
+        other.external_id = "conv-2".into();
+        other.folder = Some("/work/app-fix-login".into());
+        s.apply_event(&other, T0).unwrap();
+        let mut again = event(HookEvent::Prompt, 3);
+        again.folder = Some("/work/app".into());
+        s.apply_event(&again, T0).unwrap();
+        assert_eq!(
+            s.checkouts(&r, T0).unwrap(),
+            vec!["/work/app".to_owned(), "/work/app-fix-login".to_owned()]
+        );
+        // A late event doesn't make its folder the latest.
+        let mut late = event(HookEvent::Prompt, 4);
+        late.external_id = "conv-2".into();
+        late.at = T0.0 - 1000;
+        late.folder = Some("/work/app-fix-login".into());
+        s.apply_event(&late, T0).unwrap();
+        assert_eq!(s.checkouts(&r, T0).unwrap()[0], "/work/app");
     }
 }
