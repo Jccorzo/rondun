@@ -24,6 +24,7 @@ pub mod redact;
 pub mod restore;
 pub mod shelf;
 pub mod tests_run;
+pub mod trailer;
 pub mod transcript;
 
 pub use rules::checkpoint::{CheckpointMode, CheckpointState};
