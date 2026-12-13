@@ -341,6 +341,10 @@ R5. **A committed hook on Windows without Git Bash.** Claude Code runs the cloud
 R6. **`agent-sync checkpoint --agent <tool>`** is what the `AGENTS.md` sections for Codex Cloud
     and Remote Agents ask the agent to run. The checkpoint area owns that command; today it has
     only `show` and `delete`.
+    **Settled 2026-12-13 (b10e097):** the section now asks for `agent-sync checkpoint save --agent
+    <tool> --session "$(git branch --show-current)"`, the command the local hooks start; the
+    branch names the session, since these clouds run no start hook that would give one. A cli
+    test parses the command the section names.
 R7. **Updating the command on Windows.** `install.ps1` does the rename steps with a stamp file
     per version (`update-<version>.stamp`). `agent-sync update` and the command's own start
     should run the same steps (finish a crashed update, delete `agent-sync.old-*.exe` nothing
