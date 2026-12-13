@@ -429,6 +429,32 @@ pub struct MembersAnswer {
     pub actions: Vec<ActionView>,
 }
 
+/// `PUT /v0/teams/{team}`, in the browser: make a team, with its id made by the browser. The
+/// person becomes its owner. The same id and name again answer the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamCreate {
+    pub name: String,
+}
+
+/// `POST …/cloud-keys`, in the browser: a key for one repository and one cloud.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudKeyCreate {
+    pub id: CloudKeyId,
+    pub cloud: Word<Agent>,
+    /// Only for clouds without proxy secrets: the key then lives 7 days.
+    pub visible_in_sandbox: bool,
+}
+
+/// `GET …/cloud-keys`: the repository's cloud keys, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudKeysAnswer {
+    pub server_time: Time,
+    pub keys: Vec<CloudKeyView>,
+    /// The reader's own actions here: `create_cloud_key` is not one; any member in the browser
+    /// may make a key.
+    pub actions: Vec<ActionView>,
+}
+
 /// `GET /v0/me`, in the browser: who is signed in and their teams. 401 when signed out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MeAnswer {

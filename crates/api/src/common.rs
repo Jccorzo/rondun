@@ -56,6 +56,8 @@ ids! {
     UserId,
     /// An invitation's id (a UUID).
     InvitationId,
+    /// A cloud key's id (a UUID, made by the browser that creates it).
+    CloudKeyId,
     /// An outbox change's id (a UUID): a resend carries the same id and gets the same answer.
     ChangeId,
 }
