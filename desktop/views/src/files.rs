@@ -91,7 +91,7 @@ fn need(n: &NeedProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElem
         .into_any_element()
 }
 
-/// The "Kept on this machine" switch, drawn as a button that shows whether it is on.
+/// The "Synced on this machine" switch, drawn as a button that shows whether it is on.
 fn follow(p: &ProjectRowProps, on_action: &UiCallback<Action>) -> Button {
     let cb = on_action.clone();
     let (id, to) = (p.id.clone(), !p.follow);
@@ -105,7 +105,8 @@ fn follow(p: &ProjectRowProps, on_action: &UiCallback<Action>) -> Button {
         .on_click(move |_, window, cx| cb.emit(Action::SetFollow(id.clone(), to), window, cx))
 }
 
-/// One project: name, its sentence, its folder with [Open folder], and the switch.
+/// One project: name, its sentence, its folder with [Open folder], and the switch when the core
+/// allows one.
 fn project(
     p: &ProjectRowProps,
     pal: &Palette,
@@ -150,7 +151,7 @@ fn project(
                         .child(p.sentence.clone()),
                 )
                 .child(div().flex_1())
-                .child(follow(p, on_action)),
+                .when(p.has_follow, |el| el.child(follow(p, on_action))),
         )
         .child(
             h_flex()

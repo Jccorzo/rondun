@@ -66,21 +66,68 @@ pub fn file(i: usize, path: &str, word: &str, minutes_ago: i64) -> Value {
     f
 }
 
-/// Seven ordinary files, up to date.
+/// The stopped work's saved plan, named by the core's rule: the title of the item its session
+/// holds, and the day the session started (today: it started two hours ago).
+pub fn stopped_plan() -> String {
+    let board = FakeCore::demo(api::examples::NOW).board();
+    let item = board
+        .sessions
+        .iter()
+        .find(|v| v.id.as_str() == STOPPED)
+        .and_then(|v| v.item.clone())
+        .expect("the stopped session holds an item");
+    let item = board
+        .items
+        .iter()
+        .find(|i| i.id == item)
+        .expect("the stopped session's item");
+    let day = &rules::project_file::utc_minute(Millis(api::examples::NOW.0))[..10];
+    rules::project_file::plan_path(
+        day,
+        &rules::project_file::item_plan_name(item.number, &item.title),
+    )
+}
+
+/// The name of the machine in the scenes, as the core's board gives it.
+pub fn machine_name() -> String {
+    let board = FakeCore::demo(api::examples::NOW).board();
+    board
+        .sessions
+        .iter()
+        .find(|v| v.id.as_str() == STOPPED)
+        .expect("the stopped session")
+        .machine
+        .name
+        .clone()
+}
+
+/// Seven ordinary files, up to date. The fifth is the stopped work's plan.
 pub fn synced_files() -> Vec<Value> {
     [
-        "notes/rollout.md",
-        "notes/ideas.md",
-        "scripts/deploy.sh",
-        "design/logo.md",
-        "personal/plans/2026-12-13-42-add-csv-export.md",
-        "personal/todo.md",
-        "README.md",
+        "notes/rollout.md".to_owned(),
+        "notes/ideas.md".to_owned(),
+        "scripts/deploy.sh".to_owned(),
+        "design/logo.md".to_owned(),
+        stopped_plan(),
+        "personal/todo.md".to_owned(),
+        "README.md".to_owned(),
     ]
     .iter()
     .enumerate()
     .map(|(i, p)| file(i, p, "synced", 7 * i as i64 + 3))
     .collect()
+}
+
+/// Project `shop` living on this machine only: the contract's example, whose actions are a
+/// machine project's (no follow switch), with nothing waiting and no offer to share.
+pub fn machine_project() -> Value {
+    let mut p = testkit::example("local.project.share_offer");
+    p.as_object_mut().unwrap().remove("server_time");
+    p["folder"] = FOLDER.into();
+    p["counts"] = json!({"files": 14, "pending": 0, "held_back": 0, "conflicts": 0, "refused": 0, "incoming": 0});
+    p["repositories"] = json!([{"id": REPO, "name": "shop", "home": "machine"}]);
+    p["share_to"] = Value::Null;
+    p
 }
 
 impl FakeFiles {
@@ -422,10 +469,7 @@ pub fn files_waiting() -> Scene {
 
 /// A project that lives on this computer only.
 pub fn files_only_here() -> Scene {
-    let mut p = project("ok");
-    p["home"] = "machine".into();
-    p["team"] = Value::Null;
-    p["repositories"][0]["home"] = "machine".into();
+    let p = machine_project();
     let files = synced_files()
         .into_iter()
         .map(|mut f| {
@@ -442,12 +486,14 @@ pub fn files_conflict() -> Scene {
     p["counts"]["conflicts"] = 1.into();
     let mut files = synced_files();
     files[0]["word"] = "conflict".into();
-    let mut copy = file(
-        20,
-        "notes/rollout (conflict, anas-macbook, 2026-12-13 1502).md",
-        "synced",
-        1,
-    );
+    let mut copy = file(20, "", "synced", 1);
+    copy["path"] = rules::project_file::conflict_path(
+        "notes/rollout.md",
+        &machine_name(),
+        Millis(copy["changed_at"].as_i64().unwrap()),
+        |_| false,
+    )
+    .into();
     copy["conflict_of"] = "notes/rollout.md".into();
     files.push(copy);
     files_with(vec![p], files, false)
@@ -499,9 +545,8 @@ pub fn files_offline() -> Scene {
 
 /// Files made on this computer alone, and the repository has joined a team.
 pub fn files_share_offer() -> Scene {
-    let mut p = project("ok");
-    p["home"] = "machine".into();
-    p["team"] = Value::Null;
+    let mut p = machine_project();
+    p["repositories"][0]["home"] = "team".into();
     p["share_to"] = json!({"id": "7ea70000-0000-4000-8000-000000000001", "name": "Acme"});
     files_with(vec![p], synced_files(), false)
 }

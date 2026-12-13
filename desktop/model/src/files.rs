@@ -567,6 +567,8 @@ impl Files {
             folder: v.folder.clone(),
             sentence,
             tone,
+            has_follow: allows(&v.actions, Do::FollowProject).is_some()
+                || allows(&v.actions, Do::UnfollowProject).is_some(),
             follow: follow == Some(Follow::On),
             follow_label: follow.map_or_else(|| label(&v.follow), |f| f.label().to_owned()),
             follow_busy: act.is_some_and(Act::busy),
@@ -825,7 +827,10 @@ pub struct ProjectRowProps {
     /// "Up to date", "Waiting to send: 3 files", "Only on this machine".
     pub sentence: String,
     pub tone: Tone,
-    /// "Kept on this machine": the switch as the core says, or as asked while busy.
+    /// The switch is shown: the core allows turning following on or off. A project only on
+    /// this machine has no switch (`rules::project::local_project_actions`).
+    pub has_follow: bool,
+    /// "Synced on this machine": the switch as the core says, or as asked while busy.
     pub follow: bool,
     /// The switch's words now, from `rules`.
     pub follow_label: String,
