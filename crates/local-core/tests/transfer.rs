@@ -111,6 +111,17 @@ impl Fixture {
 
     /// The agent edits, then the hook saves a checkpoint at `at`.
     fn save(&self, content: &str, at: i64, transcript: Option<&Path>) -> i64 {
+        self.save_with_plan(content, at, transcript, None)
+    }
+
+    /// [`Fixture::save`] of a session that has a plan.
+    fn save_with_plan(
+        &self,
+        content: &str,
+        at: i64,
+        transcript: Option<&Path>,
+        plan: Option<&str>,
+    ) -> i64 {
         std::fs::write(self.work.join("src/login.rs"), content).unwrap();
         let redactor = checkpoint::redact::Redactor::new();
         let saved = self
@@ -129,6 +140,7 @@ impl Fixture {
                 transcript_path: transcript,
                 hook_prompts: vec!["Fix the login page".into()],
                 redactor: &redactor,
+                plan,
             })
             .unwrap();
         saved.seq()
@@ -238,6 +250,59 @@ async fn the_repository_setting_decides_what_leaves_the_machine() {
         .expect("the conversation");
     let t = checkpoint::transcript::from_team(&file.bytes).unwrap();
     assert!(!t.entries.is_empty(), "{t:?}");
+}
+
+#[tokio::test]
+async fn the_plan_is_sent_in_code_only_mode_and_the_conversation_is_not() {
+    let f = Fixture::new("plan").await;
+    let s = f.session.as_str().to_owned();
+    let mut agent = testkit::fake_agent::FakeAgent::new(&f.root.join("t"), "conv-plan");
+    agent.user("Fix the login page.");
+    agent.say("Done; the tests pass.");
+    let plan = "# Plan\n\n## Steps\n\n- [x] Read the login page\n- [ ] Add tests\n";
+    // "Code only": the plan goes, the conversation and the prompts don't.
+    f.fake
+        .set_checkpoints(&f.server_repo(), CheckpointSetting::Code);
+    let code = f.save_with_plan("fn login() { 1 }\n", T, Some(&agent.transcript), Some(plan));
+    let done = f.pass(T + 1_000).await.unwrap();
+    assert_eq!(done.sent, [(s.clone(), code)]);
+    let got = f.download().await;
+    assert_eq!(got.facts["mode"], "code");
+    let sent = got
+        .files
+        .iter()
+        .find(|x| x.name == checkpoint::shelf::PLAN_FILE)
+        .expect("plan.md in code only mode");
+    assert_eq!(sent.bytes, plan.as_bytes());
+    assert!(got.files.iter().all(|x| x.name != CONVERSATION_FILE));
+    assert!(!got.facts.to_string().contains("Fix the login page."));
+
+    // Conversations on: both go.
+    f.fake
+        .set_checkpoints(&f.server_repo(), CheckpointSetting::Conversation);
+    let talk = f.save_with_plan(
+        "fn login() { 2 }\n",
+        T + 2_000,
+        Some(&agent.transcript),
+        Some(plan),
+    );
+    let done = f.pass(T + 3_000).await.unwrap();
+    assert_eq!(done.sent, [(s.clone(), talk)]);
+    let got = f.download().await;
+    let names: Vec<&str> = got.files.iter().map(|x| x.name.as_str()).collect();
+    assert!(names.contains(&checkpoint::shelf::PLAN_FILE), "{names:?}");
+    assert!(names.contains(&CONVERSATION_FILE), "{names:?}");
+
+    // A session without a plan sends no plan file.
+    let none = f.save("fn login() { 3 }\n", T + 4_000, None);
+    f.pass(T + 5_000).await.unwrap();
+    let got = f.download().await;
+    assert_eq!(got.checkpoint.seq, none);
+    assert!(
+        got.files
+            .iter()
+            .all(|x| x.name != checkpoint::shelf::PLAN_FILE)
+    );
 }
 
 #[tokio::test]

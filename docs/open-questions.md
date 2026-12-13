@@ -747,3 +747,53 @@ PF27. **Putting back a file over 1 MiB (files-core).** Its bytes are never kept,
 PF28. **A secret's sentence in `sync_file_write`'s answer (files-core).** The answer is
     `FileWritten` with one more key, `message`: "Saved on this machine. Not sent to the team: it
     holds a secret." `FileWritten` has no field for it; the contract could add one.
+
+### The session plan (files-plan)
+
+PF31. **Where the plan samples come from.** The builders may not read the real `~/.claude` or
+    `~/.codex`, so the Claude Code samples (`crates/testkit/plans/plan_claude_code_*.jsonl`) are
+    written from plan 07, section 7.2's description of ExitPlanMode, the `plan_mode` attachment
+    and the task tools, not copied from a real conversation. The hand check "a checkpoint made
+    from a real Claude Code session with a plan has a `plan.md`" is an owner step
+    (docs/owner-steps.md). If a real conversation differs, the parser and its sample change
+    together.
+PF32. **Approved or not.** A result whose text starts with "User has approved your plan" is
+    approved; a result with `is_error: true` is "not approved"; no result, or any other text, is
+    "not yet shown to the person". A newer ExitPlanMode call replaces an older one and its
+    answer.
+PF33. **The plan file against the call.** The newer of the two is the plan: the file's
+    modification time against the call's `timestamp`. A file newer than the call but with the
+    same text (Claude Code writes the file, then calls) keeps the call and its answer. A file
+    that wins is "not yet shown to the person". A conversation with only `plan_mode` lines
+    (still planning) gives the file. The `planFilePath` used is the newest one this
+    conversation names, from a call or an attachment.
+PF34. **What else the exception refuses.** Beyond the five cases of section 7.3: a relative
+    path, a link to another plan in the same folder (the name itself must not be a link), a
+    file over 256 KiB (refused, not cut), and text that isn't UTF-8. Lines of subagents
+    (`isSidechain`) are skipped for the plan as they are for the conversation.
+PF35. **Codex.** Only the steps of the newest `update_plan` are kept; its `explanation` isn't
+    saved as the plan's text, since it describes the last change, not the plan. A status word
+    no tool is known to use reads as "To do" (`PlanStep::from_tool` gives `None`).
+PF36. **When redaction fails** (`redact_checked` finds a shape it couldn't hide), `plan.md`
+    keeps its header and says "The plan wasn't saved: hiding its secrets failed (…)", with no
+    plan text or steps.
+PF37. **The handover's plan part.** The summary's part is headed `## Plan of the stopped
+    agent`; the plan's own headings move one level down there, and its `# Plan` title is
+    left out. "The rest is in plan.md, beside this file." is said only when the part was cut.
+    The prompt always says "Read plan.md before anything else, if it is there." and lists
+    `## Plan` among the headings of `restated.md`, "only when plan.md is there".
+PF38. **Who checks the restated plan.** `checkpoint::handover::read_restated` asks for a Plan
+    part exactly when `.agent-sync/handoff/plan.md` is beside it, so `agent-sync checkpoint
+    confirm` and the edit hook's gate check it the same way. The MCP `sync_confirm` looks in
+    the checkout of the folder `agent-sync mcp` was started in (`Mcp.folder`), and refuses
+    with `bad_input`. Found on the way, not fixed here: `StoreLocal::session_by_handle` (and
+    `MemoryLocal`) always give `takeover: None`, so `sync_confirm` answers "This session took
+    nothing over." for every session today; a takeover is confirmed through restated.md. An
+    owner for local-core.
+
+PF39. **The plan's time.** `plan.md`'s header says when the plan last changed (the newest of
+    the plan's call or file and its step calls), not when the checkpoint was taken, so the same
+    plan gives the same text at every checkpoint and `save_session_plan` adds no version for
+    it. When the conversation gives no time, the checkpoint's time is used. `checkpoint save`
+    writes the plan into the project folder after the checkpoint is stored; a failure there is
+    said on stderr and doesn't fail the checkpoint.
