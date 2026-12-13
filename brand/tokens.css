@@ -1,0 +1,192 @@
+/*
+ * agent-sync design tokens (working name). 2026-12-12.
+ *
+ * One file, two layers:
+ *   1. Family tokens: the ground, the ink, the five signals, type, space, shape, motion.
+ *      hushrun, sandboxrouting and the lignun IDE can take this layer as it is.
+ *   2. agent-sync tokens: the six states and the lane. They only point at layer 1.
+ *
+ * Every colour is written once, as light-dark(LIGHT, DARK). The page follows the system
+ * (color-scheme: light dark). To force a theme on the page or on any element, set
+ * data-theme="light" or data-theme="dark" on it. There is no second copy of the dark values,
+ * so the two themes cannot drift apart.
+ *
+ * Hex is the source. The same hex pairs go into the Rust theme files (see brand-guidelines.md,
+ * "Tokens in the native Rust UI"). Contrast ratios are in brand-guidelines.md and were computed,
+ * not estimated.
+ *
+ * No other file sets a colour by value.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* ---------- 1. FAMILY ---------- */
+
+  /* Ground and lines. A faint cool cast (OKLCH hue about 260), the same in all products. */
+  --ground:      light-dark(#ffffff, #0a0b0d); /* the page */
+  --surface:     light-dark(#f7f8f9, #111317); /* bars, table headers, panels */
+  --surface-2:   light-dark(#eef0f3, #191c22); /* hover, selected row, a chip with no signal */
+  --line:        light-dark(#dcdfe5, #262a33); /* hairline: decoration, never the only cue */
+  --line-strong: light-dark(#858991, #64696f); /* a field's edge, an outline that must be seen: 3:1 */
+
+  /* Ink. Ink is the action: links, primary buttons, focus rings, selected things. */
+  --ink:    light-dark(#0d0e11, #f4f5f7); /* words */
+  --ink-2:  light-dark(#4c5157, #a2a7ae); /* quiet words: 7:1 */
+  --ink-3:  light-dark(#696d74, #80858c); /* smallest readable step: meta, placeholders: 4.5:1 */
+  --on-ink: light-dark(#ffffff, #0a0b0d); /* words on an ink fill */
+  --focus:  var(--ink);
+
+  /*
+   * Signals. A signal reports a fact from the server. It never decorates and never marks an action.
+   *   ok    green   true right now, checked by the server
+   *   wait  blue    paused until a person or another system answers
+   *   warn  amber   nothing is blocked, but look
+   *   stop  red     stopped or refused; someone has to act
+   *   off   grey    ran out, or no news
+   * Each has: the mark (fills, glyphs, 3:1), -text (words, 4.5:1) and -wash (a chip's ground).
+   */
+  --signal-ok:        light-dark(#059669, #34d399);
+  --signal-ok-text:   light-dark(#057b54, #34d399);
+  --signal-ok-wash:   light-dark(#dff7ea, #0e2d20);
+
+  --signal-wait:      light-dark(#145ec1, #5a98f3);
+  --signal-wait-text: light-dark(#145ec1, #5a98f3);
+  --signal-wait-wash: light-dark(#e7f1fe, #17273c);
+
+  --signal-warn:      light-dark(#c07704, #fbbf24);
+  --signal-warn-text: light-dark(#9a5e00, #fbbf24);
+  --signal-warn-wash: light-dark(#feeddb, #35220c);
+
+  --signal-stop:      light-dark(#ce263e, #f87171);
+  --signal-stop-text: light-dark(#ce263e, #f87171);
+  --signal-stop-wash: light-dark(#ffebea, #3a1d1d);
+
+  --signal-off:       var(--line-strong);
+  --signal-off-text:  var(--ink-2);
+  --signal-off-wash:  var(--surface-2);
+
+  /* Only what floats (menus, dialogs) has a shadow. */
+  --shadow-float: 0 8px 24px light-dark(rgb(13 14 17 / 0.12), rgb(0 0 0 / 0.5)),
+                  0 0 0 1px var(--line);
+
+  /* Type. Three faces, all SIL OFL 1.1, all self-hosted. */
+  --font-display: "Newsreader", "Iowan Old Style", "Palatino Linotype", Georgia, serif; /* marketing headlines only */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; /* real code and identifiers only */
+
+  /* Product sizes (fixed, in px: a dense tool does not scale with the window). */
+  --text-11: 11px;  /* the smallest: axis labels */
+  --text-12: 12px;  /* meta, chips, table headers */
+  --text-13: 13px;  /* body of the app and the IDE panel */
+  --text-15: 15px;  /* a screen's title */
+  --text-20: 20px;  /* a page title in the web app */
+  --leading-ui: 1.4;
+
+  /* Marketing sizes (fluid). */
+  --step-small:   0.875rem;
+  --step-body:    clamp(1.0625rem, 1rem + 0.25vw, 1.1875rem);
+  --step-lead:    clamp(1.1875rem, 1.05rem + 0.6vw, 1.5rem);
+  --step-head:    clamp(1.75rem, 1.2rem + 2.2vw, 2.75rem);
+  --step-display: clamp(2.25rem, 1.1rem + 5vw, 4.75rem);
+
+  /* Space: a 4px grid. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+  --space-9: 96px;
+
+  /* Shape: three corners, no pills. */
+  --radius-mark: 2px;    /* glyph boxes, code chips */
+  --radius-control: 4px; /* buttons, fields, state chips */
+  --radius-panel: 6px;   /* panels, dialogs, frames */
+  --hairline: 1px;
+
+  /* Sizes. */
+  --control: 32px;         /* buttons and fields in the web app */
+  --control-compact: 28px; /* the same in the IDE panel */
+  --row: 36px;             /* a one-line table row in the web app */
+  --row-compact: 28px;     /* a one-line row in the IDE panel */
+  --icon: 16px;
+
+  /* Motion: something moved on the server, so something moves here. Nothing else moves. */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur-1: 120ms;    /* hover, press, a chip changing state */
+  --dur-2: 200ms;    /* a panel, a row arriving, the joint closing */
+  --dur-pulse: 2s;   /* the live head */
+
+  /* ---------- 2. AGENT-SYNC ---------- */
+
+  /* The six states. Always shown with their glyph and their word, never by colour alone. */
+  --state-live:          var(--signal-ok);
+  --state-live-text:     var(--signal-ok-text);
+  --state-live-wash:     var(--signal-ok-wash);
+
+  --state-overlap:       var(--signal-warn);
+  --state-overlap-text:  var(--signal-warn-text);
+  --state-overlap-wash:  var(--signal-warn-wash);
+
+  --state-stopped:       var(--signal-stop);
+  --state-stopped-text:  var(--signal-stop-text);
+  --state-stopped-wash:  var(--signal-stop-wash);
+
+  --state-waiting:       var(--signal-wait);
+  --state-waiting-text:  var(--signal-wait-text);
+  --state-waiting-wash:  var(--signal-wait-wash);
+
+  --state-expired:       var(--signal-off);
+  --state-expired-text:  var(--signal-off-text);
+  --state-expired-wash:  var(--signal-off-wash);
+
+  --state-done:          var(--ink);   /* done is history: ink, not green */
+  --state-done-text:     var(--ink);
+  --state-done-wash:     var(--surface-2);
+
+  /* The lane: one piece of work drawn along time. Lanes are ink for every person and every tool. */
+  --lane:        var(--ink);
+  --lane-quiet:  var(--ink-3);   /* work that ended */
+  --lane-h:      12px;           /* bar height; the joint needs at least 8px */
+  --lane-gap:    2px;            /* the cut of the joint */
+}
+
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"]  { color-scheme: dark; }
+
+/*
+ * shadcn/ui names, for the web app (lignun-hub and sandboxrouting already use them).
+ * They only point at the tokens above.
+ */
+:root {
+  --background: var(--ground);
+  --foreground: var(--ink);
+  --card: var(--ground);
+  --card-foreground: var(--ink);
+  --popover: var(--ground);
+  --popover-foreground: var(--ink);
+  --primary: var(--ink);
+  --primary-foreground: var(--on-ink);
+  --secondary: var(--surface-2);
+  --secondary-foreground: var(--ink);
+  --muted: var(--surface-2);
+  --muted-foreground: var(--ink-2);
+  --accent: var(--surface-2);
+  --accent-foreground: var(--ink);
+  --destructive: var(--signal-stop-text);
+  --border: var(--line);
+  --input: var(--line-strong);
+  --ring: var(--focus);
+  --radius: var(--radius-panel);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0.01ms;
+    --dur-2: 0.01ms;
+    --dur-pulse: 0s;
+  }
+}
