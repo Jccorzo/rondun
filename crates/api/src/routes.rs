@@ -83,6 +83,7 @@ routes! {
     "takeover_offer"     Put  "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}" "TakeoverOffer" => "TakeoverViewAnswer" Both,
     "takeover_accept"    Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/accept" "TakeoverAccept" => "TakeoverAcceptAnswer" Machine,
     "takeover_confirm"   Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/confirm" "TakeoverConfirm" => "TakeoverViewAnswer" Machine,
+    "takeover_read"      Get  "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}" - => "TakeoverViewAnswer" Both,
     "takeover_cancel"    Post "/v0/teams/{team}/repositories/{repository}/takeovers/{takeover}/cancel" - => "TakeoverViewAnswer" Both,
     "message"            Put  "/v0/teams/{team}/repositories/{repository}/messages/{message}" "MessagePut" => "MessageViewAnswer" Both,
     "message_answer"     Post "/v0/teams/{team}/repositories/{repository}/messages/{message}/answer" "AnswerRequest" => "MessageViewAnswer" Both,
@@ -106,6 +107,9 @@ routes! {
     "invitation_accept"  Post "/v0/invitations/{invitation}/accept" "InvitationAccept" => "MemberViewAnswer" Browser,
     "invitation_revoke"  Post "/v0/invitations/{invitation}/revoke" - => "InvitationViewAnswer" Browser,
     "local_tools"        Get  "/v0/local/tools" - => "ToolsAnswer" Local,
+    "local_repositories" Get  "/v0/local/repositories" - => "RepositoriesAnswer" Local,
+    "local_tool_preview" Post "/v0/local/tools/{tool}/preview" "SetupPreviewRequest" => "SetupPreviewViewAnswer" Local,
+    "local_tool_apply"   Post "/v0/local/tools/{tool}/apply" "SetupApply" => "ToolViewAnswer" Local,
 }
 
 /// The route of a name.

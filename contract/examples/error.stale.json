@@ -1,4 +1,39 @@
 {
+  "current": {
+    "about": "preview",
+    "backup": "~/Library/Application Support/agent-sync/backups/claude-settings-1797163200000.json",
+    "change": "connect",
+    "file": "~/.claude/settings.json",
+    "file_sha256": "5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c",
+    "folder": null,
+    "lines": [
+      {
+        "side": "same",
+        "text": "{"
+      },
+      {
+        "side": "added",
+        "text": "  \"hooks\": {"
+      },
+      {
+        "side": "added",
+        "text": "    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"~/.agent-sync/bin/agent-sync hook claude-code\"}]}]"
+      },
+      {
+        "side": "added",
+        "text": "  },"
+      },
+      {
+        "side": "same",
+        "text": "  \"theme\": \"dark\""
+      },
+      {
+        "side": "same",
+        "text": "}"
+      }
+    ],
+    "tool": "claude-code"
+  },
   "error": {
     "code": "stale",
     "message": "This changed since you read it. Nothing was saved."

@@ -157,6 +157,8 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<repository::ShareStatus>(),
         info::<setup::SetupState>(),
         info::<setup::ConnectionWord>(),
+        info::<setup::SetupChange>(),
+        info::<setup::DiffSide>(),
         info::<session::Agent>(),
         info::<session::HookEvent>(),
         info::<session::SessionState>(),

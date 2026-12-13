@@ -242,6 +242,8 @@ pub struct InvitationView {
 pub struct ToolView {
     pub tool: OpenWord<Agent>,
     pub connection: OpenWord<ConnectionWord>,
+    /// Whether the tool's program was found on this machine.
+    pub found: bool,
     /// The settings file our entry goes in.
     pub file: String,
 }
