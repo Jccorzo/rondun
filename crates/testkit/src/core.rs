@@ -502,7 +502,9 @@ impl FakeCore {
         Ok(())
     }
 
-    fn answer(&self, req: &SocketRequest) -> (u16, serde_json::Value) {
+    /// Answers one request as [`FakeCore::serve`] does, without a socket: the status and the
+    /// body. Screens tests use it to bring a model to a scene.
+    pub fn answer(&self, req: &SocketRequest) -> (u16, serde_json::Value) {
         let mut s = self.state();
         s.requests.push(req.clone());
         let now = s.now;
