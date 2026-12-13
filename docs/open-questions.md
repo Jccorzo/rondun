@@ -111,3 +111,22 @@ H7. **Claude Code's attended flag.** `claude -p` sets `CLAUDE_CODE_SESSION_ATTEN
     hooks (seen in a recorded run; not documented). The adapter reads it only when the input is
     Claude Code's own, because Claude Code's variables leak into every program it starts (agy's
     recorded hooks saw `CLAUDECODE=1`).
+H8. **A warning comes after the first session's edit, not its intent.** The store warns when
+    another open session already edited the file (`touches`, written at `after_tools`). Two
+    sessions that pass `before_edit` on one file before either finishes don't hear about each
+    other. Recording the path at `before_edit` as well would close that gap, at the cost of
+    warning about edits that were then refused or failed.
+H9. **Antigravity and Grok Build's desktop app can't show text with an allowed edit.** Tested
+    with agy: a `PreToolUse` answer of `allow` with a `reason` doesn't reach the model; `deny`
+    with a reason does, and blocks. Grok Build's desktop app is documented the same way. So their
+    warning waits for the next answer they show (agy's next `PreInvocation`, Grok's next
+    `postToolUse`), which is after the edit. Refusing the first edit of a held file once, with
+    "retry if you still mean it", would warn before the edit; that is a rule for `rules`, not the
+    adapter.
+H10. **Antigravity's matcher.** Its `PreToolUse` and `PostToolUse` hooks need the
+    `{"matcher": …, "hooks": [...]}` form; both `"*"` and `".*"` match every tool (tested).
+H11. **Checkpoints from the hook run in a process of their own.** At a turn's end, and after
+    tools when one is due, the hook starts `agent-sync checkpoint save --session … --agent …
+    [--item …] [--transcript …]` detached after answering, with the repository's top folder as
+    its working folder. Prompts are not passed on the command line (other processes can read
+    it); the save reads them from the store.
