@@ -905,7 +905,11 @@ mod tests {
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(home.join("cloud/installed"), "").unwrap();
         let bin = home.join("bin/agent-sync");
-        std::fs::write(&bin, "#!/bin/sh\nprintf '%s|%s' \"${AGENT_SYNC_SERVER:-}\" \"$*\"\n").unwrap();
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nprintf '%s|%s' \"${AGENT_SYNC_SERVER:-}\" \"$*\"\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let hook = dir.join("hook.sh");
         std::fs::write(&hook, script).unwrap();
