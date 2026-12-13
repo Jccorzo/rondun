@@ -45,11 +45,12 @@ jobs:
         with:
           tool: cargo-nextest
       # GPUI's system packages, for desktop-ui-test and the Linux app (desktop/experience.md,
-      # 6.1). The desktop agent confirms the list when GPUI is added.
+      # 6.1). The runner has no GPU: mesa-vulkan-drivers brings lavapipe, a software Vulkan
+      # driver, which GPUI's wgpu renderer takes for the off-screen pictures of the screens test.
       - name: Install GPUI's system packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev mesa-vulkan-drivers
       - uses: hushrun/hushrun/action/setup@0d6c719855fbae11fbf7495fa2d16b29ab0d8e31 # v0.9.0
       - run: hushrun run --scope rust-fmt fmt -- cargo fmt --all --check
       - run: hushrun run --scope scopes scopes-check -- cargo xtask scopes --check
