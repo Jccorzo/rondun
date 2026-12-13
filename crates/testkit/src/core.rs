@@ -370,6 +370,16 @@ impl FakeCore {
         self.event(FeedKind::Session, session);
     }
 
+    /// The takeovers offered and not yet accepted or cancelled.
+    pub fn offered(&self) -> Vec<String> {
+        self.state()
+            .takeovers
+            .iter()
+            .filter(|(_, t)| t.state.known() == Some(TakeoverState::Offered))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// The new tool started: the takeover is accepted, the old session is taken over and a new
     /// session of `agent` holds the item.
     pub fn accept_takeover(&self, takeover: &str, agent: Agent) {
