@@ -16,10 +16,7 @@ use serde::de::DeserializeOwned;
 use std::sync::Once;
 use std::time::Duration;
 
-/// The header that says who a machine's call is for: `agent` or `app`. Without it, the server
-/// counts the call as the command's. (The server's name for it; it moves to `api` when the
-/// contract names it.)
-pub const SURFACE_HEADER: &str = "agent-sync-surface";
+pub use api::SURFACE_HEADER;
 
 pub use crate::local::Surface;
 
@@ -262,13 +259,10 @@ impl Server {
         if let Some(t) = &self.token {
             req = req.bearer_auth(t);
         }
-        match self.surface {
-            // The browser never goes through the core; without the header the server counts
-            // the call as the command's.
-            Surface::Command | Surface::Browser => {}
-            Surface::Agent | Surface::App => {
-                req = req.header(SURFACE_HEADER, rules::ClosedList::as_str(self.surface))
-            }
+        // The browser never goes through the core; without the header the server counts the
+        // call as the command's.
+        if let Some(value) = api::surface_header_value(self.surface) {
+            req = req.header(SURFACE_HEADER, value);
         }
         if let Some(b) = body {
             match serde_json::to_vec(b) {

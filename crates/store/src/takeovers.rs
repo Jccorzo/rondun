@@ -14,14 +14,11 @@ use rules::claim::{ClaimMove, ClaimState, ClaimStatus, claim_step};
 use rules::people::Role;
 use rules::session::{SessionMove, session_step};
 use rules::takeover::{
-    AcceptFacts, TakeoverMove, TakeoverReason, TakeoverState, may_offer, takeover_step,
+    AcceptFacts, LOCAL_OFFER_LIFETIME, TakeoverMove, TakeoverReason, TakeoverState, may_offer,
+    takeover_step,
 };
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
-
-/// How long an offer made on this machine can be accepted. The person may print the handover
-/// and start the tool later; a new `continue` replaces an open offer anyway.
-pub const OFFER_FOR: Millis = Millis::hours(24);
 
 /// A takeover.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,7 +151,7 @@ impl Store {
                     from_session,
                     reason.as_str(),
                     now.0,
-                    (now + OFFER_FOR).0
+                    (now + LOCAL_OFFER_LIFETIME).0
                 ],
             )?;
             get(tx, &id)
@@ -428,7 +425,7 @@ mod tests {
                 .code(),
             Some(Code::TakeoverGone)
         );
-        let late = T0 + OFFER_FOR;
+        let late = T0 + LOCAL_OFFER_LIFETIME;
         assert_eq!(
             s.accept_takeover(&second.id, &new, None, late)
                 .unwrap_err()

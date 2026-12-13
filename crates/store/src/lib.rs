@@ -32,7 +32,7 @@ pub use outbox::{OutboxKind, OutboxRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
 pub use setup::{SHA_OF_NOTHING, SetupChangeRow};
-pub use takeovers::{OFFER_FOR, Restated, TakeoverRow};
+pub use takeovers::{Restated, TakeoverRow};
 pub use team::TeamCopy;
 
 use rules::Millis;

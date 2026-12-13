@@ -348,6 +348,8 @@ struct Session {
     last_event_at: Millis,
     ended_at: Option<Millis>,
     last_seq: Option<i64>,
+    /// Paths it edited, with the last time.
+    touched: BTreeMap<String, Millis>,
 }
 
 struct Claim {
@@ -401,8 +403,6 @@ struct Checkpoint {
 
 /// How long the fake keeps a checkpoint.
 const CHECKPOINT_KEEP: Millis = Millis::days(14);
-/// How long a takeover offer stays open (docs/open-questions.md, 3).
-const OFFER_FOR: Millis = Millis::minutes(30);
 
 struct World {
     url: String,
@@ -606,6 +606,20 @@ impl World {
             ended_at: s.ended_at.map(Into::into),
             share: ShareStatus::Shared.into(),
             actions: Vec::new(),
+            touched: if s.state.is_open() {
+                let mut t: Vec<TouchView> = s
+                    .touched
+                    .iter()
+                    .map(|(path, at)| TouchView {
+                        path: path.clone(),
+                        at: (*at).into(),
+                    })
+                    .collect();
+                t.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.path.cmp(&b.path)));
+                t
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -622,6 +636,14 @@ impl World {
                 person: Some(self.person(&s.user)),
                 claim: self.claim_status(c, now).into(),
                 lease_until: c.lease_until.into(),
+                paths: c
+                    .paths
+                    .iter()
+                    .map(|(p, m)| PathView {
+                        path: p.clone(),
+                        mode: (*m).into(),
+                    })
+                    .collect(),
             })
         });
         let saved_work_at = self
@@ -665,7 +687,7 @@ impl World {
         }
     }
 
-    fn takeover_view(&self, id: &TakeoverId) -> TakeoverView {
+    fn takeover_view(&self, id: &TakeoverId, now: Millis) -> TakeoverView {
         let t = &self.takeovers[id];
         TakeoverView {
             id: id.clone(),
@@ -673,7 +695,7 @@ impl World {
             from_session: t.from_session.clone(),
             to_session: t.to_session.clone(),
             reason: t.reason.into(),
-            state: t.state.into(),
+            status: rules::takeover::takeover_status_at(t.state, t.offered_until, now).into(),
             offered_until: t.offered_until.into(),
             from_seq: t.from_seq,
         }
@@ -696,6 +718,7 @@ impl World {
             answered_at: m.answered_at.map(Into::into),
             due_at: m.due_at.map(Into::into),
             created_at: m.created_at.into(),
+            shown_at: None,
             actions: Vec::new(),
         }
     }
@@ -1303,6 +1326,7 @@ fn apply_change(
                         last_event_at: now,
                         ended_at: None,
                         last_seq: Some(change.seq),
+                        touched: BTreeMap::new(),
                     },
                 );
             } else {
@@ -1333,7 +1357,22 @@ fn apply_change(
             w.event(repo, api::feed::FeedKind::Session, session.as_str(), now);
             Ok(if from.is_none() { 201 } else { 200 })
         }
-        ChangeBody::Touched { .. } => Ok(200),
+        ChangeBody::Touched { session, paths } => {
+            let Some(s) = w.sessions.get_mut(session) else {
+                return Err(Refusal::new(Code::NotFound));
+            };
+            if &s.repository != repo {
+                return Err(Refusal::new(Code::NotFound));
+            }
+            if !s.state.is_open() {
+                return Err(Refusal::new(Code::SessionOver));
+            }
+            for p in paths {
+                s.touched.insert(p.clone(), now);
+            }
+            w.event(repo, api::feed::FeedKind::Session, session.as_str(), now);
+            Ok(200)
+        }
         ChangeBody::ItemCreated { item, title } => {
             rules::item::check_title(title)?;
             match w.items.get(item) {
@@ -1398,7 +1437,7 @@ fn briefing(w: &World, session: &SessionId, now: Millis) -> Answer {
         .takeovers
         .iter()
         .find(|(_, t)| t.to_session.as_ref() == Some(session))
-        .map(|(id, _)| w.takeover_view(id));
+        .map(|(id, _)| w.takeover_view(id, now));
     let messages = w.messages_for(session, now);
     let text = messages
         .iter()
@@ -1413,6 +1452,8 @@ fn briefing(w: &World, session: &SessionId, now: Millis) -> Answer {
             item: item.map(|i| w.item_view(&i, now)),
             takeover,
             handoff: None,
+            // The fake keeps no receipts: every message reads as new.
+            new_messages: messages.iter().map(|m| m.id.clone()).collect(),
             messages,
             notes: Vec::new(),
             text,
@@ -1556,7 +1597,7 @@ fn takeover_offer(
                 200,
                 json(&One {
                     server_time: now.into(),
-                    view: w.takeover_view(&id),
+                    view: w.takeover_view(&id, now),
                 }),
             );
         }
@@ -1579,7 +1620,9 @@ fn takeover_offer(
         is_sender: false,
     };
     let open_offer = w.takeovers.values().any(|t| {
-        t.item == req.item && t.state == TakeoverState::Offered && t.offered_until.is_after(now)
+        t.item == req.item
+            && rules::takeover::takeover_status_at(t.state, t.offered_until, now)
+                == rules::takeover::TakeoverStatus::Offered
     });
     if let Err(r) = rules::takeover::may_offer(Some(status), open_offer, &actor) {
         return refusal(r);
@@ -1594,7 +1637,7 @@ fn takeover_offer(
             state: TakeoverState::Offered,
             to_session: None,
             from_seq: None,
-            offered_until: now + OFFER_FOR,
+            offered_until: now + rules::takeover::TEAM_OFFER_LIFETIME,
         },
     );
     w.event(repo, api::feed::FeedKind::Takeover, id.as_str(), now);
@@ -1602,7 +1645,7 @@ fn takeover_offer(
         201,
         json(&One {
             server_time: now.into(),
-            view: w.takeover_view(&id),
+            view: w.takeover_view(&id, now),
         }),
     )
 }
@@ -1707,7 +1750,7 @@ fn takeover_accept_answer(
         200,
         json(&TakeoverAcceptAnswer {
             server_time: now.into(),
-            takeover: w.takeover_view(id),
+            takeover: w.takeover_view(id, now),
             claim: w.claim_view(claim, now),
             checkpoint,
         }),
@@ -1737,7 +1780,7 @@ fn takeover_confirm(
                 200,
                 json(&One {
                     server_time: now.into(),
-                    view: w.takeover_view(id),
+                    view: w.takeover_view(id, now),
                 }),
             )
         }
