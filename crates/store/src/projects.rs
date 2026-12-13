@@ -704,7 +704,7 @@ impl Store {
     }
 }
 
-fn save_shortcuts(
+pub(crate) fn save_shortcuts(
     tx: &Transaction<'_>,
     repository: &str,
     all: &[api::project::ShortcutView],

@@ -12,6 +12,7 @@
 
 mod board;
 mod claims;
+mod cloud_projects;
 pub mod copies;
 mod error;
 mod items;
@@ -30,6 +31,7 @@ mod tool_events;
 mod tool_process;
 
 pub use claims::{ClaimRow, Taken};
+pub use cloud_projects::CloudProjects;
 pub use error::StoreError;
 pub use items::ItemRow;
 pub use machine::MachineCheck;
