@@ -1,6 +1,8 @@
 //! The rows of Now and History, built from the boards the core sent (desktop/experience.md,
 //! sections 3 and 10). Every word and count comes from the answers; this only groups and orders.
 
+use std::collections::BTreeMap;
+
 use api::requests::Board;
 use api::views::{ItemView, SessionView};
 use api::{ItemId, RepositoryId, SessionId};
@@ -65,6 +67,8 @@ pub struct Row {
     pub title: String,
     /// The tool's name, from `rules`.
     pub tool: String,
+    /// The name of the repository's project; the repository's own name until the core says
+    /// which project it is in.
     pub project: String,
     pub style: StateStyle,
     pub group: Group,
@@ -98,8 +102,15 @@ impl Row {
 /// The title when a session holds no item yet.
 pub const NO_TITLE: &str = "Work without a title yet";
 
-/// Every session of every board, as rows.
-pub fn rows<'a>(boards: impl IntoIterator<Item = &'a Board>, offset: Offset) -> Vec<Row> {
+/// The project of each repository, by name, as the core's list of projects says.
+pub type ProjectNames = BTreeMap<RepositoryId, String>;
+
+/// Every session of every board, as rows. `projects` names each repository's project.
+pub fn rows<'a>(
+    boards: impl IntoIterator<Item = &'a Board>,
+    offset: Offset,
+    projects: &ProjectNames,
+) -> Vec<Row> {
     let mut out = Vec::new();
     for board in boards {
         for s in &board.sessions {
@@ -129,7 +140,10 @@ pub fn rows<'a>(boards: impl IntoIterator<Item = &'a Board>, offset: Offset) -> 
                 item: s.item.clone(),
                 title: item.map_or_else(|| NO_TITLE.to_owned(), |i| i.title.clone()),
                 tool: agent_name(&s.agent),
-                project: board.repository.name.clone(),
+                project: projects
+                    .get(&board.repository.id)
+                    .unwrap_or(&board.repository.name)
+                    .clone(),
                 group: Group::of(s.word.known()),
                 style,
                 last_event_at: s.last_event_at.into(),
@@ -226,7 +240,7 @@ mod tests {
             with_session("ended", "d", 4),
             with_session("quiet", "e", 0),
         ];
-        let all = rows([&b], Offset(0));
+        let all = rows([&b], Offset(0), &ProjectNames::new());
         let now: Vec<_> = now_rows(all.clone(), Order::NeedsYouFirst)
             .into_iter()
             .map(|r| r.session.0)
@@ -238,10 +252,45 @@ mod tests {
     }
 
     #[test]
+    fn rows_carry_their_projects_name_and_by_project_keeps_a_project_together() {
+        let mut web = board();
+        web.repository.id = RepositoryId::new("r-web");
+        web.repository.name = "web".into();
+        web.sessions = vec![with_session("working", "w", 3)];
+        let mut api_board = web.clone();
+        api_board.repository.id = RepositoryId::new("r-api");
+        api_board.repository.name = "api".into();
+        api_board.sessions = vec![with_session("working", "a", 2)];
+        let mut alone = web.clone();
+        alone.repository.id = RepositoryId::new("r-ink");
+        alone.repository.name = "ink".into();
+        alone.sessions = vec![with_session("working", "i", 1)];
+        let names: ProjectNames = [
+            (RepositoryId::new("r-web"), "shop".to_owned()),
+            (RepositoryId::new("r-api"), "shop".to_owned()),
+        ]
+        .into();
+        let all = rows([&web, &alone, &api_board], Offset(0), &names);
+        let by: Vec<_> = now_rows(all, Order::ByProject)
+            .into_iter()
+            .map(|r| (r.project, r.session.0))
+            .collect();
+        assert_eq!(
+            by,
+            [
+                ("ink".to_owned(), "i".to_owned()),
+                ("shop".to_owned(), "w".to_owned()),
+                ("shop".to_owned(), "a".to_owned()),
+            ],
+            "a repository alone keeps its own name; two of one project sit together"
+        );
+    }
+
+    #[test]
     fn a_row_reads_as_state_work_tool_time() {
         let mut b = board();
         b.sessions = vec![with_session("stopped", "b", 1_797_163_200_000)];
-        let r = &rows([&b], Offset(0))[0];
+        let r = &rows([&b], Offset(0), &ProjectNames::new())[0];
         assert_eq!(
             r.spoken(Offset(0)),
             format!(

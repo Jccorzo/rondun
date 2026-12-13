@@ -180,6 +180,103 @@ fn history() {
     check("history", scenes::history(), &[]);
 }
 
+fn files_empty() {
+    check("files-empty", scenes::files_empty(), &[]);
+}
+
+fn files_up_to_date() {
+    check(
+        "files-up-to-date",
+        scenes::files_up_to_date(),
+        &["shop: Up to date", "Files"],
+    );
+}
+
+fn files_waiting() {
+    check(
+        "files-waiting",
+        scenes::files_waiting(),
+        &[
+            "notes/standup.md: Waiting to send",
+            "design/colours.md: A newer version is coming",
+        ],
+    );
+}
+
+fn files_only_here() {
+    check(
+        "files-only-here",
+        scenes::files_only_here(),
+        &["shop: Only on this machine"],
+    );
+}
+
+fn files_conflict() {
+    check(
+        "files-conflict",
+        scenes::files_conflict(),
+        &["notes/rollout.md: two versions were kept."],
+    );
+}
+
+fn files_held_back() {
+    check(
+        "files-held-back",
+        scenes::files_held_back(),
+        &["scripts/deploy.sh wasn't sent: it holds a secret."],
+    );
+}
+
+fn files_refused() {
+    check("files-refused", scenes::files_refused(), &[]);
+}
+
+fn files_folder_missing() {
+    check(
+        "files-folder-missing",
+        scenes::files_folder_missing(),
+        &["The folder of project shop isn't where it was."],
+    );
+}
+
+fn files_many_missing() {
+    check(
+        "files-many-missing",
+        scenes::files_many_missing(),
+        &["31 of 40 files of project shop are gone from the folder."],
+    );
+}
+
+fn files_offline() {
+    check("files-offline", scenes::files_offline(), &[]);
+}
+
+fn files_share_offer() {
+    check(
+        "files-share-offer",
+        scenes::files_share_offer(),
+        &[
+            "These files are only on this computer, and repository shop is in a team now. To share them with the team, run:",
+        ],
+    );
+}
+
+fn files_history() {
+    check("files-history", scenes::files_history(), &[]);
+}
+
+fn work_with_plan() {
+    check("work-with-plan", scenes::work_with_plan(), &["Continue"]);
+}
+
+fn now_files_need_you() {
+    check(
+        "now-files-need-you",
+        scenes::now_files_need_you(),
+        &["Project files need you: The folder of project shop isn't where it was."],
+    );
+}
+
 const TESTS: &[(&str, fn())] = &[
     ("welcome", welcome),
     ("tools_found", tools_found),
@@ -197,6 +294,20 @@ const TESTS: &[(&str, fn())] = &[
     ("continue_waiting", continue_waiting),
     ("continued", continued),
     ("history", history),
+    ("files_empty", files_empty),
+    ("files_up_to_date", files_up_to_date),
+    ("files_waiting", files_waiting),
+    ("files_only_here", files_only_here),
+    ("files_conflict", files_conflict),
+    ("files_held_back", files_held_back),
+    ("files_refused", files_refused),
+    ("files_folder_missing", files_folder_missing),
+    ("files_many_missing", files_many_missing),
+    ("files_offline", files_offline),
+    ("files_share_offer", files_share_offer),
+    ("files_history", files_history),
+    ("work_with_plan", work_with_plan),
+    ("now_files_need_you", now_files_need_you),
 ];
 
 /// Why the screens can't be drawn here, if they can't: GPUI found no renderer. On Linux it

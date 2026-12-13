@@ -681,6 +681,40 @@ PF21. **A read-only project in a sandbox needs one more word and one more move (
     **Settled** by P1 in 765a271: `HeldBack::ReadOnly` and `(held_back, Pulled) -> synced` are in
     the contract; files-core holds such an edit back as `read_only` and the fetch replaces it.
 
+PF5. **The desktop's Files screen (files-desktop).** Decided while building it; the owner may
+    decide otherwise.
+    1. **Share offer.** `LocalProjectView` says a project lives on this machine and that one of
+       its repositories is in a team, but not which team, so the app can't send
+       `local_project_share` (it needs a `TeamId`). It shows "These files are only on this
+       computer, and repository … is in a team now" with the command
+       `agent-sync files share <project> --team <team>` and a Copy button. To get the [Share]
+       button of plan 07, 10.2, the contract would need the team a share would go to (for
+       example `share_to: Option<TeamRef>` on `LocalProjectView`).
+    2. **"Open in the web app" for a conflict** isn't shown: the app doesn't know the team
+       server's web address. [Show both in the folder] is (GPUI's `reveal_path`).
+    3. **A secret's kind** ("an AWS access key") isn't in `LocalFileView`, so a held-back file
+       says "it holds a secret", the `HeldBack` label.
+    4. **"Computer" and "machine".** The app's own sentences say "this computer", as the rest of
+       the app does; `rules`' words say "this machine" ("Only on this machine", "Kept on this
+       machine"), and the app shows those as they are. One of the two should change; `rules`
+       owns its words.
+    5. **Busy.** A button (a folder decision, the follow switch, a restore) stays busy until the
+       core answered *and* the list read after that answer is on screen, so nothing shows a
+       state the core didn't send, and a switch never flips back and forth
+       (`desktop_model::files::Act`). A refusal or 409 is said beside that button only.
+    6. **The number beside the icon** doesn't count project files: it is the core's count of
+       work that needs the person, and the app never counts a list itself. The menu gets one
+       line, "Project files need you", and Now one row, for the three kinds that need a
+       decision (folder missing, many gone, two versions kept).
+    7. **Which file lists are read:** the opened project's, those whose counts show a conflict,
+       a refusal or a held-back file (to name them on top), and the project of the work that is
+       open (for its plan). Not every project's.
+    8. **A shortcut's read-only file** (`held = read_only`) is listed with its word but never as
+       something that needs the person.
+    9. **"The plan" in Continue** is listed when this machine has the session's saved plan file
+       (`LocalFileView.plan_of`). The app can't see whether a checkpoint holds `plan.md`; the
+       saved file is the same plan.
+
 PF22. **`share_to` names the team by its id (files-core).** The store keeps no team names, so
     `LocalProjectView.share_to` has `name` equal to the team's id until a name is kept on this
     machine. The desktop app may show the id, or look the name up from the server.

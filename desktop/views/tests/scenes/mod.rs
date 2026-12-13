@@ -2,7 +2,9 @@
 //! the model gives the props. Shared by the screen tests and the `screens` example.
 #![allow(dead_code)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
 
 use desktop_model::app::{Ask, Section};
 use desktop_model::clock::Offset;
@@ -18,8 +20,133 @@ pub const TAKEOVER: &str = "7a4e0000-0000-4000-8000-0000000000d1";
 /// A model and the fake core it talks to, without a socket.
 pub struct Scene {
     pub core: Arc<FakeCore>,
+    /// The core's project files routes, which testkit's fake core doesn't answer.
+    pub files: Arc<Mutex<FakeFiles>>,
     pub model: AppModel,
     pub now: Millis,
+}
+
+/// This computer's projects and their files, as the core's socket routes answer them.
+#[derive(Default)]
+pub struct FakeFiles {
+    pub projects: Vec<Value>,
+    /// Each project's files, by project id.
+    pub lists: Vec<(String, Vec<Value>)>,
+}
+
+/// The project folder's path in the scenes.
+pub const FOLDER: &str = "/Users/ana/agent-sync/projects/shop";
+pub const PROJECT: &str = "9a0e0000-0000-4000-8000-000000000001";
+
+/// Project `shop` of `REPO`, as the core shows it: the contract's example for `state` (`ok`,
+/// `missing`, `many_missing`), with nothing waiting.
+pub fn project(state: &str) -> Value {
+    let mut p = testkit::example(&format!("local.project.{state}"));
+    p.as_object_mut().unwrap().remove("server_time");
+    p["folder"] = FOLDER.into();
+    p["counts"] = json!({"files": 14, "pending": 0, "held_back": 0, "conflicts": 0, "refused": 0, "incoming": 0});
+    p["repositories"] = json!([{"id": REPO, "name": "shop", "home": "team"}]);
+    p
+}
+
+/// One file of `shop`.
+pub fn file(i: usize, path: &str, word: &str, minutes_ago: i64) -> Value {
+    let mut f = testkit::example("local.project_files")["files"][0].clone();
+    f["id"] = format!("f11e0000-0000-4000-8000-{i:012}").into();
+    f["path"] = path.into();
+    f["word"] = word.into();
+    f["visibility"] = if path.starts_with("personal/") {
+        "personal"
+    } else {
+        "team"
+    }
+    .into();
+    f["size"] = (800 + 911 * i as i64).into();
+    f["changed_at"] = (api::examples::NOW.0 - minutes_ago * 60_000).into();
+    f
+}
+
+/// Seven ordinary files, up to date.
+pub fn synced_files() -> Vec<Value> {
+    [
+        "notes/rollout.md",
+        "notes/ideas.md",
+        "scripts/deploy.sh",
+        "design/logo.md",
+        "personal/plans/2026-12-13-42-add-csv-export.md",
+        "personal/todo.md",
+        "README.md",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, p)| file(i, p, "synced", 7 * i as i64 + 3))
+    .collect()
+}
+
+impl FakeFiles {
+    fn answer(
+        &mut self,
+        method: api::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Option<(u16, Value)> {
+        let rest = path.strip_prefix("/v0/local/projects")?;
+        let now = api::examples::NOW.0;
+        let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+        let find = |projects: &mut Vec<Value>, id: &str| {
+            projects.iter_mut().position(|p| p["project"]["id"] == id)
+        };
+        Some(match (method, parts.as_slice()) {
+            (api::Method::Get, []) => (200, json!({"server_time": now, "projects": self.projects})),
+            (api::Method::Get, [id, "files"]) => {
+                let files = self
+                    .lists
+                    .iter()
+                    .find(|(p, _)| p == id)
+                    .map(|(_, f)| f.clone())
+                    .unwrap_or_default();
+                (
+                    200,
+                    json!({"server_time": now, "project": {"id": id, "name": "shop"}, "files": files, "more": false}),
+                )
+            }
+            (api::Method::Get, [id, "files", file, "versions"]) => {
+                let mut v = testkit::example("local.file_versions");
+                if let Some(f) = self
+                    .lists
+                    .iter()
+                    .find(|(p, _)| p == id)
+                    .and_then(|(_, l)| l.iter().find(|f| f["id"] == *file))
+                {
+                    v["file"] = f.clone();
+                }
+                (200, v)
+            }
+            (api::Method::Post, [id, "folder"]) => {
+                let i = find(&mut self.projects, id)?;
+                let p = &mut self.projects[i];
+                if Some(&p["folder_state"]) != body.map(|b| &b["seen"]) {
+                    let mut e = testkit::example("error.stale");
+                    e["current"] = Value::Null;
+                    return Some((409, e));
+                }
+                p["folder_state"] = "ok".into();
+                p["missing"] = Value::Null;
+                let mut v = p.clone();
+                v["server_time"] = now.into();
+                (200, v)
+            }
+            (api::Method::Post, [id, "follow"]) => {
+                let i = find(&mut self.projects, id)?;
+                let p = &mut self.projects[i];
+                p["follow"] = body.map_or(Value::Null, |b| b["follow"].clone());
+                let mut v = p.clone();
+                v["server_time"] = now.into();
+                (200, v)
+            }
+            _ => return None,
+        })
+    }
 }
 
 impl Scene {
@@ -27,6 +154,7 @@ impl Scene {
         let now = Millis(api::examples::NOW.0);
         let mut s = Scene {
             core,
+            files: Arc::new(Mutex::new(FakeFiles::default())),
             model: AppModel::new(Offset(0)),
             now,
         };
@@ -50,11 +178,18 @@ impl Scene {
                 body,
             }) = out
             {
-                let (status, body) = self.core.answer(&api::socket::SocketRequest {
-                    id,
-                    method,
-                    path,
-                    body,
+                let files = self
+                    .files
+                    .lock()
+                    .unwrap()
+                    .answer(method, &path, body.as_ref());
+                let (status, body) = files.unwrap_or_else(|| {
+                    self.core.answer(&api::socket::SocketRequest {
+                        id,
+                        method,
+                        path,
+                        body,
+                    })
                 });
                 queue.extend(self.model.update(Msg::Answer {
                     id,
@@ -239,6 +374,174 @@ pub fn now_after_a_stop() -> Scene {
     s
 }
 
+/// Files on a busy computer: the core lists `projects`, and `files` for project `shop`; the
+/// list is read as the app would, after a files event.
+pub fn files_with(projects: Vec<Value>, files: Vec<Value>, open: bool) -> Scene {
+    let mut s = now();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.projects = projects;
+        f.lists = vec![(PROJECT.into(), files)];
+    }
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Files,
+        now,
+    });
+    if open {
+        s.send(Msg::OpenProject {
+            project: api::ProjectId::new(PROJECT),
+            now,
+        });
+    }
+    s
+}
+
+/// Files with no project yet.
+pub fn files_empty() -> Scene {
+    files_with(Vec::new(), Vec::new(), false)
+}
+
+/// Every file up to date.
+pub fn files_up_to_date() -> Scene {
+    files_with(vec![project("ok")], synced_files(), false)
+}
+
+/// Three files waiting to send, one newer version coming; the project opened.
+pub fn files_waiting() -> Scene {
+    let mut p = project("ok");
+    p["counts"]["pending"] = 3.into();
+    p["counts"]["incoming"] = 1.into();
+    let mut files = synced_files();
+    files.push(file(10, "notes/standup.md", "pending", 1));
+    files.push(file(11, "notes/rollout-v2.md", "pending", 2));
+    files.push(file(12, "scripts/seed.sh", "pending", 2));
+    files.push(file(13, "design/colours.md", "incoming", 4));
+    files_with(vec![p], files, true)
+}
+
+/// A project that lives on this computer only.
+pub fn files_only_here() -> Scene {
+    let mut p = project("ok");
+    p["home"] = "machine".into();
+    p["team"] = Value::Null;
+    p["repositories"][0]["home"] = "machine".into();
+    let files = synced_files()
+        .into_iter()
+        .map(|mut f| {
+            f["word"] = "only_here".into();
+            f
+        })
+        .collect();
+    files_with(vec![p], files, true)
+}
+
+/// Two versions of a file were kept.
+pub fn files_conflict() -> Scene {
+    let mut p = project("ok");
+    p["counts"]["conflicts"] = 1.into();
+    let mut files = synced_files();
+    files[0]["word"] = "conflict".into();
+    let mut copy = file(
+        20,
+        "notes/rollout (conflict, anas-macbook, 2026-12-13 1502).md",
+        "synced",
+        1,
+    );
+    copy["conflict_of"] = "notes/rollout.md".into();
+    files.push(copy);
+    files_with(vec![p], files, false)
+}
+
+/// A file with a secret stays here.
+pub fn files_held_back() -> Scene {
+    let mut p = project("ok");
+    p["counts"]["held_back"] = 1.into();
+    let mut files = synced_files();
+    files[2]["word"] = "held_back".into();
+    files[2]["held"] = "secret".into();
+    files_with(vec![p], files, false)
+}
+
+/// The team server refused a file: the project is full.
+pub fn files_refused() -> Scene {
+    let mut p = project("ok");
+    p["counts"]["refused"] = 1.into();
+    let mut files = synced_files();
+    let mut f = file(30, "budget.xlsx", "refused", 5);
+    f["refused"] = testkit::example("local.project_files")["files"][5]["refused"].clone();
+    files.push(f);
+    files_with(vec![p], files, false)
+}
+
+/// The project's folder isn't where it was.
+pub fn files_folder_missing() -> Scene {
+    files_with(vec![project("missing")], synced_files(), false)
+}
+
+/// Most files of the folder are gone at once.
+pub fn files_many_missing() -> Scene {
+    let mut p = project("many_missing");
+    p["counts"]["files"] = 40.into();
+    p["missing"] = json!({"count": 31, "paths": ["notes/rollout.md", "notes/ideas.md", "scripts/deploy.sh", "design/logo.md", "README.md"]});
+    files_with(vec![p], synced_files(), false)
+}
+
+/// The core went away: the list stays, dimmed, and the buttons are off.
+pub fn files_offline() -> Scene {
+    let mut s = files_waiting();
+    let now = Millis(s.now.0 + 60_000);
+    s.now = now;
+    s.send(Msg::Disconnected { now });
+    s
+}
+
+/// Files made on this computer alone, and the repository has joined a team.
+pub fn files_share_offer() -> Scene {
+    let mut p = project("ok");
+    p["home"] = "machine".into();
+    p["team"] = Value::Null;
+    files_with(vec![p], synced_files(), false)
+}
+
+/// A file's local history, opened.
+pub fn files_history() -> Scene {
+    let mut s = files_up_to_date();
+    let now = s.now;
+    s.send(Msg::OpenProject {
+        project: api::ProjectId::new(PROJECT),
+        now,
+    });
+    s.send(Msg::OpenFileHistory {
+        project: api::ProjectId::new(PROJECT),
+        file: api::ProjectFileId::new("f11e0000-0000-4000-8000-000000000000"),
+        now,
+    });
+    s
+}
+
+/// The stopped work, whose session saved its plan.
+pub fn work_with_plan() -> Scene {
+    let mut files = synced_files();
+    files[4]["plan_of"] = STOPPED.into();
+    let mut s = files_with(vec![project("ok")], files, false);
+    s.send(Msg::OpenWork {
+        session: api::SessionId::new(STOPPED),
+    });
+    s
+}
+
+/// Now with a project folder missing: one row on top links to Files.
+pub fn now_files_need_you() -> Scene {
+    let mut s = files_folder_missing();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Now,
+        now,
+    });
+    s
+}
+
 /// Every scene, by the name its pictures get.
 pub fn all() -> Vec<(&'static str, Scene)> {
     vec![
@@ -258,5 +561,19 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("continue-waiting", continue_waiting()),
         ("continued", continued()),
         ("history", history()),
+        ("files-empty", files_empty()),
+        ("files-up-to-date", files_up_to_date()),
+        ("files-waiting", files_waiting()),
+        ("files-only-here", files_only_here()),
+        ("files-conflict", files_conflict()),
+        ("files-held-back", files_held_back()),
+        ("files-refused", files_refused()),
+        ("files-folder-missing", files_folder_missing()),
+        ("files-many-missing", files_many_missing()),
+        ("files-offline", files_offline()),
+        ("files-share-offer", files_share_offer()),
+        ("files-history", files_history()),
+        ("work-with-plan", work_with_plan()),
+        ("now-files-need-you", now_files_need_you()),
     ]
 }

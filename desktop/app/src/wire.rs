@@ -28,8 +28,10 @@ pub fn msg(event: LinkEvent, now: Millis) -> Msg {
             entity: e.event.entity,
             now,
         },
-        // The app has no file list yet: a project's change is only a tick until it does.
-        LinkEvent::Message(SocketMessage::Files(_)) => Msg::Tick { now },
+        LinkEvent::Message(SocketMessage::Files(e)) => Msg::FilesChanged {
+            project: e.project,
+            now,
+        },
     }
 }
 

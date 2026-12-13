@@ -1,0 +1,996 @@
+//! Files (07-project-files.md, section 10.2): where this machine's project files are, whether
+//! they are safe, and what needs the person.
+//!
+//! Every word comes from the core's answers and `rules`' labels. The state of each button a
+//! person presses (a folder decision, the follow switch, sharing, restoring a version) is one
+//! [`Act`], moved only by [`Act::step`]:
+//!
+//! - it stays busy until the core answered **and** a fresh read made after that answer is on
+//!   screen, so the screen never shows what the core didn't say;
+//! - a refusal or a 409 is said beside that one button; the data shown stays the core's, so
+//!   nothing else is rolled back;
+//! - an answer to a request that isn't the newest one for that button is dropped.
+
+use std::collections::BTreeMap;
+
+use api::project::{
+    LocalFileVersions, LocalFileView, LocalProjectFiles, LocalProjectView, LocalProjects,
+};
+use api::views::ActionView;
+use api::{OpenWord, ProjectFileId, ProjectId, SessionId};
+use hot_ui::HotValue;
+use rules::ClosedList;
+use rules::Millis;
+use rules::actions::Action as Do;
+use rules::project::{FolderChoice, FolderState, Follow};
+use rules::project_file::{FileWord, Visibility};
+use rules::repository::Home;
+
+use crate::clock::{Offset, when};
+use crate::load::{Failure, Load};
+use crate::now::ProjectNames;
+use crate::props::{EmptyProps, LookProps};
+use crate::style::Tone;
+
+/// How a pressed button ended, once the core's fresh state is on screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// The core did it. Nothing more is said: the screen shows the core's new state.
+    Done,
+    /// The core refused it; nothing changed.
+    Refused(Failure),
+    /// 409: what the person saw had moved on. The screen shows it as it is now.
+    Moved(Failure),
+    /// No answer came: the core went away first. It may have done it.
+    Unknown(Failure),
+}
+
+impl Outcome {
+    fn of(result: Result<(), Failure>) -> Outcome {
+        match result {
+            Ok(()) => Outcome::Done,
+            // Status 0: the request was sent, and the connection ended before an answer.
+            Err(f) if f.status == 0 => Outcome::Unknown(f),
+            Err(f) if f.status == 409 => Outcome::Moved(f),
+            Err(f) => Outcome::Refused(f),
+        }
+    }
+
+    /// The sentence beside the button, if any.
+    pub fn sentence(&self) -> Option<String> {
+        match self {
+            Outcome::Done => None,
+            Outcome::Refused(f) => Some(format!("{} Nothing was changed.", f.message)),
+            Outcome::Unknown(f) => Some(format!(
+                "{} It may have happened; this shows what agent-sync says once it answers again.",
+                f.message
+            )),
+            Outcome::Moved(_) => Some(
+                "This changed on this computer while you looked. It is shown as it is now; nothing was done."
+                    .into(),
+            ),
+        }
+    }
+}
+
+/// One button's state. `A` is what was asked (a folder decision, a follow switch, a version).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Act<A> {
+    #[default]
+    Idle,
+    /// Sent to the core; busy.
+    Sent { ask: A, generation: u64 },
+    /// The core answered; still busy until the read made after it (`read`) is on screen.
+    Showing { ask: A, read: u64, outcome: Outcome },
+    /// Ended with something to say; the data on screen is the core's.
+    Said { ask: A, outcome: Outcome },
+}
+
+/// A move of an [`Act`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum ActMove<A> {
+    /// The person pressed the button; the request has this generation.
+    Send { ask: A, generation: u64 },
+    /// The core answered request `generation`; the screen's data was asked for again as `read`.
+    Answered {
+        generation: u64,
+        result: Result<(), Failure>,
+        read: u64,
+    },
+    /// The screen's data is settled up to the read `generation` (shown, or failed).
+    Read { generation: u64 },
+}
+
+impl<A: Clone> Act<A> {
+    /// The one place an [`Act`] moves.
+    pub fn step(self, mv: ActMove<A>) -> Act<A> {
+        match (self, mv) {
+            // A busy button takes no second press.
+            (busy @ (Act::Sent { .. } | Act::Showing { .. }), ActMove::Send { .. }) => busy,
+            (Act::Idle | Act::Said { .. }, ActMove::Send { ask, generation }) => {
+                Act::Sent { ask, generation }
+            }
+            (
+                Act::Sent { ask, generation },
+                ActMove::Answered {
+                    generation: g,
+                    result,
+                    read,
+                },
+            ) if g == generation => Act::Showing {
+                ask,
+                read,
+                outcome: Outcome::of(result),
+            },
+            (Act::Showing { ask, read, outcome }, ActMove::Read { generation })
+                if generation >= read =>
+            {
+                match outcome {
+                    Outcome::Done => Act::Idle,
+                    outcome => Act::Said { ask, outcome },
+                }
+            }
+            // Anything else is an answer or a read this button doesn't wait for.
+            (act, _) => act,
+        }
+    }
+
+    /// Whether the button is busy.
+    pub fn busy(&self) -> bool {
+        matches!(self, Act::Sent { .. } | Act::Showing { .. })
+    }
+
+    /// What is asked while busy.
+    pub fn asked(&self) -> Option<&A> {
+        match self {
+            Act::Sent { ask, .. } | Act::Showing { ask, .. } => Some(ask),
+            _ => None,
+        }
+    }
+
+    /// The sentence beside the button.
+    pub fn sentence(&self) -> Option<String> {
+        match self {
+            Act::Said { outcome, .. } => outcome.sentence(),
+            _ => None,
+        }
+    }
+
+    /// The request this act waits for, if any.
+    pub fn generation(&self) -> Option<u64> {
+        match self {
+            Act::Sent { generation, .. } => Some(*generation),
+            _ => None,
+        }
+    }
+}
+
+/// Which button of a project a person pressed. Each has its own [`Act`], so one failing never
+/// undoes another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Button {
+    Folder,
+    Follow,
+}
+
+/// What a project's button asked the core for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProjectAsk {
+    Folder(FolderChoice),
+    Follow(Follow),
+}
+
+/// A file's local history, open below its row, and its restore button.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileHistory {
+    pub project: ProjectId,
+    pub file: ProjectFileId,
+    pub versions: Load<LocalFileVersions>,
+    /// The version number asked back.
+    pub restore: Act<i64>,
+}
+
+/// Everything Files shows, as the core sent it, and the state of its buttons.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Files {
+    pub projects: Load<LocalProjects>,
+    /// The file lists read: of the opened project, and of projects whose counts say a file needs
+    /// the person (to name it).
+    pub lists: BTreeMap<ProjectId, Load<LocalProjectFiles>>,
+    pub open: Option<ProjectId>,
+    pub history: Option<FileHistory>,
+    pub acts: BTreeMap<(ProjectId, Button), Act<ProjectAsk>>,
+}
+
+/// The kinds of things Files puts on top, in the order they show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NeedKind {
+    FolderMissing,
+    ManyMissing,
+    Conflict,
+    Stopped,
+    Refused,
+    HeldBack,
+    ShareOffer,
+}
+
+impl NeedKind {
+    /// Whether the person must decide something: these also show on Now and in the menu.
+    pub fn decides(self) -> bool {
+        matches!(
+            self,
+            NeedKind::FolderMissing | NeedKind::ManyMissing | NeedKind::Conflict
+        )
+    }
+
+    fn tone(self) -> Tone {
+        match self {
+            NeedKind::FolderMissing
+            | NeedKind::ManyMissing
+            | NeedKind::Stopped
+            | NeedKind::Refused => Tone::Stop,
+            NeedKind::Conflict | NeedKind::HeldBack => Tone::Warn,
+            NeedKind::ShareOffer => Tone::Off,
+        }
+    }
+}
+
+/// One thing that needs the person.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Need {
+    pub kind: NeedKind,
+    pub project: ProjectId,
+    pub project_name: String,
+    pub text: String,
+    /// Up to 20 file names.
+    pub names: Vec<String>,
+    /// A file to show in the system's file manager.
+    pub reveal: Option<String>,
+    /// A command the person runs, with a Copy button.
+    pub command: Option<String>,
+}
+
+/// The tone of a file's word. Green only for what is true right now: the file is up to date.
+pub fn word_tone(word: &OpenWord<FileWord>) -> Tone {
+    match word.known() {
+        Some(FileWord::Synced) => Tone::Ok,
+        Some(FileWord::Pending | FileWord::Incoming) => Tone::Wait,
+        Some(FileWord::HeldBack | FileWord::Conflict) => Tone::Warn,
+        Some(FileWord::Refused) => Tone::Stop,
+        Some(FileWord::OnlyHere) | None => Tone::Off,
+    }
+}
+
+/// A word as `rules` says it, or as the core sent it when this version doesn't know it.
+fn label<T: ClosedList>(w: &OpenWord<T>) -> String {
+    w.known()
+        .map_or_else(|| w.as_str().to_owned(), |k| k.label().to_owned())
+}
+
+/// "1 file", "3 files".
+fn files_count(n: i64) -> String {
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
+}
+
+/// A path inside a project's folder, as the system writes it.
+pub fn full_path(folder: &str, path: &str) -> String {
+    let sep = if folder.contains('\\') { '\\' } else { '/' };
+    let rel: String = path
+        .chars()
+        .map(|c| if c == '/' { sep } else { c })
+        .collect();
+    format!("{}{sep}{rel}", folder.trim_end_matches(['/', '\\']))
+}
+
+/// A first letter in lower case, to put a label from `rules` inside a sentence.
+fn in_sentence(label: &str) -> String {
+    let mut c = label.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_lowercase().chain(c).collect())
+}
+
+/// The one sentence of a project, from the core's counts and `rules`' words, and its tone.
+pub fn project_sentence(v: &LocalProjectView) -> (String, Tone) {
+    if let Some(state) = v.folder_state.known()
+        && state != FolderState::Ok
+    {
+        return (state.label().to_owned(), Tone::Stop);
+    }
+    if v.home.known() == Some(Home::Machine) {
+        return (FileWord::OnlyHere.label().to_owned(), Tone::Off);
+    }
+    let c = &v.counts;
+    let parts: Vec<(FileWord, i64)> = [
+        (FileWord::Conflict, c.conflicts),
+        (FileWord::Refused, c.refused),
+        (FileWord::HeldBack, c.held_back),
+        (FileWord::Pending, c.pending),
+        (FileWord::Incoming, c.incoming),
+    ]
+    .into_iter()
+    .filter(|(_, n)| *n > 0)
+    .collect();
+    let Some((first, _)) = parts.first() else {
+        return (FileWord::Synced.label().to_owned(), Tone::Ok);
+    };
+    let tone = word_tone(&(*first).into());
+    let text = parts
+        .iter()
+        .map(|(w, n)| format!("{}: {}", w.label(), files_count(*n)))
+        .collect::<Vec<_>>()
+        .join("; ");
+    (text, tone)
+}
+
+/// Whether the core allows `action` on this project now.
+fn allows(actions: &[ActionView], action: Do) -> Option<&ActionView> {
+    actions
+        .iter()
+        .find(|a| a.action.known() == Some(action) && a.allowed)
+}
+
+/// The folder choices the core allows, with their words and labels.
+pub fn folder_choices(v: &LocalProjectView) -> Vec<(FolderChoice, String)> {
+    [
+        (Do::PutBack, FolderChoice::PutBack),
+        (Do::ConfirmDeletes, FolderChoice::DeleteThem),
+    ]
+    .into_iter()
+    .filter(|(a, _)| allows(&v.actions, *a).is_some())
+    .map(|(a, c)| (c, a.label().to_owned()))
+    .collect()
+}
+
+/// The order of a file that isn't up to date: what needs the person first.
+fn attention_rank(w: Option<FileWord>) -> Option<u8> {
+    match w {
+        Some(FileWord::Conflict) => Some(0),
+        Some(FileWord::Refused) => Some(1),
+        Some(FileWord::HeldBack) => Some(2),
+        Some(FileWord::Pending) => Some(3),
+        Some(FileWord::Incoming) => Some(4),
+        None => Some(5),
+        Some(FileWord::Synced | FileWord::OnlyHere) => None,
+    }
+}
+
+/// At most this many recently changed files under an opened project.
+pub const RECENT: usize = 20;
+
+impl Files {
+    /// The projects of this computer, as the core sent them.
+    pub fn views(&self) -> &[LocalProjectView] {
+        self.projects.data().map_or(&[], |p| p.projects.as_slice())
+    }
+
+    pub fn project(&self, id: &ProjectId) -> Option<&LocalProjectView> {
+        self.views().iter().find(|v| &v.project.id == id)
+    }
+
+    /// The project of each repository, by name.
+    pub fn names(&self) -> ProjectNames {
+        self.views()
+            .iter()
+            .flat_map(|v| {
+                v.repositories
+                    .iter()
+                    .map(|r| (r.id.clone(), v.project.name.clone()))
+            })
+            .collect()
+    }
+
+    /// The files of a project, as last read.
+    pub fn files(&self, id: &ProjectId) -> &[LocalFileView] {
+        self.lists
+            .get(id)
+            .and_then(Load::data)
+            .map_or(&[], |l| l.files.as_slice())
+    }
+
+    /// The projects whose file list the screen needs now.
+    pub fn wanted_lists(&self) -> Vec<ProjectId> {
+        self.views()
+            .iter()
+            .filter(|v| {
+                Some(&v.project.id) == self.open.as_ref()
+                    || v.counts.conflicts + v.counts.refused + v.counts.held_back > 0
+            })
+            .map(|v| v.project.id.clone())
+            .collect()
+    }
+
+    /// The saved plan of a session: its project's folder path to the file, and the file's path
+    /// in the project.
+    pub fn plan_of(&self, session: &SessionId) -> Option<(String, String)> {
+        self.views().iter().find_map(|v| {
+            self.files(&v.project.id)
+                .iter()
+                .find(|f| f.plan_of.as_ref() == Some(session))
+                .map(|f| (full_path(&v.folder, &f.path), f.path.clone()))
+        })
+    }
+
+    /// Everything that needs the person, decisions first.
+    pub fn needs(&self) -> Vec<Need> {
+        let mut out = Vec::new();
+        for v in self.views() {
+            let name = &v.project.name;
+            let need = |kind, text: String| Need {
+                kind,
+                project: v.project.id.clone(),
+                project_name: name.clone(),
+                text,
+                names: Vec::new(),
+                reveal: None,
+                command: None,
+            };
+            match v.folder_state.known() {
+                Some(FolderState::Missing) => out.push(need(
+                    NeedKind::FolderMissing,
+                    format!("The folder of project {name} isn't where it was."),
+                )),
+                Some(FolderState::ManyMissing) => {
+                    let (count, names) = v
+                        .missing
+                        .as_ref()
+                        .map_or((0, Vec::new()), |m| (m.count, m.paths.clone()));
+                    let mut n = need(
+                        NeedKind::ManyMissing,
+                        format!(
+                            "{count} of {} files of project {name} are gone from the folder.",
+                            v.counts.files.max(count)
+                        ),
+                    );
+                    n.names = names.into_iter().take(20).collect();
+                    out.push(n);
+                }
+                _ => {}
+            }
+            if let Some(stop) = &v.stopped {
+                out.push(need(
+                    NeedKind::Stopped,
+                    format!(
+                        "The team server stopped taking the files of project {name}: {}",
+                        stop.message
+                    ),
+                ));
+            }
+            let mut conflicts: Vec<String> = Vec::new();
+            for f in self.files(&v.project.id) {
+                match f.word.known() {
+                    Some(FileWord::Conflict) => {
+                        conflicts.push(f.conflict_of.clone().unwrap_or_else(|| f.path.clone()))
+                    }
+                    Some(FileWord::Refused) => out.push(need(
+                        NeedKind::Refused,
+                        format!(
+                            "The team server refused {}: {}",
+                            f.path,
+                            f.refused.as_ref().map_or("", |r| r.message.as_str())
+                        ),
+                    )),
+                    // A shortcut's file is read only by design: nothing to decide.
+                    Some(FileWord::HeldBack)
+                        if f.held.as_ref().and_then(OpenWord::known)
+                            == Some(rules::project_file::HeldBack::ReadOnly) => {}
+                    Some(FileWord::HeldBack) => out.push(need(
+                        NeedKind::HeldBack,
+                        format!(
+                            "{} wasn't sent: {}.",
+                            f.path,
+                            f.held
+                                .as_ref()
+                                .map_or_else(|| "it stays here".into(), |h| in_sentence(&label(h)))
+                        ),
+                    )),
+                    _ => {}
+                }
+                if let Some(original) = &f.conflict_of {
+                    conflicts.push(original.clone());
+                }
+            }
+            conflicts.sort();
+            conflicts.dedup();
+            for path in conflicts {
+                let mut n = need(
+                    NeedKind::Conflict,
+                    format!("{path}: two versions were kept."),
+                );
+                n.reveal = Some(full_path(&v.folder, &path));
+                out.push(n);
+            }
+            if v.home.known() == Some(Home::Machine)
+                && let Some(r) = v
+                    .repositories
+                    .iter()
+                    .find(|r| r.home.known() == Some(Home::Team))
+            {
+                let mut n = need(
+                    NeedKind::ShareOffer,
+                    format!(
+                        "These files are only on this computer, and repository {} is in a team now. To share them with the team, run:",
+                        r.name
+                    ),
+                );
+                n.command = Some(format!("agent-sync files share {name} --team <team>"));
+                out.push(n);
+            }
+        }
+        out.sort_by(|a, b| {
+            (a.kind, &a.project_name, &a.text).cmp(&(b.kind, &b.project_name, &b.text))
+        });
+        out
+    }
+
+    /// The follow switch as shown: what the core says, or what was asked while it is busy.
+    pub fn follow_shown(&self, v: &LocalProjectView) -> Option<Follow> {
+        match self
+            .acts
+            .get(&(v.project.id.clone(), Button::Follow))
+            .and_then(Act::asked)
+        {
+            Some(ProjectAsk::Follow(to)) => Some(*to),
+            _ => v.follow.known(),
+        }
+    }
+
+    fn act(&self, id: &ProjectId, b: Button) -> Option<&Act<ProjectAsk>> {
+        self.acts.get(&(id.clone(), b))
+    }
+
+    /// One project's row.
+    pub fn project_row(&self, v: &LocalProjectView, enabled: bool) -> ProjectRowProps {
+        let (sentence, tone) = project_sentence(v);
+        let follow = self.follow_shown(v);
+        let act = self.act(&v.project.id, Button::Follow);
+        ProjectRowProps {
+            id: v.project.id.as_str().to_owned(),
+            name: v.project.name.clone(),
+            folder: v.folder.clone(),
+            sentence,
+            tone,
+            follow: follow == Some(Follow::On),
+            follow_label: follow.map_or_else(|| label(&v.follow), |f| f.label().to_owned()),
+            follow_busy: act.is_some_and(Act::busy),
+            follow_said: act.and_then(Act::sentence),
+            enabled: enabled
+                && allows(
+                    &v.actions,
+                    if follow == Some(Follow::On) {
+                        Do::UnfollowProject
+                    } else {
+                        Do::FollowProject
+                    },
+                )
+                .is_some(),
+            needs_you: self.needs().iter().any(|n| n.project == v.project.id),
+        }
+    }
+
+    fn file_row(&self, f: &LocalFileView, now: Millis, offset: Offset) -> FileRowProps {
+        let reason = match f.word.known() {
+            Some(FileWord::HeldBack) => f.held.as_ref().map(label),
+            Some(FileWord::Refused) => f.refused.as_ref().map(|r| r.message.clone()),
+            _ => f
+                .conflict_of
+                .as_ref()
+                .map(|o| format!("A conflict copy of {o}")),
+        };
+        FileRowProps {
+            id: f.id.as_str().to_owned(),
+            path: f.path.clone(),
+            word: label(&f.word),
+            reason,
+            tone: word_tone(&f.word),
+            visibility: if f.visibility.known() == Some(Visibility::Personal) {
+                Visibility::Personal.label().to_owned()
+            } else {
+                String::new()
+            },
+            when: when(f.changed_at.into(), now, offset),
+            size: f.size.map_or_else(String::new, size),
+            open: self.history.as_ref().is_some_and(|h| h.file == f.id),
+        }
+    }
+
+    /// The opened project, if one is open.
+    pub fn open_props(
+        &self,
+        now: Millis,
+        offset: Offset,
+        enabled: bool,
+        look: LookProps,
+    ) -> Option<OpenProjectProps> {
+        let id = self.open.as_ref()?;
+        let v = self.project(id)?;
+        let files = self.files(id);
+        let mut attention: Vec<&LocalFileView> = files
+            .iter()
+            .filter(|f| attention_rank(f.word.known()).is_some())
+            .collect();
+        attention.sort_by(|a, b| {
+            (attention_rank(a.word.known()), &a.path)
+                .cmp(&(attention_rank(b.word.known()), &b.path))
+        });
+        let mut recent: Vec<&LocalFileView> = files
+            .iter()
+            .filter(|f| attention_rank(f.word.known()).is_none())
+            .collect();
+        recent.sort_by_key(|f| (std::cmp::Reverse(f.changed_at), f.path.clone()));
+        recent.truncate(RECENT);
+        let history = self.history.as_ref().filter(|h| &h.project == id).map(|h| {
+            let current = h
+                .versions
+                .data()
+                .and_then(|d| d.versions.first())
+                .map(|v| v.n);
+            HistoryProps {
+                file: h.file.as_str().to_owned(),
+                path: h
+                    .versions
+                    .data()
+                    .map(|d| d.file.path.clone())
+                    .or_else(|| {
+                        files
+                            .iter()
+                            .find(|f| f.id == h.file)
+                            .map(|f| f.path.clone())
+                    })
+                    .unwrap_or_default(),
+                versions: h
+                    .versions
+                    .data()
+                    .map(|d| {
+                        d.versions
+                            .iter()
+                            .map(|ver| VersionRowProps {
+                                n: ver.n,
+                                when: when(ver.at.into(), now, offset),
+                                from: in_sentence(&label(&ver.made_by)),
+                                kind: label(&ver.kind),
+                                size: ver.size.map_or_else(String::new, size),
+                                kept: ver.kept,
+                                can_restore: enabled
+                                    && ver.kept
+                                    && ver.size.is_some()
+                                    && Some(ver.n) != current,
+                                busy: h.restore.asked() == Some(&ver.n),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                loading: h.versions.data().is_none() && h.versions.failure().is_none(),
+                failed: h
+                    .versions
+                    .failure()
+                    .map(|f| format!("{} Nothing was changed.", f.message)),
+                said: h.restore.sentence(),
+            }
+        });
+        let list_loaded = self.lists.get(id).is_some_and(|l| l.data().is_some());
+        Some(OpenProjectProps {
+            project: self.project_row(v, enabled),
+            attention: attention
+                .into_iter()
+                .map(|f| self.file_row(f, now, offset))
+                .collect(),
+            recent: recent
+                .into_iter()
+                .map(|f| self.file_row(f, now, offset))
+                .collect(),
+            history,
+            look,
+            empty: (list_loaded && files.is_empty()).then(|| {
+                format!(
+                    "No files in this project yet. Put a file in {} and it shows here.",
+                    v.folder
+                )
+            }),
+        })
+    }
+
+    /// Every need as a row.
+    pub fn need_rows(&self, enabled: bool) -> Vec<NeedProps> {
+        self.needs()
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let v = self.project(&n.project);
+                let folder = matches!(n.kind, NeedKind::FolderMissing | NeedKind::ManyMissing);
+                let act = self.act(&n.project, Button::Folder).filter(|_| folder);
+                NeedProps {
+                    id: format!("{i}"),
+                    project: n.project.as_str().to_owned(),
+                    tone: n.kind.tone(),
+                    choices: if folder {
+                        v.map(folder_choices)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(c, l)| (c.as_str().to_owned(), l))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                    reveal: n.reveal,
+                    command: n.command,
+                    names: n.names,
+                    busy: act.is_some_and(Act::busy),
+                    said: act.and_then(Act::sentence),
+                    enabled,
+                    text: n.text,
+                }
+            })
+            .collect()
+    }
+
+    /// Files: the needs on top, then the projects (those that need the person first), or the
+    /// opened project.
+    pub fn props(&self, now: Millis, offset: Offset, enabled: bool, look: LookProps) -> FilesProps {
+        let mut views: Vec<&LocalProjectView> = self.views().iter().collect();
+        let needing: Vec<ProjectId> = self.needs().into_iter().map(|n| n.project).collect();
+        views.sort_by_key(|v| (!needing.contains(&v.project.id), v.project.name.clone()));
+        let list_look = self
+            .open
+            .as_ref()
+            .and_then(|id| self.lists.get(id))
+            .map(|l| crate::props::look_of(l, now, offset));
+        FilesProps {
+            needs: self.need_rows(enabled),
+            projects: views
+                .into_iter()
+                .map(|v| self.project_row(v, enabled))
+                .collect(),
+            open: self.open_props(now, offset, enabled, list_look.unwrap_or_default()),
+            empty: (self.projects.data().is_some_and(|p| p.projects.is_empty())).then(|| {
+                EmptyProps {
+                    title: "No project files yet".into(),
+                    text: "When an agent saves a plan, or you put a file in ~/agent-sync/projects/<project>/, it shows here.".into(),
+                    button: None,
+                }
+            }),
+            look,
+        }
+    }
+}
+
+/// "812 B", "4.2 KiB", "1.0 MiB".
+pub fn size(bytes: i64) -> String {
+    let b = bytes.max(0) as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if b < 1024.0 * 1024.0 {
+        format!("{:.1} KiB", b / 1024.0)
+    } else {
+        format!("{:.1} MiB", b / (1024.0 * 1024.0))
+    }
+}
+
+/// One thing that needs the person, on top of Files.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct NeedProps {
+    /// Unique on the screen, for element ids.
+    pub id: String,
+    /// The project's id, for the buttons.
+    pub project: String,
+    pub text: String,
+    /// Up to 20 file names, for many files gone.
+    pub names: Vec<String>,
+    pub tone: Tone,
+    /// The folder choices, word and label from `rules`: [Put the files back] [Yes, they are
+    /// deleted]. Empty when this need has no such choice.
+    pub choices: Vec<(String, String)>,
+    /// [Show both in the folder]: the file's full path.
+    pub reveal: Option<String>,
+    /// A command for the person to run, with a Copy button.
+    pub command: Option<String>,
+    /// A button of this row is waiting for the core.
+    pub busy: bool,
+    /// What happened to the last press, when it didn't happen.
+    pub said: Option<String>,
+    /// Writes are on: the core can be reached.
+    pub enabled: bool,
+}
+
+/// One project of this machine.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct ProjectRowProps {
+    pub id: String,
+    pub name: String,
+    /// The folder's full path.
+    pub folder: String,
+    /// "Up to date", "Waiting to send: 3 files", "Only on this machine".
+    pub sentence: String,
+    pub tone: Tone,
+    /// "Kept on this machine": the switch as the core says, or as asked while busy.
+    pub follow: bool,
+    /// The switch's words now, from `rules`.
+    pub follow_label: String,
+    pub follow_busy: bool,
+    pub follow_said: Option<String>,
+    pub enabled: bool,
+    /// Something of this project needs the person.
+    pub needs_you: bool,
+}
+
+/// One file of an opened project.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct FileRowProps {
+    pub id: String,
+    pub path: String,
+    /// The word from `rules` ("Waiting to send"), and why when there is a reason.
+    pub word: String,
+    pub reason: Option<String>,
+    pub tone: Tone,
+    /// "Only you" for a personal file, else empty.
+    pub visibility: String,
+    /// "14:05" or "12 Dec".
+    pub when: String,
+    pub size: String,
+    /// Its local history is open below it.
+    pub open: bool,
+}
+
+/// One version in a file's local history.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct VersionRowProps {
+    pub n: i64,
+    pub when: String,
+    /// "found in the folder", "written by an agent", "saved plan", "from the team".
+    pub from: String,
+    /// "Saved", "Deleted", "Restored".
+    pub kind: String,
+    pub size: String,
+    /// Its content is still kept here.
+    pub kept: bool,
+    pub can_restore: bool,
+    pub busy: bool,
+}
+
+/// A file's local history.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct HistoryProps {
+    pub file: String,
+    pub path: String,
+    pub versions: Vec<VersionRowProps>,
+    pub loading: bool,
+    pub failed: Option<String>,
+    /// What happened to the last restore, when it didn't happen.
+    pub said: Option<String>,
+}
+
+/// An opened project.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct OpenProjectProps {
+    pub project: ProjectRowProps,
+    /// Files that aren't up to date, first.
+    pub attention: Vec<FileRowProps>,
+    /// Then the 20 most recently changed.
+    pub recent: Vec<FileRowProps>,
+    pub history: Option<HistoryProps>,
+    pub look: LookProps,
+    pub empty: Option<String>,
+}
+
+/// Files.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct FilesProps {
+    pub needs: Vec<NeedProps>,
+    pub projects: Vec<ProjectRowProps>,
+    pub open: Option<OpenProjectProps>,
+    pub empty: Option<EmptyProps>,
+    pub look: LookProps,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(status: u16) -> Failure {
+        Failure {
+            message: "The folder is still missing.".into(),
+            code: Some("bad_input".into()),
+            status,
+        }
+    }
+
+    #[test]
+    fn a_button_stays_busy_until_the_read_after_the_answer_is_shown() {
+        let a: Act<&str> = Act::Idle.step(ActMove::Send {
+            ask: "put_back",
+            generation: 4,
+        });
+        assert!(a.busy());
+        // An older read settling changes nothing: it was asked before the answer.
+        let a = a.step(ActMove::Read { generation: 3 });
+        assert!(a.busy());
+        let a = a.step(ActMove::Answered {
+            generation: 4,
+            result: Ok(()),
+            read: 5,
+        });
+        assert!(
+            a.busy(),
+            "the core answered, but its new state isn't shown yet"
+        );
+        let a = a.step(ActMove::Read { generation: 4 });
+        assert!(a.busy());
+        let a = a.step(ActMove::Read { generation: 5 });
+        assert_eq!(
+            a,
+            Act::Idle,
+            "done, and nothing is said beyond the core's state"
+        );
+    }
+
+    #[test]
+    fn an_answer_to_an_older_press_is_dropped() {
+        let a: Act<&str> = Act::Idle
+            .step(ActMove::Send {
+                ask: "on",
+                generation: 2,
+            })
+            .step(ActMove::Answered {
+                generation: 1,
+                result: Ok(()),
+                read: 3,
+            });
+        assert_eq!(
+            a,
+            Act::Sent {
+                ask: "on",
+                generation: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_busy_button_takes_no_second_press() {
+        let a: Act<&str> = Act::Idle
+            .step(ActMove::Send {
+                ask: "on",
+                generation: 2,
+            })
+            .step(ActMove::Send {
+                ask: "off",
+                generation: 3,
+            });
+        assert_eq!(a.asked(), Some(&"on"));
+        assert_eq!(a.generation(), Some(2));
+    }
+
+    #[test]
+    fn a_refusal_and_a_409_are_said_once_the_fresh_state_is_shown() {
+        for (status, moved) in [(400, false), (409, true)] {
+            let a: Act<&str> = Act::Idle
+                .step(ActMove::Send {
+                    ask: "deleted",
+                    generation: 1,
+                })
+                .step(ActMove::Answered {
+                    generation: 1,
+                    result: Err(refused(status)),
+                    read: 2,
+                });
+            assert!(a.busy());
+            let a = a.step(ActMove::Read { generation: 2 });
+            assert!(!a.busy());
+            let s = a.sentence().expect("something is said");
+            assert_eq!(s.contains("while you looked"), moved, "{s}");
+            assert!(
+                !s.to_lowercase().contains("saved"),
+                "never claims success: {s}"
+            );
+            // A new press starts again.
+            let a = a.step(ActMove::Send {
+                ask: "deleted",
+                generation: 3,
+            });
+            assert!(a.busy());
+            assert_eq!(a.sentence(), None);
+        }
+    }
+}

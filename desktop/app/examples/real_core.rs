@@ -244,6 +244,100 @@ fn shoot(cx: &mut HeadlessAppContext, model: &AppModel, out: &Path, name: &str) 
         .unwrap();
 }
 
+/// Files against the real core: the repository's project, a file put in its folder, the
+/// folder removed by hand, and "Put the files back".
+fn files(app: &mut App, cx: &mut HeadlessAppContext, out: &Path) {
+    app.send(Msg::Show {
+        section: Section::Files,
+        now: desktop::now(),
+    });
+    app.settle("files", |m| !m.files.views().is_empty());
+    let Some(view) = app.model.files.views().first().cloned() else {
+        println!("files: the core lists no project; Files not drawn");
+        return;
+    };
+    let (project, folder) = (view.project.id.clone(), PathBuf::from(&view.folder));
+    println!(
+        "files: project {} in {}",
+        view.project.name,
+        folder.display()
+    );
+    let note = folder.join("notes").join("idea.md");
+    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+    std::fs::write(&note, "# An idea\n\nKept outside git.\n").unwrap();
+    app.send(Msg::OpenProject {
+        project: project.clone(),
+        now: desktop::now(),
+    });
+    // The core scans every few seconds and leaves a file alone until it has settled.
+    let found = |m: &AppModel| {
+        m.files
+            .files(&m.files.views()[0].project.id)
+            .iter()
+            .any(|f| f.path == "notes/idea.md")
+    };
+    for _ in 0..3 {
+        app.settle("a file in the folder", found);
+    }
+    shoot(cx, &app.model, out, "real-files-project");
+    app.send(Msg::Show {
+        section: Section::Files,
+        now: desktop::now(),
+    });
+    app.settle("files", |_| true);
+    shoot(cx, &app.model, out, "real-files");
+
+    // The folder removed by hand: nothing is deleted for the team; the person decides.
+    std::fs::remove_dir_all(&folder).unwrap();
+    let missing = |m: &AppModel| {
+        m.files
+            .views()
+            .first()
+            .is_some_and(|v| v.folder_state.known() == Some(rules::project::FolderState::Missing))
+    };
+    for _ in 0..3 {
+        app.settle("the folder missing", missing);
+    }
+    shoot(cx, &app.model, out, "real-files-folder-missing");
+    app.send(Msg::FolderDecision {
+        project,
+        choice: rules::project::FolderChoice::PutBack,
+        now: desktop::now(),
+    });
+    let back = |m: &AppModel| {
+        m.files
+            .views()
+            .first()
+            .is_some_and(|v| v.folder_state.known() == Some(rules::project::FolderState::Ok))
+            && !m.files.acts.values().any(desktop_model::files::Act::busy)
+    };
+    app.settle("put back", back);
+    let said = app.files_said();
+    println!(
+        "put back: folder state {:?}; {} on disk: {}; said: {said:?}",
+        app.model
+            .files
+            .views()
+            .first()
+            .map(|v| v.folder_state.as_str().to_owned()),
+        note.display(),
+        note.exists()
+    );
+    shoot(cx, &app.model, out, "real-files-put-back");
+}
+
+impl App {
+    /// What the Files screen says beside its buttons, if anything.
+    fn files_said(&self) -> Vec<String> {
+        self.model
+            .files
+            .acts
+            .values()
+            .filter_map(desktop_model::files::Act::sentence)
+            .collect()
+    }
+}
+
 fn main() {
     let out = std::env::args()
         .nth(1)
@@ -359,6 +453,7 @@ fn main() {
     });
     app.settle("history", |_| true);
     shoot(&mut cx, &app.model, &out, "real-history");
+    files(&mut app, &mut cx, &out);
     println!(
         "core log:\n{}",
         std::fs::read_to_string(world.dir.join("core.log")).unwrap_or_default()

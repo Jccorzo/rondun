@@ -27,6 +27,7 @@ pub fn render_shell(
     let tabs = [
         ("Now", Section::Now, Action::ShowNow, props.needs_you),
         ("History", Section::History, Action::ShowHistory, 0),
+        ("Files", Section::Files, Action::ShowFiles, 0),
         ("Tools", Section::Tools, Action::ShowTools, 0),
     ];
     let bar = h_flex()

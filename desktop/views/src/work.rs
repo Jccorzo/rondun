@@ -298,6 +298,28 @@ pub fn render_work(
                 )))
                 .child(head)
                 .child(facts)
+                .when_some(props.plan.clone(), |el, (path, full)| {
+                    el.child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(110.))
+                                    .flex_none()
+                                    .text_size(brand::TEXT_12)
+                                    .text_color(c(pal.ink_3))
+                                    .child("Plan"),
+                            )
+                            .child(parts::mono(path, pal).min_w_0().truncate())
+                            .child(parts::plain(
+                                "open-plan",
+                                "Open",
+                                Action::OpenPath(full),
+                                &on_action,
+                            )),
+                    )
+                })
                 .child(continue_panel(
                     &props.cont,
                     props.read_only,
