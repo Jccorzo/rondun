@@ -6,7 +6,7 @@ use api::error::Current;
 use api::views::TakeoverView;
 use api::{SessionId, TakeoverId, Time};
 use rules::session::Agent;
-use rules::takeover::TakeoverState;
+use rules::takeover::TakeoverStatus;
 
 use crate::load::Failure;
 use crate::review::Refused;
@@ -199,8 +199,8 @@ impl Continue {
                     takeover: t,
                     server_time,
                 },
-            ) if t.id == takeover.id => match t.state.known() {
-                Some(TakeoverState::Accepted | TakeoverState::Confirmed) => {
+            ) if t.id == takeover.id => match t.status.known() {
+                Some(TakeoverStatus::Accepted | TakeoverStatus::Confirmed) => {
                     from_read(tool, t, true, Some(server_time))
                 }
                 _ => C::Cancelling {
@@ -216,13 +216,14 @@ impl Continue {
 }
 
 fn from_read(tool: Agent, t: TakeoverView, opened: bool, at: Option<Time>) -> Continue {
-    match t.state.known() {
-        Some(TakeoverState::Accepted | TakeoverState::Confirmed) => Continue::Continued {
+    match t.status.known() {
+        Some(TakeoverStatus::Accepted | TakeoverStatus::Confirmed) => Continue::Continued {
             tool,
             at: at.unwrap_or(t.offered_until),
             takeover: t,
         },
-        Some(TakeoverState::Cancelled) => Continue::Cancelled { tool },
+        // An offer nobody accepted in time is over too: the person continues again.
+        Some(TakeoverStatus::Cancelled | TakeoverStatus::Expired) => Continue::Cancelled { tool },
         // Offered, or a word this version doesn't know: keep waiting for the core.
         _ => Continue::Waiting {
             tool,
@@ -301,6 +302,15 @@ mod tests {
             server_time: Time(5),
         });
         assert!(matches!(w, Continue::Continued { at: Time(5), .. }));
+    }
+
+    #[test]
+    fn an_offer_that_ran_out_stops_the_wait() {
+        let w = waiting().step(ContinueMove::Read {
+            takeover: takeover("expired"),
+            server_time: Time(1),
+        });
+        assert!(matches!(w, Continue::Cancelled { .. }), "{w:?}");
     }
 
     #[test]

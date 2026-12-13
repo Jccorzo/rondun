@@ -34,6 +34,9 @@ pub const KEEP_MS: i64 = 7 * 24 * 3_600_000;
 pub const STREAM_CHECK_MS: i64 = 15_000;
 /// The SSE event name of a change; its `id` is the change's number.
 pub const SSE_EVENT: &str = "change";
+/// The SSE event sent instead of changes when what the reader missed is no longer kept (after
+/// [`KEEP_MS`]). Its `id` is the newest number: read everything again, then go on from it.
+pub const SSE_RESET_EVENT: &str = "reset";
 
 /// One numbered change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

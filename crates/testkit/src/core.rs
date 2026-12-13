@@ -28,7 +28,7 @@ use rules::item::ItemStatus;
 use rules::repository::Home;
 use rules::session::{Agent, PauseReason};
 use rules::setup::{ConnectionWord, DiffSide, SetupChange};
-use rules::takeover::TakeoverState;
+use rules::takeover::TakeoverStatus;
 use rules::words::SessionWord;
 
 /// The demo repository's id.
@@ -375,7 +375,7 @@ impl FakeCore {
         self.state()
             .takeovers
             .iter()
-            .filter(|(_, t)| t.state.known() == Some(TakeoverState::Offered))
+            .filter(|(_, t)| t.status.known() == Some(TakeoverStatus::Offered))
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -389,7 +389,7 @@ impl FakeCore {
             return;
         };
         let new_id = "5e55a1c0-0000-4000-8000-0000000000c1";
-        t.state = TakeoverState::Accepted.into();
+        t.status = TakeoverStatus::Accepted.into();
         t.to_session = Some(SessionId::new(new_id));
         t.from_seq = Some(7);
         let t = t.clone();
@@ -614,7 +614,7 @@ impl FakeCore {
                     });
                 }
                 if let Some(open) = s.takeovers.values().find(|t| {
-                    t.item == offer.item && t.state.known() == Some(TakeoverState::Offered)
+                    t.item == offer.item && t.status.known() == Some(TakeoverStatus::Offered)
                 }) {
                     return refuse(
                         rules::Code::TakeoverOpen,
@@ -636,8 +636,8 @@ impl FakeCore {
                     from_session: holder.session,
                     to_session: None,
                     reason: offer.reason.0.into(),
-                    state: TakeoverState::Offered.into(),
-                    offered_until: minutes(now, 30),
+                    status: TakeoverStatus::Offered.into(),
+                    offered_until: Time(now.0 + rules::takeover::LOCAL_OFFER_LIFETIME.0),
                     from_seq: None,
                 };
                 s.takeovers.insert(id, t.clone());
@@ -654,8 +654,8 @@ impl FakeCore {
                 None => refuse(rules::Code::NotFound, "No such takeover.", None),
             },
             "takeover_cancel" => match s.takeovers.get_mut(&values[2]) {
-                Some(t) if t.state.known() == Some(TakeoverState::Offered) => {
-                    t.state = TakeoverState::Cancelled.into();
+                Some(t) if t.status.known() == Some(TakeoverStatus::Offered) => {
+                    t.status = TakeoverStatus::Cancelled.into();
                     ok(&One {
                         server_time: now,
                         view: t.clone(),
