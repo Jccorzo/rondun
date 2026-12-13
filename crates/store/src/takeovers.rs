@@ -1,0 +1,474 @@
+//! Takeovers on this machine (plan 01, 3.7): another session continues an item's work.
+//!
+//! `rules::takeover` decides every move; the statements here run its decision with the old state
+//! in the `WHERE`. The old agent keeps its claim until the new session's start hook accepts, so
+//! an offer nobody accepts loses nothing. Accepting is one transaction: the offer moves to
+//! `accepted`, the old session to `taken_over`, its claim ends as `taken_over`, the new session
+//! gets a claim with the same paths, and `from_seq` is fixed. From then on the old
+//! conversation's events are refused (`rules::session::closed_conversation_event`).
+
+use crate::error::word;
+use crate::{Result, Store, claims, new_id, sessions};
+use rules::actions::{Actor, Surface};
+use rules::claim::{ClaimMove, ClaimState, ClaimStatus, claim_step};
+use rules::people::Role;
+use rules::session::{SessionMove, session_step};
+use rules::takeover::{
+    AcceptFacts, TakeoverMove, TakeoverReason, TakeoverState, may_offer, takeover_step,
+};
+use rules::{ClosedList, Code, Millis, Refusal};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
+
+/// How long an offer made on this machine can be accepted. The person may print the handover
+/// and start the tool later; a new `continue` replaces an open offer anyway.
+pub const OFFER_FOR: Millis = Millis::hours(24);
+
+/// A takeover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakeoverRow {
+    pub id: String,
+    pub item_id: String,
+    pub from_session: String,
+    pub reason: TakeoverReason,
+    pub state: TakeoverState,
+    pub to_session: Option<String>,
+    /// The checkpoint it continues from, fixed when accepted.
+    pub from_seq: Option<i64>,
+    /// What the new session restated, as JSON, once confirmed.
+    pub restated: Option<String>,
+    pub offered_at: Millis,
+    pub offered_until: Millis,
+}
+
+/// What the new session restates before it edits (`api::requests::TakeoverConfirm`'s parts).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Restated {
+    pub goal: String,
+    pub done: String,
+    pub failed: String,
+    pub next: String,
+    pub test_result: String,
+}
+
+const COLUMNS: &str = "id, item_id, from_session, reason, state, to_session, from_seq, restated, offered_at, offered_until";
+
+fn from_row(r: &Row<'_>) -> Result<TakeoverRow> {
+    Ok(TakeoverRow {
+        id: r.get(0)?,
+        item_id: r.get(1)?,
+        from_session: r.get(2)?,
+        reason: word(&r.get::<_, String>(3)?)?,
+        state: word(&r.get::<_, String>(4)?)?,
+        to_session: r.get(5)?,
+        from_seq: r.get(6)?,
+        restated: r.get(7)?,
+        offered_at: Millis(r.get(8)?),
+        offered_until: Millis(r.get(9)?),
+    })
+}
+
+fn get(tx: &Transaction<'_>, id: &str) -> Result<TakeoverRow> {
+    tx.query_row(
+        &format!("SELECT {COLUMNS} FROM takeovers WHERE id = ?1"),
+        [id],
+        |r| Ok(from_row(r)),
+    )
+    .optional()?
+    .ok_or_else(|| Refusal::with_message(Code::NotFound, "No such takeover on this machine."))?
+}
+
+/// The held claim of an item: `(claim id, session, status now)`.
+fn holder(tx: &Transaction<'_>, item: &str) -> Result<Option<(String, String, ClaimStatus)>> {
+    let row: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT id, session_id, status FROM temp.claim_now WHERE item_id = ?1 AND state = 'held'",
+            [item],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(id, s, status)| Ok((id, s, word(&status)?)))
+        .transpose()
+}
+
+/// Moves the open offer of an item to `cancelled`, if there is one. Its person is the actor.
+fn cancel_open(tx: &Transaction<'_>, item: &str) -> Result<()> {
+    let open: Option<String> = tx
+        .query_row(
+            "SELECT id FROM takeovers WHERE item_id = ?1 AND state = 'offered'",
+            [item],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = open {
+        let to = takeover_step(
+            TakeoverState::Offered,
+            TakeoverMove::Cancel {
+                by_offerer_or_old_session: true,
+            },
+        )?;
+        tx.execute(
+            "UPDATE takeovers SET state = ?1 WHERE id = ?2 AND state = 'offered'",
+            params![to.as_str(), id],
+        )?;
+    }
+    Ok(())
+}
+
+impl Store {
+    /// Offers an item's work to the next session, from the person at this machine
+    /// (`agent-sync continue`). An open offer of the same item, made here before, is replaced.
+    pub fn offer_takeover(
+        &mut self,
+        item: &str,
+        from_session: &str,
+        reason: TakeoverReason,
+        now: Millis,
+    ) -> Result<TakeoverRow> {
+        self.write(now, |tx| {
+            let held = holder(tx, item)?;
+            if let Some((_, session, _)) = &held
+                && session != from_session
+            {
+                return Err(Refusal::with_message(
+                    Code::WrongState,
+                    "Another session holds this item now.",
+                )
+                .into());
+            }
+            cancel_open(tx, item)?;
+            // On one machine, the person at it is the holder's person and owns the repository.
+            let actor = Actor {
+                surface: Surface::Command,
+                role: Some(Role::Owner),
+                is_holders_person: true,
+                is_sender: false,
+            };
+            may_offer(held.map(|(_, _, status)| status), false, &actor)?;
+            let id = new_id();
+            tx.execute(
+                "INSERT INTO takeovers (id, item_id, from_session, reason, state, offered_at,
+                   offered_until) VALUES (?1, ?2, ?3, ?4, 'offered', ?5, ?6)",
+                params![
+                    id,
+                    item,
+                    from_session,
+                    reason.as_str(),
+                    now.0,
+                    (now + OFFER_FOR).0
+                ],
+            )?;
+            get(tx, &id)
+        })
+    }
+
+    /// The new session accepts, from its start hook. One transaction; a retry by the same
+    /// session gives the same answer, any other gets `takeover_gone`. `from_seq` is the newest
+    /// readable checkpoint of the old session, which the caller read from the checkpoints.
+    pub fn accept_takeover(
+        &mut self,
+        id: &str,
+        session: &str,
+        from_seq: Option<i64>,
+        now: Millis,
+    ) -> Result<TakeoverRow> {
+        self.write(now, |tx| {
+            let t = get(tx, id)?;
+            if t.state != TakeoverState::Offered && t.to_session.as_deref() == Some(session) {
+                return Ok(t);
+            }
+            let me = sessions::get(tx, session)?;
+            let held = holder(tx, &t.item_id)?;
+            let facts = AcceptFacts {
+                offered_until: t.offered_until,
+                now,
+                same_session_as_offer: session == t.from_session,
+                session_may_write: me.status.may_write(),
+                held_by_third_session: held
+                    .as_ref()
+                    .is_some_and(|(_, s, _)| *s != t.from_session && *s != session),
+            };
+            let to = takeover_step(t.state, TakeoverMove::Accept(facts))?;
+            let changed = tx.execute(
+                "UPDATE takeovers SET state = ?1, to_session = ?2, from_seq = ?3
+                 WHERE id = ?4 AND state = 'offered' AND offered_until > ?5",
+                params![to.as_str(), session, from_seq, id, now.0],
+            )?;
+            if changed != 1 {
+                return Err(Refusal::new(Code::TakeoverGone).into());
+            }
+            // The old session: `open → taken_over`. Already closed: it stays as it is.
+            let old = sessions::get(tx, &t.from_session)?;
+            if old.state.is_open() {
+                let next = session_step(Some(old.state), SessionMove::TakenOver)?;
+                tx.execute(
+                    "UPDATE sessions SET state = ?1, pause_reason = NULL, ended_at = ?2,
+                       pending_warning = NULL
+                     WHERE id = ?3 AND state = ?4",
+                    params![next.as_str(), now.0, old.id, old.state.as_str()],
+                )?;
+            }
+            // Its claim ends as `taken_over`; the new session gets the item with the same paths.
+            let mut old_claim = None;
+            if let Some((claim, holder_session, _)) = held
+                && holder_session == t.from_session
+            {
+                let next = claim_step(ClaimState::Held, ClaimMove::TakeOver)?;
+                tx.execute(
+                    "UPDATE claims SET state = ?1, ended_at = ?2 WHERE id = ?3 AND state = 'held'",
+                    params![next.as_str(), now.0, claim],
+                )?;
+                old_claim = Some(claim);
+            }
+            let taken = claims::take(tx, &t.item_id, session, None, now)?;
+            if let Some(old) = old_claim {
+                tx.execute(
+                    "INSERT INTO claim_paths (claim_id, path, mode)
+                     SELECT ?1, path, mode FROM claim_paths WHERE claim_id = ?2
+                     ON CONFLICT (claim_id, path) DO NOTHING",
+                    params![taken.claim().id, old],
+                )?;
+            }
+            get(tx, id)
+        })
+    }
+
+    /// The new session restated the goal, what is done, what failed, what is next and the test
+    /// result. Edits wait for this. A repeat answers the same.
+    pub fn confirm_takeover(
+        &mut self,
+        id: &str,
+        restated: &Restated,
+        now: Millis,
+    ) -> Result<TakeoverRow> {
+        self.write(now, |tx| {
+            let t = get(tx, id)?;
+            let to = takeover_step(
+                t.state,
+                TakeoverMove::Confirm {
+                    by_new_session: t.to_session.is_some(),
+                },
+            )?;
+            if t.state == TakeoverState::Confirmed {
+                return Ok(t);
+            }
+            let text = serde_json::to_string(restated)?;
+            let changed = tx.execute(
+                "UPDATE takeovers SET state = ?1, restated = ?2 WHERE id = ?3 AND state = 'accepted'",
+                params![to.as_str(), text, id],
+            )?;
+            if changed != 1 {
+                return Err(Refusal::new(Code::TakeoverGone).into());
+            }
+            get(tx, id)
+        })
+    }
+
+    /// Cancels an open offer: its person, or the old session working again.
+    pub fn cancel_takeover(&mut self, id: &str, now: Millis) -> Result<TakeoverRow> {
+        self.write(now, |tx| {
+            let t = get(tx, id)?;
+            let to = takeover_step(
+                t.state,
+                TakeoverMove::Cancel {
+                    by_offerer_or_old_session: true,
+                },
+            )?;
+            tx.execute(
+                "UPDATE takeovers SET state = ?1 WHERE id = ?2 AND state = 'offered'",
+                params![to.as_str(), id],
+            )?;
+            get(tx, id)
+        })
+    }
+
+    /// One takeover.
+    pub fn takeover(&mut self, id: &str, now: Millis) -> Result<TakeoverRow> {
+        self.read(now, |tx| get(tx, id))
+    }
+
+    /// The takeover a session accepted, if any: the edit hook asks whether edits wait for the
+    /// confirmation (`rules::takeover::edits_wait_for_confirm`).
+    pub fn takeover_of_session(
+        &mut self,
+        session: &str,
+        now: Millis,
+    ) -> Result<Option<TakeoverRow>> {
+        self.read(now, |tx| {
+            tx.query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM takeovers WHERE to_session = ?1
+                     ORDER BY offered_at DESC LIMIT 1"
+                ),
+                [session],
+                |r| Ok(from_row(r)),
+            )
+            .optional()?
+            .transpose()
+        })
+    }
+
+    /// The person's messages in a session, in order, word for word, as the prompt hook saw
+    /// them. They stay on this machine; a checkpoint redacts them before anything leaves.
+    pub fn prompts(&mut self, session: &str, now: Millis) -> Result<Vec<String>> {
+        self.read(now, |tx| {
+            let mut stmt =
+                tx.prepare_cached("SELECT text FROM prompts WHERE session_id = ?1 ORDER BY seq")?;
+            let rows = stmt.query_map([session], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sessions::{Event, EventOutcome};
+    use crate::test_support::{T0, repo, store};
+    use rules::claim::EditVerdict;
+    use rules::session::SessionState;
+    use rules::session::{Agent, HookEvent};
+
+    fn event(external: &str, kind: HookEvent, seq: i64) -> Event {
+        let mut e = crate::sessions::tests::event(kind, seq);
+        e.external_id = external.into();
+        e
+    }
+
+    /// An old session that edited a file (so it holds an item), and a new one that started.
+    fn setup(s: &mut Store) -> (String, String, String) {
+        repo(s);
+        let mut e = event("old", HookEvent::Start, 1);
+        e.agent = api::Word(Agent::ClaudeCode);
+        let old = s.apply_event(&e, T0).unwrap().session.unwrap().id;
+        let mut p = event("old", HookEvent::Prompt, 2);
+        p.prompt = Some("Add a stats command.".into());
+        s.apply_event(&p, T0).unwrap();
+        let mut a = event("old", HookEvent::AfterTools, 3);
+        a.paths = vec!["src/stats.rs".into()];
+        let item = s.apply_event(&a, T0).unwrap().item.unwrap();
+        let mut n = event("new", HookEvent::Start, 4);
+        n.agent = api::Word(Agent::Codex);
+        let new = s.apply_event(&n, T0).unwrap().session.unwrap().id;
+        (old, new, item)
+    }
+
+    #[test]
+    fn continue_moves_the_work_and_the_old_session_is_refused() {
+        let mut s = store();
+        let (old, new, item) = setup(&mut s);
+        assert_eq!(s.prompts(&old, T0).unwrap(), ["Add a stats command."]);
+        let offer = s
+            .offer_takeover(&item, &old, TakeoverReason::Person, T0)
+            .unwrap();
+        assert_eq!(offer.state, TakeoverState::Offered);
+        // Until accepted, the old agent keeps its claim.
+        assert_eq!(
+            s.held_claim(&old, T0).unwrap().unwrap().item_id,
+            item.clone()
+        );
+        let t = s.accept_takeover(&offer.id, &new, Some(3), T0).unwrap();
+        assert_eq!(t.state, TakeoverState::Accepted);
+        assert_eq!(t.from_seq, Some(3));
+        // A retry by the same session answers the same; another session gets takeover_gone.
+        assert_eq!(s.accept_takeover(&offer.id, &new, Some(3), T0).unwrap(), t);
+        assert_eq!(s.session(&old, T0).unwrap().state, SessionState::TakenOver);
+        assert!(s.held_claim(&old, T0).unwrap().is_none());
+        assert_eq!(s.held_claim(&new, T0).unwrap().unwrap().item_id, item);
+        assert_eq!(
+            s.takeover_of_session(&new, T0).unwrap().unwrap().state,
+            TakeoverState::Accepted
+        );
+
+        // The old agent wakes up and tries to edit: refused, and no new session starts.
+        let mut edit = event("old", HookEvent::BeforeEdit, 5);
+        edit.paths = vec!["src/stats.rs".into()];
+        let answer = s.apply_event(&edit, T0).unwrap();
+        assert_eq!(answer.outcome, EventOutcome::Refused);
+        assert_eq!(answer.verdict, Some(EditVerdict::Refuse));
+        assert_eq!(
+            answer.context.as_deref(),
+            Some(rules::session::TAKEN_OVER_MESSAGE)
+        );
+        let later = s
+            .apply_event(&event("old", HookEvent::AfterTools, 6), T0)
+            .unwrap();
+        assert_eq!(later.outcome, EventOutcome::Refused);
+        let repo_id = repo(&mut s).id;
+        assert_eq!(s.open_sessions(&repo_id, T0).unwrap().len(), 1);
+
+        let r = Restated {
+            goal: "g".into(),
+            done: "d".into(),
+            failed: "f".into(),
+            next: "n".into(),
+            test_result: "3 failed".into(),
+        };
+        let c = s.confirm_takeover(&offer.id, &r, T0).unwrap();
+        assert_eq!(c.state, TakeoverState::Confirmed);
+        assert_eq!(s.confirm_takeover(&offer.id, &r, T0).unwrap(), c);
+    }
+
+    #[test]
+    fn an_offer_is_replaced_by_the_next_and_late_ones_are_gone() {
+        let mut s = store();
+        let (old, new, item) = setup(&mut s);
+        let first = s
+            .offer_takeover(&item, &old, TakeoverReason::Person, T0)
+            .unwrap();
+        let second = s
+            .offer_takeover(&item, &old, TakeoverReason::Person, T0)
+            .unwrap();
+        assert_eq!(
+            s.takeover(&first.id, T0).unwrap().state,
+            TakeoverState::Cancelled
+        );
+        assert_eq!(
+            s.accept_takeover(&first.id, &new, None, T0)
+                .unwrap_err()
+                .code(),
+            Some(Code::TakeoverGone)
+        );
+        let late = T0 + OFFER_FOR;
+        assert_eq!(
+            s.accept_takeover(&second.id, &new, None, late)
+                .unwrap_err()
+                .code(),
+            Some(Code::TakeoverGone)
+        );
+        // A session can't take over its own work.
+        assert_eq!(
+            s.accept_takeover(&second.id, &old, None, T0)
+                .unwrap_err()
+                .code(),
+            Some(Code::BadInput)
+        );
+        // Confirming before accepting is refused.
+        let r = Restated {
+            goal: "g".into(),
+            done: "d".into(),
+            failed: String::new(),
+            next: "n".into(),
+            test_result: "ok".into(),
+        };
+        assert_eq!(
+            s.confirm_takeover(&second.id, &r, T0).unwrap_err().code(),
+            Some(Code::TakeoverGone)
+        );
+    }
+
+    #[test]
+    fn resuming_the_old_conversation_on_purpose_starts_an_empty_session() {
+        let mut s = store();
+        let (old, new, item) = setup(&mut s);
+        let offer = s
+            .offer_takeover(&item, &old, TakeoverReason::Person, T0)
+            .unwrap();
+        s.accept_takeover(&offer.id, &new, None, T0).unwrap();
+        let answer = s
+            .apply_event(&event("old", HookEvent::Start, 7), T0)
+            .unwrap();
+        let resumed = answer.session.unwrap();
+        assert_eq!(resumed.generation, 2);
+        assert!(s.held_claim(&resumed.id, T0).unwrap().is_none());
+    }
+}
