@@ -57,6 +57,9 @@ pub struct Core<L: Local + LocalApi + 'static> {
     pub events: broadcast::Sender<SocketEvent>,
     pub now: fn() -> Millis,
     pub health: Mutex<Health>,
+    /// This machine's checkpoints: each round uploads those due (`crate::transfer`). Unset in
+    /// tests that don't need it.
+    pub shelf: std::sync::OnceLock<checkpoint::Shelf>,
 }
 
 impl<L: Local + LocalApi + 'static> Core<L> {
@@ -70,6 +73,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             events: broadcast::channel(256).0,
             now,
             health: Mutex::new(Health::default()),
+            shelf: std::sync::OnceLock::new(),
         })
     }
 
@@ -93,7 +97,15 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             return Some(Stop::SignedOut);
         };
         let now = (self.now)();
-        let result = Sync::new(self.local.clone(), server.clone()).round().await;
+        let mut result = Sync::new(self.local.clone(), server.clone()).round().await;
+        // After the outbox, so a checkpoint never reaches the server before the session's
+        // events saved before it.
+        if let (Ok(_), Some(shelf)) = (&result, self.shelf.get())
+            && let Err(stop) =
+                crate::transfer::pass(self.local.as_ref(), &server, shelf, (self.now)()).await
+        {
+            result = Err(stop);
+        }
         if matches!(result, Err(Stop::SignedOut)) {
             // The token is no longer good: wait for the next sign-in's.
             *self.refused_token.lock().expect("token lock") = server.token().map(str::to_owned);

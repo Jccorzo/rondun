@@ -7,7 +7,7 @@
 //! trait, [`crate::memory::MemoryLocal`] does, for tests.
 
 use api::requests::{Board, Change, JoinAnswer, JoinRequest};
-use api::{ErrorBody, MachineId, RepositoryId, TeamId};
+use api::{ErrorBody, ItemId, MachineId, RepositoryId, SessionId, TeamId};
 use rules::Millis;
 use rules::repository::Home;
 
@@ -136,6 +136,14 @@ pub trait Local: Send + Sync {
 
     /// What the server said about one row, once it is settled.
     fn outcome(&self, seq: i64) -> LocalResult<Option<Settled>>;
+
+    /// The repository of a session on this machine; `None` when this machine doesn't know it.
+    /// The checkpoint uploads ask it (`crate::transfer`).
+    fn session_repository(&self, session: &SessionId) -> LocalResult<Option<RepositoryId>>;
+
+    /// The team's id of an item of a repository: the join's mapping, or its own id when it was
+    /// made after the join (the server got it under that id).
+    fn shared_item(&self, repo: &RepositoryId, item: &ItemId) -> LocalResult<ItemId>;
 }
 
 // ---- The local API: what the socket and the MCP tools ask the store ----

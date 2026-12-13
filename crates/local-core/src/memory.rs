@@ -294,6 +294,14 @@ impl Local for MemoryLocal {
         Ok(self.machine.clone())
     }
 
+    fn session_repository(&self, session: &SessionId) -> LocalResult<Option<RepositoryId>> {
+        Ok(self.with(|m| m.sessions.get(session).map(|(r, _)| r.clone())))
+    }
+
+    fn shared_item(&self, _repo: &RepositoryId, item: &ItemId) -> LocalResult<ItemId> {
+        Ok(self.shared_id(item).unwrap_or_else(|| item.clone()))
+    }
+
     fn team_repositories(&self) -> LocalResult<Vec<Repo>> {
         Ok(self.with(|m| {
             m.repos

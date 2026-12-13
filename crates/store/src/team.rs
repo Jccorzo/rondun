@@ -10,6 +10,57 @@ use rules::repository::{Home, HomeMove, UploadState, home_step};
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
 
+/// Closes the sessions of `repository` on this machine that the board shows closed.
+fn close_what_the_server_closed(
+    tx: &Transaction<'_>,
+    repository: &str,
+    board: &Board,
+    now: Millis,
+) -> Result<()> {
+    use rules::claim::{ClaimMove, ClaimState, claim_step};
+    use rules::session::{SessionMove, SessionState, move_from_server, session_step};
+    for view in &board.sessions {
+        let Some(word) = view.word.known() else {
+            continue;
+        };
+        let here: Option<String> = tx
+            .query_row(
+                "SELECT state FROM sessions WHERE id = ?1 AND repository_id = ?2",
+                params![view.id.as_str(), repository],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(here) = here else { continue };
+        let here: SessionState = crate::error::word(&here)?;
+        let Some(mv) = move_from_server(here, word) else {
+            continue;
+        };
+        let next = session_step(Some(here), mv)?;
+        let changed = tx.execute(
+            "UPDATE sessions SET state = ?1, pause_reason = NULL, ended_at = ?2,
+               pending_warning = NULL
+             WHERE id = ?3 AND state = ?4",
+            params![next.as_str(), now.0, view.id.as_str(), here.as_str()],
+        )?;
+        if changed != 1 {
+            continue;
+        }
+        let claim_move = if mv == SessionMove::TakenOver {
+            ClaimMove::TakeOver
+        } else {
+            ClaimMove::Release {
+                by_its_session_or_person: true,
+            }
+        };
+        let claim_next = claim_step(ClaimState::Held, claim_move)?;
+        tx.execute(
+            "UPDATE claims SET state = ?1, ended_at = ?2 WHERE session_id = ?3 AND state = 'held'",
+            params![claim_next.as_str(), now.0, view.id.as_str()],
+        )?;
+    }
+    Ok(())
+}
+
 /// The copy of a team repository's board, and how current it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TeamCopy {
@@ -212,6 +263,11 @@ impl Store {
 
     /// Saves the team's board as this machine's copy. Compare and set: a copy with a lower
     /// `last_seq` than the stored one is not saved. Whether it was saved.
+    ///
+    /// In the same write, this machine's sessions that the board shows closed (taken over on
+    /// another machine, ended or revoked there) are closed here too
+    /// (`rules::session::move_from_server`), with their claims, so their next event and edit are
+    /// refused. Nothing is queued for them: the server already decided.
     pub fn save_copy(
         &mut self,
         repository: &str,
@@ -228,6 +284,9 @@ impl Store {
                  WHERE excluded.last_seq >= team_copies.last_seq",
                 params![repository, last_seq, as_of.0, serde_json::to_string(board)?],
             )?;
+            if n == 1 {
+                close_what_the_server_closed(tx, repository, board, now)?;
+            }
             Ok(n == 1)
         })
     }
@@ -751,5 +810,75 @@ mod tests {
         assert_eq!(copy.last_seq, 7);
         assert_eq!(copy.board.server_time, api::Time(3));
         assert_eq!(s.feed_position(&r.id, T0).unwrap(), 7);
+    }
+
+    #[test]
+    fn a_session_the_board_shows_taken_over_is_closed_here_and_its_edits_refused() {
+        use rules::session::{HookEvent, SessionState, SessionWord};
+        let mut s = store();
+        let r = repo(&mut s);
+        let item = s.add_issue(&r.id, 42, "Login", T0).unwrap();
+        let seq = s
+            .start_join(&r.id, "team-1", std::slice::from_ref(&item), T0)
+            .unwrap();
+        let answer = JoinAnswer {
+            server_time: api::Time(T0.0),
+            repository: api::RepositoryId::new("server-repo"),
+            items: vec![JoinMapping {
+                local_id: api::ItemId::new(&item),
+                id: api::ItemId::new("shared-42"),
+            }],
+        };
+        s.join_answered(seq, &answer, T0).unwrap();
+        let sess = s
+            .apply_event(&crate::sessions::tests::event(HookEvent::Start, 1), T0)
+            .unwrap()
+            .session
+            .unwrap();
+        s.claim(&item, &sess.id, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
+        let view = |word: SessionWord| api::views::SessionView {
+            id: api::SessionId::new(&sess.id),
+            handle: api::SessionHandle::new(&sess.handle),
+            agent: rules::session::Agent::ClaudeCode.into(),
+            person: None,
+            machine: api::MachineRef {
+                id: api::MachineId::new("m-1"),
+                name: "laptop".into(),
+            },
+            word: word.into(),
+            pause_reason: None,
+            item: None,
+            last_event_at: api::Time(T0.0),
+            ended_at: None,
+            share: rules::repository::ShareStatus::Shared.into(),
+            touched: vec![],
+            actions: vec![],
+        };
+        // Still working on the server: nothing changes here.
+        let mut b = board(&r, 1);
+        b.sessions = vec![view(SessionWord::Working)];
+        assert!(s.save_copy(&r.id, &b, 1, T0, T0).unwrap());
+        assert_eq!(
+            s.session(&sess.id, T0).unwrap().state,
+            SessionState::Working
+        );
+        // Taken over on another machine.
+        b.sessions = vec![view(SessionWord::TakenOver)];
+        assert!(s.save_copy(&r.id, &b, 2, T0, T0).unwrap());
+        assert_eq!(
+            s.session(&sess.id, T0).unwrap().state,
+            SessionState::TakenOver
+        );
+        assert!(s.held_claim(&sess.id, T0).unwrap().is_none());
+        // Its late edit is refused here, before anything is sent.
+        let mut edit = crate::sessions::tests::event(HookEvent::BeforeEdit, 2);
+        edit.paths = vec!["src/login.rs".into()];
+        let answer = s.apply_event(&edit, T0).unwrap();
+        assert_eq!(answer.outcome, crate::EventOutcome::Refused);
+        assert_eq!(answer.verdict, Some(rules::claim::EditVerdict::Refuse));
+        // An older copy changes nothing, and closing twice is a no-op.
+        assert!(!s.save_copy(&r.id, &b, 1, T0, T0).unwrap());
+        assert!(s.save_copy(&r.id, &b, 3, T0, T0).unwrap());
     }
 }

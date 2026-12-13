@@ -73,6 +73,8 @@ scopes:
       - "crates/testkit/**"
       - "crates/api/Cargo.toml"
       - "crates/api/src/**"
+      - "crates/platform/Cargo.toml"
+      - "crates/platform/src/**"
       - "crates/rules/Cargo.toml"
       - "crates/rules/src/**"
       - "Cargo.toml"

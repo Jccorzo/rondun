@@ -20,12 +20,17 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
 /// another branch's new version takes the next number (the test refuses two of one number).
-pub const MIGRATIONS: &[(i64, Step)] = &[(1, version_1), (2, version_2), (3, version_3)];
+pub const MIGRATIONS: &[(i64, Step)] = &[
+    (1, version_1),
+    (2, version_2),
+    (3, version_3),
+    (4, version_4),
+];
 
 /// The SQL of one version's step.
 pub type Step = fn() -> String;
@@ -296,9 +301,56 @@ CREATE INDEX takeovers_to ON takeovers (to_session);
     )
 }
 
-/// The SQL that makes version 3 from version 2: settings changes (plan 01, 2 "Changing a tool's
-/// settings"), kept before in the settings writer's own file.
+/// The SQL that makes version 3 from version 2: a takeover offered on the team server is kept
+/// too (`on_server = 1`), so this machine's start hook can accept it and its edit hook can wait
+/// for the confirmation. Its old session may be a teammate's, which this machine never saw, so
+/// `from_session` no longer references `sessions`. The table is made again and its rows copied:
+/// SQLite can't drop a reference in place.
 pub fn version_3() -> String {
+    use rules::takeover::{TakeoverReason, TakeoverState};
+    let accepted = quoted(&[TakeoverState::Accepted, TakeoverState::Confirmed]);
+    format!(
+        r#"
+CREATE TABLE takeovers_3 (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES items ON DELETE CASCADE,
+  -- The session the work comes from: this machine's, or (on_server = 1) any of the team's.
+  from_session TEXT NOT NULL,
+  -- 1: the team server made the offer and decides its moves; this machine keeps a copy and
+  -- sends its accept and confirm through the outbox. 0: made and decided on this machine.
+  on_server INTEGER NOT NULL DEFAULT 0 CHECK (on_server IN (0, 1)),
+  reason TEXT NOT NULL {reason},
+  state TEXT NOT NULL {state},
+  to_session TEXT REFERENCES sessions ON DELETE CASCADE,
+  -- The checkpoint it continues from, fixed when accepted.
+  from_seq INTEGER,
+  -- What the new session restated, as JSON: exactly when confirmed.
+  restated TEXT,
+  offered_at INTEGER NOT NULL,
+  offered_until INTEGER NOT NULL,
+  CHECK ((state IN ({accepted})) = (to_session IS NOT NULL)),
+  CHECK ((state = '{confirmed}') = (restated IS NOT NULL)),
+  CHECK (to_session IS NULL OR to_session <> from_session)
+) STRICT;
+INSERT INTO takeovers_3 (id, item_id, from_session, on_server, reason, state, to_session,
+                         from_seq, restated, offered_at, offered_until)
+  SELECT id, item_id, from_session, 0, reason, state, to_session, from_seq, restated,
+         offered_at, offered_until FROM takeovers;
+DROP TABLE takeovers;
+ALTER TABLE takeovers_3 RENAME TO takeovers;
+CREATE UNIQUE INDEX takeovers_one_offer ON takeovers (item_id) WHERE state = '{offered}';
+CREATE INDEX takeovers_to ON takeovers (to_session);
+"#,
+        reason = check_in::<TakeoverReason>("reason"),
+        state = check_in::<TakeoverState>("state"),
+        confirmed = TakeoverState::Confirmed.as_str(),
+        offered = TakeoverState::Offered.as_str(),
+    )
+}
+
+/// The SQL that makes version 4 from version 3: settings changes (plan 01, 2 "Changing a tool's
+/// settings"), kept before in the settings writer's own file.
+pub fn version_4() -> String {
     use rules::setup::SetupState;
     let live = quoted(&[SetupState::Planned, SetupState::Applied]);
     let kept = quoted(&[SetupState::Applied, SetupState::Undone]);
@@ -357,7 +409,7 @@ fn sessions_without_handle() -> String {
     };
     format!(
         r#"
-CREATE TABLE sessions_3 (
+CREATE TABLE sessions_4 (
   id TEXT PRIMARY KEY,
   repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
   attended INTEGER NOT NULL DEFAULT 1 CHECK (attended IN (0, 1)),
@@ -385,14 +437,14 @@ CREATE TABLE sessions_3 (
   CHECK ((state = '{paused}') = (pause_reason IS NOT NULL)),
   CHECK ((state IN ({closed})) = (ended_at IS NOT NULL))
 ) STRICT;
-INSERT INTO sessions_3 (id, repository_id, attended, agent, external_id, machine_id, generation,
+INSERT INTO sessions_4 (id, repository_id, attended, agent, external_id, machine_id, generation,
     state, pause_reason, started_at, last_event_at, last_event_seq, fresh_until, ended_at,
     parent_external_id, title, pending_warning, transcript_path)
   SELECT id, repository_id, attended, agent, external_id, machine_id, generation, state,
     pause_reason, started_at, last_event_at, last_event_seq, fresh_until, ended_at,
     parent_external_id, title, pending_warning, transcript_path FROM sessions;
 DROP TABLE sessions;
-ALTER TABLE sessions_3 RENAME TO sessions;
+ALTER TABLE sessions_4 RENAME TO sessions;
 CREATE UNIQUE INDEX sessions_one_open ON sessions (repository_id, agent, machine_id, external_id)
   WHERE state IN ({open});
 CREATE UNIQUE INDEX sessions_generation
@@ -810,6 +862,16 @@ INSERT INTO takeovers (id, item_id, from_session, reason, state, offered_at, off
         ),
         (
             3,
+            r#"
+INSERT INTO items (id, repository_id, source, number, title, tracker_updated_at, created_at)
+  VALUES ('item-43', 'repo-team', 'github', 43, 'Speed up the search', 100, 3000);
+INSERT INTO takeovers (id, item_id, from_session, on_server, reason, state, offered_at,
+    offered_until)
+  VALUES ('take-team', 'item-43', 'sess-of-a-teammate', 1, 'limit', 'offered', 3100, 3600000);
+"#,
+        ),
+        (
+            4,
             r#"
 INSERT INTO checkouts (repository_id, folder, first_seen_at, last_seen_at)
   VALUES ('repo-team', '/home/ana/work/shop', 1000, 2000);

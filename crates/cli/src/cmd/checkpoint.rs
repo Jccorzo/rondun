@@ -182,6 +182,7 @@ fn show(json: bool) -> Done {
     if list.is_empty() {
         println!("No saved work in this repository.");
     }
+    print_withdrawals(&shelf()?);
     for s in &list {
         let f = &s.facts;
         let item = f
@@ -211,38 +212,54 @@ fn show(json: bool) -> Done {
     Ok(Exit::Done)
 }
 
+/// Deletes saved work here at once, and on the team server through the core: what was (or may
+/// have been) uploaded gets a `withdrawing` record the core's next pass sends
+/// (`checkpoint::Shelf::withdraw`). Nothing here says the server deleted it before it answers.
 fn delete(session: Option<String>) -> Done {
+    use checkpoint::shelf::Deleted;
     let shelf = shelf()?;
-    let n = match session {
-        Some(s) => shelf.delete_session(&s).map_err(unexpected)?,
+    let now = now();
+    let mut results = Vec::new();
+    match session {
+        Some(s) => results.extend(shelf.withdraw_session(&s, now).map_err(unexpected)?),
         None => {
             let repo = here_repo()?;
-            let mut n = 0;
-            for s in of_this_repository(&shelf, &repo, Millis(0)) {
-                n += shelf.delete_session(&s.facts.session).map_err(unexpected)?;
+            let mut sessions: Vec<String> = of_this_repository(&shelf, &repo, Millis(0))
+                .into_iter()
+                .map(|s| s.facts.session)
+                .collect();
+            sessions.dedup();
+            for s in sessions {
+                results.extend(shelf.withdraw_session(&s, now).map_err(unexpected)?);
             }
-            n
         }
-    };
-    println!("Deleted {n} saved checkpoints.");
+    }
+    let here = results.iter().filter(|d| **d != Deleted::No).count();
+    let server = results.iter().filter(|d| **d == Deleted::ServerToo).count();
+    if server == 0 {
+        println!("Deleted {here} saved checkpoints.");
+    } else {
+        println!("Deleted {here} saved checkpoints here; deleting {server} on the team server…");
+        println!("The background process does it when it reaches the server.");
+    }
     Ok(Exit::Done)
+}
+
+/// What the person deleted here and the team server hasn't answered yet.
+fn print_withdrawals(shelf: &checkpoint::Shelf) {
+    let pending = shelf.withdrawals();
+    if !pending.is_empty() {
+        println!(
+            "Deleted here; deleting {} on the team server…",
+            pending.len()
+        );
+    }
 }
 
 /// The values a handover hides: the repository's `.env*` values, the home folder, and the git
 /// author's name and address.
 fn redactor_for(top: &Path) -> Redactor {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut author = Vec::new();
-    if let Ok(repo) = Repo::discover(top) {
-        for key in ["user.name", "user.email"] {
-            if let Ok(v) = repo.text(&Default::default(), &["config", "--get", key])
-                && !v.is_empty()
-            {
-                author.push(v);
-            }
-        }
-    }
-    Redactor::for_repository(top, home.as_deref(), &author)
+    Redactor::for_checkout(top)
 }
 
 fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<PathBuf>) -> Done {
@@ -339,6 +356,29 @@ fn continue_work(
     let shelf = shelf()?;
     let list = of_this_repository(&shelf, &repo, now);
     let mut store = open_store()?;
+    // A team's repository: the team server decides the takeover, and the work may come from
+    // another machine.
+    if let Some(row) = team_repository(&mut store, &repo, now)? {
+        let wanted = match item.clone().or_else(|| {
+            list.first()
+                .and_then(|s| s.facts.item.as_ref().map(|i| i.id.clone()))
+        }) {
+            Some(w) => w,
+            None => return Err(wrong("name the item to continue, such as 42")),
+        };
+        return continue_from_team(
+            &mut store,
+            &row,
+            &repo,
+            &wanted,
+            Launch {
+                tool,
+                here,
+                worktree,
+                print,
+            },
+        );
+    }
     let saved = match &item {
         Some(wanted) => list
             .into_iter()
@@ -442,6 +482,223 @@ fn continue_work(
         None => println!("Nobody holds the work now: nothing to take over."),
     }
 
+    start_tool(tool, print, &folder, &h, &takeover_id)
+}
+
+/// How the next tool is started, as `continue` was asked.
+struct Launch {
+    tool: Option<Agent>,
+    here: bool,
+    worktree: Option<String>,
+    print: bool,
+}
+
+/// This folder's repository in the store, when its home is a team's.
+fn team_repository(
+    store: &mut store::Store,
+    repo: &Repo,
+    now: Millis,
+) -> Result<Option<store::RepositoryRow>, Failure> {
+    let Some(found) = super::hook::repo::find(&repo.top) else {
+        return Ok(None);
+    };
+    let row = store
+        .repository_by_key(&found.root_key, now)
+        .map_err(store_failure)?;
+    Ok(row.filter(|r| r.home == rules::repository::Home::Team))
+}
+
+/// `continue` in a team's repository (plan 01, 3.7): the takeover is offered on the team
+/// server and recorded here for the hooks; the newest checkpoint is read from the server
+/// (from this machine or another) and opened; the code goes into a new worktree, or into this
+/// folder with `--here`; the handover is written and the tool starts with the takeover's id.
+/// Its start hook accepts; the accept and the confirm reach the server through the outbox.
+fn continue_from_team(
+    store: &mut store::Store,
+    row: &store::RepositoryRow,
+    repo: &Repo,
+    wanted: &str,
+    launch: Launch,
+) -> Done {
+    use api::requests::{One, TakeoverOffer};
+    use api::views::TakeoverView;
+    use local_core::net::Reply;
+    let now = now();
+    let item = store
+        .item_by_ref(&row.id, wanted, now)
+        .map_err(|_| wrong(format!("no item {wanted} in this repository")))?;
+    let shared = store
+        .shared_id(&row.id, &item.id, now)
+        .map_err(store_failure)?
+        .unwrap_or_else(|| item.id.clone());
+    let (Some(team), Some(team_repo)) = (&row.team_id, &row.team_repository_id) else {
+        return Err(wrong("this repository's join isn't finished yet"));
+    };
+    let folders = folders()?;
+    let secrets = platform::secrets::system(&folders).map_err(unexpected)?;
+    let net = local_core::net::NetConfig::from_env().map_err(unexpected)?;
+    let http = local_core::net::http_client(&net).map_err(unexpected)?;
+    let server = local_core::config::signed_in_server(&folders, secrets.as_ref(), &http)
+        .map_err(unexpected)?
+        .ok_or_else(|| wrong("this machine isn't signed in: run `agent-sync sign-in` first"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(unexpected)?;
+
+    // The offer. Nobody holding the item leaves nothing to take over: the code still comes.
+    let id = store::new_id();
+    let offer = TakeoverOffer {
+        item: api::ItemId::new(&shared),
+        reason: api::Word(TakeoverReason::Person),
+    };
+    let params = [team.as_str(), team_repo.as_str(), id.as_str()];
+    let offered: Option<TakeoverView> = match runtime.block_on(
+        server.route::<_, One<TakeoverView>>("takeover_offer", &params, None, Some(&offer)),
+    ) {
+        Reply::Done { answer, .. } => Some(answer.view),
+        Reply::Refused { body, .. } if body.error.code.known() == Some(rules::Code::WrongState) => {
+            None
+        }
+        Reply::Refused { body, .. } | Reply::NotMember(body) | Reply::UpdateRequired(body) => {
+            let code = body.error.code.known();
+            return Err(Failure(
+                code.map(Exit::for_refusal).unwrap_or(Exit::Unexpected),
+                format!("the team refused the takeover: {}", body.error.message),
+            ));
+        }
+        Reply::SignedOut => return Err(wrong("this machine was signed out: sign in again")),
+        Reply::NoAnswer(why) => {
+            return Err(unexpected(format!("the team server didn't answer: {why}")));
+        }
+    };
+
+    // The newest saved work of the item, opened.
+    let incoming = runtime
+        .block_on(local_core::upload::download(
+            &server,
+            team,
+            team_repo,
+            &api::ItemId::new(&shared),
+        ))
+        .map_err(|e| unexpected(format!("the saved work couldn't be read: {e:?}")))?
+        .ok_or_else(|| wrong(format!("the team has no saved work for item {wanted}")))?;
+    let mut facts: checkpoint::facts::Facts = serde_json::from_value(incoming.facts.clone())
+        .map_err(|e| unexpected(format!("the saved work's facts: {e}")))?;
+    // The facts name the item by the team's id; this machine knows it by its own.
+    if let Some(i) = &mut facts.item {
+        i.id = item.id.clone();
+        i.number = item.number;
+        i.title = Some(item.title.clone());
+    }
+    let session = incoming.checkpoint.session.as_str().to_owned();
+    let seq = incoming.checkpoint.seq;
+    let file = |name: &str| incoming.files.iter().find(|f| f.name == name);
+    let bundle = file(checkpoint::capture::BUNDLE_FILE)
+        .ok_or_else(|| unexpected("the saved work has no code bundle"))?;
+    let shelf = shelf()?;
+    let dir = shelf
+        .root()
+        .join(".incoming")
+        .join(format!("{}-{seq}", short(&session)));
+    std::fs::create_dir_all(&dir).map_err(unexpected)?;
+    let bundle_path = dir.join(checkpoint::capture::BUNDLE_FILE);
+    platform::replace_file(&bundle_path, &bundle.bytes).map_err(unexpected)?;
+    let conversation = match file(checkpoint::shelf::CONVERSATION_FILE) {
+        Some(f) => transcript::from_team(&f.bytes),
+        None => Err(facts
+            .conversation_note
+            .clone()
+            .unwrap_or_else(|| "this team stores code only, not conversations".into())),
+    };
+
+    // Where the new agent works.
+    let base = facts
+        .code
+        .base
+        .clone()
+        .ok_or_else(|| wrong("the saved work has no base commit"))?;
+    let branch = format!("agent-sync/continue-{}-{seq}", short(&session));
+    let folder = if launch.here {
+        restore::into_folder(&repo.top, &bundle_path, &base, &branch).map_err(wrong)?;
+        repo.top.clone()
+    } else {
+        let path = launch
+            .worktree
+            .filter(|w| !w.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let name = repo
+                    .top
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "work".into());
+                repo.top
+                    .with_file_name(format!("{name}.continue-{}-{seq}", short(&session)))
+            });
+        restore::into_worktree(&repo.top, &bundle_path, &base, &path, &branch)
+            .map_err(|e| unexpected(format!("{e} (fetch the base commit {base} first)")))?;
+        path
+    };
+
+    // The offer, recorded for this machine's hooks.
+    if let Some(t) = &offered {
+        store
+            .record_team_offer(
+                t.id.as_str(),
+                &item.id,
+                t.from_session.as_str(),
+                t.reason.known().unwrap_or(TakeoverReason::Person),
+                Millis(t.offered_until.0),
+                now,
+            )
+            .map_err(store_failure)?;
+    }
+
+    let h: Handover = handover::build(
+        &handover::Context {
+            facts: &facts,
+            conversation,
+            // Restored just now: in this folder it is as it was at the checkpoint.
+            drift: launch.here.then(Vec::new),
+            folder: &folder,
+        },
+        &redactor_for(&folder),
+    );
+    let written = handover::write(&folder, &h).map_err(unexpected)?;
+    println!("Saved work: checkpoint {seq} of session {session}, from the team.");
+    if launch.here {
+        println!("Code restored into this folder: {}", folder.display());
+    } else {
+        println!("Code restored into a new worktree: {}", folder.display());
+    }
+    println!("Handover: {}", written.display());
+    match &offered {
+        Some(t) => println!(
+            "Takeover {} offered; the new session takes the item when it starts.",
+            t.id.as_str()
+        ),
+        None => println!("Nobody holds the work now: nothing to take over."),
+    }
+    let takeover_id = offered
+        .as_ref()
+        .map(|t| t.id.as_str().to_owned())
+        .unwrap_or_default();
+    start_tool(launch.tool, launch.print, &folder, &h, &takeover_id)
+}
+
+fn short(session: &str) -> String {
+    session.chars().take(8).collect()
+}
+
+/// Prints how to start the next tool, or starts it.
+fn start_tool(
+    tool: Option<Agent>,
+    print: bool,
+    folder: &Path,
+    h: &Handover,
+    takeover_id: &str,
+) -> Done {
     let tools: Vec<Agent> = match tool {
         Some(t) => vec![t],
         None => Agent::ALL.to_vec(),
@@ -449,30 +706,30 @@ fn continue_work(
     if tool.is_none() || print {
         println!("\nStart the next agent in that folder:");
         for t in tools {
-            let l = handover::launch(t, &folder, &h.prompt, &takeover_id);
+            let l = handover::launch(t, folder, &h.prompt, takeover_id);
             if let Some(note) = &l.note {
                 println!("  {note}");
             }
             println!(
                 "  {}: cd {} && {}",
                 t.label(),
-                shell_quote(&folder),
+                shell_quote(folder),
                 l.line()
             );
         }
         return Ok(Exit::Done);
     }
     let t = tools[0];
-    let l = handover::launch(t, &folder, &h.prompt, &takeover_id);
+    let l = handover::launch(t, folder, &h.prompt, takeover_id);
     if !l.starts {
         if let Some(note) = &l.note {
             println!("{note}");
         }
-        println!("cd {} && {}", shell_quote(&folder), l.line());
+        println!("cd {} && {}", shell_quote(folder), l.line());
         return Ok(Exit::Done);
     }
     let mut cmd = std::process::Command::new(&l.program);
-    cmd.args(&l.args).current_dir(&folder);
+    cmd.args(&l.args).current_dir(folder);
     for (k, v) in &l.env {
         cmd.env(k, v);
     }
@@ -482,7 +739,7 @@ fn continue_work(
             println!(
                 "Couldn't start {} ({e}). Run this instead:\ncd {} && {}",
                 t.label(),
-                shell_quote(&folder),
+                shell_quote(folder),
                 l.line()
             );
             Ok(Exit::Done)

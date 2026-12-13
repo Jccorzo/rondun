@@ -1,0 +1,281 @@
+//! The checkpoint outbox against the test server: each checkpoint saved for a team repository
+//! is uploaded by the core's pass, once, in the repository's mode.
+//!
+//! - Only the newest of a session is sent; older waiting ones are skipped as superseded.
+//! - A pass without an answer leaves it waiting; the next pass (or the first after a restart)
+//!   sends it, and a pass after that sends nothing.
+//! - `off` skips it; `conversation` sends the redacted conversation, which opens on the reader.
+
+use api::{ItemId, MachineId, SessionId};
+use checkpoint::shelf::{CONVERSATION_FILE, UploadRecord};
+use checkpoint::{Shelf, Take};
+use local_core::memory::MemoryLocal;
+use local_core::net::{NetConfig, Server, http_client};
+use local_core::sync::{Stop, Sync};
+use local_core::transfer;
+use rules::Millis;
+use rules::checkpoint::{CheckpointMode, CheckpointUpload};
+use rules::repository::CheckpointSetting;
+use rules::session::Agent;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use testkit::server::{FakeServer, new_id};
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", dir)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// A repository with one commit and an uncommitted change.
+fn work(root: &Path) -> PathBuf {
+    let work = root.join("shop");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("src/login.rs"), "fn login() {}\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "first"]);
+    work
+}
+
+struct Fixture {
+    fake: FakeServer,
+    local: Arc<MemoryLocal>,
+    server: Server,
+    repo: api::RepositoryId,
+    team: api::TeamId,
+    item: ItemId,
+    session: SessionId,
+    shelf: Shelf,
+    work: PathBuf,
+    root: PathBuf,
+}
+
+impl Fixture {
+    async fn new(name: &str) -> Fixture {
+        let root = std::env::temp_dir().join(format!("transfer-{name}-{}", new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = FakeServer::start().await;
+        let ana = fake.add_person("Ana");
+        let team = fake.add_team(&ana);
+        let id = MachineId::new(new_id());
+        let token = fake.add_machine(&ana, &id, "mac");
+        let local = Arc::new(MemoryLocal::new(id));
+        let repo = local.add_repository("github:1001", "shop");
+        let item = local.add_item(&repo, Some(42), "Fix the login page");
+        local
+            .start_join(&repo, &team, std::slice::from_ref(&item))
+            .unwrap();
+        let server = Server::new(
+            http_client(&NetConfig::default()).unwrap(),
+            &fake.url,
+            Some(token),
+        );
+        let (session, _) = local.start_session(&repo, testkit::NOW.into());
+        let f = Fixture {
+            fake,
+            local,
+            server,
+            repo,
+            team,
+            item,
+            session,
+            shelf: Shelf::new(root.join("checkpoints")),
+            work: work(&root),
+            root,
+        };
+        f.round().await;
+        f
+    }
+
+    async fn round(&self) {
+        Sync::new(self.local.clone(), self.server.clone())
+            .round()
+            .await
+            .unwrap();
+    }
+
+    fn server_repo(&self) -> api::RepositoryId {
+        self.local.team_repository(&self.repo).unwrap()
+    }
+
+    /// The agent edits, then the hook saves a checkpoint at `at`.
+    fn save(&self, content: &str, at: i64, transcript: Option<&Path>) -> i64 {
+        std::fs::write(self.work.join("src/login.rs"), content).unwrap();
+        let redactor = checkpoint::redact::Redactor::new();
+        let saved = self
+            .shelf
+            .take(Take {
+                session: self.session.as_str(),
+                agent: Agent::ClaudeCode,
+                item: Some(checkpoint::facts::ItemRef {
+                    id: self.item.as_str().to_owned(),
+                    number: Some(42),
+                    title: Some("Fix the login page".into()),
+                }),
+                mode: CheckpointMode::Conversation,
+                now: Millis(at),
+                folder: &self.work,
+                transcript_path: transcript,
+                hook_prompts: vec!["Fix the login page".into()],
+                redactor: &redactor,
+            })
+            .unwrap();
+        saved.seq()
+    }
+
+    async fn pass(&self, at: i64) -> Result<transfer::Pass, Stop> {
+        transfer::pass(self.local.as_ref(), &self.server, &self.shelf, Millis(at)).await
+    }
+
+    fn upload(&self, seq: i64) -> CheckpointUpload {
+        self.shelf
+            .upload_record(self.session.as_str(), seq)
+            .and_then(|r: UploadRecord| r.upload())
+            .unwrap()
+    }
+
+    async fn download(&self) -> local_core::upload::Incoming {
+        let team = &self.team;
+        let shared = self.local.shared_id(&self.item).unwrap();
+        local_core::upload::download(
+            &self.server,
+            team.as_str(),
+            self.server_repo().as_str(),
+            &shared,
+        )
+        .await
+        .unwrap()
+        .expect("a checkpoint on the server")
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+const T: i64 = 1_797_000_000_000;
+
+#[tokio::test]
+async fn the_newest_checkpoint_is_uploaded_once_and_a_lost_answer_is_sent_again() {
+    let f = Fixture::new("once").await;
+    let first = f.save("fn login() { 1 }\n", T, None);
+    let second = f.save("fn login() { 2 }\n", T + 1_000, None);
+    let done = f.pass(T + 2_000).await.unwrap();
+    let s = f.session.as_str().to_owned();
+    assert_eq!(done.sent, [(s.clone(), second)]);
+    assert_eq!(done.skipped, [(s.clone(), first)]);
+    assert_eq!(f.upload(first), CheckpointUpload::Skipped);
+    assert_eq!(f.upload(second), CheckpointUpload::Sent);
+    // On the server: the newest work, opened with its key.
+    let got = f.download().await;
+    assert_eq!(got.checkpoint.seq, second);
+    let bundle = got
+        .files
+        .iter()
+        .find(|x| x.name == checkpoint::capture::BUNDLE_FILE)
+        .unwrap();
+    let local = f.shelf.load(&s, second).unwrap();
+    assert_eq!(bundle.bytes, std::fs::read(local.bundle()).unwrap());
+    // `code` is the test server's setting: no conversation leaves the machine.
+    assert!(got.files.iter().all(|x| x.name != CONVERSATION_FILE));
+    assert_eq!(got.facts["mode"], "code");
+    // Nothing more to send.
+    let begins = f.fake.count("checkpoint_begin");
+    assert_eq!(f.pass(T + 3_000).await.unwrap(), transfer::Pass::default());
+    assert_eq!(f.fake.count("checkpoint_begin"), begins);
+
+    // The network is down: the next one stays waiting, and is sent when it is back.
+    let third = f.save("fn login() { 3 }\n", T + 4_000, None);
+    f.fake.set_reachable(false);
+    assert!(matches!(f.pass(T + 5_000).await, Err(Stop::NoAnswer(_))));
+    assert_eq!(f.upload(third), CheckpointUpload::Waiting);
+    f.fake.set_reachable(true);
+    let done = f.pass(T + 6_000).await.unwrap();
+    assert_eq!(done.sent, [(s.clone(), third)]);
+    assert_eq!(f.download().await.checkpoint.seq, third);
+}
+
+#[tokio::test]
+async fn the_repository_setting_decides_what_leaves_the_machine() {
+    let f = Fixture::new("setting").await;
+    let s = f.session.as_str().to_owned();
+    f.fake
+        .set_checkpoints(&f.server_repo(), CheckpointSetting::Off);
+    let off = f.save("fn login() { 1 }\n", T, None);
+    let done = f.pass(T + 1_000).await.unwrap();
+    assert_eq!(done.skipped, [(s.clone(), off)]);
+    assert_eq!(f.upload(off), CheckpointUpload::Skipped);
+    assert_eq!(f.fake.count("checkpoint_begin"), 0);
+
+    // Conversations on: the conversation goes too, redacted, and opens on the reader.
+    let mut agent = testkit::fake_agent::FakeAgent::new(&f.root.join("t"), "conv-1");
+    agent.user("Fix the login page.");
+    agent.say("Done; the tests pass.");
+    f.fake
+        .set_checkpoints(&f.server_repo(), CheckpointSetting::Conversation);
+    let talk = f.save("fn login() { 2 }\n", T + 2_000, Some(&agent.transcript));
+    let done = f.pass(T + 3_000).await.unwrap();
+    assert_eq!(done.sent, [(s.clone(), talk)]);
+    let got = f.download().await;
+    assert_eq!(got.facts["mode"], "conversation");
+    let file = got
+        .files
+        .iter()
+        .find(|x| x.name == CONVERSATION_FILE)
+        .expect("the conversation");
+    let t = checkpoint::transcript::from_team(&file.bytes).unwrap();
+    assert!(!t.entries.is_empty(), "{t:?}");
+}
+
+#[tokio::test]
+async fn a_checkpoint_deleted_here_is_deleted_on_the_server_after_a_crash_too() {
+    use checkpoint::shelf::Deleted;
+    let f = Fixture::new("delete").await;
+    let s = f.session.as_str().to_owned();
+    let seq = f.save("fn login() { 1 }\n", T, None);
+    f.pass(T + 1_000).await.unwrap();
+    assert_eq!(
+        f.fake.checkpoint_state(&f.session, seq),
+        Some(rules::checkpoint::CheckpointState::Stored)
+    );
+    // The person deletes it while the server can't be reached: gone here, waiting there.
+    f.fake.set_reachable(false);
+    assert_eq!(
+        f.shelf.withdraw(&s, seq, Millis(T + 2_000)).unwrap(),
+        Deleted::ServerToo
+    );
+    assert!(f.shelf.load(&s, seq).is_none());
+    assert!(matches!(f.pass(T + 3_000).await, Err(Stop::NoAnswer(_))));
+    assert_eq!(f.shelf.withdrawals(), [(s.clone(), seq)]);
+    // The core dies and starts again (a new shelf over the same folder): its first pass
+    // finishes the delete.
+    f.fake.set_reachable(true);
+    let shelf = Shelf::new(f.root.join("checkpoints"));
+    let done = transfer::pass(f.local.as_ref(), &f.server, &shelf, Millis(T + 4_000))
+        .await
+        .unwrap();
+    assert_eq!(done.withdrawn, [(s.clone(), seq)]);
+    assert_eq!(
+        f.fake.checkpoint_state(&f.session, seq),
+        Some(rules::checkpoint::CheckpointState::Deleting)
+    );
+    assert!(shelf.withdrawals().is_empty());
+    // Nothing more to do, and nothing is sent again.
+    let deletes = f.fake.count("checkpoint_delete");
+    assert_eq!(f.pass(T + 5_000).await.unwrap(), transfer::Pass::default());
+    assert_eq!(f.fake.count("checkpoint_delete"), deletes);
+    assert_eq!(f.fake.count("checkpoint_begin"), 1);
+}

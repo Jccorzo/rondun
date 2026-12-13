@@ -67,6 +67,33 @@ pub fn into_worktree(
     Ok(())
 }
 
+/// Puts a checkpoint from another machine into `folder` itself: a new branch `branch` at the
+/// checkpoint's base, with its changes uncommitted on top, as [`into_worktree`] does in a new
+/// folder. Only when the folder has no change of its own, so nothing is lost or mixed; else
+/// `Err` says why, and nothing is written.
+pub fn into_folder(folder: &Path, bundle: &Path, base: &str, branch: &str) -> Result<(), String> {
+    let repo = Repo::discover(folder).map_err(|e| e.to_string())?;
+    let env = Env::default();
+    let status = repo
+        .text(&env, &["status", "--porcelain", "--untracked-files=normal"])
+        .map_err(|e| e.to_string())?;
+    if !status.is_empty() {
+        return Err("this folder has changes of its own; continue in a new worktree".into());
+    }
+    let heads = repo
+        .text(&env, &["bundle", "unbundle", &bundle.to_string_lossy()])
+        .map_err(|e| format!("{e} (fetch first: the saved work needs commits this clone lacks)"))?;
+    let commit = head_of(&heads, bundle).map_err(|e| e.to_string())?;
+    repo.git(&env, &["checkout", "-q", "-b", branch, base])
+        .map_err(|e| e.to_string())?;
+    repo.git(&env, &["read-tree", "-u", "--reset", commit.as_str()])
+        .map_err(|e| e.to_string())?;
+    // The index back to the base: every change shows as not yet staged, new files as untracked.
+    repo.git(&env, &["reset", "-q"])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +154,47 @@ mod tests {
             "pub fn a() { 1 + \n",
             "the old folder is left as it was"
         );
+    }
+
+    #[test]
+    fn another_clone_gets_the_checkpoint_in_its_own_folder_only_when_clean() {
+        let t = TempDir::new("restore-here");
+        let work = clone_with_work(t.path());
+        write(&work, "src/lib.rs", "pub fn a() { 2 }\n");
+        write(&work, "src/new.rs", "new\n");
+        let bundle = t.path().join("b");
+        let Captured::New { facts, .. } =
+            capture(&work, &t.path().join("s"), &bundle, &Redactor::new(), None).unwrap()
+        else {
+            panic!()
+        };
+        let base = facts.base.clone().unwrap();
+        // Another clone of the same origin.
+        let other = t.path().join("other");
+        let origin = git(&work, &["remote", "get-url", "origin"]);
+        git(
+            t.path(),
+            &["clone", "-q", origin.trim(), other.to_str().unwrap()],
+        );
+        write(&other, "mine.txt", "x\n");
+        let refused = into_folder(&other, &bundle, &base, "agent-sync/continue-1").unwrap_err();
+        assert!(refused.contains("changes of its own"), "{refused}");
+        std::fs::remove_file(other.join("mine.txt")).unwrap();
+        into_folder(&other, &bundle, &base, "agent-sync/continue-1").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(other.join("src/lib.rs")).unwrap(),
+            "pub fn a() { 2 }\n"
+        );
+        assert!(other.join("src/new.rs").exists());
+        assert!(
+            other.join("src/local.rs").exists(),
+            "the unpushed commit came too"
+        );
+        assert_eq!(
+            git(&other, &["branch", "--show-current"]).trim(),
+            "agent-sync/continue-1"
+        );
+        let status = git(&other, &["status", "--short"]);
+        assert!(status.contains("?? src/new.rs"), "{status}");
     }
 }

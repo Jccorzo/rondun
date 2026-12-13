@@ -14,7 +14,8 @@ use serde_json::Value;
 use std::path::Path;
 
 /// One kept entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Entry {
     /// What the person typed, word for word.
     User { text: String, at: Option<String> },
@@ -37,7 +38,7 @@ pub enum Entry {
 }
 
 /// A conversation, filtered.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Transcript {
     pub entries: Vec<Entry>,
     /// Lines or blocks dropped (unknown, system, private).
@@ -253,6 +254,33 @@ fn text_of(content: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+/// The conversation of a checkpoint as it may leave the machine for a team that stores
+/// conversations: filtered (only known entries), then redacted as one text, as JSON. `Err`:
+/// it couldn't be read or the redactor failed; then none is sent, and the caller says so.
+pub fn for_team(
+    facts: &crate::facts::Facts,
+    redactor: &crate::redact::Redactor,
+) -> Result<String, String> {
+    let path = facts.transcript.as_deref().ok_or_else(|| {
+        facts
+            .conversation_note
+            .clone()
+            .unwrap_or_else(|| "no conversation file".into())
+    })?;
+    let agent = <Agent as rules::ClosedList>::parse(&facts.agent).ok_or("an unknown tool")?;
+    let t = read(agent, Path::new(path))?;
+    let text = serde_json::to_string(&t).map_err(|e| e.to_string())?;
+    let clean = redactor.redact_checked(&text)?;
+    // Redaction must leave it readable; if it doesn't, nothing is sent.
+    let _: Transcript = serde_json::from_str(&clean).map_err(|e| format!("redacted text: {e}"))?;
+    Ok(clean)
+}
+
+/// A conversation as [`for_team`] wrote it, on the machine that continues the work.
+pub fn from_team(bytes: &[u8]) -> Result<Transcript, String> {
+    serde_json::from_slice(bytes).map_err(|e| format!("the team's conversation file: {e}"))
 }
 
 /// Reads a tool's conversation file. Antigravity's and Grok Build's formats aren't known yet.

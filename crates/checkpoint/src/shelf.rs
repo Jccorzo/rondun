@@ -12,14 +12,20 @@
 //! | gone | `deleted` |
 //!
 //! A checkpoint is written whole into `<seq>.partial` and then renamed, under the session's
-//! lock; that rename is the move to `stored`. A crash leaves a `.partial` folder, which the next
+//! lock; that rename is the move to `stored`. Its `upload.json` ([`UploadRecord`]) says whether
+//! it reached the team server (`rules::checkpoint::CheckpointUpload`): written `waiting` with
+//! the checkpoint, moved only by [`Shelf::settle_upload`], under the same lock, written whole.
+//! The core's upload pass (`local_core::transfer`) reads it. A crash leaves a `.partial` folder, which the next
 //! checkpoint of the session or [`Shelf::sweep`] removes. Deleting renames to `.deleting` first,
 //! so a half-deleted folder is never read as stored.
 
 use crate::capture::{self, BUNDLE_FILE, CaptureError, Captured, CodeFacts};
 use crate::facts::{self, Facts, ItemRef};
 use crate::redact::Redactor;
-use rules::checkpoint::{CheckpointMode, CheckpointState, LOCAL_KEEP, newest_readable};
+use rules::checkpoint::{
+    CheckpointMode, CheckpointState, CheckpointUpload, LOCAL_KEEP, UploadMove,
+    checkpoint_upload_step, newest_readable,
+};
 use rules::session::Agent;
 use rules::{ClosedList, Millis};
 use serde::{Deserialize, Serialize};
@@ -332,6 +338,10 @@ impl Shelf {
             partial.join("manifest.json"),
             serde_json::to_string_pretty(&manifest).expect("manifest serializes"),
         )?;
+        std::fs::write(
+            partial.join(UPLOAD_FILE),
+            serde_json::to_vec(&UploadRecord::waiting(t.now)).expect("record serializes"),
+        )?;
         let stored = dir.join(seq.to_string());
         std::fs::rename(&partial, &stored)?;
         drop(lock);
@@ -340,6 +350,229 @@ impl Shelf {
             facts,
             manifest,
         })
+    }
+
+    /// Takes the session's lock without waiting: `Busy` while a checkpoint is being saved.
+    fn lock_session(&self, session: &str) -> Result<File, SettleError> {
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.session_dir(session).join(".lock"))?;
+        match lock.try_lock() {
+            Ok(()) => Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) => Err(SettleError::Busy),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
+    /// A stored checkpoint's upload record. One saved before uploads existed has none and reads
+    /// as waiting; `None`: no such stored checkpoint, or a record that can't be read.
+    pub fn upload_record(&self, session: &str, seq: i64) -> Option<UploadRecord> {
+        let dir = self.session_dir(session).join(seq.to_string());
+        if !dir.join("facts.json").exists() {
+            return None;
+        }
+        match std::fs::read(dir.join(UPLOAD_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Some(UploadRecord::waiting(Millis(0)))
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// `(seq, upload)` of a session's readable checkpoints, oldest first, for
+    /// `rules::checkpoint::upload_plan`. A record that can't be read is left out.
+    pub fn uploads(&self, session: &str, now: Millis) -> Vec<(i64, CheckpointUpload)> {
+        self.entries(session)
+            .into_iter()
+            .filter(|(_, st, _)| *st == CheckpointState::Stored)
+            .filter_map(|(seq, ..)| {
+                let saved = self.load(session, seq)?;
+                if !saved.delete_after().is_after(now) {
+                    return None;
+                }
+                Some((seq, self.upload_record(session, seq)?.upload()?))
+            })
+            .collect()
+    }
+
+    /// Moves a checkpoint's upload (`rules::checkpoint::checkpoint_upload_step`) under the
+    /// session's lock, and writes the record whole. A repeat of the move that settled it
+    /// answers the same state and writes nothing.
+    pub fn settle_upload(
+        &self,
+        session: &str,
+        seq: i64,
+        mv: UploadMove,
+        answer: Option<String>,
+        now: Millis,
+    ) -> Result<CheckpointUpload, SettleError> {
+        let lock = self.lock_session(session)?;
+        let record = self.upload_record(session, seq).ok_or(SettleError::Gone)?;
+        let from = record.upload().ok_or(SettleError::Gone)?;
+        let to = checkpoint_upload_step(from, mv).map_err(SettleError::Refused)?;
+        if to != from {
+            let next = UploadRecord {
+                state: to.as_str().to_owned(),
+                skip: match mv {
+                    UploadMove::Skip(why) => Some(why.as_str().to_owned()),
+                    _ => None,
+                },
+                answer: if to == CheckpointUpload::Refused {
+                    Some(answer.unwrap_or_default())
+                } else {
+                    None
+                },
+                at: now.into(),
+            };
+            let dir = self.session_dir(session).join(seq.to_string());
+            platform::replace_file(
+                &dir.join(UPLOAD_FILE),
+                &serde_json::to_vec(&next).expect("record serializes"),
+            )?;
+        }
+        drop(lock);
+        Ok(to)
+    }
+
+    /// A file an upload sends, made once under the session's lock: an existing one is read
+    /// back, so a retry sends the same bytes and the server answers the same.
+    pub fn prepare(
+        &self,
+        session: &str,
+        seq: i64,
+        name: &str,
+        make: impl FnOnce() -> Vec<u8>,
+    ) -> Result<Vec<u8>, SettleError> {
+        let lock = self.lock_session(session)?;
+        let dir = self.session_dir(session).join(seq.to_string());
+        if !dir.join("facts.json").exists() {
+            return Err(SettleError::Gone);
+        }
+        let path = dir.join(name);
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let b = make();
+                platform::replace_file(&path, &b)?;
+                b
+            }
+            Err(e) => return Err(e.into()),
+        };
+        drop(lock);
+        Ok(bytes)
+    }
+
+    /// The person deletes a checkpoint (`agent-sync checkpoint delete`): here at once, and on
+    /// the team server through the core's next pass when it may be there
+    /// (`rules::checkpoint::UploadMove::Withdraw`). Under the session's lock (waiting for a save
+    /// to finish), the upload record is first written whole beside the folder as
+    /// `<seq>.withdraw.json`, then the folder is deleted, so a crash between the two leaves the
+    /// server delete still to do, and a repeat finishes the local one.
+    pub fn withdraw(&self, session: &str, seq: i64, now: Millis) -> Result<Deleted, SettleError> {
+        let dir = self.session_dir(session);
+        if !dir.exists() {
+            return Ok(Deleted::No);
+        }
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(".lock"))?;
+        lock.lock()?;
+        let pending = dir.join(withdraw_file(seq));
+        let from = match self.upload_record(session, seq) {
+            Some(r) => r.upload().ok_or(SettleError::Gone)?,
+            // Not stored here (any more): only a withdrawal left half done may remain.
+            None => {
+                let deleted = self.delete(session, seq)?;
+                drop(lock);
+                return Ok(match (pending.exists(), deleted) {
+                    (true, _) => Deleted::ServerToo,
+                    (false, true) => Deleted::Here,
+                    (false, false) => Deleted::No,
+                });
+            }
+        };
+        let to =
+            checkpoint_upload_step(from, UploadMove::Withdraw).map_err(SettleError::Refused)?;
+        if to == CheckpointUpload::Withdrawing {
+            let record = UploadRecord {
+                state: to.as_str().to_owned(),
+                skip: None,
+                answer: None,
+                at: now.into(),
+            };
+            platform::replace_file(
+                &pending,
+                &serde_json::to_vec(&record).expect("record serializes"),
+            )?;
+        }
+        self.delete(session, seq)?;
+        drop(lock);
+        Ok(if to == CheckpointUpload::Withdrawing {
+            Deleted::ServerToo
+        } else {
+            Deleted::Here
+        })
+    }
+
+    /// [`Shelf::withdraw`] for every checkpoint of a session.
+    pub fn withdraw_session(
+        &self,
+        session: &str,
+        now: Millis,
+    ) -> Result<Vec<Deleted>, SettleError> {
+        let mut out = Vec::new();
+        for (seq, st, path) in self.entries(session) {
+            if st == CheckpointState::Stored {
+                out.push(self.withdraw(session, seq, now)?);
+            } else {
+                std::fs::remove_dir_all(path)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `(session, seq)` of every checkpoint deleted here and still to delete on the server.
+    pub fn withdrawals(&self) -> Vec<(String, i64)> {
+        let mut out = Vec::new();
+        for session in self.sessions() {
+            for e in std::fs::read_dir(self.session_dir(&session))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if let Some(seq) = name
+                    .strip_suffix(WITHDRAW_SUFFIX)
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
+                    out.push((session.clone(), seq));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// The server answered the delete: `withdrawing → withdrawn`, and the record goes, under the
+    /// session's lock. Repeated, it does nothing.
+    pub fn settle_withdrawal(&self, session: &str, seq: i64) -> Result<(), SettleError> {
+        let lock = self.lock_session(session)?;
+        let path = self.session_dir(session).join(withdraw_file(seq));
+        let record: UploadRecord = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| SettleError::Io(e.into()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let from = record.upload().ok_or(SettleError::Gone)?;
+        checkpoint_upload_step(from, UploadMove::Withdrawn).map_err(SettleError::Refused)?;
+        std::fs::remove_file(&path)?;
+        drop(lock);
+        Ok(())
     }
 
     /// Deletes one checkpoint: `stored → deleting → deleted`.
@@ -437,6 +670,97 @@ fn folder_size(dir: &Path) -> u64 {
         .filter_map(|e| e.metadata().ok())
         .map(|m| m.len())
         .sum()
+}
+
+// ---- Uploads to the team server ----
+
+/// The file in a checkpoint's folder that says whether it reached the team server.
+pub const UPLOAD_FILE: &str = "upload.json";
+/// The facts as they leave the machine in `mode`, written once at the first try in that mode, so
+/// a retry sends the same.
+pub fn team_facts_file(mode: CheckpointMode) -> String {
+    format!("team-facts-{}.json", mode.as_str())
+}
+/// The redacted conversation as it leaves the machine, written once at the first try. Its name
+/// is one `rules::checkpoint::is_conversation_file` says is a conversation.
+pub const CONVERSATION_FILE: &str = "conversation.json";
+
+const WITHDRAW_SUFFIX: &str = ".withdraw.json";
+
+/// Where a checkpoint deleted here waits for the server's delete: `<seq>.withdraw.json`.
+fn withdraw_file(seq: i64) -> String {
+    format!("{seq}{WITHDRAW_SUFFIX}")
+}
+
+/// What [`Shelf::withdraw`] deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deleted {
+    /// There was no such checkpoint.
+    No,
+    /// Deleted here; nothing of it is on the team server.
+    Here,
+    /// Deleted here; deleting on the team server waits for the core.
+    ServerToo,
+}
+
+/// A checkpoint's upload: its state and, once settled, why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadRecord {
+    /// `rules::checkpoint::CheckpointUpload`'s word.
+    pub state: String,
+    /// Set exactly when skipped: `rules::checkpoint::UploadSkip`'s word.
+    pub skip: Option<String>,
+    /// Set exactly when refused: the server's answer, as JSON text.
+    pub answer: Option<String>,
+    /// When it last moved, by this machine's clock.
+    pub at: api::Time,
+}
+
+impl UploadRecord {
+    fn waiting(now: Millis) -> UploadRecord {
+        UploadRecord {
+            state: CheckpointUpload::Waiting.as_str().to_owned(),
+            skip: None,
+            answer: None,
+            at: now.into(),
+        }
+    }
+
+    /// The state. A record that can't be read is a broken file, said as `None`.
+    pub fn upload(&self) -> Option<CheckpointUpload> {
+        CheckpointUpload::parse(&self.state)
+    }
+}
+
+/// Why an upload's state couldn't be moved.
+#[derive(Debug)]
+pub enum SettleError {
+    /// Another process holds the session's lock (a checkpoint being saved): try again later.
+    Busy,
+    /// No such stored checkpoint.
+    Gone,
+    /// The move isn't allowed from the state on disk (`rules`' refusal).
+    Refused(rules::Refusal),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for SettleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SettleError::Busy => f.write_str("a checkpoint of this session is being saved"),
+            SettleError::Gone => f.write_str("the checkpoint is no longer stored"),
+            SettleError::Refused(r) => write!(f, "{r:?}"),
+            SettleError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for SettleError {}
+
+impl From<std::io::Error> for SettleError {
+    fn from(e: std::io::Error) -> Self {
+        SettleError::Io(e)
+    }
 }
 
 #[cfg(test)]
@@ -553,5 +877,147 @@ mod tests {
         assert!(shelf.newest("sess-1", later).is_none(), "gone on read");
         assert_eq!(shelf.sweep(later).unwrap(), 1);
         assert!(shelf.load("sess-1", 1).is_none());
+    }
+
+    #[test]
+    fn an_upload_waits_then_settles_once_under_the_lock() {
+        use rules::checkpoint::{UploadSkip, upload_plan};
+        let t = TempDir::new("upload");
+        let work = clone_with_work(t.path());
+        let shelf = Shelf::new(t.path().join("checkpoints"));
+        let r = Redactor::new();
+        shelf.take(take(&work, Millis(1_000), &r)).unwrap();
+        shelf.take(take(&work, Millis(2_000), &r)).unwrap();
+        let now = Millis(3_000);
+        assert_eq!(
+            shelf.uploads("sess-1", now),
+            [
+                (1, CheckpointUpload::Waiting),
+                (2, CheckpointUpload::Waiting)
+            ]
+        );
+        let plan = upload_plan(&shelf.uploads("sess-1", now));
+        assert_eq!((plan.send, plan.superseded.as_slice()), (Some(2), &[1][..]));
+        let skip = UploadMove::Skip(UploadSkip::Superseded);
+        assert_eq!(
+            shelf.settle_upload("sess-1", 1, skip, None, now).unwrap(),
+            CheckpointUpload::Skipped
+        );
+        // The server stored 2; the process died before writing it down: the retry converges.
+        for _ in 0..2 {
+            assert_eq!(
+                shelf
+                    .settle_upload("sess-1", 2, UploadMove::Stored, None, now)
+                    .unwrap(),
+                CheckpointUpload::Sent
+            );
+        }
+        let record = shelf.upload_record("sess-1", 1).unwrap();
+        assert_eq!(record.skip.as_deref(), Some("superseded"));
+        // A settled upload doesn't move again.
+        assert!(matches!(
+            shelf.settle_upload("sess-1", 2, UploadMove::Refused, Some("{}".into()), now),
+            Err(SettleError::Refused(_))
+        ));
+        // While a checkpoint of the session is being saved, nothing moves.
+        let held = File::options()
+            .write(true)
+            .open(t.path().join("checkpoints/sess-1/.lock"))
+            .unwrap();
+        held.lock().unwrap();
+        assert!(matches!(
+            shelf.settle_upload("sess-1", 2, UploadMove::Stored, None, now),
+            Err(SettleError::Busy)
+        ));
+        drop(held);
+        // What an upload sends is made once and read back at each retry.
+        let first = shelf
+            .prepare("sess-1", 2, &team_facts_file(CheckpointMode::Code), || {
+                b"one".to_vec()
+            })
+            .unwrap();
+        let again = shelf
+            .prepare("sess-1", 2, &team_facts_file(CheckpointMode::Code), || {
+                b"two".to_vec()
+            })
+            .unwrap();
+        assert_eq!((first, again), (b"one".to_vec(), b"one".to_vec()));
+        assert!(matches!(
+            shelf.settle_upload("sess-1", 9, UploadMove::Stored, None, now),
+            Err(SettleError::Gone)
+        ));
+    }
+
+    #[test]
+    fn a_checkpoint_saved_before_uploads_existed_waits() {
+        let t = TempDir::new("upload-old");
+        let work = clone_with_work(t.path());
+        let shelf = Shelf::new(t.path().join("checkpoints"));
+        let r = Redactor::new();
+        let saved = shelf.take(take(&work, Millis(1_000), &r)).unwrap();
+        std::fs::remove_file(saved.dir.join(UPLOAD_FILE)).unwrap();
+        assert_eq!(
+            shelf.uploads("sess-1", Millis(2_000)),
+            [(1, CheckpointUpload::Waiting)]
+        );
+    }
+
+    #[test]
+    fn only_the_conversation_file_is_named_as_one() {
+        use rules::checkpoint::is_conversation_file;
+        assert!(is_conversation_file(CONVERSATION_FILE));
+        for mode in [CheckpointMode::Code, CheckpointMode::Conversation] {
+            assert!(!is_conversation_file(&team_facts_file(mode)));
+        }
+        assert!(!is_conversation_file(crate::capture::BUNDLE_FILE));
+        assert!(!is_conversation_file(UPLOAD_FILE));
+    }
+
+    #[test]
+    fn a_deleted_checkpoint_waits_for_the_server_delete_even_after_a_crash() {
+        let t = TempDir::new("withdraw");
+        let work = clone_with_work(t.path());
+        let shelf = Shelf::new(t.path().join("checkpoints"));
+        let r = Redactor::new();
+        let now = Millis(3_000);
+        shelf.take(take(&work, Millis(1_000), &r)).unwrap();
+        shelf.take(take(&work, Millis(2_000), &r)).unwrap();
+        let skip = UploadMove::Skip(rules::checkpoint::UploadSkip::Superseded);
+        shelf.settle_upload("sess-1", 1, skip, None, now).unwrap();
+        shelf
+            .settle_upload("sess-1", 2, UploadMove::Stored, None, now)
+            .unwrap();
+        // Never sent: deleted here only. Sent: the server's copy goes too.
+        assert_eq!(shelf.withdraw("sess-1", 1, now).unwrap(), Deleted::Here);
+        // The process dies after writing the record, before deleting the folder.
+        let pending = t.path().join("checkpoints/sess-1/2.withdraw.json");
+        let record = UploadRecord {
+            state: CheckpointUpload::Withdrawing.as_str().to_owned(),
+            skip: None,
+            answer: None,
+            at: now.into(),
+        };
+        std::fs::write(&pending, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(shelf.withdrawals(), [("sess-1".to_owned(), 2)]);
+        // Run again: the local delete finishes, the server delete still waits.
+        assert_eq!(
+            shelf.withdraw("sess-1", 2, now).unwrap(),
+            Deleted::ServerToo
+        );
+        assert!(shelf.load("sess-1", 2).is_none());
+        assert_eq!(shelf.withdrawals(), [("sess-1".to_owned(), 2)]);
+        assert_eq!(
+            shelf.withdraw("sess-1", 2, now).unwrap(),
+            Deleted::ServerToo
+        );
+        // The server answered: done, once.
+        shelf.settle_withdrawal("sess-1", 2).unwrap();
+        shelf.settle_withdrawal("sess-1", 2).unwrap();
+        assert!(shelf.withdrawals().is_empty());
+        assert_eq!(shelf.withdraw("sess-1", 2, now).unwrap(), Deleted::No);
+        // Retention deletes here only.
+        let saved = shelf.take(take(&work, Millis(4_000), &r)).unwrap();
+        shelf.sweep(saved.delete_after() + Millis(1)).unwrap();
+        assert!(shelf.withdrawals().is_empty());
     }
 }
