@@ -418,6 +418,126 @@ async fn refresh<S: Sandbox>(
     Ok(state)
 }
 
+/// The list beside the project folders (plan 07, 6.3): the agent's search tools may skip what
+/// git ignores, so this names every file. It sits outside every project folder, so it is never
+/// synced.
+pub const README: &str = "README.md";
+
+/// The files of one project folder, as `(path, size, modified)`, sorted by path. Links are
+/// never followed; ignored names and the marker are left out.
+pub fn files_below(folder: &Path) -> Vec<(String, u64, Option<Millis>)> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, u64, Option<Millis>)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let Ok(rel) = path.strip_prefix(base) else {
+                continue;
+            };
+            let rel: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            let rel = rel.join("/");
+            if rules::project_file::ignored(&rel) {
+                continue;
+            }
+            if meta.is_dir() {
+                walk(base, &path, out);
+            } else if meta.is_file() {
+                let at = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| Millis(d.as_millis() as i64));
+                out.push((rel, meta.len(), at));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(folder, folder, &mut out);
+    out.sort();
+    out
+}
+
+/// The text of [`README`] for `state`.
+pub fn readme_text(state: &CloudState) -> String {
+    fn size(n: u64) -> String {
+        if n < 1024 {
+            format!("{n} B")
+        } else {
+            format!("{:.1} KiB", n as f64 / 1024.0)
+        }
+    }
+    let mut out = String::from(
+        "# Project files\n\n\
+         Not in git. Plans, documents and scripts of this repository's project, and files other \
+         projects show it read only. Sent to the team when each turn ends. This list is written \
+         again after each fetch: edit the files, not the list.\n",
+    );
+    let mut places: Vec<(&str, &str, bool)> = Vec::new();
+    if let Some(p) = state.project() {
+        places.push((&p.name, "", false));
+    }
+    for (source, prefix) in state.shortcuts() {
+        places.push((&source.name, prefix, true));
+    }
+    for (name, prefix, read_only) in places {
+        let folder = state.place.folder(name);
+        out.push_str(&format!(
+            "\n## {name}{}\n\n",
+            if read_only {
+                format!(" (read only: {prefix})")
+            } else {
+                String::new()
+            }
+        ));
+        let files: Vec<_> = files_below(&folder)
+            .into_iter()
+            .filter(|(path, ..)| !read_only || path.starts_with(prefix))
+            .collect();
+        if files.is_empty() {
+            out.push_str("No files yet.\n");
+            continue;
+        }
+        out.push_str("| File | Size | Changed (UTC) |\n|---|---|---|\n");
+        for (path, n, at) in files {
+            out.push_str(&format!(
+                "| {name}/{path} | {} | {} |\n",
+                size(n),
+                at.map(rules::project_file::utc_minute).unwrap_or_default()
+            ));
+        }
+    }
+    out
+}
+
+/// Writes [`README`] beside the project folders, whole.
+pub fn write_readme(state: &CloudState) -> std::io::Result<()> {
+    let root = state.place.root();
+    std::fs::create_dir_all(&root)?;
+    platform::replace_file(&root.join(README), readme_text(state).as_bytes())
+}
+
+/// Marks every file below `folder` read-only (a shortcut's files, plan 07, 6.3). The marker is
+/// left as it is.
+pub fn read_only_below(folder: &Path) {
+    for (path, ..) in files_below(folder) {
+        let path = folder.join(path);
+        if let Ok(meta) = std::fs::metadata(&path) {
+            let mut perm = meta.permissions();
+            if !perm.readonly() {
+                perm.set_readonly(true);
+                let _ = std::fs::set_permissions(&path, perm);
+            }
+        }
+    }
+}
+
 /// Makes sure git never sees the project files beside the checkout `top`, and says where they
 /// go (plan 07, 6.3):
 ///
@@ -915,6 +1035,47 @@ mod tests {
         assert!(!CloudStep::Prompt.asks_scope(Some(Millis(now.0 - 1)), now));
         assert!(CloudStep::Prompt.asks_scope(Some(Millis(now.0 - SCOPE_EVERY.0)), now));
         assert!(!CloudStep::TurnEnd.asks_scope(None, now));
+    }
+
+    #[test]
+    fn the_list_names_every_file_and_the_shortcuts_files_are_read_only() {
+        let c = Checkout::new("readme");
+        let mut state = Fake::started(Millis(0), None);
+        state.place = hide_from_git(&c.top(), &c.lock(), &c.outside());
+        assert_eq!(state.place, FilesPlace::Beside { top: c.top() });
+        let shop = state.place.folder("shop");
+        let brand = state.place.folder("brand");
+        std::fs::create_dir_all(shop.join("personal/plans")).unwrap();
+        std::fs::write(shop.join("personal/plans/p.md"), "plan").unwrap();
+        std::fs::write(shop.join(rules::project_file::MARKER), "{}").unwrap();
+        std::fs::write(shop.join(".DS_Store"), "x").unwrap();
+        std::fs::create_dir_all(brand.join("design")).unwrap();
+        std::fs::write(brand.join("design/logo.md"), "logo").unwrap();
+        write_readme(&state).unwrap();
+        let text = std::fs::read_to_string(state.place.root().join(README)).unwrap();
+        assert!(
+            text.contains("| shop/personal/plans/p.md | 4 B |"),
+            "{text}"
+        );
+        assert!(text.contains("## brand (read only: design/)"), "{text}");
+        assert!(text.contains("| brand/design/logo.md | 4 B |"), "{text}");
+        assert!(!text.contains(rules::project_file::MARKER), "{text}");
+        assert!(!text.contains("DS_Store"), "{text}");
+        read_only_below(&brand);
+        let perm = std::fs::metadata(brand.join("design/logo.md"))
+            .unwrap()
+            .permissions();
+        assert!(perm.readonly());
+        // Still nothing for git to see.
+        assert_eq!(
+            c.git(&["status", "--porcelain", "--untracked-files=all"]),
+            ""
+        );
+        // The test folder must be removable.
+        let mut perm = perm;
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(brand.join("design/logo.md"), perm).unwrap();
     }
 
     #[test]
