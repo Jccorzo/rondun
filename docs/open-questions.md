@@ -364,6 +364,15 @@ D8. **The updater.** The model has its states (only a checked signature reaches 
     has no way to read release.conf's `DOWNLOAD_BASE` (it lives in `settings-writer`, which the
     desktop crates may not depend on, and `include_str!` may not reach it). When the app gets a
     button, it can ask the core for the address, or the file can move to a crate both may use.
+    Settled 2026-12-13 (6619414): release.conf moved to a small `release` crate
+    (`crates/release/src/release.conf`) that settings-writer, the command, the updater, the
+    desktop app and xtask all read; `update::Feed::published()` takes the address and the key
+    from it, and the app's `desktop::updater::feed()` calls it. The update key moved there too
+    (`UPDATE_KEY`, empty until the owner makes one; `update::PUBLIC_KEY` is gone). A key is a
+    `release::ReleaseKey`, which can't hold the placeholder or a weak (small-order) key, and
+    every check is ed25519-dalek's `verify_strict`: ring's plain verify accepted a forged
+    signature under a small-order key, and a test showed the old updater installing a forged
+    program. release.yml now publishes `versions.json` and `.sig` (ae4efb0).
 D9. **Local time.** The app reads its UTC offset once at start with `date +%z` (Unix); on
     Windows it shows UTC until `platform` offers the offset. A change of time zone while the app
     runs shows after a restart.
@@ -442,7 +451,8 @@ S8. **`connect` without a tool** connects the tools whose folder exists in the h
 
 Numbered R1, R2, … so they don't collide with the lists above.
 
-R1. **The download places** are named once, in `crates/settings-writer/src/release.conf`:
+R1. **The download places** are named once, in `crates/release/src/release.conf` (moved from
+    `crates/settings-writer/src/` in 6619414, so the desktop app can read it too):
     `DOWNLOAD_BASE` (a `.invalid` placeholder until there is a domain, which the scripts skip)
     and `GITHUB_REPOSITORY` (a placeholder, `agent-sync/agent-sync`, until the repository is on
     GitHub). release.yml fills them into the install scripts; `connect --cloud` writes them into
@@ -494,6 +504,7 @@ R7. **Updating the command on Windows.** `install.ps1` does the rename steps wit
     Settled 2026-12-13 (f223fea, 0926302): `agent-sync update` downloads through the shared
     `update` crate from `<DOWNLOAD_BASE>/download/versions.json`, checked with
     `update::PUBLIC_KEY`; until the domain and the key exist it says so and changes nothing.
+    (Since 6619414 the key is release.conf's `UPDATE_KEY`, checked strictly; see D8.)
     The database copy is taken by the store, not the updater: when a newer program first opens
     a store at an older schema, it copies it with SQLite's backup API under the migration's
     write lock, before any step runs, into `backups/local-<n>-v<version>.db`; the newest 3

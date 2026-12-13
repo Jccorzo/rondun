@@ -51,28 +51,32 @@ The unsigned pieces are in `desktop/packaging/` and build on any machine
 The updater reads a signed list of versions from the product's domain, downloads, checks the
 signature and the hash, then puts the program in place (`crates/update`, used by
 `agent-sync update` and the desktop app; docs/open-questions.md, D8 and R7). Its tests use a
-key made in the test. Until both steps 2 and 4 are done, `agent-sync update` says there is
-nothing to update from and changes nothing. Before it ships:
+key made in the test. While release.conf's `UPDATE_KEY` is empty (or all zeros), or its
+`DOWNLOAD_BASE` is the placeholder, the updater refuses to check or install anything and says
+why. Checks are strict (`verify_strict`), so a weak key is refused too. Before it ships:
 
-1. Make an ed25519 key pair on an offline machine (for example
-   `openssl genpkey -algorithm ed25519 -out updates.pem`; the public key is the last 32 bytes
-   of `openssl pkey -in updates.pem -pubout -outform DER`).
-2. Put the **public** key in `PUBLIC_KEY` in `crates/update/src/lib.rs` (a `[u8; 32]`, all
-   zeros now); keep the private key out of the repository and out of CI logs, in a password
-   manager or a hardware token.
-3. For each release, publish `versions.json` with one entry per program and target:
-   `{"versions":[{"version":"0.2.0","program":"agent-sync","target":"aarch64-apple-darwin",
-   "url":"https://<domain>/…","size":123,"sha256":"<hex>","signature":"<hex>"}]}`, where
-   `signature` is the ed25519 signature of the file. Then sign the exact bytes of
-   `versions.json` and publish the signature, as hex text, at `versions.json.sig`. Both go at
-   `<DOWNLOAD_BASE>/download/versions.json` and `.sig` (release.conf's `DOWNLOAD_BASE`).
-   release.yml doesn't write them yet.
-4. Decide the product's domain; the updater's address and the bundle ids wait for it.
+1. Make an ed25519 key pair on an offline machine with OpenSSL 3 (macOS's own `openssl` is
+   LibreSSL and has no ed25519; use Homebrew's):
+   `openssl genpkey -algorithm ed25519 -out updates.pem`.
+2. Put the **public** key in `UPDATE_KEY` in `crates/release/src/release.conf`, as 64 hex
+   digits: `openssl pkey -in updates.pem -pubout -outform DER | tail -c 32 | xxd -p -c 64`.
+3. In the GitHub environment `release`, add the secret **`UPDATE_SIGNING_KEY`**: the private
+   key's 32-byte seed as 64 hex digits,
+   `openssl pkey -in updates.pem -outform DER | tail -c 32 | xxd -p -c 64`. Never commit it or
+   paste it anywhere else; keep `updates.pem` in a password manager or offline. release.yml
+   (`cargo xtask versions-list`) signs only with the private half of release.conf's
+   `UPDATE_KEY`, so a wrong secret fails the release instead of publishing a list nobody can
+   check. Without the secret, a release publishes no list.
+4. Decide the product's domain (below) and add `DOWNLOADS_BUCKET` (Releases, step 2): the list
+   is published only to `<DOWNLOAD_BASE>/download/versions.json` and `.sig`. release.yml
+   writes it from the release's program files (`agent-sync-<target>`, `.exe` on Windows, taken
+   out of the archives), each with its size, SHA-256 and own signature, and uploads the
+   signature and then the list after every other file.
 
 ## Releases
 
 1. Put the repository on GitHub, then set `GITHUB_REPOSITORY` in
-   `crates/settings-writer/src/release.conf` to its `owner/name`.
+   `crates/release/src/release.conf` to its `owner/name`.
 2. Create the environment `release` (required reviewer: the owner; deployment branches: tags
    `v*` only). Once the private repository's Terraform has `github_owner`, add its variables
    `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_RELEASER` and `DOWNLOADS_BUCKET` (from
@@ -88,7 +92,7 @@ nothing to update from and changes nothing. Before it ships:
 
 When the product has a name and a domain: serve `https://<domain>/download/…`, `/install.sh`
 and `/install.ps1` from the downloads bucket (the private repository's docs/owner-steps.md),
-then set `DOWNLOAD_BASE=https://<domain>` in `crates/settings-writer/src/release.conf`. That is
+then set `DOWNLOAD_BASE=https://<domain>` in `crates/release/src/release.conf`. That is
 the only place that names it.
 
 ## Cloud probes
