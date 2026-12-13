@@ -559,10 +559,10 @@ impl World {
         let copy_view = self.file_view(copy, now);
         refusal_with(
             Refusal::with_message(Code::Stale, pf::stale_message(&copy_view.path)),
-            Current::ProjectFile(ProjectFileNow {
+            Current::ProjectFile(Box::new(ProjectFileNow {
                 file: self.file_view(original, now),
                 conflict_copy: Some(copy_view),
-            }),
+            })),
         )
     }
 
@@ -603,10 +603,10 @@ impl World {
             return match r.code {
                 Code::Stale => refusal_with(
                     r,
-                    Current::ProjectFile(ProjectFileNow {
+                    Current::ProjectFile(Box::new(ProjectFileNow {
                         file: self.file_view(file, now),
                         conflict_copy: None,
-                    }),
+                    })),
                 ),
                 _ => refusal(r),
             };
