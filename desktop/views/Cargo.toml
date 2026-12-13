@@ -14,6 +14,8 @@ hot-ui.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+rules.workspace = true
+api.workspace = true
 testkit.workspace = true
 
 [features]
@@ -21,6 +23,12 @@ testkit.workspace = true
 test-support = ["gpui-kit/test-support"]
 # hot-ui's interpreter, for reloading a screen without a rebuild.
 hot-ui = ["hot-ui/dev"]
+
+[[test]]
+# GPUI's platform must be made on the main thread: the file has its own main.
+name = "screens"
+harness = false
+required-features = ["test-support"]
 
 [[example]]
 # Draws every screen off screen to PNG files, in light and dark (docs/screens/).

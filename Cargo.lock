@@ -1763,9 +1763,11 @@ dependencies = [
 name = "desktop-views"
 version = "0.1.0"
 dependencies = [
+ "api",
  "desktop-model",
  "gpui-kit",
  "hot-ui",
+ "rules",
  "serde_json",
  "testkit",
 ]
