@@ -23,6 +23,7 @@ pub mod cloud;
 pub mod diff;
 pub mod disk;
 pub mod edit;
+pub mod git_hook;
 pub mod journal;
 pub mod jsonc;
 pub mod plan;
