@@ -795,7 +795,10 @@ fn pulled(
     now: Millis,
 ) -> Result<FileRow> {
     let r = get(tx, id)?;
-    if r.base_version >= version {
+    // A read-only file the agent changed anyway gets the team's version back, even the version
+    // it already had (plan 07, 6.3).
+    let put_back = r.sync == FileSync::HeldBack && r.held == Some(HeldBack::ReadOnly);
+    if r.base_version > version || (r.base_version == version && !put_back) {
         return Ok(r);
     }
     if on_disk.and_then(|d| d.sha256.as_deref()) != sha256 {
@@ -816,7 +819,8 @@ fn pulled(
          disk = CASE WHEN ?3 IS NULL THEN 'gone' ELSE 'present' END,
          disk_sha256 = ?3, disk_size = ?5, disk_mtime_ns = ?6,
          executable = coalesce(?7, executable), changed_at = ?8",
-        "AND base_version < ?2 AND disk_sha256 IS base_sha256",
+        "AND ((base_version < ?2 AND disk_sha256 IS base_sha256)
+              OR (held = ?9 AND base_version <= ?2))",
         &[
             &version,
             &sha256,
@@ -825,6 +829,7 @@ fn pulled(
             &d.map(|d| d.mtime_ns),
             &d.map(|d| i64::from(d.executable)),
             &now.0,
+            &HeldBack::ReadOnly.as_str(),
         ],
     )?;
     match (sha256, d) {
@@ -1663,6 +1668,25 @@ mod tests {
             .unwrap();
         assert_eq!(edited.held, Some(HeldBack::ReadOnly));
         assert_eq!(s.claim_write("f-1", "w-1").unwrap(), None);
+        // The team's version goes back over it, though the team has nothing newer.
+        let back = s
+            .pulled("f-1", 2, Some("aa"), Some(&stat("aa")), T0)
+            .unwrap();
+        assert_eq!((back.sync, back.held), (FileSync::Synced, None));
+        // Edited again, and the team saves a newer version: it replaces the edit.
+        s.record_change(&change("lib", "a.md", Some("aa"), Some("cc")), T0)
+            .unwrap();
+        s.record_head("lib", &view("f-1", "a.md", 3, Some("dd")))
+            .unwrap();
+        let newer = s
+            .pulled("f-1", 3, Some("dd"), Some(&stat("dd")), T0)
+            .unwrap();
+        assert_eq!((newer.sync, newer.base_version), (FileSync::Synced, 3));
+        // A clean file pulled again at the same version is left as it is.
+        let again = s
+            .pulled("f-1", 3, Some("dd"), Some(&stat("dd")), T0)
+            .unwrap();
+        assert_eq!(again.base_version, 3);
     }
 
     #[test]
