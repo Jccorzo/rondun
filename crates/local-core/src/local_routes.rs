@@ -375,17 +375,18 @@ fn whole(before: Option<&[u8]>, after: Option<&[u8]>) -> Vec<DiffLine> {
         .collect()
 }
 
-/// Only the tool's own file is written for now; a project's file is refused.
+/// Why a project's own settings file is never written: `connect` writes the tool's user
+/// settings, which hold for every folder on this machine; a file inside a repository goes to
+/// everyone who clones it, and their tools would call a command they may not have
+/// (docs/open-questions.md, D1). The app shows this message under the preview.
+pub fn project_file_refused(folder: &str) -> String {
+    format!(
+        "agent-sync changes only the tool's own settings file in your home folder, which holds for every folder on this computer. A settings file inside {folder} would go to everyone who clones that repository, and their tools would call agent-sync even if they don't have it."
+    )
+}
+
 fn only_home(folder: Option<&str>) -> Option<ApiAnswer> {
-    folder.map(|f| {
-        refuse(
-            Code::BadInput,
-            &format!(
-                "Only the tool's own settings file can be changed here for now, not the one in {f}."
-            ),
-            None,
-        )
-    })
+    folder.map(|f| refuse(Code::BadInput, &project_file_refused(f), None))
 }
 
 fn body<T: serde::de::DeserializeOwned>(call: &ApiCall<'_>) -> Option<T> {

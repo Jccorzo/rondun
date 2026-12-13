@@ -364,6 +364,11 @@ async fn a_project_file_and_an_unknown_tool_are_refused() {
         )
         .await;
     assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["error"]["message"],
+        local_core::local_routes::project_file_refused("/work/shop"),
+        "the person reads why, not a bare refusal"
+    );
     let (status, _) = s
         .ask(
             "local_tool_preview",

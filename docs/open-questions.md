@@ -238,12 +238,11 @@ D1. **Local routes the app reads.** The contract got `GET /v0/local/repositories
     Settled: the real core answers all four (`local_core::local_routes`, round 2, desktop
     branch), with the same writer and journal `agent-sync connect` uses, and apply checks the
     seen hash again under the file's lock. Still open:
-    - The store doesn't keep the checkout folder of a repository with a remote, so
-      `LocalRepository.folder` is `""` for it and the app shows no "Only this folder" choice.
-      The hook knows the folder (`cmd/hook/repo.rs`, `Repo::root`); the store needs a column
-      for it (store and adapters owners).
-    - A project's own settings file (`folder` set) is refused with 400: settings-writer has
-      targets only in the home folder.
+    - Until the store's checkout folders land (`Store::checkouts`, surface branch), the core
+      sends `""` as the folder of a repository keyed by its remote, and the app shows no "Only
+      this folder" choice for it. Then `local_routes` serves the first checkout.
+    - A project's own settings file (`folder` set) is refused with 400 and the reason
+      (`local_routes::project_file_refused`), which the review shows.
     - `Setup::for_machine` uses the journal file `connect` uses on main. When settings changes
       move into the store (`StoreJournal`, on the local-core branch), the core must use that
       journal too: move `StoreJournal` where both cli and local-core can reach it.
