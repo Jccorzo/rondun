@@ -60,7 +60,7 @@ async fn a_write_through_the_socket_is_sent_at_once_and_the_core_waits_while_the
         &fake.url,
         Some(token),
     );
-    let core = Core::new(local.clone(), Some(server), now);
+    let core = Core::new(local.clone(), Box::new(move || Some(server.clone())), now);
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let (pipes_tx, pipes_rx) = mpsc::channel(4);

@@ -40,11 +40,16 @@ pub struct Health {
     pub stopped: Option<Stop>,
 }
 
+/// Where the core finds its server: the address and the machine token, read again whenever the
+/// core has none, so a sign-in or sign-out while it runs takes effect at the next poke.
+pub type FindServer = Box<dyn Fn() -> Option<Server> + Send + std::marker::Sync>;
+
 /// A running core.
 pub struct Core<L: Local + LocalApi + 'static> {
     pub local: Arc<L>,
-    /// `None` until the machine signs in.
-    pub server: Option<Server>,
+    /// `None` until the machine signs in, and again after the server said "signed out".
+    server: Mutex<Option<Server>>,
+    find_server: FindServer,
     pub poke: Arc<Notify>,
     pub events: broadcast::Sender<SocketEvent>,
     pub now: fn() -> Millis,
@@ -52,10 +57,11 @@ pub struct Core<L: Local + LocalApi + 'static> {
 }
 
 impl<L: Local + LocalApi + 'static> Core<L> {
-    pub fn new(local: Arc<L>, server: Option<Server>, now: fn() -> Millis) -> Arc<Core<L>> {
+    pub fn new(local: Arc<L>, find_server: FindServer, now: fn() -> Millis) -> Arc<Core<L>> {
         Arc::new(Core {
             local,
-            server,
+            server: Mutex::new(None),
+            find_server,
             poke: Arc::new(Notify::new()),
             events: broadcast::channel(256).0,
             now,
@@ -63,13 +69,28 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         })
     }
 
+    /// The server to talk to, looked up again if there is none.
+    pub fn server(&self) -> Option<Server> {
+        let mut server = self.server.lock().expect("server lock");
+        if server.is_none() {
+            *server = (self.find_server)();
+        }
+        server.clone()
+    }
+
     /// One round, with its effect on the wait and the health.
     pub async fn round(&self, backoff: &mut Backoff) -> Option<Stop> {
-        let Some(server) = &self.server else {
+        let Some(server) = self.server() else {
+            let mut health = self.health.lock().expect("health lock");
+            health.stopped = Some(Stop::SignedOut);
             return Some(Stop::SignedOut);
         };
         let now = (self.now)();
-        let result = Sync::new(self.local.clone(), server.clone()).round().await;
+        let result = Sync::new(self.local.clone(), server).round().await;
+        if matches!(result, Err(Stop::SignedOut)) {
+            // The token is no longer good: look again after the next sign-in.
+            *self.server.lock().expect("server lock") = None;
+        }
         let mut health = self.health.lock().expect("health lock");
         match result {
             Ok(round) => {
@@ -133,7 +154,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                     let Ok(stream) = conn else { continue };
                     let c = Connection {
                         api: self.local.clone(),
-                        server: self.server.clone(),
+                        server: self.server(),
                         events: self.events.subscribe(),
                         now: self.now,
                         poke: Some(self.poke.clone()),

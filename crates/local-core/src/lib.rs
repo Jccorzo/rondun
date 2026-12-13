@@ -3,6 +3,7 @@
 //! app and the IDE on a private socket with `api`'s JSON. One core per person, held by a file
 //! lock.
 //!
+//! - [`config`]: where the team server is, and the machine's token;
 //! - [`net`]: the HTTPS client (rustls, the system's trust store, proxies from the environment);
 //! - [`backoff`]: when to ask the server again;
 //! - [`local`]: what the core needs from the local store, as a trait;
@@ -15,6 +16,7 @@
 //! - [`memory`]: an in-memory store for tests, until `store` implements [`local::Local`].
 
 pub mod backoff;
+pub mod config;
 pub mod local;
 pub mod mcp;
 pub mod memory;
