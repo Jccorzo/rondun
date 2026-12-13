@@ -367,7 +367,11 @@ impl LocalRoutes {
         let written = match &p.file {
             Shown::Connect(f) => w.apply_file(f, (self.now)()).map(|_| ()),
             Shown::Disconnect(u) => w
-                .undo_seen(&u.target, &hash_of(u.before.as_deref()), (self.now)())
+                .undo_seen(
+                    &u.target,
+                    hash_of(u.before.as_deref()).as_deref(),
+                    (self.now)(),
+                )
                 .map(|_| ()),
         };
         match written {
@@ -469,7 +473,7 @@ fn shown(s: &Setup, agent: Agent, change: SetupChange) -> Result<Previewed, Erro
         change: change.into(),
         folder: None,
         file: target.file.to_string_lossy().into_owned(),
-        file_sha256: before.map(|b| hash_of(Some(b))),
+        file_sha256: hash_of(before),
         lines: whole(before, after),
         backup,
     };

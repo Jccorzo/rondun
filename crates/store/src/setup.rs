@@ -22,22 +22,26 @@ pub struct SetupChangeRow {
     pub tool: String,
     /// The settings file's path.
     pub file: String,
-    /// SHA-256 of the file before the change, in hex; of no bytes when there was no file.
-    pub sha_before: String,
+    /// SHA-256 of the file before the change, in hex; `None` when there was no file, so the
+    /// change created it. An empty file is `Some`, the hash of no bytes.
+    pub sha_before: Option<String>,
     /// The exact texts inserted, in the order of the file.
     pub pieces: Vec<String>,
     /// The members created, as paths of keys.
     pub created: Vec<Vec<String>>,
-    /// There was no file before.
-    pub created_file: bool,
     /// Where a copy of the file before the change is.
     pub backup: Option<String>,
     pub state: SetupState,
     pub changed_ms: Millis,
 }
 
-/// SHA-256 of no bytes: the `sha_before` of a file we created.
-pub const SHA_OF_NOTHING: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+impl SetupChangeRow {
+    /// Whether the change created the file: there was none before. Kept in the table's
+    /// `created_file` column too, which a CHECK ties to `sha_before`.
+    pub fn created_file(&self) -> bool {
+        self.sha_before.is_none()
+    }
+}
 
 /// Whether one move of `rules::setup` takes a change from `from` to `to`.
 fn a_move_leads(from: Option<SetupState>, to: SetupState) -> bool {
@@ -80,7 +84,6 @@ fn read_all(tx: &Transaction<'_>) -> Result<Vec<SetupChangeRow>> {
             sha_before: r.get(3)?,
             pieces: serde_json::from_str(&r.get::<_, String>(4)?)?,
             created: serde_json::from_str(&r.get::<_, String>(5)?)?,
-            created_file: r.get::<_, i64>(6)? == 1,
             backup: r.get(7)?,
             state: word(&r.get::<_, String>(8)?)?,
             changed_ms: Millis(r.get(9)?),
@@ -103,7 +106,7 @@ fn insert(tx: &Transaction<'_>, c: &SetupChangeRow) -> Result<bool> {
             c.sha_before,
             serde_json::to_string(&c.pieces)?,
             serde_json::to_string(&c.created)?,
-            c.created_file as i64,
+            c.created_file() as i64,
             c.backup,
             c.state.as_str(),
             c.changed_ms.0,
@@ -212,10 +215,9 @@ mod tests {
             id: id.into(),
             tool: "claude-code".into(),
             file: file.into(),
-            sha_before: "a".repeat(64),
+            sha_before: Some("a".repeat(64)),
             pieces: vec![",\n  \"hooks\": {}".into()],
             created: vec![vec!["hooks".into()]],
-            created_file: false,
             backup: None,
             state: SetupState::Planned,
             changed_ms: T0,
@@ -285,8 +287,7 @@ mod tests {
         let mut s = store();
         // A file we created has no copy of a file before.
         let mut made = planned("a", "/h/f.json");
-        made.created_file = true;
-        made.sha_before = SHA_OF_NOTHING.into();
+        made.sha_before = None;
         made.backup = Some("/b/a.bak".into());
         assert!(s.import_setup_changes(&[made.clone()], T0).is_err());
         // A copy named before the change was applied.
@@ -301,6 +302,47 @@ mod tests {
         assert_eq!(s.import_setup_changes(&[made], T0).unwrap(), 1);
     }
 
+    /// A file connect created has no hash before; its row is written, read back the same, and
+    /// moves like any other. An empty file that existed is not a created file.
+    #[test]
+    fn a_created_files_row_is_written() {
+        let mut s = store();
+        let mut made = planned("a", "/h/.claude/settings.json");
+        made.sha_before = None;
+        made.pieces = vec!["{\n  \"hooks\": {}\n}\n".into()];
+        let mut empty = planned("b", "/h/.codex/hooks.json");
+        empty.tool = "codex".into();
+        // SHA-256 of no bytes.
+        empty.sha_before =
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into());
+        s.update_setup_changes(T0, &mut |rows| rows.extend([made.clone(), empty.clone()]))
+            .unwrap();
+        s.update_setup_changes(T0, &mut set_state("a", SetupState::Applied))
+            .unwrap();
+        let rows = s.setup_changes(T0).unwrap();
+        assert_eq!(rows[0].sha_before, None);
+        assert!(rows[0].created_file());
+        assert_eq!(rows[0].state, SetupState::Applied);
+        assert_eq!(rows[1], empty);
+        assert!(!rows[1].created_file());
+        // The column and the hash can't disagree.
+        let conn = s.conn();
+        for (sha, created) in [
+            ("NULL", 0),
+            (
+                "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+                1,
+            ),
+        ] {
+            let sql = format!(
+                "INSERT INTO setup_changes (id, tool, file, sha_before, pieces, created,
+                   created_file, state, changed_ms)
+                 VALUES ('x', 'codex', '/h/x.json', {sha}, '[]', '[]', {created}, 'planned', 0)"
+            );
+            assert!(conn.execute(&sql, []).is_err(), "accepted: {sql}");
+        }
+    }
+
     #[test]
     fn an_import_is_one_write_and_a_repeat_adds_nothing() {
         let mut s = store();
@@ -311,7 +353,7 @@ mod tests {
         undone.tool = "codex".into();
         // The third row is impossible: the write stops there and the first two aren't kept.
         let mut bad = planned("c", "/h/x.json");
-        bad.sha_before = "short".into();
+        bad.sha_before = Some("short".into());
         assert!(
             s.import_setup_changes(&[applied.clone(), undone.clone(), bad], T0)
                 .is_err()

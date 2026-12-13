@@ -306,6 +306,57 @@ fn a_later_edit_by_the_person_stays_after_undo() {
     }
 }
 
+/// A file connect created, which the person then added to: undo removes ours and keeps the
+/// file with what they added, a member or a comment. Untouched, it is deleted.
+#[test]
+fn a_created_file_the_person_added_to_stays_after_undo() {
+    for (kind, agent, index) in KINDS {
+        for added in [None, Some("member"), Some("comment")] {
+            let what = format!("{kind} ({added:?})");
+            let case = Case::new(agent, index, false, None);
+            let p = case.preview().unwrap();
+            assert_eq!(p.sha_before, None, "{what}");
+            case.writer().apply_file(&p, NOW).unwrap();
+            let text = String::from_utf8(case.bytes().unwrap()).unwrap();
+            let text = match added {
+                None => text,
+                Some("member") => {
+                    let root = jsonc::parse(&text).unwrap();
+                    let style = edit::Style::of(&text, Some(&root));
+                    let mine = edit::NewEntry {
+                        key: Some("addedByHand".into()),
+                        value: J::Bool(true),
+                    };
+                    let ins = edit::insert_entries(&text, &root, &[mine], &style);
+                    edit::apply(&text, &[ins])
+                }
+                Some(_) => format!("// mine\n{text}"),
+            };
+            std::fs::write(&case.file, &text).unwrap();
+
+            let undone = case.undo().unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(case.state(), SetupState::Undone, "{what}");
+            match added {
+                None => {
+                    assert_eq!(undone, Undone::Deleted, "{what}");
+                    assert_eq!(case.bytes(), None, "{what}");
+                }
+                Some(a) => {
+                    assert_ne!(undone, Undone::Deleted, "{what}");
+                    let now = String::from_utf8(case.bytes().unwrap()).unwrap();
+                    let kept = if a == "member" {
+                        "addedByHand"
+                    } else {
+                        "// mine"
+                    };
+                    assert!(now.contains(kept), "{what}: {now}");
+                    assert!(!now.contains("agent-sync"), "{what}: {now}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn after_the_tool_rewrites_the_file_undo_removes_ours_by_content() {
     for (kind, agent, index) in KINDS {
@@ -382,13 +433,13 @@ fn undo_of_a_file_changed_since_its_preview_is_not_written() {
     let mut changed = case.bytes().unwrap();
     changed.extend_from_slice(b"\n");
     std::fs::write(&case.file, &changed).unwrap();
-    let r = case.writer().undo_seen(&t, &seen, NOW);
+    let r = case.writer().undo_seen(&t, seen.as_deref(), NOW);
     assert!(matches!(r, Err(Error::ChangedSincePreview { .. })), "{r:?}");
     assert_eq!(case.bytes(), Some(changed.clone()));
     assert_eq!(case.state(), SetupState::Applied);
     let seen = settings_writer::hash_of(Some(&changed));
     assert_eq!(
-        case.writer().undo_seen(&t, &seen, NOW).unwrap(),
+        case.writer().undo_seen(&t, seen.as_deref(), NOW).unwrap(),
         Undone::Exact
     );
     assert_eq!(case.found(), PieceInFile::Absent);
@@ -510,7 +561,6 @@ fn a_crash_after_planning_is_settled_from_the_file() {
                     sha_before: p.sha_before.clone(),
                     pieces: p.pieces.clone(),
                     created: p.created.clone(),
-                    created_file: false,
                     backup: None,
                     state: SetupState::Planned,
                     changed_ms: NOW,

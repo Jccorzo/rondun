@@ -21,14 +21,13 @@ pub struct Change {
     pub tool: String,
     /// The settings file's path.
     pub file: String,
-    /// SHA-256 of the file before the change; of no bytes when there was no file.
-    pub sha_before: String,
+    /// SHA-256 of the file before the change, in hex; `None` when there was no file, so the
+    /// change created it. An empty file is `Some`, the hash of no bytes.
+    pub sha_before: Option<String>,
     /// The exact texts we inserted, in the order of the file.
     pub pieces: Vec<String>,
     /// The members we created, as paths of keys.
     pub created: Vec<Vec<String>>,
-    /// There was no file before; undo deletes it when nothing else is left in it.
-    pub created_file: bool,
     /// Where a copy of the file before the change is, if there was a file. Never used to undo:
     /// that would delete what the person changed since.
     pub backup: Option<String>,
@@ -37,6 +36,12 @@ pub struct Change {
 }
 
 impl Change {
+    /// Whether the change created the file: there was none before. Undo deletes it when
+    /// nothing else is left in it.
+    pub fn created_file(&self) -> bool {
+        self.sha_before.is_none()
+    }
+
     /// Whether the change is `planned` or `applied`: at most one per tool and file.
     pub fn is_live(&self) -> bool {
         matches!(self.state, SetupState::Planned | SetupState::Applied)
@@ -82,7 +87,7 @@ pub fn encode(rows: &[Change]) -> String {
             ("id", J::str(&c.id)),
             ("tool", J::str(&c.tool)),
             ("file", J::str(&c.file)),
-            ("sha_before", J::str(&c.sha_before)),
+            ("sha_before", J::str(c.sha_before.as_deref().unwrap_or(""))),
             (
                 "pieces",
                 J::Arr(c.pieces.iter().map(|p| J::str(p.as_str())).collect()),
@@ -96,7 +101,7 @@ pub fn encode(rows: &[Change]) -> String {
                         .collect(),
                 ),
             ),
-            ("created_file", J::Bool(c.created_file)),
+            ("created_file", J::Bool(c.created_file())),
             (
                 "backup",
                 c.backup.as_ref().map_or(J::str(""), |b| J::str(b.as_str())),
@@ -159,11 +164,19 @@ pub fn decode(bytes: &[u8]) -> io::Result<Vec<Change>> {
             let n = &item.value;
             let state = str_of(n, "state")?;
             let backup = str_of(n, "backup")?;
+            // A created file's row had no real hash; its text is ignored.
+            let created_file = n
+                .get("created_file")
+                .is_some_and(|m| m.value.kind == jsonc::Kind::Bool(true));
             Ok(Change {
                 id: str_of(n, "id")?,
                 tool: str_of(n, "tool")?,
                 file: str_of(n, "file")?,
-                sha_before: str_of(n, "sha_before")?,
+                sha_before: if created_file {
+                    None
+                } else {
+                    Some(str_of(n, "sha_before")?)
+                },
                 pieces: strings(&n.get("pieces").ok_or_else(|| bad("pieces"))?.value)?,
                 created: n
                     .get("created")
@@ -172,9 +185,6 @@ pub fn decode(bytes: &[u8]) -> io::Result<Vec<Change>> {
                     .iter()
                     .map(|p| strings(&p.value))
                     .collect::<io::Result<_>>()?,
-                created_file: n
-                    .get("created_file")
-                    .is_some_and(|m| m.value.kind == jsonc::Kind::Bool(true)),
                 backup: (!backup.is_empty()).then_some(backup),
                 state: SetupState::parse(&state).ok_or_else(|| bad("an unknown state"))?,
                 changed_ms: Millis(
@@ -200,15 +210,18 @@ mod tests {
             id: "a1".into(),
             tool: "claude-code".into(),
             file: "C:\\Users\\Ana\\.claude\\settings.json".into(),
-            sha_before: crate::sha::hex(b""),
+            sha_before: None,
             pieces: vec![",\r\n    \"hooks\": {\"x\": \"\\\"\"}".into()],
             created: vec![vec!["hooks".into()], vec!["hooks".into(), "Stop".into()]],
-            created_file: true,
             backup: None,
             state: SetupState::Applied,
             changed_ms: Millis(1_700_000_000_000),
         }];
         assert_eq!(decode(encode(&rows).as_bytes()).unwrap(), rows);
+        // The file the old writer kept named a created file's hash "none".
+        let old = encode(&rows).replace("\"sha_before\": \"\"", "\"sha_before\": \"none\"");
+        assert!(old.contains("\"none\""), "{old}");
+        assert_eq!(decode(old.as_bytes()).unwrap(), rows);
         assert!(decode(b"{\"format\": 2, \"changes\": []}").is_err());
     }
 }

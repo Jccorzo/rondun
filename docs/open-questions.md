@@ -446,6 +446,16 @@ S8. **`connect` without a tool** connects the tools whose folder exists in the h
     It writes only with a yes on a terminal or `--yes`; without a terminal and without `--yes` it
     exits 2. `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are followed. A settings file that is a link
     stays a link: its target is replaced.
+S9. **A settings file that didn't exist (2026-12-13).** `sha_before` is `None` in Rust and NULL in
+    `setup_changes` when there was no file, and `created_file` is derived from it (a CHECK ties
+    the column to it). An empty file that existed has the hash of no bytes, and undo gives it
+    back empty. Schema version 4 was changed in place, as no store had shipped: a test home made
+    before this keeps the old `NOT NULL` column and can't connect a tool whose file is missing
+    until its store is made again. Undo deletes a file connect created only when nothing but our
+    entries is left in it, no member and no comment of the person's (any `/` counts as a
+    comment). Otherwise it removes ours and keeps the file, as S3 does: it doesn't refuse, since
+    Claude Code rewrites `settings.json` whenever a setting changes, and refusing would leave
+    the hooks in place.
 
 ## Release, install and cloud files
 
