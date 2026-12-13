@@ -207,7 +207,7 @@ impl ReleaseSigner {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub version: String,
-    /// The program's name: `rondun`, `rondun-desktop`.
+    /// The program's name: `rondun`, or [`MAC_APP`] for the desktop app's archive.
     pub program: String,
     /// The Rust target it was built for, such as `aarch64-apple-darwin`.
     pub target: String,
@@ -227,6 +227,11 @@ pub struct VersionList {
 
 /// The programs a release publishes for the updater, each as one file per target.
 pub const PROGRAMS: &[&str] = &["rondun"];
+
+/// The desktop app for macOS, as the list names it: `rondun.app` in a `.tar.gz`
+/// ([`mac_app_file_name`]). A release lists it for a macOS target when the folder has it;
+/// install.sh puts it in `~/Applications`. The updater never picks it: it asks for `rondun`.
+pub const MAC_APP: &str = "rondun.app";
 
 /// The systems releases are built for (dist-workspace.toml's `targets`), as `(OS, ARCH)` of
 /// `std::env::consts`.
@@ -274,6 +279,12 @@ pub fn program_file_name(program: &str, target: &str) -> String {
     }
 }
 
+/// The name of the desktop app's archive for a macOS target: `rondun.app-<target>.tar.gz`, which
+/// holds the folder `rondun.app`.
+pub fn mac_app_file_name(target: &str) -> String {
+    format!("{MAC_APP}-{target}.tar.gz")
+}
+
 /// The signed list of one release: the bytes of `versions.json` and the hex text of
 /// `versions.json.sig`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,13 +294,16 @@ pub struct SignedList {
 }
 
 /// Builds and signs `versions.json` for `version` from a release folder's files (name and
-/// bytes). Every program of [`PROGRAMS`] must be there for every target of
-/// [`released_targets`], named by [`program_file_name`]; other files (archives, scripts) are
-/// left out. Each entry's URL is `<base>/download/<version>/<name>`, and each file is signed
-/// itself, so the updater checks the file and the list.
+/// bytes). `targets` are the systems this release has builds for: some or all of
+/// [`released_targets`], never another. Every program of [`PROGRAMS`] must be there for each,
+/// named by [`program_file_name`]; the macOS app ([`mac_app_file_name`]) is listed when it is
+/// there; other files (archives, scripts) are left out. Each entry's URL is
+/// `<base>/download/<version>/<name>`, and each file is signed itself, so the updater checks the
+/// file and the list.
 pub fn build_list(
     version: &str,
     download_base: &str,
+    targets: &[String],
     files: &[(String, Vec<u8>)],
     signer: &ReleaseSigner,
 ) -> Result<SignedList, String> {
@@ -303,24 +317,44 @@ pub fn build_list(
     let list_url = versions_url(download_base)?;
     let base = list_url.trim_end_matches(VERSIONS_FILE);
     signer.key().map_err(|r| r.says().to_owned())?;
+    let known = released_targets();
+    if targets.is_empty() {
+        return Err("the release names no target; nothing was signed".into());
+    }
+    if let Some(odd) = targets.iter().find(|t| !known.contains(t)) {
+        return Err(format!(
+            "{odd} isn't a target releases are built for ({}); nothing was signed",
+            known.join(", ")
+        ));
+    }
+    let entry = |program: &str, target: &str, name: &str, bytes: &[u8]| Entry {
+        version: version.to_owned(),
+        program: program.to_owned(),
+        target: target.to_owned(),
+        url: format!("{base}{version}/{name}"),
+        size: bytes.len() as u64,
+        sha256: hex(&Sha256::digest(bytes)),
+        signature: signer.sign_hex(bytes),
+    };
+    let find = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, b)| b);
     let mut versions = Vec::new();
     let mut missing = Vec::new();
     for program in PROGRAMS {
-        for target in released_targets() {
-            let name = program_file_name(program, &target);
-            let Some((_, bytes)) = files.iter().find(|(n, _)| *n == name) else {
-                missing.push(name);
-                continue;
-            };
-            versions.push(Entry {
-                version: version.to_owned(),
-                program: (*program).to_owned(),
-                target,
-                url: format!("{base}{version}/{name}"),
-                size: bytes.len() as u64,
-                sha256: hex(&Sha256::digest(bytes)),
-                signature: signer.sign_hex(bytes),
-            });
+        for target in known.iter().filter(|t| targets.contains(t)) {
+            let name = program_file_name(program, target);
+            match find(&name) {
+                Some(bytes) => versions.push(entry(program, target, &name, bytes)),
+                None => missing.push(name),
+            }
+        }
+    }
+    for target in known
+        .iter()
+        .filter(|t| targets.contains(t) && t.ends_with("-apple-darwin"))
+    {
+        let name = mac_app_file_name(target);
+        if let Some(bytes) = find(&name) {
+            versions.push(entry(MAC_APP, target, &name, bytes));
         }
     }
     if !missing.is_empty() {

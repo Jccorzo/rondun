@@ -557,7 +557,14 @@ fn a_list_built_for_a_release_updates_the_program() {
             (name, format!("rondun 0.2.0 for {t}").into_bytes())
         })
         .collect();
-    let published = release::build_list("0.2.0", &s.base, &files, &signer).unwrap();
+    let published = release::build_list(
+        "0.2.0",
+        &s.base,
+        &release::released_targets(),
+        &files,
+        &signer,
+    )
+    .unwrap();
     for (name, bytes) in &files {
         s.put(&format!("/download/0.2.0/{name}"), bytes.clone());
     }

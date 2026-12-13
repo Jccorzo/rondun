@@ -1,6 +1,11 @@
 use super::*;
 use ring::signature::{ED25519, UnparsedPublicKey};
 
+/// Every target releases are built for.
+fn all() -> Vec<String> {
+    released_targets()
+}
+
 /// A fresh signing key made in the test.
 fn signer() -> ReleaseSigner {
     let n = std::time::SystemTime::now()
@@ -170,7 +175,7 @@ fn the_list_names_each_program_file_and_is_signed() {
     let s = signer();
     let key = s.key().unwrap();
     let files = release_files();
-    let out = build_list("1.2.3", "https://example.com/", &files, &s).unwrap();
+    let out = build_list("1.2.3", "https://example.com/", &all(), &files, &s).unwrap();
     assert!(key.verify(&out.list, &out.signature));
     assert!(plain_verify(
         &key.to_bytes(),
@@ -205,7 +210,7 @@ fn the_list_names_each_program_file_and_is_signed() {
     );
     // The same inputs give the same bytes.
     assert_eq!(
-        build_list("1.2.3", "https://example.com", &files, &s).unwrap(),
+        build_list("1.2.3", "https://example.com", &all(), &files, &s).unwrap(),
         out
     );
 }
@@ -215,14 +220,15 @@ fn a_release_missing_a_program_or_an_address_signs_nothing() {
     let s = signer();
     let mut files = release_files();
     files.retain(|(n, _)| n != "rondun-aarch64-apple-darwin");
-    let missing = build_list("1.2.3", "https://example.com", &files, &s).unwrap_err();
+    let missing = build_list("1.2.3", "https://example.com", &all(), &files, &s).unwrap_err();
     assert!(missing.contains("rondun-aarch64-apple-darwin"), "{missing}");
 
     let files = release_files();
-    let placeholder = build_list("1.2.3", "https://rondun.invalid", &files, &s).unwrap_err();
+    let placeholder =
+        build_list("1.2.3", "https://rondun.invalid", &all(), &files, &s).unwrap_err();
     assert!(placeholder.contains("no download address"), "{placeholder}");
-    assert!(build_list("v1.2.3", "https://example.com", &files, &s).is_err());
-    assert!(build_list("1.2.", "https://example.com", &files, &s).is_err());
+    assert!(build_list("v1.2.3", "https://example.com", &all(), &files, &s).is_err());
+    assert!(build_list("1.2.", "https://example.com", &all(), &files, &s).is_err());
 }
 
 #[test]
@@ -258,4 +264,70 @@ fn hex_reads_back() {
     assert_eq!(unhex(&hex(&[0, 1, 254, 255])), Some(vec![0, 1, 254, 255]));
     assert_eq!(unhex("abc"), None);
     assert_eq!(unhex("zz"), None);
+}
+
+#[test]
+fn a_release_for_some_systems_lists_those_and_the_mac_app() {
+    let s = signer();
+    let key = s.key().unwrap();
+    let beta = vec![
+        "aarch64-apple-darwin".to_owned(),
+        "x86_64-unknown-linux-musl".to_owned(),
+    ];
+    let mut files: Vec<(String, Vec<u8>)> = release_files()
+        .into_iter()
+        .filter(|(n, _)| beta.iter().any(|t| n.contains(t.as_str())))
+        .collect();
+    files.push((mac_app_file_name("aarch64-apple-darwin"), b"app".to_vec()));
+    let out = build_list("0.1.0", "https://example.com", &beta, &files, &s).unwrap();
+    assert!(key.verify(&out.list, &out.signature));
+    let list: VersionList = serde_json::from_slice(&out.list).unwrap();
+    let got: Vec<(&str, &str)> = list
+        .versions
+        .iter()
+        .map(|e| (e.program.as_str(), e.target.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("rondun", "aarch64-apple-darwin"),
+            ("rondun", "x86_64-unknown-linux-musl"),
+            ("rondun.app", "aarch64-apple-darwin"),
+        ]
+    );
+    let app = &list.versions[2];
+    assert_eq!(
+        app.url,
+        "https://example.com/download/0.1.0/rondun.app-aarch64-apple-darwin.tar.gz"
+    );
+    assert!(key.verify(b"app", &app.signature));
+
+    // Without the app the release still signs; without a named target's program it doesn't.
+    files.retain(|(n, _)| !n.starts_with("rondun.app-"));
+    let out = build_list("0.1.0", "https://example.com", &beta, &files, &s).unwrap();
+    let list: VersionList = serde_json::from_slice(&out.list).unwrap();
+    assert_eq!(list.versions.len(), 2);
+    files.retain(|(n, _)| !n.ends_with("linux-musl"));
+    let missing = build_list("0.1.0", "https://example.com", &beta, &files, &s).unwrap_err();
+    assert!(
+        missing.contains("rondun-x86_64-unknown-linux-musl"),
+        "{missing}"
+    );
+}
+
+#[test]
+fn a_release_names_only_known_targets() {
+    let s = signer();
+    let files = release_files();
+    let odd = build_list(
+        "1.2.3",
+        "https://example.com",
+        &["x86_64-unknown-linux-gnu".to_owned()],
+        &files,
+        &s,
+    )
+    .unwrap_err();
+    assert!(odd.contains("isn't a target"), "{odd}");
+    let none = build_list("1.2.3", "https://example.com", &[], &files, &s).unwrap_err();
+    assert!(none.contains("names no target"), "{none}");
 }

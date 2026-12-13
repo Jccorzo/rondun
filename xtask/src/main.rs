@@ -5,8 +5,10 @@
 //! - `cargo xtask scopes` writes the `scopes:` block of `hushrun.yaml` from `cargo metadata`.
 //! - `cargo xtask scopes --check` fails when that block is stale, and on the other rules of
 //!   06, section 3.4 (see `scopes.rs`).
-//! - `cargo xtask versions-list <folder> <version>` writes a release's signed `versions.json`
-//!   (see `versions.rs`); release.yml runs it.
+//! - `cargo xtask versions-list <folder> <version> [--targets <t1,t2>]` writes a release's signed
+//!   `versions.json` (see `versions.rs`); release.yml and scripts/release-local.sh run it.
+//! - `cargo xtask update-key` prints the public half of the signing key in
+//!   `UPDATE_SIGNING_KEY`, the value release.conf's `UPDATE_KEY` takes.
 
 mod files;
 mod generate;
@@ -30,9 +32,10 @@ fn main() -> ExitCode {
         Some("gen") => generate::run(&root(), check),
         Some("scopes") => scopes::run(&root(), check),
         Some("versions-list") => versions::run(&args[1..]),
+        Some("update-key") => versions::public_key(),
         _ => {
             eprintln!(
-                "usage: cargo xtask gen [--check] | cargo xtask scopes [--check] | cargo xtask versions-list <folder> <version>"
+                "usage: cargo xtask gen [--check] | cargo xtask scopes [--check] | cargo xtask versions-list <folder> <version> [--targets <t1,t2>] | cargo xtask update-key"
             );
             return ExitCode::from(2);
         }
