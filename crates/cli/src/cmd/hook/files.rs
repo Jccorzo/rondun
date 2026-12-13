@@ -28,6 +28,8 @@ pub const MARGIN: Duration = Duration::from_millis(1500);
 pub struct Ids {
     pub session: Option<String>,
     pub repository: Option<String>,
+    /// The item the session holds after the event.
+    pub item: Option<String>,
 }
 
 /// Whether this hook runs in a cloud sandbox: the same test `hook.sh` makes, or the mark
@@ -142,8 +144,49 @@ pub fn at_event(
         return say(None);
     };
     deadline.extend_to(started + step.deadline() + MARGIN);
+    let plan = if step.saves_plan() {
+        plan_text(&mut store, ev, ids, &repo.root)
+    } else {
+        None
+    };
     let mut sandbox = RealSandbox::new(&mut store, &folders, server, repo.root.clone(), repository);
+    sandbox.plan = plan;
     runtime.block_on(cloud::at_event(&mut sandbox, ev.event, started, due, say));
+}
+
+/// The session's plan as `checkpoint save` writes it (`checkpoint::session_plan::plan_md`), made
+/// only when the step asks: the same text, so the project keeps one version of it.
+fn plan_text(
+    store: &mut Store,
+    ev: &Event,
+    ids: &Ids,
+    top: &Path,
+) -> Option<cloud::PlanText<'static>> {
+    let session = ids.session.clone()?;
+    let transcript = std::path::PathBuf::from(&ev.transcript.as_ref()?.text);
+    let item = ids.item.as_ref().and_then(|id| {
+        let i = store.item(id, now()).ok()?;
+        Some(checkpoint::facts::ItemRef {
+            id: i.id,
+            number: i.number,
+            title: Some(i.title),
+        })
+    });
+    let agent = ev.agent;
+    let top = top.to_path_buf();
+    Some(Box::new(move |now: Millis| {
+        let home = platform::Vars::from_process().ok()?.home?;
+        let text = checkpoint::session_plan::plan_md(
+            agent,
+            &transcript,
+            &home,
+            &session,
+            item.as_ref(),
+            now,
+            &checkpoint::redact::Redactor::for_checkout(&top),
+        )?;
+        Some((session, text))
+    }))
 }
 
 /// How long `agent-sync files pull|push` may take (plan 07, 6.5).

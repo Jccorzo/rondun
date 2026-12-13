@@ -846,9 +846,8 @@ PF44. **The session-end step has 3 s, but Claude Code gives a `SessionEnd` hook 
 PF45. **A plan saved twice at a turn's end.** In a sandbox, `checkpoint save` (run detached by the
     hook) also captures the plan into the checkpoint. The files step saves it to
     `personal/plans/` first, before it sends, so the plan reaches the team even when the
-    checkpoint is late. The two are the same text (`checkpoint::session_plan::render`). Until
-    files-plan's `session_plan::capture` is on main, the hook passes no plan
-    (`RealSandbox.plan` is `None`) and a turn's end only sends.
+    checkpoint is late. The two are the same text (`checkpoint::session_plan::plan_md`), so
+    `save_session_plan` keeps one version when both write it.
 
 PF46. **AGENTS.md sections written by an older version.** The cloud section has versions
     (`settings_writer::cloud::Section`). `connect --cloud` replaces an older version's block with

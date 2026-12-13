@@ -59,6 +59,7 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
     let ids = super::files::Ids {
         session: Some(session.id.clone()),
         repository: Some(session.repository_id.clone()),
+        item: answer.item.clone(),
     };
     if answer.outcome == store::EventOutcome::Refused {
         return Some(Recorded {

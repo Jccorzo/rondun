@@ -105,6 +105,11 @@ impl World {
 
     /// Sends a saved event of a tool, moved into this checkout and renamed to `session`.
     fn send(&self, name: &str, session: &str) -> Ran {
+        self.send_with(name, session, |_| {})
+    }
+
+    /// `send`, with the event's JSON changed by `edit` first.
+    fn send_with(&self, name: &str, session: &str, edit: impl FnOnce(&mut Value)) -> Ran {
         let s = sample(name);
         let root = self.repo().to_string_lossy().into_owned();
         let old = s.expect["session"].as_str().unwrap_or_default().to_owned();
@@ -112,8 +117,9 @@ impl World {
             t.replace("/Users/someone/work/shop", &root)
                 .replace(&old, session)
         };
-        let input: Value =
+        let mut input: Value =
             serde_json::from_str(&moved(&String::from_utf8(s.input.clone()).unwrap())).unwrap();
+        edit(&mut input);
         let env: Vec<(String, String)> = s.env.iter().map(|(k, v)| (k.clone(), moved(v))).collect();
         let ran = self.run(
             &["hook", &s.event_arg, "--agent", &s.agent_flag],
@@ -246,10 +252,22 @@ async fn a_sandbox_start_puts_the_files_beside_the_repository_and_git_status_is_
         ),
         ""
     );
-    // The turn's end sends what the agent wrote.
+    // The turn's end saves the session's plan and sends it with what the agent wrote.
     w.put("shop/notes/new.md", "new");
-    w.send("claude-code/stop", "conv-cloud");
-    assert_eq!(sent(&t.fake, &t.shop), ["notes/new.md", "notes/rollout.md"]);
+    let transcript = w.dir.join("home/.claude/projects/shop/conv-cloud.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(
+        &transcript,
+        include_str!("../../testkit/plans/plan_claude_code_todo_write.jsonl"),
+    )
+    .unwrap();
+    w.send_with("claude-code/stop", "conv-cloud", |v| {
+        v["transcript_path"] = Value::from(transcript.to_string_lossy().into_owned());
+    });
+    let paths = sent(&t.fake, &t.shop);
+    assert_eq!(paths.len(), 3, "{paths:?}");
+    assert_eq!(paths[..2], ["notes/new.md", "notes/rollout.md"]);
+    assert!(paths[2].starts_with("personal/plans/"), "{paths:?}");
     assert_eq!(t.fake.count("project_file_delete"), 0);
 }
 
