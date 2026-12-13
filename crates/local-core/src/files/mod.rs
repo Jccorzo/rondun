@@ -245,3 +245,8 @@ pub(crate) fn put_back(
     }
     Ok(missing)
 }
+
+/// A new id for a file, a write, a project or a shortcut this machine makes (UUID v4).
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
