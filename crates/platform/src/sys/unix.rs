@@ -24,6 +24,31 @@ pub(crate) fn make_runnable(path: &Path) -> io::Result<()> {
 }
 
 /// A rename on Unix doesn't fail because another program has the file open.
+pub(crate) fn device_of(meta: &Metadata) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.dev())
+}
+
+pub(crate) fn is_executable(meta: &Metadata) -> Option<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(meta.permissions().mode() & 0o111 != 0)
+}
+
+pub(crate) fn set_executable(path: &Path, on: bool) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)?.permissions().mode() & 0o7777;
+    // Run bits where there are read bits: 0644 becomes 0755, 0600 becomes 0700.
+    let new = if on {
+        mode | ((mode & 0o444) >> 2)
+    } else {
+        mode & !0o111
+    };
+    if new != mode {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(new))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn rename_may_succeed_later(_: &io::Error) -> bool {
     false
 }

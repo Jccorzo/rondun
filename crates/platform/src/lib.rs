@@ -31,8 +31,8 @@ mod sys;
 mod time;
 
 pub use files::{
-    CoreLock, FileLock, edit_file, is_busy, is_private, long_path, make_private_dir, make_runnable,
-    replace_file, replace_private_file,
+    CoreLock, FileLock, device_of, edit_file, is_busy, is_executable, is_private, long_path,
+    make_private_dir, make_runnable, replace_file, replace_private_file, set_executable,
 };
 pub use folders::{Folders, Os, Vars};
 pub use machine::hardware_id;

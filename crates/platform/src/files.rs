@@ -249,6 +249,24 @@ fn long_path_text(os: Os, text: &str) -> Option<String> {
     absolute.then(|| format!(r"\\?\{text}"))
 }
 
+/// The filesystem a file or folder is on, to tell a mount point inside a folder (plan 07, 5.3).
+/// `None` on Windows, where a mount point inside a folder is a reparse point and reads as a link.
+pub fn device_of(meta: &fs::Metadata) -> Option<u64> {
+    crate::sys::device_of(meta)
+}
+
+/// Whether a file may be run as a program. `None` on Windows, which has no such bit: there the
+/// caller keeps the bit it knew (plan 07, 5.7).
+pub fn is_executable(meta: &fs::Metadata) -> Option<bool> {
+    crate::sys::is_executable(meta)
+}
+
+/// Sets or clears the run bits of a file, where it has read bits (`0644` becomes `0755`). Does
+/// nothing on Windows.
+pub fn set_executable(path: &Path, on: bool) -> io::Result<()> {
+    crate::sys::set_executable(path, on)
+}
+
 /// Creates a folder and its parents, with mode `0700` on Unix for the folder itself. On Windows a
 /// folder under the user's profile is already private to them; its access list isn't changed.
 pub fn make_private_dir(path: &Path) -> io::Result<()> {
@@ -370,6 +388,26 @@ mod tests {
         fs::create_dir_all(long_path(&folder)).unwrap();
         replace_file(&long_path(&file), b"long").unwrap();
         assert_eq!(fs::read(long_path(&file)).unwrap(), b"long");
+    }
+
+    #[test]
+    fn the_run_bit_is_read_and_set_where_the_system_has_one() {
+        let dir = TestDir::new("exec");
+        let file = dir.path().join("run.sh");
+        fs::write(&file, b"echo").unwrap();
+        let meta = || fs::metadata(&file).unwrap();
+        let has_bit = is_executable(&meta()).is_some();
+        assert_eq!(has_bit, !cfg!(windows));
+        set_executable(&file, true).unwrap();
+        if has_bit {
+            assert_eq!(is_executable(&meta()), Some(true));
+        }
+        set_executable(&file, false).unwrap();
+        if has_bit {
+            assert_eq!(is_executable(&meta()), Some(false));
+        }
+        let top = fs::symlink_metadata(dir.path()).unwrap();
+        assert_eq!(device_of(&top), device_of(&meta()));
     }
 
     #[test]

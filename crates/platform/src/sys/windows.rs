@@ -73,6 +73,20 @@ pub(crate) fn make_runnable(_: &Path) -> io::Result<()> {
 
 /// Access denied (5), sharing violation (32) and lock violation (33): another program has the
 /// file open for a moment.
+/// Windows gives no stable volume number without unstable APIs; a mount point inside a folder
+/// is a reparse point, which the walk already treats as a link.
+pub(crate) fn device_of(_: &Metadata) -> Option<u64> {
+    None
+}
+
+pub(crate) fn is_executable(_: &Metadata) -> Option<bool> {
+    None
+}
+
+pub(crate) fn set_executable(_: &Path, _on: bool) -> io::Result<()> {
+    Ok(())
+}
+
 pub(crate) fn rename_may_succeed_later(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
