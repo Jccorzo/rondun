@@ -492,6 +492,45 @@ fn a_list_asked_while_the_core_was_away_is_read_again_when_it_is_back() {
 }
 
 #[test]
+fn a_change_while_the_projects_are_being_read_reads_them_once_more() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    let first = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    let first = ask_for(&first, "/local/projects");
+    // Two more changes while that read is out: the core may have answered before them.
+    for _ in 0..2 {
+        let out = m.update(Msg::FilesChanged {
+            project: api::ProjectId::new("p1"),
+            now: T0,
+        });
+        assert!(
+            out.iter()
+                .all(|o| !format!("{o:?}").contains("/local/projects")),
+            "one read at a time: {out:?}"
+        );
+    }
+    let out = answer(
+        &mut m,
+        &first,
+        projects(&[project("p1", "shop", &[], "ok")]),
+    );
+    let again = ask_for(&out, "/local/projects");
+    let out = answer(
+        &mut m,
+        &again,
+        projects(&[project("p1", "shop", &[], "missing")]),
+    );
+    assert!(
+        out.iter()
+            .all(|o| !format!("{o:?}").contains("/local/projects")),
+        "and only once: {out:?}"
+    );
+    assert_eq!(files_props(&m).projects[0].sentence, "Folder not found");
+}
+
+#[test]
 fn a_shortcuts_read_only_file_needs_nobody() {
     let mut p = project("p1", "shop", &[], "ok");
     p["counts"]["held_back"] = 1.into();

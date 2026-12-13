@@ -200,6 +200,9 @@ pub struct Files {
     pub open: Option<ProjectId>,
     pub history: Option<FileHistory>,
     pub acts: BTreeMap<(ProjectId, Button), Act<ProjectAsk>>,
+    /// The core said a project changed after the projects read now out was sent: its answer
+    /// may be from before, so one more read follows it. Cleared by every read sent.
+    pub changed_since_read: bool,
 }
 
 /// The kinds of things Files puts on top, in the order they show.

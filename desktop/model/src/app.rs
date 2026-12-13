@@ -376,6 +376,7 @@ impl AppModel {
 
     fn read_projects(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
         let g = self.ask(out, Target::Projects, "local_projects", &[], None);
+        self.files.changed_since_read = false;
         self.files.projects = std::mem::take(&mut self.files.projects).request(g, now);
         g
     }
@@ -704,7 +705,9 @@ impl AppModel {
             }
             Msg::FilesChanged { project, now } => {
                 self.now = now;
-                if !self.files.projects.is_waiting() {
+                if self.files.projects.is_waiting() {
+                    self.files.changed_since_read = true;
+                } else {
                     self.read_projects(&mut out, now);
                 }
                 if self.files.lists.contains_key(&project) {
@@ -1058,6 +1061,9 @@ impl AppModel {
                 self.files.projects = std::mem::take(&mut self.files.projects).answer(id, r, now);
                 if self.files.projects.generation() != id {
                     return;
+                }
+                if self.files.changed_since_read {
+                    self.read_projects(out, now);
                 }
                 // The read every busy button waits for, if it was asked after its answer.
                 for act in self.files.acts.values_mut() {
