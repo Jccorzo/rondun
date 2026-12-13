@@ -242,6 +242,11 @@ impl FakeServer {
         })
     }
 
+    /// The state of a checkpoint as stored.
+    pub fn checkpoint_state(&self, session: &SessionId, seq: i64) -> Option<CheckpointState> {
+        self.with(|w| w.checkpoints.get(&(session.clone(), seq)).map(|c| c.state))
+    }
+
     /// The state of a session as stored.
     pub fn session_state(&self, session: &SessionId) -> Option<SessionState> {
         self.with(|w| w.sessions.get(session).map(|s| s.state))
@@ -996,6 +1001,13 @@ fn route(
             now,
         ),
         "item_checkpoint" => item_checkpoint(w, &ItemId::new(p("item")), now),
+        "checkpoint_delete" => checkpoint_delete(
+            w,
+            &repo,
+            SessionId::new(p("session")),
+            p("seq").parse().unwrap_or(0),
+            now,
+        ),
         "settings" => {
             let r = &w.repositories[&repo];
             let view = SettingsView {
@@ -1908,6 +1920,40 @@ fn checkpoint_begin(
             data_key: c.data_key.clone(),
         }),
     )
+}
+
+/// Deleting a checkpoint: its files go at once (the real server's sweep does it later).
+fn checkpoint_delete(
+    w: &mut World,
+    repo: &RepositoryId,
+    session: SessionId,
+    seq: i64,
+    now: Millis,
+) -> Answer {
+    let key = (session.clone(), seq);
+    let Some(c) = w.checkpoints.get(&key) else {
+        return refusal(Refusal::new(Code::NotFound));
+    };
+    match rules::checkpoint::checkpoint_step(c.state, rules::checkpoint::CheckpointMove::Delete) {
+        Ok(s) => {
+            if c.state != s {
+                let names: Vec<String> = c.files.iter().map(|f| f.name.clone()).collect();
+                for name in names {
+                    w.bucket.remove(&format!("{session}/{seq}/{name}"));
+                }
+                w.checkpoints.get_mut(&key).expect("checkpoint").state = s;
+                w.event(repo, api::feed::FeedKind::Checkpoint, session.as_str(), now);
+            }
+            (
+                200,
+                json(&One {
+                    server_time: now.into(),
+                    view: w.checkpoint_view(&key),
+                }),
+            )
+        }
+        Err(r) => refusal(r),
+    }
 }
 
 fn checkpoint_commit(
