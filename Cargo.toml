@@ -60,7 +60,7 @@ schemars = "1.2.3"
 # Bundled SQLite, so every system has the same version. `rules` uses it in its tests.
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 clap = { version = "4.6.10", features = ["derive"] }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs", "process", "signal"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "time", "sync", "fs", "process", "signal"] }
 # The HTTPS client of the core (05, 4.4): rustls with ring and the platform verifier, never
 # OpenSSL. reqwest reads HTTPS_PROXY and NO_PROXY itself; the core adds SSL_CERT_FILE's roots.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }

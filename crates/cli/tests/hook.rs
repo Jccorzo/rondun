@@ -94,8 +94,14 @@ impl World {
     }
 
     fn send(&self, name: &str, session: &str) -> String {
+        self.send_with(name, session, &[])
+    }
+
+    /// `send`, with more environment variables.
+    fn send_with(&self, name: &str, session: &str, more: &[(&str, &str)]) -> String {
         let s = sample(name);
-        let (input, env) = self.moved(&s, session);
+        let (input, mut env) = self.moved(&s, session);
+        env.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let (out, code, took) = self.hook(&s.agent_flag, &s.event_arg, &input, &env);
         assert_eq!(code, 0, "{name}");
         assert!(took < Duration::from_secs(2), "{name} took {took:?}");
@@ -162,4 +168,211 @@ fn a_broken_store_lets_the_tool_go_on() {
     }
     let out = w.send("cursor/pre-tool-use-write", "s-2");
     assert_eq!(out, r#"{"permission":"allow"}"#);
+}
+
+/// The text the agent gets from an answer, in any tool's format.
+fn told(out: &str) -> String {
+    if out.is_empty() {
+        return String::new();
+    }
+    let v: Value = serde_json::from_str(out).unwrap();
+    [
+        &v["hookSpecificOutput"]["additionalContext"],
+        &v["hookSpecificOutput"]["permissionDecisionReason"],
+        &v["injectSteps"][0]["systemMessage"]["systemMessage"],
+        &v["additional_context"],
+        &v["agent_message"],
+        &v["reason"],
+    ]
+    .iter()
+    .filter_map(|x| x.as_str())
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+impl World {
+    /// The open sessions the store holds for this world's repository.
+    fn sessions(&self) -> Vec<store::SessionRow> {
+        let (mut s, repo, now) = self.store();
+        s.open_sessions(&repo, now).unwrap()
+    }
+
+    /// The store, this world's repository's id, and the time.
+    fn store(&self) -> (store::Store, String, rules::Millis) {
+        let db = find_file(&self.home, store::FILE_NAME).expect("no store");
+        let mut s = store::Store::open(&db).unwrap();
+        let now = rules::Millis(
+            i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap(),
+        );
+        let repos = s.repositories(now).unwrap();
+        assert_eq!(repos.len(), 1, "{repos:?}");
+        let id = repos[0].id.clone();
+        (s, id, now)
+    }
+}
+
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.file_name().is_some_and(|n| n == name) {
+            return Some(p);
+        }
+        if p.is_dir()
+            && let Some(f) = find_file(&p, name)
+        {
+            return Some(f);
+        }
+    }
+    None
+}
+
+/// Two sessions of each tool in one repository, with no core and no network: both are in the
+/// store as soon as their hooks return, and the second hears about the first before it edits
+/// a file the first edited.
+#[test]
+fn the_second_session_hears_about_the_first_before_its_edit() {
+    for (tool, start, prompt, edit, edited) in [
+        (
+            "claude-code",
+            "session-start",
+            "user-prompt-submit",
+            "pre-tool-use-edit",
+            "post-tool-use-edit",
+        ),
+        (
+            "codex",
+            "session-start",
+            "user-prompt-submit",
+            "pre-tool-use-apply-patch",
+            "post-tool-use-apply-patch",
+        ),
+        (
+            "cursor",
+            "session-start",
+            "before-submit-prompt",
+            "pre-tool-use-write",
+            "post-tool-use-write",
+        ),
+        (
+            "grok",
+            "session-start",
+            "user-prompt-submit",
+            "pre-tool-use-search-replace",
+            "post-tool-use-search-replace",
+        ),
+    ] {
+        let w = World::new(&format!("two-{tool}"));
+        let started = Instant::now();
+        w.send(&format!("{tool}/{start}"), "one");
+        w.send(&format!("{tool}/{prompt}"), "one");
+        let first = w.send(&format!("{tool}/{edit}"), "one");
+        assert_eq!(told(&first), "", "{tool}: {first}");
+        w.send(&format!("{tool}/{edited}"), "one");
+        w.send(&format!("{tool}/{start}"), "two");
+        let sessions = w.sessions();
+        assert_eq!(sessions.len(), 2, "{tool}: {sessions:?}");
+        assert!(started.elapsed() < Duration::from_secs(4), "{tool}");
+        let second = w.send(&format!("{tool}/{edit}"), "two");
+        if tool == "cursor" {
+            // Grok Build's desktop app shows no text with an allowed edit: the warning comes
+            // with the next answer it shows.
+            assert_eq!(second, r#"{"permission":"allow"}"#);
+            let next = w.send(&format!("{tool}/{edited}"), "two");
+            assert!(!told(&next).is_empty(), "{tool}: {next}");
+        } else {
+            assert!(!told(&second).is_empty(), "{tool}: {second}");
+        }
+    }
+}
+
+/// Antigravity can't show text before an edit unless it refuses it: the warning reaches the
+/// agent at its next step that carries text.
+#[test]
+fn antigravity_hears_at_its_next_step() {
+    let w = World::new("two-agy");
+    for n in [
+        "session-start",
+        "pre-invocation-first",
+        "pre-tool-use-write-file",
+        "post-tool-use-write-file",
+    ] {
+        w.send(&format!("antigravity/{n}"), "one");
+    }
+    w.send("antigravity/session-start", "two");
+    w.send("antigravity/pre-invocation-first", "two");
+    let edit = w.send("antigravity/pre-tool-use-write-file", "two");
+    assert_eq!(edit, r#"{"decision":"allow"}"#);
+    let next = w.send("antigravity/pre-invocation-later", "two");
+    assert!(!told(&next).is_empty(), "{next}");
+}
+
+/// A session started to continue another's work edits only after it restated the work; the old
+/// conversation can't edit any more.
+#[test]
+fn a_takeover_waits_for_the_restatement() {
+    let w = World::new("takeover");
+    for n in [
+        "session-start",
+        "user-prompt-submit",
+        "pre-tool-use-edit",
+        "post-tool-use-edit",
+    ] {
+        w.send(&format!("claude-code/{n}"), "old");
+    }
+    let offer = {
+        let (mut s, repo, now) = w.store();
+        let board = s
+            .board(&repo, rules::actions::Surface::Command, now)
+            .unwrap();
+        let item = board.items[0].id.as_str().to_string();
+        let old = s.open_sessions(&repo, now).unwrap()[0].id.clone();
+        s.offer_takeover(&item, &old, rules::takeover::TakeoverReason::Person, now)
+            .unwrap()
+            .id
+    };
+    let var = checkpoint::handover::TAKEOVER_VAR;
+    w.send_with("codex/session-start", "new", &[(var, &offer)]);
+    let hint = checkpoint::handover::confirm_hint();
+
+    // Its edits wait.
+    let out = w.send("codex/pre-tool-use-apply-patch", "new");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(told(&out), hint);
+
+    // The old conversation is refused (another edit: the same one again would be a repeat).
+    let out = w.send("claude-code/pre-tool-use-write", "old");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        v["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{out}"
+    );
+
+    // Once the restatement reads, the takeover is confirmed and edits go on.
+    let dir = w.repo.join(checkpoint::handover::DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(checkpoint::handover::RESTATED),
+        "## Goal\nShip it.\n## Done\nHalf.\n## Failed\nnothing\n## Next\nThe rest.\n## Tests\nPass.\n",
+    )
+    .unwrap();
+    // The agent tries the edit again: a new tool call.
+    let s = sample("codex/pre-tool-use-apply-patch");
+    let (mut input, env) = w.moved(&s, "new");
+    input["tool_use_id"] = json!("call_again");
+    let (out, code, _) = w.hook(&s.agent_flag, &s.event_arg, &input, &env);
+    assert_eq!(code, 0);
+    assert_ne!(told(&out), hint, "{out}");
+    let (mut s, _, now) = w.store();
+    let t = s.takeover(&offer, now).unwrap();
+    assert!(
+        !rules::takeover::edits_wait_for_confirm(Some(t.state)),
+        "{t:?}"
+    );
 }
