@@ -20,6 +20,8 @@ impl Home {
 
     fn run(&self, args: &[&str]) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_agent-sync"));
+        // Outside any git repository, so connect never offers a hook in this checkout.
+        c.current_dir(&self.0);
         c.args(args)
             .env("HOME", self.home())
             .env("USERPROFILE", self.home())

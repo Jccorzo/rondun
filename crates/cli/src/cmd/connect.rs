@@ -364,6 +364,85 @@ fn worse(a: Exit, b: Exit) -> Exit {
 }
 
 fn connect(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -> Exit {
+    let exit = connect_tools(env, tool, preview_only, yes);
+    if exit == Exit::Done {
+        git_hook(preview_only, yes)
+    } else {
+        exit
+    }
+}
+
+/// In a git repository, offers the `prepare-commit-msg` hook that names the agent session of a
+/// commit (`settings_writer::git_hook`); asks first, as for the tools' settings.
+fn git_hook(preview_only: bool, yes: bool) -> Exit {
+    use settings_writer::git_hook;
+    let Ok(here) = std::env::current_dir() else {
+        return Exit::Done;
+    };
+    let Ok(dir) = git_hook::hooks_dir(&here) else {
+        return Exit::Done;
+    };
+    let Some(what) = git_hook::preview(&dir) else {
+        return Exit::Done;
+    };
+    println!("This repository's git hooks:");
+    println!("  {what}: commits your agents make here name their session (Agent-Sync-Session).");
+    if preview_only {
+        return Exit::Done;
+    }
+    // A hook in the repository's own folder is asked for on its own, at a terminal: `--yes`
+    // answers for the tools' settings, not for this.
+    let _ = yes;
+    if !std::io::stdin().is_terminal() {
+        println!("  Run `agent-sync connect` here in a terminal to add it.");
+        return Exit::Done;
+    }
+    if !ask("Add this git hook?") {
+        println!("No git hook was added.");
+        return Exit::Done;
+    }
+    let bin = std::env::current_exe().unwrap_or_else(|_| "agent-sync".into());
+    match git_hook::install(&dir, &bin) {
+        Ok(_) => {
+            println!("Added {}.", dir.join(git_hook::HOOK).display());
+            Exit::Done
+        }
+        Err(e) => {
+            eprintln!("agent-sync: the git hook wasn't added: {e}");
+            Exit::Unexpected
+        }
+    }
+}
+
+/// In a git repository, removes our `prepare-commit-msg` hook and puts back what was there.
+fn remove_git_hook(preview_only: bool) {
+    use settings_writer::git_hook;
+    let Some(dir) = std::env::current_dir()
+        .ok()
+        .and_then(|h| git_hook::hooks_dir(&h).ok())
+    else {
+        return;
+    };
+    if git_hook::state(&dir) == git_hook::HookState::Absent {
+        return;
+    }
+    if preview_only {
+        println!(
+            "This repository's git hook {} would be removed.",
+            dir.join(git_hook::HOOK).display()
+        );
+        return;
+    }
+    match git_hook::uninstall(&dir) {
+        Ok(_) => println!(
+            "Removed the git hook {}; what was there before is back.",
+            dir.join(git_hook::HOOK).display()
+        ),
+        Err(e) => eprintln!("agent-sync: the git hook wasn't removed: {e}"),
+    }
+}
+
+fn connect_tools(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -> Exit {
     let w = env.writer();
     if let Err(e) = w.settle(now()) {
         eprintln!("agent-sync: {e}");
@@ -505,7 +584,11 @@ fn disconnect(env: &Env, tool: Option<&str>, preview_only: bool) -> Exit {
         Ok(a) => a,
         Err(e) => return e,
     };
-    undo_tools(env, &agents, preview_only, None)
+    let exit = undo_tools(env, &agents, preview_only, None);
+    if tool.is_none() {
+        remove_git_hook(preview_only);
+    }
+    exit
 }
 
 fn uninstall(env: &Env, yes: bool) -> Exit {

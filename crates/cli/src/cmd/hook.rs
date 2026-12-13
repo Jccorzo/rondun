@@ -9,6 +9,7 @@
 //! and exits 0, so the tool works as if agent-sync weren't there. It never exits with a code a
 //! tool reads as "block"; a refused edit is said in JSON.
 
+mod git;
 mod input;
 mod record;
 pub(crate) mod repo;
@@ -27,9 +28,13 @@ pub enum Command {
     Hook {
         /// The tool's own event name, such as `PreToolUse`, or a common event.
         event: String,
-        /// Which tool runs the hook.
+        /// Which tool runs the hook; `git` for the repository's own git hooks.
         #[arg(long)]
         agent: String,
+        /// What a git hook passes on (`prepare-commit-msg`: the message file, its source, the
+        /// commit).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<String>,
     },
 }
 
@@ -42,7 +47,13 @@ pub const END_BUDGET: Duration = Duration::from_millis(700);
 const READ_WAIT: Duration = Duration::from_millis(500);
 
 pub fn run(cmd: Command) -> Exit {
-    let Command::Hook { event, agent } = cmd;
+    let Command::Hook { event, agent, args } = cmd;
+    if agent == "git" {
+        return match event.as_str() {
+            "prepare-commit-msg" => git::prepare_commit_msg(&args),
+            _ => Exit::Done,
+        };
+    }
     let started = Instant::now();
     let Some(flag) = Agent::parse(&agent) else {
         // A hook line this version doesn't know: say nothing.

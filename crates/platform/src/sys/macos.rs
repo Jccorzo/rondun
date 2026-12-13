@@ -63,3 +63,54 @@ impl Secrets for SystemSecrets {
 pub(crate) fn system_secrets() -> Option<Box<dyn Secrets + Send + Sync>> {
     Some(Box::new(SystemSecrets))
 }
+
+/// `proc_bsdinfo` from `<sys/proc_info.h>`: only the fields read here are named.
+#[repr(C)]
+struct ProcBsdInfo {
+    flags: u32,
+    status: u32,
+    xstatus: u32,
+    pid: u32,
+    ppid: u32,
+    ids: [u32; 6],
+    rfu: u32,
+    comm: [u8; 16],
+    name: [u8; 32],
+    nfiles: u32,
+    pgid: u32,
+    pjobc: u32,
+    e_tdev: u32,
+    e_tpgid: u32,
+    nice: i32,
+    start_tvsec: u64,
+    start_tvusec: u64,
+}
+
+const PROC_PIDTBSDINFO: i32 = 3;
+
+#[allow(unsafe_code)] // libproc has no safe binding; one call, checked below.
+unsafe extern "C" {
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut ProcBsdInfo, size: i32) -> i32;
+}
+
+/// A process's parent, start time (microseconds since 1970) and name, from libproc.
+#[allow(unsafe_code)]
+pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
+    let mut info = std::mem::MaybeUninit::<ProcBsdInfo>::zeroed();
+    let size = std::mem::size_of::<ProcBsdInfo>() as i32;
+    // SAFETY: the buffer is a zeroed `proc_bsdinfo` of the size passed; libproc writes at most
+    // that many bytes and returns how many it wrote.
+    let n = unsafe { proc_pidinfo(pid as i32, PROC_PIDTBSDINFO, 0, info.as_mut_ptr(), size) };
+    if n != size {
+        return None;
+    }
+    // SAFETY: libproc filled all of it (n == size), and every field is plain data.
+    let info = unsafe { info.assume_init() };
+    let name = info.comm.split(|b| *b == 0).next().unwrap_or_default();
+    Some(crate::process::ProcessInfo {
+        pid,
+        parent: info.ppid,
+        started: info.start_tvsec * 1_000_000 + info.start_tvusec,
+        name: String::from_utf8_lossy(name).into_owned(),
+    })
+}

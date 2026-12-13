@@ -93,3 +93,21 @@ pub(crate) fn system_secrets() -> Option<Box<dyn Secrets + Send + Sync>> {
     ss.get_default_collection().ok()?;
     Some(Box::new(SystemSecrets))
 }
+
+/// A process's parent, start time and name, from `/proc/<pid>/stat`. The start time is in
+/// clock ticks since boot: it only has to tell two processes with one id apart.
+pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // `pid (name) state ppid …`: the name may hold spaces and parentheses.
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    let name = stat.get(open + 1..close)?.to_owned();
+    let rest: Vec<&str> = stat.get(close + 2..)?.split_whitespace().collect();
+    // After the name: state (0), ppid (1), … starttime (19).
+    Some(crate::process::ProcessInfo {
+        pid,
+        parent: rest.get(1)?.parse().ok()?,
+        started: rest.get(19)?.parse().ok()?,
+        name,
+    })
+}

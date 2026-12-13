@@ -1,0 +1,129 @@
+//! The commit trailer end to end (open question G1): the real binary as a tool's hook notes the
+//! tool's process (here, this test), then as the repository's `prepare-commit-msg` hook below
+//! that process adds `Agent-Sync-Session: <id>`, once, and only while the session is live.
+//! Where the system's process ancestry isn't read (Windows, for now), no trailer is ever added,
+//! and the test checks only that.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_agent-sync");
+const SAMPLE_ROOT: &str = "/Users/someone/work/shop";
+
+struct World {
+    dir: PathBuf,
+    home: PathBuf,
+    repo: PathBuf,
+}
+
+impl World {
+    fn new(name: &str) -> World {
+        let dir =
+            std::env::temp_dir().join(format!("agent-sync-trailer-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        let repo = dir.join("shop");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        let ok = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        World { dir, home, repo }
+    }
+
+    fn agent_sync(&self, args: &[&str], input: Option<&[u8]>) -> String {
+        let mut child = Command::new(BIN)
+            .args(args)
+            .current_dir(&self.repo)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("AGENT_SYNC_HOME", &self.home)
+            .env("HOME", &self.dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        if let Some(bytes) = input {
+            stdin.write_all(bytes).unwrap();
+        }
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// A Claude Code hook event for conversation `conv`, run by this process as the tool.
+    fn tool_event(&self, name: &str, conv: &str) {
+        let s = testkit::hooks::sample(name);
+        let old = s.expect["session"].as_str().unwrap_or_default().to_owned();
+        let input = String::from_utf8(s.input.clone())
+            .unwrap()
+            .replace(SAMPLE_ROOT, &self.repo.to_string_lossy())
+            .replace(&old, conv);
+        self.agent_sync(
+            &["hook", &s.event_arg, "--agent", &s.agent_flag],
+            Some(input.as_bytes()),
+        );
+    }
+
+    fn commit_message(&self, text: &str) -> PathBuf {
+        let file = self.dir.join("COMMIT_EDITMSG");
+        std::fs::write(&file, text).unwrap();
+        file
+    }
+
+    fn prepare(&self, file: &Path, source: &[&str]) -> String {
+        let mut args = vec!["hook", "prepare-commit-msg", "--agent", "git"];
+        let file = file.to_string_lossy().into_owned();
+        args.push(&file);
+        args.extend_from_slice(source);
+        self.agent_sync(&args, None);
+        std::fs::read_to_string(&file).unwrap()
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn a_commit_below_a_live_session_names_it_once() {
+    let w = World::new("live");
+    // No session yet: a person's commit stays as it is.
+    let file = w.commit_message("Fix the login page\n");
+    assert_eq!(w.prepare(&file, &[]), "Fix the login page\n");
+
+    w.tool_event("claude-code/session-start", "conv-1");
+    if platform::process_info(std::process::id()).is_none() {
+        assert_eq!(w.prepare(&file, &["message"]), "Fix the login page\n");
+        return;
+    }
+    let text = w.prepare(&file, &["message"]);
+    let session = rules::github::session_trailer(&text)
+        .expect("a trailer")
+        .to_owned();
+    assert_eq!(text.matches("Agent-Sync-Session").count(), 1, "{text}");
+    // Again (an amend): still once.
+    let again = w.prepare(&file, &["commit", "HEAD"]);
+    assert_eq!(again.matches("Agent-Sync-Session").count(), 1, "{again}");
+    assert_eq!(
+        rules::github::session_trailer(&again),
+        Some(session.as_str())
+    );
+    // A merge's message is left alone.
+    let merge = w.commit_message("Merge branch 'x'\n");
+    assert_eq!(w.prepare(&merge, &["merge"]), "Merge branch 'x'\n");
+
+    // Once the session ends, its tool's commits are a person's again.
+    w.tool_event("claude-code/session-end", "conv-1");
+    let later = w.commit_message("Tidy up\n");
+    assert_eq!(w.prepare(&later, &["message"]), "Tidy up\n");
+}

@@ -20,7 +20,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 4;
+pub const VERSION: i64 = 5;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -30,6 +30,7 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (2, version_2),
     (3, version_3),
     (4, version_4),
+    (5, version_tool_process),
 ];
 
 /// The SQL of one version's step.
@@ -268,6 +269,22 @@ CREATE TABLE team_copies (
 }
 
 /// The SQL that makes version 2 from version 1: takeovers (plan 01, 3.7).
+/// The process of the tool each session runs in, so a git hook below it knows which session a
+/// commit comes from (open question G1). Named by its id and start time, so a reused id doesn't
+/// match. Refreshed at each hook event.
+pub fn version_tool_process() -> String {
+    r#"
+CREATE TABLE tool_processes (
+  session_id TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE,
+  pid INTEGER NOT NULL CHECK (pid > 1),
+  started INTEGER NOT NULL,
+  seen_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX tool_processes_pid ON tool_processes (pid, started);
+"#
+    .to_owned()
+}
+
 pub fn version_2() -> String {
     use rules::takeover::{TakeoverReason, TakeoverState};
     let accepted = quoted(&[TakeoverState::Accepted, TakeoverState::Confirmed]);
@@ -883,6 +900,13 @@ INSERT INTO setup_changes (id, tool, file, sha_before, pieces, created, created_
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     '["\"hooks\": {}"]', '[["hooks"]]', 0, '/home/ana/.agent-sync/backups/settings.json.1',
     'applied', 900);
+"#,
+        ),
+        (
+            5,
+            r#"
+INSERT INTO tool_processes (session_id, pid, started, seen_at)
+  VALUES ('sess-working', 4242, 1700000000, 2000);
 "#,
         ),
     ];

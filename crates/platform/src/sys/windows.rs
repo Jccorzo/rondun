@@ -80,6 +80,10 @@ pub(crate) fn make_private(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn make_runnable(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 pub(crate) fn is_private(_: &Path) -> io::Result<Option<bool>> {
     Ok(None)
 }
@@ -404,4 +408,9 @@ pub(crate) mod socket {
             ),
         ))
     }
+}
+
+/// Not read on Windows yet: no ancestry, so a commit made there gets no session trailer.
+pub(crate) fn process_info(_pid: u32) -> Option<crate::process::ProcessInfo> {
+    None
 }
