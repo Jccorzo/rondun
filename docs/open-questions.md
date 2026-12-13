@@ -241,6 +241,15 @@ D1. **Local routes the app reads.** The contract got `GET /v0/local/repositories
     `setup_change` and `diff_side` lists, and `ToolView.found`. A stale apply answers 409 with
     the new preview as `current`; a read-only file 403 `not_allowed`; a file that isn't JSON 400
     `bad_input`. The local-core owner implements them; until then testkit's `FakeCore` does.
+    **Folders (2026-12-13, eadaea8):** the store keeps each repository's checkout folders from
+    its hook events (`checkouts`; `Store::checkouts(repository, now)`, the one seen last first),
+    so `LocalRepository.folder` can be served for a repository keyed by its remote too: the
+    first of the list. **Project files:** settings-writer has no project-level targets
+    (`.claude/settings.json` inside a repository), and none are added: `connect` writes the
+    tool's user settings, which hold for every repository on the machine, and a file inside a
+    repository is shared with everyone who clones it, people without agent-sync too, whose
+    tools would then call a command they don't have. A preview of a project file stays 400.
+    The owner may decide otherwise.
 D2. **The core's socket.** The app connects to `~/.agent-sync/run/core.sock`, or to
     `AGENT_SYNC_CORE_SOCKET` when set (tests and the demo core use it). When `platform` offers
     the path, the app takes it from there.
