@@ -207,6 +207,18 @@ pub fn agent_named(word: &str) -> Option<Agent> {
     }
 }
 
+/// Whether a tool seems installed here: the folder of one of its files exists in the home
+/// folder. `connect` with no tool named, and the app's Tools screen, both read it.
+pub fn installed(agent: Agent, m: &Machine) -> bool {
+    targets(agent, m).iter().any(|t| {
+        t.file
+            .strip_prefix(&m.home)
+            .ok()
+            .and_then(|rel| rel.components().next())
+            .is_some_and(|top| m.home.join(top).is_dir())
+    })
+}
+
 /// The files `connect` writes for one tool on this machine.
 pub fn targets(agent: Agent, m: &Machine) -> Vec<Target> {
     let shell = |fallback| {

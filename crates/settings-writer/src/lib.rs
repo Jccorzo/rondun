@@ -33,7 +33,7 @@ pub use disk::{Disk, RealDisk};
 pub use journal::{Change, FileJournal, Journal, MemoryJournal};
 pub use plan::Unreadable;
 pub use rules::setup::{ConnectionWord, PieceInFile, SetupState};
-pub use tools::{AGENTS, Machine, Target, agent_named, targets};
+pub use tools::{AGENTS, Machine, Target, agent_named, installed, targets};
 
 use rules::session::Agent;
 use rules::setup::{ConnectionFacts, SetupMove, connection_word, setup_step};
@@ -575,8 +575,19 @@ impl Writer<'_> {
         }
         targets(agent, &self.machine)
             .into_iter()
-            .map(|t| self.undo_file(&t, now))
+            .map(|t| self.undo_file(&t, None, now))
             .collect()
+    }
+
+    /// Removes what `connect` added to one file, only if the file is still the one the person
+    /// saw: `seen` is its [`hash_of`] from the preview. Checked under our lock for the file, so
+    /// a file changed since the preview gets [`Error::ChangedSincePreview`] and is not written.
+    pub fn undo_seen(&self, t: &Target, seen: &str, now: Millis) -> Result<Undone, Error> {
+        self.settle(now).map_err(|err| Error::Io {
+            file: t.file.clone(),
+            err,
+        })?;
+        self.undo_file(t, Some(seen), now)
     }
 
     /// The applied change of `t`'s file, if any.
@@ -625,12 +636,15 @@ impl Writer<'_> {
             .collect()
     }
 
-    fn undo_file(&self, t: &Target, now: Millis) -> Result<Undone, Error> {
+    fn undo_file(&self, t: &Target, seen: Option<&str>, now: Millis) -> Result<Undone, Error> {
         let file = &t.file;
         let change = self.applied_change(t)?;
         let (mv, how) = {
             let _held = self.disk.lock(file).map_err(|e| Error::io(file, e))?;
             let bytes = self.read_text(file)?;
+            if seen.is_some_and(|seen| hash_of(bytes.as_deref()) != seen) {
+                return Err(Error::ChangedSincePreview { file: file.clone() });
+            }
             let r = self.removal(t, bytes.as_deref(), change.as_ref())?;
             match r.write {
                 Some(NewFile::Delete) => self.disk.remove(file),

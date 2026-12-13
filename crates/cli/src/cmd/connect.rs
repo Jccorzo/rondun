@@ -178,15 +178,7 @@ fn chosen(tool: Option<&str>, only: impl Fn(Agent) -> bool) -> Result<Vec<Agent>
 
 /// Whether a tool seems installed: the folder of one of its files exists.
 fn installed(env: &Env, agent: Agent) -> bool {
-    settings_writer::targets(agent, &env.machine)
-        .iter()
-        .any(|t| {
-            t.file
-                .strip_prefix(&env.machine.home)
-                .ok()
-                .and_then(|rel| rel.components().next())
-                .is_some_and(|top| env.machine.home.join(top).is_dir())
-        })
+    settings_writer::installed(agent, &env.machine)
 }
 
 fn label(agent: Agent) -> &'static str {

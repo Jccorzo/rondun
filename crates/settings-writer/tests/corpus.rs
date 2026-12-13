@@ -370,6 +370,40 @@ fn a_file_changed_between_preview_and_apply_is_not_written() {
     assert_eq!(case.bytes(), None);
 }
 
+/// Disconnect from the app: the person saw the file at one hash; a file that changed since is
+/// not written, and the file as seen is.
+#[test]
+fn undo_of_a_file_changed_since_its_preview_is_not_written() {
+    let case = Case::new(Agent::ClaudeCode, 0, false, Some(b"{}\n"));
+    let p = case.preview().unwrap();
+    case.writer().apply_file(&p, NOW).unwrap();
+    let t = targets(case.agent, &case.m).swap_remove(0);
+    let seen = settings_writer::hash_of(case.bytes().as_deref());
+    let mut changed = case.bytes().unwrap();
+    changed.extend_from_slice(b"\n");
+    std::fs::write(&case.file, &changed).unwrap();
+    let r = case.writer().undo_seen(&t, &seen, NOW);
+    assert!(matches!(r, Err(Error::ChangedSincePreview { .. })), "{r:?}");
+    assert_eq!(case.bytes(), Some(changed.clone()));
+    assert_eq!(case.state(), SetupState::Applied);
+    let seen = settings_writer::hash_of(Some(&changed));
+    assert_eq!(
+        case.writer().undo_seen(&t, &seen, NOW).unwrap(),
+        Undone::Exact
+    );
+    assert_eq!(case.found(), PieceInFile::Absent);
+}
+
+#[test]
+fn a_tool_is_installed_when_the_folder_of_its_file_exists() {
+    let temp = Temp::new();
+    let m = machine(&temp.0, false);
+    assert!(!settings_writer::installed(Agent::ClaudeCode, &m));
+    std::fs::create_dir_all(m.home.join(".claude")).unwrap();
+    assert!(settings_writer::installed(Agent::ClaudeCode, &m));
+    assert!(!settings_writer::installed(Agent::Codex, &m));
+}
+
 #[test]
 fn one_live_change_per_file() {
     let case = Case::new(Agent::ClaudeCode, 0, false, Some(b"{}\n"));
