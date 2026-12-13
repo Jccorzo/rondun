@@ -28,12 +28,9 @@
 //!
 //! The same inputs always give the same bytes: no time, no machine name, no random value.
 
+use release::ReleasePlaces;
 use rules::ClosedList;
 use rules::session::Agent;
-
-/// The one file that names the download places (plan 01, decision 1). release.yml reads it
-/// too, and fills the laptop installers from it.
-pub const RELEASE_CONF: &str = include_str!("release.conf");
 
 const INSTALL_TEMPLATE: &str = include_str!("cloud/install.sh");
 const HOOK_SCRIPT: &str = include_str!("cloud/hook.sh");
@@ -44,53 +41,6 @@ pub const HOOK_PATH: &str = ".agent-sync/cloud/hook.sh";
 
 /// The first line of every script we write, which says it is ours.
 const SCRIPT_MARK: &str = "#!/bin/sh\n# agent-sync cloud ";
-
-/// Where releases come from: [`RELEASE_CONF`], read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReleasePlaces {
-    /// `https://<domain>`; a `.invalid` placeholder until there is a domain.
-    pub download_base: String,
-    /// `owner/name` on GitHub, the second copy.
-    pub github_repository: String,
-}
-
-impl ReleasePlaces {
-    pub fn get() -> ReleasePlaces {
-        let value = |key: &str| {
-            RELEASE_CONF
-                .lines()
-                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
-        };
-        ReleasePlaces {
-            download_base: value("DOWNLOAD_BASE"),
-            github_repository: value("GITHUB_REPOSITORY"),
-        }
-    }
-
-    /// Whether the download base is still the placeholder, which never answers.
-    pub fn base_is_placeholder(&self) -> bool {
-        self.download_base.ends_with(".invalid") || self.download_base.contains(".invalid/")
-    }
-
-    /// Where a version's `SHA256SUMS` is, the product's domain first.
-    pub fn sums_urls(&self, version: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        if !self.base_is_placeholder() && !self.download_base.is_empty() {
-            let base = self.download_base.trim_end_matches('/');
-            out.push(format!("{base}/download/{version}/SHA256SUMS"));
-        }
-        if !self.github_repository.is_empty() {
-            out.push(format!(
-                "https://github.com/{}/releases/download/v{version}/SHA256SUMS",
-                self.github_repository
-            ));
-        }
-        out
-    }
-}
 
 /// The release a repository's install script pins: a version and the SHA-256 of each Linux
 /// build. Cloud sandboxes are Linux, so only the two `musl` builds are pinned.
@@ -776,13 +726,6 @@ mod tests {
             "{steps:?}"
         );
         repo.apply(&steps);
-    }
-
-    #[test]
-    fn the_release_conf_names_both_places() {
-        let p = ReleasePlaces::get();
-        assert!(p.download_base.starts_with("https://"), "{p:?}");
-        assert!(p.github_repository.contains('/'), "{p:?}");
     }
 
     #[test]

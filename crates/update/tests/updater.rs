@@ -12,7 +12,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rules::update::{Update, UpdateFailure};
 use sha2::{Digest, Sha256};
-use update::{Feed, Want, run};
+use update::{Feed, ReleaseKey, Want, run};
 
 /// Serves fixed files over plain HTTP/1.1 on 127.0.0.1, one thread per connection, and counts
 /// the requests per path. While held, the first download of each file waits.
@@ -115,13 +115,6 @@ fn key() -> Ed25519KeyPair {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-fn unhex(t: &str) -> Vec<u8> {
-    (0..t.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&t[i..i + 2], 16).unwrap())
-        .collect()
 }
 
 const TARGET: &str = "aarch64-apple-darwin";
@@ -228,7 +221,7 @@ fn good(s: &StandIn, k: &Ed25519KeyPair) {
 fn feed(s: &StandIn, k: &Ed25519KeyPair) -> Feed {
     Feed {
         list: format!("{}/download/versions.json", s.base),
-        key: k.public_key().as_ref().try_into().unwrap(),
+        key: ReleaseKey::from_bytes(k.public_key().as_ref().try_into().unwrap()).unwrap(),
     }
 }
 
@@ -427,7 +420,7 @@ fn crash_child() {
     let (at, list, key, program) = (parts[0], parts[1], parts[2], parts[3]);
     let feed = Feed {
         list: list.into(),
-        key: unhex(key).try_into().unwrap(),
+        key: ReleaseKey::from_hex(key).unwrap(),
     };
     run(&feed, &Home::at(Path::new(program)), |u| {
         let name = match u {
@@ -451,7 +444,7 @@ fn crash_at(at: &str, feed: &Feed, home: &Home) {
             format!(
                 "{at}|{}|{}|{}",
                 feed.list,
-                hex(&feed.key),
+                feed.key.to_hex(),
                 home.program().display()
             ),
         )
@@ -499,4 +492,116 @@ fn a_crash_between_steps_converges_at_the_next_start() {
         assert_eq!(std::fs::read(home.program()).unwrap(), b"new program");
         assert_eq!(home.bin_files(), ["agent-sync"], "{at}");
     }
+}
+
+/// The identity point, a key of order 1: under a plain ed25519 verify, R = identity and s = 0
+/// check out for every message, so anyone can sign for it.
+const SMALL_ORDER_KEY: [u8; 32] = {
+    let mut k = [0; 32];
+    k[0] = 1;
+    k
+};
+
+fn forged() -> String {
+    let mut sig = SMALL_ORDER_KEY.to_vec();
+    sig.extend([0u8; 32]);
+    hex(&sig)
+}
+
+/// A list and a file "signed" with the forgery: before, a plain verify under the small-order
+/// key took both, and the forged program replaced the real one.
+#[test]
+fn a_forged_signature_under_a_small_order_key_is_refused() {
+    let s = StandIn::start();
+    let program = b"forged program";
+    let entry = serde_json::json!({
+        "version": "0.2.0", "program": "agent-sync", "target": TARGET,
+        "url": format!("{}/files/agent-sync-0.2.0", s.base), "size": program.len(),
+        "sha256": hex(&Sha256::digest(program)), "signature": forged(),
+    });
+    let list = serde_json::to_vec(&serde_json::json!({ "versions": [entry] })).unwrap();
+    s.put("/download/versions.json.sig", forged().into_bytes());
+    s.put("/download/versions.json", list);
+    s.put("/files/agent-sync-0.2.0", program.to_vec());
+    let home = Home::new("forged");
+
+    // No feed can hold the small-order key, nor the placeholder.
+    assert!(ReleaseKey::from_bytes(&SMALL_ORDER_KEY).is_err());
+    assert!(ReleaseKey::from_bytes(&[0; 32]).is_err());
+    // Under a real key, the forgery is not read and nothing is downloaded.
+    let k = key();
+    let seen = states(&feed(&s, &k), &home.want());
+    assert!(
+        matches!(seen.last(), Some(Update::Failed(UpdateFailure::List(_)))),
+        "{seen:?}"
+    );
+    assert_eq!(s.times_asked("/files/agent-sync-0.2.0"), 0);
+    assert_eq!(std::fs::read(home.program()).unwrap(), b"old program");
+}
+
+/// What release.yml publishes (`cargo xtask versions-list`, from `release::build_list`) is what
+/// the updater reads: the two agree on the list, its address and both signatures.
+#[test]
+fn a_list_built_for_a_release_updates_the_program() {
+    let s = StandIn::start();
+    let seed = Sha256::digest(format!(
+        "{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
+    let signer = release::ReleaseSigner::from_seed_hex(&hex(&seed)).unwrap();
+    let files: Vec<(String, Vec<u8>)> = release::released_targets()
+        .iter()
+        .map(|t| {
+            let name = release::program_file_name("agent-sync", t);
+            (name, format!("agent-sync 0.2.0 for {t}").into_bytes())
+        })
+        .collect();
+    let published = release::build_list("0.2.0", &s.base, &files, &signer).unwrap();
+    for (name, bytes) in &files {
+        s.put(&format!("/download/0.2.0/{name}"), bytes.clone());
+    }
+    s.put(
+        "/download/versions.json.sig",
+        published.signature.into_bytes(),
+    );
+    s.put("/download/versions.json", published.list);
+
+    let home = Home::new("built");
+    let feed = Feed {
+        list: release::versions_url(&s.base).unwrap(),
+        key: signer.key().unwrap(),
+    };
+    let seen = states(&feed, &home.want());
+    assert_eq!(seen.last(), Some(&replaced()), "{seen:?}");
+    assert_eq!(
+        std::fs::read(home.program()).unwrap(),
+        format!("agent-sync 0.2.0 for {TARGET}").into_bytes()
+    );
+}
+
+/// release.yml writes the signature, then the list. A reader between the two sees the new
+/// signature beside the old list; it reads both again once, and finds them matching.
+#[test]
+fn a_list_read_while_a_release_is_written_is_read_again() {
+    let s = StandIn::start();
+    let k = key();
+    good(&s, &k);
+    let new_list = s.files.lock().unwrap()["/download/versions.json"].clone();
+    s.put("/download/versions.json", b"{\"versions\":[]}".to_vec());
+    let writer = {
+        let files = s.files.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            files
+                .lock()
+                .unwrap()
+                .insert("/download/versions.json".into(), new_list);
+        })
+    };
+    let home = Home::new("between");
+    let seen = states(&feed(&s, &k), &home.want());
+    writer.join().unwrap();
+    assert_eq!(seen.last(), Some(&replaced()), "{seen:?}");
+    assert_eq!(s.times_asked("/download/versions.json"), 2);
 }

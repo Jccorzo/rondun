@@ -777,9 +777,10 @@ mod store_journal {
 #[cfg(test)]
 mod cloud_agents_md {
     use clap::Parser;
+    use release::ReleasePlaces;
     use rules::ClosedList;
     use rules::session::Agent;
-    use settings_writer::cloud::{self, Options, ReleasePlaces, SESSION_FROM_BRANCH, Step};
+    use settings_writer::cloud::{self, Options, SESSION_FROM_BRANCH, Step};
 
     /// The command between backticks after "Then run" in the `AGENTS.md` that `connect --cloud`
     /// writes. Before, it was `checkpoint --agent <tool>`, which this command line refuses.

@@ -28,6 +28,7 @@ update.workspace = true
 
 [dev-dependencies]
 testkit.workspace = true
+release.workspace = true
 
 [features]
 hot-ui = ["desktop-views/hot-ui"]

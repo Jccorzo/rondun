@@ -5,10 +5,13 @@
 //! - `cargo xtask scopes` writes the `scopes:` block of `hushrun.yaml` from `cargo metadata`.
 //! - `cargo xtask scopes --check` fails when that block is stale, and on the other rules of
 //!   06, section 3.4 (see `scopes.rs`).
+//! - `cargo xtask versions-list <folder> <version>` writes a release's signed `versions.json`
+//!   (see `versions.rs`); release.yml runs it.
 
 mod files;
 mod generate;
 mod scopes;
+mod versions;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,8 +29,11 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("gen") => generate::run(&root(), check),
         Some("scopes") => scopes::run(&root(), check),
+        Some("versions-list") => versions::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask gen [--check] | cargo xtask scopes [--check]");
+            eprintln!(
+                "usage: cargo xtask gen [--check] | cargo xtask scopes [--check] | cargo xtask versions-list <folder> <version>"
+            );
             return ExitCode::from(2);
         }
     };

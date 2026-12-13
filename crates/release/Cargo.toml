@@ -1,0 +1,20 @@
+[package]
+name = "release"
+description = "What a release is, for every reader: release.conf's download places and update key, the strict ed25519 check, and the signed list of versions the updater reads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ed25519-dalek.workspace = true
+
+[dev-dependencies]
+ring.workspace = true
+
+[lints]
+workspace = true

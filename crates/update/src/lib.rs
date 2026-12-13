@@ -8,8 +8,9 @@
 //! without a request, and whatever a crash leaves is finished by the next start
 //! ([`platform::finish_update`]).
 //!
-//! Two checks, both against the ed25519 key built into the program ([`PUBLIC_KEY`]), never one
-//! from the network:
+//! Two checks, both against the ed25519 key built into the program (release.conf's
+//! `UPDATE_KEY`, read by [`release::ReleaseKey`]), never one from the network, and both strict
+//! (`verify_strict`: a weak key, a small-order `R` and a non-canonical `s` are refused):
 //!
 //! 1. The list (`versions.json`) is signed: its signature is the hex text at the same address
 //!    plus `.sig`. A list that doesn't check is not read at all.
@@ -17,84 +18,44 @@
 //!    read back from its part file and checked against both before it is placed.
 //!
 //! So a mirror, a proxy or a broken download can make an update fail, never install something
-//! we didn't sign.
+//! we didn't sign. While the key is the placeholder there is no [`Feed`], so nothing is checked
+//! or installed.
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Once;
 use std::time::Duration;
 
-use ring::signature::{ED25519, UnparsedPublicKey};
+pub use release::{Entry, ReleaseKey, this_target};
+use release::{ReleasePlaces, VersionList};
 use rules::update::{Update, UpdateFailure, UpdateMove, update_step};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
-
-/// The public half of the key that signs releases. All zeros until the owner makes one
-/// (docs/owner-steps.md, "The updater's signing key"); with it, [`Feed::published`] refuses to
-/// update.
-pub const PUBLIC_KEY: [u8; 32] = [0; 32];
 
 /// The largest program the updater downloads.
 const MAX_SIZE: u64 = 512 * 1024 * 1024;
 
-/// Where updates come from and the key that signs them.
+/// How long to wait before reading the list and its signature once more when they don't match:
+/// release.yml writes the signature, then the list, so a reader in between sees a new
+/// signature beside the old list.
+const LIST_RETRY: Duration = Duration::from_secs(1);
+
+/// Where updates come from and the key that signs them. There is no feed without a usable key:
+/// [`ReleaseKey`] can't hold the placeholder or a weak key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Feed {
     /// The list's address, such as `https://<domain>/download/versions.json`.
     pub list: String,
-    /// The ed25519 public key, 32 bytes.
-    pub key: [u8; 32],
+    pub key: ReleaseKey,
 }
 
 impl Feed {
-    /// The released list under `download_base` (release.conf's `DOWNLOAD_BASE`), checked with
-    /// [`PUBLIC_KEY`]. An error says why there is nothing to update from yet.
-    pub fn published(download_base: &str) -> Result<Feed, String> {
-        Feed::with_key(download_base, PUBLIC_KEY)
+    /// The released list under release.conf's `DOWNLOAD_BASE`, checked with its `UPDATE_KEY`.
+    /// An error says, in plain words, why there is nothing to update from yet.
+    pub fn published() -> Result<Feed, String> {
+        let list = ReleasePlaces::get().versions_url()?;
+        let key = ReleaseKey::published().map_err(|r| r.says().to_owned())?;
+        Ok(Feed { list, key })
     }
-
-    fn with_key(download_base: &str, key: [u8; 32]) -> Result<Feed, String> {
-        let base = download_base.trim().trim_end_matches('/');
-        let host = reqwest::Url::parse(base)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned))
-            .unwrap_or_default();
-        if host.is_empty() || host.ends_with(".invalid") {
-            return Err(format!(
-                "There is no download address yet ({base}). Install new versions with the installer."
-            ));
-        }
-        if key == [0; 32] {
-            return Err(
-                "Updates aren't signed yet. Install new versions with the installer.".into(),
-            );
-        }
-        Ok(Feed {
-            list: format!("{base}/download/versions.json"),
-            key,
-        })
-    }
-}
-
-/// One version of one program for one system, as the list gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Entry {
-    pub version: String,
-    /// The program's name: `agent-sync`, `agent-sync-desktop`.
-    pub program: String,
-    /// The Rust target it was built for, such as `aarch64-apple-darwin`.
-    pub target: String,
-    pub url: String,
-    pub size: u64,
-    /// Hex.
-    pub sha256: String,
-    /// Hex, 64 bytes: the ed25519 signature of the file.
-    pub signature: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct List {
-    versions: Vec<Entry>,
 }
 
 /// What to update: which program, built for which system, at which path, and its version now.
@@ -105,17 +66,6 @@ pub struct Want {
     pub current: String,
     /// The program's file, replaced in place.
     pub path: PathBuf,
-}
-
-/// The Rust target this program was built for.
-pub fn this_target() -> String {
-    let os = match std::env::consts::OS {
-        "macos" => "apple-darwin",
-        "windows" => "pc-windows-msvc",
-        "linux" => "unknown-linux-gnu",
-        other => other,
-    };
-    format!("{}-{os}", std::env::consts::ARCH)
 }
 
 /// Runs one whole update and returns its last state. `on_state` sees each state as it is
@@ -314,29 +264,6 @@ async fn get(http: &reqwest::Client, url: &str, max: u64) -> Result<Vec<u8>, Str
     Ok(out)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    let t = text.trim();
-    if !t.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..t.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(t.get(i..i + 2)?, 16).ok())
-        .collect()
-}
-
-fn verify(key: &[u8; 32], message: &[u8], signature_hex: &str) -> bool {
-    unhex(signature_hex).is_some_and(|sig| {
-        UnparsedPublicKey::new(&ED25519, key)
-            .verify(message, &sig)
-            .is_ok()
-    })
-}
-
 /// `1.10.0` is newer than `1.9.2`; `1.0.0` newer than `1.0.0-rc.1`. Text that isn't a version is
 /// never newer.
 pub fn newer(candidate: &str, current: &str) -> bool {
@@ -378,19 +305,17 @@ async fn newest(
     feed: &Feed,
     want: &Want,
 ) -> Result<Option<Entry>, UpdateFailure> {
-    let list = get(http, &feed.list, 4 * 1024 * 1024)
-        .await
-        .map_err(UpdateFailure::List)?;
-    let sig = get(http, &format!("{}.sig", feed.list), 1024)
-        .await
-        .map_err(UpdateFailure::List)?;
-    let sig = String::from_utf8_lossy(&sig);
-    if !verify(&feed.key, &list, &sig) {
-        return Err(UpdateFailure::List(
-            "the list of versions isn't signed with our key".into(),
-        ));
-    }
-    let list: List = serde_json::from_slice(&list)
+    let list = match signed_list(http, feed).await? {
+        Some(list) => list,
+        None => {
+            // Perhaps a release was being written between the two reads: read both once more.
+            tokio::time::sleep(LIST_RETRY).await;
+            signed_list(http, feed).await?.ok_or_else(|| {
+                UpdateFailure::List("the list of versions isn't signed with our key".into())
+            })?
+        }
+    };
+    let list: VersionList = serde_json::from_slice(&list)
         .map_err(|e| UpdateFailure::List(format!("the list of versions can't be read: {e}")))?;
     let mut best: Option<Entry> = None;
     for e in list.versions {
@@ -403,6 +328,22 @@ async fn newest(
         }
     }
     Ok(best)
+}
+
+/// The list's bytes when its signature checks, `None` when it doesn't. The list is read before
+/// its signature, the reverse of the order release.yml writes them in.
+async fn signed_list(
+    http: &reqwest::Client,
+    feed: &Feed,
+) -> Result<Option<Vec<u8>>, UpdateFailure> {
+    let list = get(http, &feed.list, 4 * 1024 * 1024)
+        .await
+        .map_err(UpdateFailure::List)?;
+    let sig = get(http, &format!("{}.sig", feed.list), 1024)
+        .await
+        .map_err(UpdateFailure::List)?;
+    let sig = String::from_utf8_lossy(&sig);
+    Ok(feed.key.verify(&list, &sig).then_some(list))
 }
 
 /// Writes the entry's file into `file`, whole: exactly the size the list says, on disk.
@@ -433,11 +374,11 @@ async fn download(
 }
 
 /// Whether the file's SHA-256 and its ed25519 signature match the signed list.
-fn file_checks(key: &[u8; 32], entry: &Entry, bytes: &[u8]) -> (bool, bool) {
-    let sum = hex(&Sha256::digest(bytes));
+fn file_checks(key: &ReleaseKey, entry: &Entry, bytes: &[u8]) -> (bool, bool) {
+    let sum = release::hex(&Sha256::digest(bytes));
     (
         sum.eq_ignore_ascii_case(entry.sha256.trim()),
-        verify(key, bytes, &entry.signature),
+        key.verify(bytes, &entry.signature),
     )
 }
 
@@ -467,25 +408,23 @@ mod tests {
     }
 
     #[test]
-    fn hex_reads_back() {
-        assert_eq!(unhex(&hex(&[0, 1, 254, 255])), Some(vec![0, 1, 254, 255]));
-        assert_eq!(unhex("abc"), None);
-        assert_eq!(unhex("zz"), None);
-    }
-
-    #[test]
     fn this_target_is_a_rust_target() {
         let t = this_target();
         assert!(t.contains('-') && !t.contains(' '), "{t}");
     }
 
     #[test]
-    fn nothing_is_published_without_an_address_and_a_key() {
-        let placeholder = Feed::published("https://agent-sync.invalid").unwrap_err();
-        assert!(placeholder.contains("no download address"), "{placeholder}");
-        let unsigned = Feed::published("https://example.com").unwrap_err();
-        assert!(unsigned.contains("aren't signed"), "{unsigned}");
-        let feed = Feed::with_key("https://example.com/", [7; 32]).unwrap();
-        assert_eq!(feed.list, "https://example.com/download/versions.json");
+    fn nothing_is_checked_or_installed_while_the_key_is_the_placeholder() {
+        // release.conf has neither a domain nor a key yet; each is said in plain words.
+        let why = Feed::published().unwrap_err();
+        assert!(
+            why.contains("no download address") || why.contains("aren't signed"),
+            "{why}"
+        );
+        // And with an address, the placeholder key still gives no feed.
+        assert_eq!(
+            ReleaseKey::from_bytes(&[0; 32]).unwrap_err().says(),
+            "Updates aren't signed yet. Install new versions with the installer."
+        );
     }
 }

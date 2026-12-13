@@ -1,11 +1,11 @@
 //! `agent-sync update` (plan 01, "Start, update, uninstall"). Shared, like `main.rs`.
 //!
 //! The same updater as the desktop app's (the `update` crate): it reads the signed list of
-//! versions under release.conf's `DOWNLOAD_BASE`, downloads the newer command into a part file
-//! beside the installed one, checks its SHA-256 and ed25519 signature, and puts it in place, each
-//! step under the command folder's update lock. Every start of the command first finishes an
+//! versions under release.conf's `DOWNLOAD_BASE` (the `release` crate), downloads the newer
+//! command into a part file beside the installed one, checks its SHA-256 and ed25519 signature,
+//! and puts it in place, each step under the command folder's update lock. Every start of the command first finishes an
 //! update a crash or a running copy left half way ([`finish_installed`]). Until the product has
-//! its domain and its signing key, the command says so and changes nothing
+//! its domain and release.conf its signing key, the command says so and checks or changes nothing
 //! (docs/owner-steps.md).
 
 use super::Exit;
@@ -48,8 +48,7 @@ pub fn run(cmd: Command) -> Exit {
                 return Exit::Done;
             }
             let current = api::THIS_VERSION;
-            let base = settings_writer::cloud::ReleasePlaces::get().download_base;
-            let feed = match update::Feed::published(&base) {
+            let feed = match update::Feed::published() {
                 Ok(f) => f,
                 Err(why) => {
                     println!("The command is in place: {}.", command.display());

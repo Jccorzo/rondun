@@ -18,6 +18,7 @@ default-members = [
   "crates/cli",
   "crates/testkit",
   "crates/update",
+  "crates/release",
   "xtask",
 ]
 
@@ -51,6 +52,7 @@ store = { path = "crates/store" }
 local-core = { path = "crates/local-core" }
 testkit = { path = "crates/testkit" }
 update = { path = "crates/update" }
+release = { path = "crates/release" }
 desktop-model = { path = "desktop/model" }
 desktop-link = { path = "desktop/link" }
 desktop-views = { path = "desktop/views" }
@@ -88,8 +90,11 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 libc = "0.2.191"
 # Checkpoint manifests and the redaction patterns.
 sha2 = "0.11.3"
-# The desktop updater's ed25519 check, from the ring already under rustls.
+# The ring already under rustls; the release tests check signatures with it too.
 ring = "0.17.14"
+# The updater's ed25519 check, strict (`verify_strict`): ring has no check that refuses weak
+# keys and small-order signatures. On sha2 0.11, as the workspace.
+ed25519-dalek = "3.0.0"
 regex = "1.13.2"
 
 # The GPUI stack, pinned exactly (the owner's decision, 2026-12-13).

@@ -1,6 +1,6 @@
 [package]
 name = "update"
-description = "The one updater of the command and the desktop app: read the signed list of versions, download, check the SHA-256 and the ed25519 signature, and put the program in place under the update lock."
+description = "The one updater of the command and the desktop app: read the signed list of versions, download, check the SHA-256 and the strict ed25519 signature, and put the program in place under the update lock."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,12 +10,14 @@ publish.workspace = true
 [dependencies]
 rules.workspace = true
 platform.workspace = true
-serde.workspace = true
+release.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
 ring.workspace = true
 
 [lints]

@@ -21,6 +21,7 @@ store.workspace = true
 local-core.workspace = true
 platform.workspace = true
 update.workspace = true
+release.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

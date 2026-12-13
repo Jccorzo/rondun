@@ -9,9 +9,10 @@
 //! must still be what the preview showed, or nothing more is written.
 
 use super::Exit;
+use release::ReleasePlaces;
 use rules::session::Agent;
 use rules::setup::{SetupMove, SetupState, setup_step};
-use settings_writer::cloud::{self, Options, Pin, ReleasePlaces, Step};
+use settings_writer::cloud::{self, Options, Pin, Step};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
