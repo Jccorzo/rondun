@@ -278,6 +278,19 @@ pub async fn at_event<S: Sandbox>(
     line_due: bool,
     say: impl FnOnce(Option<String>),
 ) {
+    within(s, event, started, None, line_due, say).await
+}
+
+/// [`at_event`] with another time than the step's own: `agent-sync files pull|push`, run by an
+/// agent whose tool has no hooks, which may wait longer.
+pub async fn within<S: Sandbox>(
+    s: &mut S,
+    event: HookEvent,
+    started: Instant,
+    time: Option<Duration>,
+    line_due: bool,
+    say: impl FnOnce(Option<String>),
+) {
     let mut say = Some(say);
     let mut say_now = |line: Option<String>| {
         if let Some(f) = say.take() {
@@ -294,7 +307,7 @@ pub async fn at_event<S: Sandbox>(
         );
         return;
     };
-    let deadline = started + step.deadline();
+    let deadline = started + time.unwrap_or(step.deadline());
     let now = s.now();
     let state = if step.asks_scope(state.as_ref().map(|st| Millis::from(st.scope_at)), now) {
         if step == CloudStep::Prompt {

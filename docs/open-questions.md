@@ -737,6 +737,11 @@ PF26. **`files pull` and `files push` for tools without hooks in the cloud (6.5)
     `cmd/files.rs` yet: they are the sandbox's session-start and turn-end steps, which
     `local_core::files::cloud::at_event` runs. The files-hook area wires them, or asks files-core
     to add the two subcommands calling it.
+    **Settled** by files-hook: `agent-sync files pull` runs the start's step and `files push` the
+    turn end's step without a plan, each with 60 seconds (`cmd::hook::files::by_hand`). The
+    `AGENTS.md` section runs them through `sh .agent-sync/cloud/hook.sh files pull|push`, which
+    knows the server's address, installs agent-sync when no install step ran, and does nothing
+    on a laptop. `push` says "Project files sent." only when the state file shows a new send.
 
 PF27. **Putting back a file over 1 MiB (files-core).** Its bytes are never kept, so "Put the files
     back" can't write it again from this machine; it stays gone, and `files status` keeps
@@ -745,3 +750,62 @@ PF27. **Putting back a file over 1 MiB (files-core).** Its bytes are never kept,
 PF28. **A secret's sentence in `sync_file_write`'s answer (files-core).** The answer is
     `FileWritten` with one more key, `message`: "Saved on this machine. Not sent to the team: it
     holds a secret." `FileWritten` has no field for it; the contract could add one.
+
+PF41. **Which hook event runs which files step in a sandbox (files-hook).** Plan 07, 6.4 names
+    Claude Code's events; the hook maps them by meaning (`rules::session::HookEvent`), so every
+    tool gets the same steps (`local_core::files::cloud::CloudStep`):
+
+    | Step | Hook events | Time | Does |
+    |---|---|---|---|
+    | Start | `Start`, or a `Prompt` when the sandbox has no state yet (Grok Build, Cursor) | 12 s | scope, first project, `hide_from_git`, the line, fetch, `README.md` |
+    | Prompt | `Prompt` | 6 s | send and fetch; asks the scope again when it is 10 minutes old |
+    | AfterTools | `AfterTools` | 3 s | send, only when the last send is 10 minutes old |
+    | TurnEnd | `TurnDone`, `TurnFailed` | 14 s | save the plan, send `personal/plans/` first, then the rest |
+    | End | `End` | 3 s | send |
+    | none | `BeforeEdit` | | nothing: it must stay fast |
+
+    The answer to the tool comes first, except at a start, whose line waits for the scope. The
+    hook's 2 s watchdog moves to the step's time plus 1.5 s, only later, never earlier
+    (`cmd::hook::Deadline`). A step that runs out of time stops between files; the next event
+    finishes it.
+
+PF42. **Where a sandbox keeps what the server said (files-hook).** One file per checkout,
+    `<data>/files/cloud-<first 16 hex of the checkout path's SHA-256>.json` (`CloudState`: scope, where the
+    files are, when the scope was read, when the files were last sent), written whole by
+    `platform::replace_file`. Two hooks at once can each write it; the later one wins, and a lost
+    `sent_at` only means one more send. The projects themselves are kept in the store
+    (`Store::keep_cloud_projects`), so the pass reads them as on a laptop.
+
+PF43. **`README.md` has no author column.** Plan 07, 6.3 lists path, size, author and date. The
+    store keeps who wrote a file only on the server's file view, not per local file, so the list
+    has path, size and the local file's time. Adding the author needs a store column (files-store).
+
+PF44. **The session-end step has 3 s, but Claude Code gives a `SessionEnd` hook 1.5 s by
+    default** (`CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`). In a sandbox the hook sends at
+    `End` for at most 3 s; if Claude Code stops it first, the turn's end already sent the files,
+    so at most the last edits after it wait for the next sandbox. The settings writer doesn't
+    change that variable.
+
+PF45. **A plan saved twice at a turn's end.** In a sandbox, `checkpoint save` (run detached by the
+    hook) also captures the plan into the checkpoint. The files step saves it to
+    `personal/plans/` first, before it sends, so the plan reaches the team even when the
+    checkpoint is late. The two are the same text (`checkpoint::session_plan::render`). Until
+    files-plan's `session_plan::capture` is on main, the hook passes no plan
+    (`RealSandbox.plan` is `None`) and a turn's end only sends.
+
+PF46. **AGENTS.md sections written by an older version.** The cloud section has versions
+    (`settings_writer::cloud::Section`). `connect --cloud` replaces an older version's block with
+    the newest, and `disconnect` removes any version. A block the person edited is left alone,
+    as before.
+
+PF47. **A shortcut's file an agent changed in a sandbox stays changed (files-core).** Plan 07,
+    6.3: "its bytes go to the blob folder and the team's version replaces it". Today the pass
+    holds the edit back as `read_only` and never sends it, but puts the team's version back only
+    when the server has a newer one. Reported to files-core; when it lands,
+    `a_turn_end_sends_changed_files_and_a_shortcuts_files_never` (local-core/tests/files_cloud.rs)
+    gets the put-back assertion.
+
+PF48. **Laptops get the line too, and the hook makes the repository's project for it.** At a
+    session's start on a laptop the hook calls `files::project_of_repository` (which makes the
+    project row when the repository has none, as `save_session_plan` does) to name its folder.
+    It never makes the folder and never sends a request.
