@@ -15,6 +15,7 @@
 //! repository to `leaving`, then back to `machine` with its own records. 426 stops until an
 //! update. A crash at any point loses nothing: the rows are still `pending`.
 
+use crate::local::Surface;
 use crate::local::{Local, LocalError, Outgoing, Pending, Repo, Settled};
 use crate::net::{Reply, Server};
 use api::feed::FeedAnswer;
@@ -187,6 +188,8 @@ impl<L: Local> Sync<L> {
         };
         let reply: Reply<BatchAnswer> = self
             .server
+            // A batch carries what agents' hooks recorded: sessions, edits and their items.
+            .for_surface(Surface::Agent)
             .route("batch", &[team, repo_seg], None, Some(&req))
             .await;
         match reply {
@@ -234,6 +237,7 @@ impl<L: Local> Sync<L> {
             route,
             params,
             body,
+            surface,
         } = &row.send
         else {
             unreachable!("a request row")
@@ -243,8 +247,11 @@ impl<L: Local> Sync<L> {
         };
         let mut all = vec![team, repo_seg];
         all.extend(params.iter().map(String::as_str));
-        let reply: Reply<serde_json::Value> =
-            self.server.route(route, &all, None, Some(body)).await;
+        let reply: Reply<serde_json::Value> = self
+            .server
+            .for_surface(*surface)
+            .route(route, &all, None, Some(body))
+            .await;
         match reply {
             Reply::Done { answer, .. } => {
                 self.local.settle(row.seq, Settled::Accepted(answer))?;

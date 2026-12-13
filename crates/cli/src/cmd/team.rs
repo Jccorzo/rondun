@@ -14,7 +14,7 @@ use super::hook::repo;
 use local_core::config;
 use local_core::daemon::system_now;
 use local_core::net::{NetConfig, Server, http_client};
-use local_core::signin::{POLL_EVERY, SignInError, TOKEN_SECRET, sign_in};
+use local_core::signin::{POLL_EVERY, Shown, SignInError, TOKEN_SECRET, sign_in_here};
 use local_core::stored::StoreLocal;
 use local_core::sync::{Stop, Sync};
 use platform::Folders;
@@ -43,7 +43,7 @@ pub enum Command {
     },
     /// Sign this machine out.
     SignOut,
-    /// Move this repository's home to a team (its id, from the web app).
+    /// Move this repository's home to a team: its name, or its id from the web app.
     Join {
         team: String,
         /// Share the list without asking.
@@ -167,44 +167,42 @@ fn sign_in_command(env: &mut Env<'_>, server: Option<String>, name: Option<Strin
                 )
             })?,
     };
-    let mut store = open_store(env.folders)?;
-    let machine = api::MachineId::new(store.machine_id(system_now()).map_err(unexpected)?);
-    drop(store);
+    // Makes the store and its folder, so the machine id has a home.
+    drop(open_store(env.folders)?);
     let http = http_client(&env.net).map_err(unexpected)?;
     let server = Server::new(http, &url, None);
     let out = &mut *env.out;
-    let token = runtime()?.block_on(sign_in(
+    let signed = runtime()?.block_on(sign_in_here(
         &server,
-        &machine,
+        &env.folders.data().join(store::FILE_NAME),
         &machine_name(name),
         POLL_EVERY,
-        |code| {
-            let _ = writeln!(
-                out,
-                "Open {} and enter the code {}",
-                code.approve_url, code.code
-            );
+        |shown| match shown {
+            Shown::Code(code) => {
+                let _ = writeln!(
+                    out,
+                    "Open {} and enter the code {}",
+                    code.approve_url, code.code
+                );
+            }
+            Shown::NewMachine { .. } => {
+                let _ = writeln!(
+                    out,
+                    "This machine was removed from the team, so it signs in as a new machine. \
+                     Approve the new code."
+                );
+            }
         },
     ));
-    let token = match token {
-        Ok(t) => t,
+    let token = match signed {
+        Ok((_, t)) => t,
         Err(SignInError::NoAnswer(why)) => {
             return Err((
                 Exit::ServerNotReached,
                 format!("the team server didn't answer: {why}"),
             ));
         }
-        Err(SignInError::Server(body))
-            if body.error.code.known() == Some(rules::Code::WrongState) =>
-        {
-            return Err((
-                Exit::Conflict,
-                "this machine was removed from the team; it needs a new machine id to sign in \
-                 again (not built yet: docs/open-questions.md)"
-                    .to_owned(),
-            ));
-        }
-        Err(e @ SignInError::Server(_)) => return Err((Exit::Conflict, e.to_string())),
+        Err(e @ SignInError::Local(_)) => return Err(unexpected(e)),
         Err(e) => return Err((Exit::Conflict, e.to_string())),
     };
     config::save_server_url(env.folders, &url).map_err(unexpected)?;
@@ -274,8 +272,62 @@ fn signed_in(env: &Env<'_>) -> Result<Server, (Exit, String)> {
         })
 }
 
+/// The id of the team `given` names: one of the person's teams (`GET /v0/me`) by its id or
+/// its name. Two teams with that name are refused, with their ids. A server that doesn't answer
+/// leaves `given` as the id: the join waits in the outbox, and the team decides.
+fn team_id(server: &Server, given: &str) -> Result<String, (Exit, String)> {
+    let reply: local_core::net::Reply<api::requests::MeAnswer> =
+        runtime()?.block_on(server.route::<(), _>("me", &[], None, None));
+    let me = match reply {
+        local_core::net::Reply::Done { answer, .. } => answer,
+        local_core::net::Reply::SignedOut => {
+            return Err((
+                Exit::WrongUse,
+                "the server says this machine is signed out: agent-sync sign-in".to_owned(),
+            ));
+        }
+        _ => return Ok(given.to_owned()),
+    };
+    if let Some(t) = me.teams.iter().find(|t| t.id.as_str() == given) {
+        return Ok(t.id.as_str().to_owned());
+    }
+    let named: Vec<_> = me.teams.iter().filter(|t| t.name == given).collect();
+    match named.as_slice() {
+        [one] => Ok(one.id.as_str().to_owned()),
+        [] => Err((
+            Exit::WrongUse,
+            if me.teams.is_empty() {
+                format!("you aren't in a team called {given}; you aren't in any team yet")
+            } else {
+                format!(
+                    "you aren't in a team called {given}; your teams: {}",
+                    me.teams
+                        .iter()
+                        .map(|t| t.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            },
+        )),
+        many => Err((
+            Exit::WrongUse,
+            format!(
+                "{given} names {} teams; give its id: {}",
+                many.len(),
+                many.iter()
+                    .map(|t| t.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
+}
+
 fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
     let server = signed_in(env)?;
+    let team_id = team_id(&server, team)?;
+    let shown = team.to_owned();
+    let team = team_id.as_str();
     let mut store = open_store(env.folders)?;
     let repo = this_repository(env, &mut store)?;
     if repo.home != Home::Machine {
@@ -290,7 +342,7 @@ fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
         .collect();
     let _ = writeln!(
         env.out,
-        "Joining {} to team {team} shares {} open item{}:",
+        "Joining {} to team {shown} shares {} open item{}:",
         repo.name,
         chosen.len(),
         if chosen.len() == 1 { "" } else { "s" }
@@ -352,6 +404,22 @@ fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
             Exit::WrongUse,
             "the server says this machine is signed out: agent-sync sign-in".to_owned(),
         )),
+        // 426: nothing more goes out until agent-sync is updated, so the join can't finish.
+        (Err(Stop::UpdateRequired(body)), _) => {
+            let _ = writeln!(
+                env.out,
+                "The list waits on this machine; it goes out once agent-sync is updated."
+            );
+            Err((
+                Exit::for_refusal(rules::Code::UpdateRequired),
+                format!(
+                    "{}: {}",
+                    rules::ClosedList::label(rules::Code::UpdateRequired),
+                    body.error.message
+                ),
+            ))
+        }
+        (Err(Stop::Local(e)), _) => Err(unexpected(e)),
         (_, Home::Machine) => Err((
             Exit::Conflict,
             "the server refused: you aren't a member of that team".to_owned(),

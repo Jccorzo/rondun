@@ -110,6 +110,24 @@ impl FakeServer {
         }
     }
 
+    /// The `agent-sync-surface` header of each request to `route` so far, in order (`None`:
+    /// no header, the command's).
+    pub fn surfaces(&self, route: &str) -> Vec<Option<String>> {
+        self.with(|w| {
+            w.surfaces
+                .iter()
+                .filter(|(r, _)| r == route)
+                .map(|(_, s)| s.clone())
+                .collect()
+        })
+    }
+
+    /// The oldest client version the server accepts from now on: an older one gets 426
+    /// `update_required` on every route but `version`, as the server answers.
+    pub fn require_client(&self, minimum: Version) {
+        self.with(|w| w.minimum_client = Some(minimum));
+    }
+
     /// `false`: every connection is closed without an answer, as when the network is down.
     pub fn set_reachable(&self, on: bool) {
         self.reachable.store(on, Ordering::SeqCst);
@@ -141,6 +159,11 @@ impl FakeServer {
             );
             id
         })
+    }
+
+    /// Names a team (`GET /v0/me` shows it); a team is named by its id until then.
+    pub fn name_team(&self, team: &TeamId, name: &str) {
+        self.with(|w| w.team_names.insert(team.clone(), name.to_owned()));
     }
 
     /// Adds a person to a team, or changes their role.
@@ -407,6 +430,12 @@ const CHECKPOINT_KEEP: Millis = Millis::days(14);
 
 struct World {
     url: String,
+    /// Set by [`FakeServer::require_client`].
+    minimum_client: Option<Version>,
+    /// Team names, set by [`FakeServer::name_team`].
+    team_names: HashMap<TeamId, String>,
+    /// Each request's route and its `agent-sync-surface` header, in order.
+    surfaces: Vec<(String, Option<String>)>,
     people: HashMap<UserId, String>,
     teams: HashMap<TeamId, BTreeMap<UserId, Role>>,
     machines: HashMap<MachineId, Machine>,
@@ -464,6 +493,9 @@ impl World {
     fn new(url: String) -> World {
         World {
             url,
+            minimum_client: None,
+            team_names: HashMap::new(),
+            surfaces: Vec::new(),
             people: HashMap::new(),
             teams: HashMap::new(),
             machines: HashMap::new(),
@@ -821,6 +853,17 @@ async fn serve(
         .path_and_query()
         .map(|p| p.as_str().to_owned())
         .unwrap_or_default();
+    // The header's name: `api::SURFACE_HEADER` once the contract has it.
+    let surface = req
+        .headers()
+        .get("agent-sync-surface")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let client = req
+        .headers()
+        .get(api::VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(Version::parse);
     let token = req
         .headers()
         .get("authorization")
@@ -848,9 +891,17 @@ async fn serve(
                 "POST" => Some(Method::Post),
                 _ => None,
             };
+            let too_old = w
+                .minimum_client
+                .is_some_and(|min| client.is_none_or(|c| c < min));
             let (status, value) = match m.and_then(|m| api::routes::find(m, &path)) {
+                Some(matched) if too_old && matched.route.name != "version" => {
+                    refusal(Refusal::new(Code::UpdateRequired))
+                }
                 Some(matched) => {
                     *w.counts.entry(matched.route.name.to_owned()).or_default() += 1;
+                    w.surfaces
+                        .push((matched.route.name.to_owned(), surface.clone()));
                     route(&mut w, &matched, token.as_deref(), &body, now)
                 }
                 None => refusal(Refusal::new(Code::NotFound)),
@@ -942,6 +993,45 @@ fn route(
         Some(c) => c,
         None => return refusal(Refusal::new(Code::SignedOut)),
     };
+    if name == "me" {
+        let teams = w
+            .teams
+            .iter()
+            .filter_map(|(id, members)| {
+                let role = members.get(&caller.user)?;
+                Some(TeamView {
+                    id: id.clone(),
+                    name: w
+                        .team_names
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| id.as_str().to_owned()),
+                    role: (*role).into(),
+                    repositories: w
+                        .repositories
+                        .iter()
+                        .filter(|(_, r)| &r.team == id)
+                        .map(|(rid, r)| RepositoryRef {
+                            id: rid.clone(),
+                            name: r.name.clone(),
+                            home: Home::Team.into(),
+                        })
+                        .collect(),
+                })
+            })
+            .collect();
+        return (
+            200,
+            json(&MeAnswer {
+                server_time: now.into(),
+                person: PersonRef {
+                    id: caller.user.clone(),
+                    name: w.people.get(&caller.user).cloned().unwrap_or_default(),
+                },
+                teams,
+            }),
+        );
+    }
     let Some(team) = m.param("team").map(TeamId::new) else {
         return refusal(Refusal::new(Code::NotFound));
     };
@@ -1107,13 +1197,13 @@ fn sign_in_status(w: &mut World, code: &str, now: Millis) -> Answer {
 }
 
 fn sign_in_use(w: &mut World, code: &str, req: SignInUse, now: Millis) -> Answer {
-    let Some(s) = w.sign_ins.get_mut(code) else {
+    let Some(s) = w.sign_ins.get(code) else {
         return refusal(Refusal::new(Code::NotFound));
     };
     if s.machine != req.machine {
         return refusal(Refusal::new(Code::NotAllowed));
     }
-    s.state = match rules::people::sign_in_step(
+    let next = match rules::people::sign_in_step(
         s.state,
         rules::people::SignInMove::Use,
         s.expires_at,
@@ -1124,6 +1214,20 @@ fn sign_in_use(w: &mut World, code: &str, req: SignInUse, now: Millis) -> Answer
     };
     let user = s.user.clone().expect("an approved code has its person");
     let (machine, name) = (s.machine.clone(), s.machine_name.clone());
+    // As the server: a removed machine, or another person's, keeps its row and its id can't
+    // sign in again (the code stays approved); the machine signs in as a new one.
+    if w.machines
+        .get(&machine)
+        .is_some_and(|m| m.removed || m.user != user)
+    {
+        return refusal(Refusal::with_message(
+            Code::WrongState,
+            "This machine was removed, or belongs to another person. Sign in as a new machine.",
+        ));
+    }
+    if let Some(s) = w.sign_ins.get_mut(code) {
+        s.state = next;
+    }
     let token = w.register_machine(&machine, &name, &user, now);
     (
         200,
