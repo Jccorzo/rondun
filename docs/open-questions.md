@@ -909,3 +909,26 @@ PF50. **The files step of an event with no session (files-core).** A second Stop
     was skipped. In a sandbox any turn's end may be the last chance, so the hook now finds the
     repository from the checkout (`ensure_repository`) and runs the step; only the plan, which
     needs the session's transcript, is skipped.
+
+PF51. **Following a project only on this machine (files-contract, files-core).** The Files
+    tab showed "Only on this machine" (the project's `home`, `FileWord::OnlyHere`) beside a
+    switch "Kept on this machine" (`Follow`): two facts that read alike. The Follow words now
+    say "synced" ("Synced on this machine", "Sync on this machine"). A project whose home is
+    this machine is never turned off: `follow_step` and `local_project_actions` take the home
+    and refuse it ("These files are only on this machine."), so the app shows no switch for it.
+    Turning such a project on stays allowed, so one that came back from a team turned off can
+    be synced again (the coordinator asked for both moves refused; while it is on, both are).
+    The follow route now passes the asker to `follow_step`; before, it used a fixed person, so
+    an agent could turn a project off.
+    **Settled** with the coordinator.
+
+PF52. **A held-back secret's kind reads oddly, and the samples show a kind the core never
+    sends (files-core, files-contract).** `push::secret_kind` gives the redactor's rule name
+    ("AWS key id"), and the app says "deploy.sh wasn't sent: it holds AWS key id." The
+    contract's example and the desktop's sample screens say "an AWS access key", a phrase no
+    rule gives. Either the redactor's kinds become phrases ("an AWS access key id"), or the
+    sentence stops treating the kind as a noun phrase ("it holds a secret (AWS key id)").
+    Not changed here.
+
+PF53. **The command copies a word.** `cli/src/cmd/files.rs` writes "Only on this machine" as
+    a literal for `Home::Machine`; it should use `FileWord::OnlyHere.label()` (files-core).
