@@ -241,3 +241,77 @@ async fn a_server_that_is_down_is_exit_4_and_the_list_waits() {
         .unwrap();
     assert_eq!(row.home, Home::Joining);
 }
+
+/// `doctor`'s merge-gate section reads the gate setup of this repository from the team server,
+/// then asks `gh` (a fake one here) with the person's own login.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_reads_the_gate_from_the_team_and_github() {
+    use crate::cmd::connect::gate;
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let home = TempHome::new();
+    let machine = home.store().machine_id(system_now()).unwrap();
+    let token = fake.add_machine(&ana, &api::MachineId::new(&machine), "mac");
+    home.secrets.set(TOKEN_SECRET, &token).unwrap();
+    config::save_server_url(&home.folders, &fake.url).unwrap();
+    let h = Arc::new(home);
+    let h2 = h.clone();
+    let team_id = team.as_str().to_owned();
+    let (exit, printed) = tokio::task::spawn_blocking(move || {
+        h2.run(
+            Command::Join {
+                team: team_id,
+                yes: true,
+            },
+            None,
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    let (repo_id, _, _) = fake.repositories().into_iter().next().unwrap();
+    fake.set_gate_setup(
+        &repo_id,
+        api::views::GateSetupView {
+            setup: rules::github::GateSetup::Required.into(),
+            github_repository: Some("acme/shop".into()),
+            default_branch: Some("main".into()),
+            check_name: rules::github::CHECK_NAME.into(),
+            app_id: Some("1".into()),
+            rulesets: vec![],
+            overlap: rules::repository::Overlap::Warn.into(),
+        },
+    );
+    let gh_path = h.dir.join("gh");
+    std::fs::write(
+        &gh_path,
+        "#!/bin/sh\n[ \"$2\" = repos/acme/shop ] && echo '{\"permissions\":{\"admin\":true}}' && exit 0\nexit 1\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&gh_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let h2 = h.clone();
+    let findings = tokio::task::spawn_blocking(move || {
+        gate::report(
+            &h2.folders,
+            &h2.secrets,
+            &NetConfig::default(),
+            &h2.repo,
+            &gate::Gh { program: gh_path },
+        )
+    })
+    .await
+    .unwrap();
+    let levels: Vec<_> = findings.iter().map(|f| f.level).collect();
+    assert_eq!(
+        levels,
+        vec![gate::Level::Good, gate::Level::Fail],
+        "{findings:?}"
+    );
+    assert!(
+        findings[1].text.contains("is an admin of acme/shop"),
+        "{findings:?}"
+    );
+}
