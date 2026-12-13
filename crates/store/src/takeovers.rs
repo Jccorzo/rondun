@@ -130,7 +130,7 @@ impl Store {
                 && session != from_session
             {
                 return Err(Refusal::with_message(
-                    Code::WrongState,
+                    Code::ItemTaken,
                     "Another session holds this item now.",
                 )
                 .into());
