@@ -406,10 +406,50 @@ pub struct WorkProps {
     pub read_only: bool,
 }
 
+/// The first open: one sentence, a picture of a lane with a joint, three promises, one button.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct WelcomeProps {
+    pub title: String,
+    pub lead: String,
+    pub caption: String,
+    /// The three promises: a short line and what it means.
+    pub promises: Vec<(String, String)>,
+    pub button: String,
+    pub button_note: String,
+}
+
+/// The words of the first open (desktop/experience.md, section 2, step 1).
+pub fn welcome_props() -> WelcomeProps {
+    let p = crate::PRODUCT;
+    WelcomeProps {
+        title: "When one agent stops, another continues the work.".into(),
+        lead: format!(
+            "{p} stays beside the clock. After every turn it saves what an agent did: the code, also what is not committed, and the facts. When a tool stops at its limit, you continue in another tool from the same point."
+        ),
+        caption: "One piece of work. Claude Code stopped at its usage limit. Antigravity continued it three minutes later. Sample data.".into(),
+        promises: vec![
+            (
+                "It adds hooks to tools you already use".into(),
+                "You see each file before it changes. One button removes the lines again.".into(),
+            ),
+            (
+                "It never asks for a login".into(),
+                format!("Your tools stay signed in as they are. {p} does not ask for, read or store those sign-ins."),
+            ),
+            (
+                "Everything stays on this computer".into(),
+                "No account. The only network use is the check for updates, and you can turn that off.".into(),
+            ),
+        ],
+        button: "Look for tools on this computer".into(),
+        button_note: "Looks for four programs on this computer. It reads no settings and changes nothing.".into(),
+    }
+}
+
 /// Every view's props at one moment: the window draws the one its screen needs.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScreenProps {
-    Welcome,
+    Welcome(WelcomeProps),
     Now(NowProps),
     History(HistoryProps),
     Tools(ToolsProps),
@@ -431,7 +471,7 @@ impl AppModel {
             needs_you: self.needs_you(),
             banner: self.connection.banner(self.offset),
             footer: format!(
-                "{}. Everything stays on this computer.",
+                "{}. Saved work stays on this computer.",
                 self.connection.footer()
             ),
             show_tabs: self.screen != Screen::Welcome,
@@ -440,7 +480,7 @@ impl AppModel {
 
     pub fn screen_props(&self, now: Millis) -> ScreenProps {
         match &self.screen {
-            Screen::Welcome => ScreenProps::Welcome,
+            Screen::Welcome => ScreenProps::Welcome(welcome_props()),
             Screen::Section(Section::Now) => ScreenProps::Now(self.now_props(now)),
             Screen::Section(Section::History) => ScreenProps::History(self.history_props(now)),
             Screen::Section(Section::Tools) => ScreenProps::Tools(self.tools_props(now)),

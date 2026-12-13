@@ -67,5 +67,7 @@ fn main() {
 
 #[cfg(not(unix))]
 fn main() {
-    eprintln!("the demo core serves a Unix socket; on Windows the app's named pipe is not built yet");
+    eprintln!(
+        "the demo core serves a Unix socket; on Windows the app's named pipe is not built yet"
+    );
 }

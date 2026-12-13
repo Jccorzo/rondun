@@ -6,8 +6,8 @@ use std::io::BufReader;
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use desktop_link::{Link, LinkEvent, SocketMessage, SocketRequest, UnixSocket};
@@ -131,4 +131,3 @@ fn a_core_that_restarts_is_reached_again() {
     assert_eq!(answer_to(&rx, 3).status, 200);
     let _ = std::fs::remove_file(&path);
 }
-

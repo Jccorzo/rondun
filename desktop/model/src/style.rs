@@ -30,7 +30,9 @@ pub enum Mark {
     Unknown,
 }
 
-/// The theme token of a state: `sync.ok`, `sync.wait`, `sync.stop`, `sync.warn`, `sync.off`.
+/// The theme token of a state: `sync.ok`, `sync.wait`, `sync.stop`, `sync.warn`, `sync.off`,
+/// or ink. The brand's rules: green only means "true right now"; no news is grey, not amber
+/// (amber is for overlaps); ended and continued work is history, drawn in ink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, HotValue)]
 pub enum Tone {
     Ok,
@@ -38,6 +40,7 @@ pub enum Tone {
     Stop,
     Warn,
     Off,
+    Ink,
 }
 
 /// How a session's state looks: mark, the word, an optional detail line, and the tone.
@@ -77,9 +80,9 @@ pub fn state_style(f: StateFacts<'_>) -> StateStyle {
         SessionWord::Working => (Mark::Pulse, Tone::Ok, false),
         SessionWord::Waiting => (Mark::Ring, Tone::Wait, false),
         SessionWord::Stopped => (Mark::Square, Tone::Stop, true),
-        SessionWord::Quiet => (Mark::Dashed, Tone::Warn, true),
-        SessionWord::TakenOver => (Mark::Joint, Tone::Off, false),
-        SessionWord::Ended => (Mark::Dash, Tone::Off, false),
+        SessionWord::Quiet => (Mark::Dashed, Tone::Off, true),
+        SessionWord::TakenOver => (Mark::Joint, Tone::Ink, false),
+        SessionWord::Ended => (Mark::Dash, Tone::Ink, false),
     };
     let text = match word {
         SessionWord::Stopped => match f.pause_reason {

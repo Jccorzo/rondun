@@ -13,8 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub use api::socket::{Hello, HelloAnswer, SocketAnswer, SocketEvent, SocketMessage, SocketRequest};
 use api::Version;
+pub use api::socket::{
+    Hello, HelloAnswer, SocketAnswer, SocketEvent, SocketMessage, SocketRequest,
+};
 
 /// What the link tells the app.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,10 +141,7 @@ impl Drop for Link {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         // Closing our end lets the core close the connection, which ends the reader.
-        self.writer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        self.writer.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 
