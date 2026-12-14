@@ -97,6 +97,7 @@ async fn sign_in_join_leave_and_sign_out() {
             Command::SignIn {
                 server: Some(url),
                 name: Some("ana-mac".into()),
+                json: false,
             },
             None,
         )
@@ -257,6 +258,7 @@ async fn sign_in_approved(
             Command::SignIn {
                 server: Some(url),
                 name: Some("ana-mac".into()),
+                json: false,
             },
             None,
         )
@@ -458,5 +460,74 @@ async fn doctor_reads_the_gate_from_the_team_and_github() {
     assert!(
         findings[1].text.contains("is an admin of acme/shop"),
         "{findings:?}"
+    );
+}
+
+/// What the desktop app reads: `account --json` before and after, and `sign-in --json`'s
+/// lines (the code, then how it stands). A machine the team removed is `refused`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sign_in_and_account_print_json_lines_for_the_app() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    fake.add_team(&ana);
+    let home = Arc::new(TempHome::new());
+    config::save_server_url(&home.folders, &fake.url).unwrap();
+
+    let account = |home: &Arc<TempHome>| {
+        let h = home.clone();
+        tokio::task::spawn_blocking(move || h.run(Command::Account { json: true }, None))
+    };
+    let (exit, printed) = account(&home).await.unwrap();
+    assert_eq!(exit, Exit::Done);
+    assert_eq!(
+        serde_json::from_str::<AccountAnswer>(printed.trim()).unwrap(),
+        AccountAnswer::SignedOut
+    );
+
+    let h = home.clone();
+    let signing = tokio::task::spawn_blocking(move || {
+        h.run(
+            Command::SignIn {
+                server: None,
+                name: Some("ana-mac".into()),
+                json: true,
+            },
+            None,
+        )
+    });
+    let code = loop {
+        if let Some(code) = fake.waiting_sign_in() {
+            break code;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    fake.approve_sign_in(&code, &ana).unwrap();
+    let (exit, printed) = signing.await.unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    let lines: Vec<SignInLine> = printed
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(
+        matches!(&lines[0], SignInLine::Code { code: c, .. } if *c == code),
+        "{printed}"
+    );
+    let SignInLine::Account(AccountAnswer::SignedIn { me, server }) = &lines[1] else {
+        panic!("{printed}");
+    };
+    assert_eq!(me.person.name, "Ana");
+    assert_eq!(me.teams.len(), 1);
+    assert_eq!(server, &fake.url);
+
+    // The team removes the machine: its token no longer counts.
+    let machine = api::MachineId::new(home.store().machine_id(system_now()).unwrap());
+    fake.remove_machine(&machine);
+    let (_, printed) = account(&home).await.unwrap();
+    assert!(
+        matches!(
+            serde_json::from_str::<AccountAnswer>(printed.trim()).unwrap(),
+            AccountAnswer::Refused { .. }
+        ),
+        "{printed}"
     );
 }

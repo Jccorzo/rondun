@@ -11,6 +11,7 @@
 
 use super::Exit;
 use super::hook::repo;
+use api::local::{AccountAnswer, SignInLine};
 use local_core::config;
 use local_core::daemon::system_now;
 use local_core::net::{NetConfig, Server, http_client};
@@ -40,9 +41,18 @@ pub enum Command {
         /// The name teammates see for this machine.
         #[arg(long)]
         name: Option<String>,
+        /// Print one JSON line per step (api::local::SignInLine), for the desktop app.
+        #[arg(long)]
+        json: bool,
     },
     /// Sign this machine out.
     SignOut,
+    /// Say whether this machine is signed in, as whom, and in which teams.
+    Account {
+        /// Print api::local::AccountAnswer as JSON, for the desktop app.
+        #[arg(long)]
+        json: bool,
+    },
     /// Move this repository's home to a team: its name, or its id from the web app.
     Join {
         team: String,
@@ -115,8 +125,9 @@ pub fn run(cmd: Command) -> Exit {
 /// Runs a command in `env`.
 pub fn run_with(cmd: Command, env: &mut Env<'_>) -> Exit {
     let result = match cmd {
-        Command::SignIn { server, name } => sign_in_command(env, server, name),
+        Command::SignIn { server, name, json } => sign_in_command(env, server, name, json),
         Command::SignOut => sign_out(env),
+        Command::Account { json } => account(env, json),
         Command::Join { team, yes } => join(env, &team, yes),
         Command::Leave => leave(env),
     };
@@ -147,9 +158,24 @@ fn open_store(folders: &Folders) -> Result<Store, (Exit, String)> {
     Store::open(&folders.data().join(store::FILE_NAME)).map_err(unexpected)
 }
 
-fn sign_in_command(env: &mut Env<'_>, server: Option<String>, name: Option<String>) -> Outcome {
-    let url =
-        config::sign_in_url(env.folders, server.as_deref()).map_err(|e| (Exit::WrongUse, e))?;
+fn sign_in_command(
+    env: &mut Env<'_>,
+    server: Option<String>,
+    name: Option<String>,
+    json: bool,
+) -> Outcome {
+    let line = |out: &mut dyn Write, line: &SignInLine| {
+        let _ = writeln!(out, "{}", serde_json::to_string(line).expect("JSON"));
+    };
+    let url = match config::sign_in_url(env.folders, server.as_deref()) {
+        Ok(url) => url,
+        Err(e) => {
+            if json {
+                line(env.out, &SignInLine::Failed { message: e.clone() });
+            }
+            return Err((Exit::WrongUse, e));
+        }
+    };
     let out = &mut *env.out;
     let signed = runtime()?.block_on(sign_in_and_keep(
         env.folders,
@@ -159,6 +185,14 @@ fn sign_in_command(env: &mut Env<'_>, server: Option<String>, name: Option<Strin
         &machine_name(name),
         POLL_EVERY,
         |shown| match shown {
+            Shown::Code(code) if json => line(
+                out,
+                &SignInLine::Code {
+                    code: code.code.clone(),
+                    approve_url: code.approve_url.clone(),
+                    expires_at: code.expires_at,
+                },
+            ),
             Shown::Code(code) => {
                 let _ = writeln!(
                     out,
@@ -166,6 +200,7 @@ fn sign_in_command(env: &mut Env<'_>, server: Option<String>, name: Option<Strin
                     code.approve_url, code.code
                 );
             }
+            Shown::NewMachine { .. } if json => line(out, &SignInLine::NewMachine),
             Shown::NewMachine { .. } => {
                 let _ = writeln!(
                     out,
@@ -175,18 +210,109 @@ fn sign_in_command(env: &mut Env<'_>, server: Option<String>, name: Option<Strin
             }
         },
     ));
-    let token = match signed {
-        Ok(t) => t,
-        Err(SignInError::NoAnswer(why)) => {
-            return Err((
-                Exit::ServerNotReached,
-                format!("the team server didn't answer: {why}"),
-            ));
-        }
-        Err(e @ SignInError::Local(_)) => return Err(unexpected(e)),
-        Err(e) => return Err((Exit::Conflict, e.to_string())),
+    let ended = match signed {
+        Ok(token) => Ok(token),
+        Err(SignInError::NoAnswer(why)) => Err((
+            Exit::ServerNotReached,
+            format!("the team server didn't answer: {why}"),
+        )),
+        Err(e @ SignInError::Local(_)) => Err(unexpected(e)),
+        Err(e) => Err((Exit::Conflict, e.to_string())),
     };
-    let _ = writeln!(env.out, "Signed in as {}.", token.person.name);
+    if json {
+        if let Err((_, message)) = &ended {
+            line(
+                env.out,
+                &SignInLine::Failed {
+                    message: message.clone(),
+                },
+            );
+        }
+        // How it stands now, read as `account` reads it.
+        if let Ok(now) = account_answer(env) {
+            line(env.out, &SignInLine::Account(now));
+        }
+    }
+    let token = ended?;
+    if !json {
+        let _ = writeln!(env.out, "Signed in as {}.", token.person.name);
+    }
+    Ok(Exit::Done)
+}
+
+/// This machine's sign-in: the token in the secret store, the saved address, and what the
+/// server says about the token. Only `account` and the end of `sign-in --json` read it.
+fn account_answer(env: &Env<'_>) -> Result<AccountAnswer, (Exit, String)> {
+    if config::token(env.secrets).map_err(unexpected)?.is_none() {
+        return Ok(AccountAnswer::SignedOut);
+    }
+    let Some(server) = config::server_url(env.folders).map_err(|e| (Exit::WrongUse, e))? else {
+        // A token with no address can't be used: the core treats it as signed out.
+        return Ok(AccountAnswer::SignedOut);
+    };
+    let Some(signed) = config::signed_in_server(
+        env.folders,
+        env.secrets,
+        &http_client(&env.net).map_err(unexpected)?,
+    )
+    .map_err(unexpected)?
+    else {
+        return Ok(AccountAnswer::SignedOut);
+    };
+    let reply: local_core::net::Reply<api::requests::MeAnswer> =
+        runtime()?.block_on(signed.route::<(), _>("me", &[], None, None));
+    Ok(match reply {
+        local_core::net::Reply::Done { answer, .. } => {
+            AccountAnswer::SignedIn { server, me: answer }
+        }
+        local_core::net::Reply::SignedOut => AccountAnswer::Refused { server },
+        local_core::net::Reply::NoAnswer(why) => AccountAnswer::NoAnswer { server, why },
+        local_core::net::Reply::Refused { body, .. }
+        | local_core::net::Reply::NotMember(body)
+        | local_core::net::Reply::UpdateRequired(body) => AccountAnswer::NoAnswer {
+            server,
+            why: body.error.message,
+        },
+    })
+}
+
+fn account(env: &mut Env<'_>, json: bool) -> Outcome {
+    let answer = account_answer(env)?;
+    if json {
+        let _ = writeln!(env.out, "{}", serde_json::to_string(&answer).expect("JSON"));
+        return Ok(Exit::Done);
+    }
+    let _ = match &answer {
+        AccountAnswer::SignedOut => {
+            writeln!(env.out, "This machine isn't signed in: rondun sign-in")
+        }
+        AccountAnswer::SignedIn { server, me } => {
+            let _ = writeln!(env.out, "Signed in as {} on {server}.", me.person.name);
+            if me.teams.is_empty() {
+                writeln!(
+                    env.out,
+                    "In no team yet: make one, or open an invitation, in the web app."
+                )
+            } else {
+                let teams: Vec<String> = me
+                    .teams
+                    .iter()
+                    .map(|t| format!("{} ({})", t.name, t.role.as_str()))
+                    .collect();
+                writeln!(env.out, "Teams: {}", teams.join(", "))
+            }
+        }
+        AccountAnswer::Refused { server } => writeln!(
+            env.out,
+            "{server} no longer takes this machine's sign-in: rondun sign-in"
+        ),
+        AccountAnswer::NoAnswer { server, why } => {
+            writeln!(
+                env.out,
+                "Signed in on {server}, but it didn't answer: {why}"
+            )
+        }
+    };
     Ok(Exit::Done)
 }
 
