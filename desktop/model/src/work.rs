@@ -233,11 +233,25 @@ fn from_read(tool: Agent, t: TakeoverView, opened: bool, at: Option<Time>) -> Co
     }
 }
 
-/// The One piece of work screen: which session, and its Continue panel.
+/// Which tab of the Session Detail screen is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
+pub enum WorkTab {
+    #[default]
+    Plan,
+    Files,
+    Handover,
+}
+
+/// The One piece of work screen: which session, its active tab, its Continue panel, and its
+/// live plan and project workspace data.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkScreen {
     pub session: SessionId,
     pub cont: Continue,
+    pub tab: WorkTab,
+    pub return_to: crate::app::Section,
+    pub plan: crate::load::Load<api::local::LocalSessionPlan>,
+    pub workspace: crate::load::Load<api::local::LocalSessionWorkspace>,
 }
 
 /// The command the terminal runs to continue `item` in `tool`, with the path that never moves.
@@ -249,16 +263,16 @@ pub fn continue_command(item: &api::ItemId, tool: Agent) -> String {
     )
 }
 
-/// What the new tool gets, and what it doesn't (step 10).
+/// What the new provider gets, and what it doesn't (step 10).
 pub const GETS: [&str; 5] = [
     "The folder as it is, with the changes not committed",
     "What was asked, word for word",
     "The files changed",
     "The last command and its result",
-    "The old tool's last words",
+    "The previous provider's last words",
 ];
 pub const DOES_NOT_GET: [&str; 1] =
-    ["The conversation itself: it stays in the old tool's own file"];
+    ["The conversation itself: it stays in the previous provider's own file"];
 
 #[cfg(test)]
 mod tests {

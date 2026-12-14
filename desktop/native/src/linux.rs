@@ -98,7 +98,7 @@ impl StatusItem {
         Ok(StatusItem { handle })
     }
 
-    pub fn set(&mut self, lines: &[MenuLine], badge: &str) {
+    pub fn set(&mut self, _menu: &desktop_model::menu::Menu, lines: &[MenuLine], badge: &str) {
         let lines = lines.to_vec();
         let badge = badge.to_owned();
         self.handle.update(move |t| {
@@ -106,6 +106,19 @@ impl StatusItem {
             t.badge = badge;
         });
     }
+}
+
+pub fn pick_folder() -> Option<String> {
+    let try_cmd = |prog: &str, args: &[&str]| -> Option<String> {
+        let out = Command::new(prog).args(args).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        (!s.is_empty()).then_some(s)
+    };
+    try_cmd("zenity", &["--file-selection", "--directory"])
+        .or_else(|| try_cmd("kdialog", &["--getexistingdirectory"]))
 }
 
 impl Drop for StatusItem {

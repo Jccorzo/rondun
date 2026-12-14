@@ -232,9 +232,26 @@ impl Account {
             }
             Last::Read(AccountAnswer::SignedIn { server, me }) => {
                 p.line = format!("Signed in as {}", me.person.name);
+                p.person_name = Some(me.person.name.clone());
+                p.teams = me
+                    .teams
+                    .iter()
+                    .map(|t| {
+                        let role = t
+                            .role
+                            .known()
+                            .map_or_else(|| t.role.as_str().to_owned(), |r| r.label().to_owned());
+                        TeamItemProps {
+                            id: t.id.as_str().to_owned(),
+                            name: t.name.clone(),
+                            role,
+                            is_personal: t.is_personal,
+                        }
+                    })
+                    .collect();
                 p.lines = if me.teams.is_empty() {
                     vec![format!(
-                        "In no team yet. Make one, or open a teammate's invitation, in the web app. Then run {} join <team> in a repository.",
+                        "In no team yet. Create one below or open a teammate's invitation in the web app. Then run {} join <team> in a repository.",
                         crate::PRODUCT
                     )]
                 } else {
@@ -269,11 +286,24 @@ impl Account {
     }
 }
 
-/// The Account part of Tools.
+/// One team or personal workspace the signed-in person belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Default, HotValue)]
+pub struct TeamItemProps {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub is_personal: bool,
+}
+
+/// The Account part of Settings and Onboarding.
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct AccountProps {
     /// "Not signed in", "Signed in as Ana".
     pub line: String,
+    /// Signed-in person's display name, when signed in.
+    pub person_name: Option<String>,
+    /// The structured list of teams / personal workspace.
+    pub teams: Vec<TeamItemProps>,
     /// The teams, or what to do next.
     pub lines: Vec<String>,
     /// The code to approve, while waiting.

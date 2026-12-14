@@ -41,7 +41,11 @@ mod system {
                 "no tray on this system",
             ))
         }
-        pub fn set(&mut self, _lines: &[MenuLine], _badge: &str) {}
+        pub fn set(&mut self, _menu: &Menu, _lines: &[MenuLine], _badge: &str) {}
+    }
+
+    pub fn pick_folder() -> Option<String> {
+        None
     }
 
     pub fn open_terminal(_folder: &str, _command: &str) -> io::Result<()> {
@@ -113,13 +117,19 @@ impl StatusItem {
             return;
         }
         self.menu = menu.clone();
-        self.inner.set(&menu_lines(menu), &badge_text(menu));
+        self.inner.set(menu, &menu_lines(menu), &badge_text(menu));
     }
 
     /// What line `i` does, in the menu drawn last.
     pub fn action(&self, i: usize) -> Option<MenuAction> {
         self.menu.rows.get(i).map(|r| r.action.clone())
     }
+}
+
+/// Opens the system's folder picker on the main thread; returns the chosen folder path, or
+/// `None` if cancelled or unsupported.
+pub fn pick_folder() -> Option<String> {
+    system::pick_folder()
 }
 
 /// Opens a terminal in `folder` that runs `command`.
@@ -200,7 +210,7 @@ pub fn windows_terminals(folder: &str, command: &str) -> Vec<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use desktop_model::menu::MenuRow;
+    use desktop_model::menu::{MenuRow, MenuSection};
 
     use super::*;
 
@@ -209,6 +219,9 @@ mod tests {
             text: text.into(),
             detail: String::new(),
             tone: None,
+            agent: None,
+            plan_badge: None,
+            section: MenuSection::Info,
             action,
             separated,
         }
@@ -227,6 +240,8 @@ mod tests {
                 row("Quit", MenuAction::Quit, true),
             ],
             badge: 1,
+            active_team: Some("Acme".into()),
+            providers: Vec::new(),
         };
         let lines = menu_lines(&menu);
         assert_eq!(lines.len(), 3);

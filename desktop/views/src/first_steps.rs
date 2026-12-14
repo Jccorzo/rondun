@@ -12,6 +12,7 @@ use gpui_kit::{
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
+use crate::widgets::ProviderAvatar;
 
 #[hot_ui::hot_ui]
 pub fn render_first_steps(
@@ -29,17 +30,27 @@ pub fn render_first_steps(
         .overflow_y_scroll()
         .child(
             v_flex()
-                .p_4()
+                .p_5()
                 .gap_4()
                 .max_w(px(620.))
-                .child(parts::title(format!("Waiting for {}", props.tool), pal))
-                .child(parts::quiet(
-                    format!(
-                        "Open {} and ask for something small. Each step turns to Done when its real event arrives.",
-                        props.tool
-                    ),
-                    pal,
-                ))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(ProviderAvatar::card(props.agent_word.clone(), false))
+                        .child(
+                            v_flex()
+                                .gap(px(2.))
+                                .child(parts::title(format!("Waiting for {}", props.tool), pal))
+                                .child(parts::quiet(
+                                    format!(
+                                        "Open {} and ask for something small. Each step turns to Done when its real event arrives.",
+                                        props.tool
+                                    ),
+                                    pal,
+                                )),
+                        ),
+                )
                 .child(v_flex().gap_2().children(props.steps.iter().enumerate().map(|(i, s)| {
                     let state = if s.done { "Done" } else { "Waiting" };
                     h_flex()
@@ -82,8 +93,18 @@ pub fn render_first_steps(
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(parts::plain("first-steps-now", "Show Now", Action::ShowNow, &on_action))
-                        .child(parts::ghost("first-steps-tools", "Back to Tools", Action::ShowTools, &on_action)),
+                        .child(parts::plain(
+                            "first-steps-now",
+                            "Show Sessions",
+                            Action::ShowNow,
+                            &on_action,
+                        ))
+                        .child(parts::ghost(
+                            "first-steps-tools",
+                            "Back to Providers",
+                            Action::ShowTools,
+                            &on_action,
+                        )),
                 ),
         )
         .into_any_element()

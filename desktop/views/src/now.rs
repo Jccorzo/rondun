@@ -1,5 +1,5 @@
-//! Now: what the agents are doing, and whether one needs you, in one look. Rows that need you
-//! are on top.
+//! Sessions (Live): what every coding provider is doing right now, icon-first and calm.
+//! Rows that need you sit on top with a one-click Continue handover button.
 
 use desktop_model::now::Order;
 use desktop_model::props::{Action, NowProps, RowProps};
@@ -14,66 +14,177 @@ use gpui_kit::{
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
-use crate::widgets::{Lane, StateChip};
+use crate::widgets::{PlanBar, ProviderAvatar, ProviderIcon, UiIcon};
 
-/// One piece of work: its state, title, tool and project, its lane, and its times. Pressing it
-/// opens the work.
+/// Shared `Live | History` segmented header for Sessions.
+pub fn sessions_tabs(
+    is_live: bool,
+    live_count: u32,
+    history_count: u32,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let live_cb = on_action.clone();
+    let hist_cb = on_action.clone();
+    h_flex()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(brand::RADIUS_CONTROL)
+        .bg(c(pal.surface))
+        .border_1()
+        .border_color(c(pal.line))
+        .child(
+            Button::new("sessions-tab-live")
+                .ghost()
+                .xsmall()
+                .label(if live_count > 0 {
+                    format!("Live ({live_count})")
+                } else {
+                    "Live".into()
+                })
+                .selected(is_live)
+                .on_click(move |_, window, cx| live_cb.emit(Action::ShowNow, window, cx)),
+        )
+        .child(
+            Button::new("sessions-tab-history")
+                .ghost()
+                .xsmall()
+                .label(if history_count > 0 {
+                    format!("History ({history_count})")
+                } else {
+                    "History".into()
+                })
+                .selected(!is_live)
+                .on_click(move |_, window, cx| hist_cb.emit(Action::ShowHistory, window, cx)),
+        )
+        .into_any_element()
+}
+
+/// One piece of work: icon-first 3-column layout:
+/// 1. 30×30 ProviderAvatar with semantic status dot
+/// 2. Title (+ exception tag only when stopped/quiet/handed-over) + calm repo / workspace text + single PlanBar
+/// 3. Compact time + quick `[TargetIcon] Continue` button when attention is needed (or subtle chevron)
 pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let cb = on_action.clone();
     let id = r.id.clone();
+    let show_state_tag = matches!(r.style.tone, Tone::Stop | Tone::Warn)
+        || r.style.mark == desktop_model::style::Mark::Joint;
+    let s = pal.signal(r.style.tone);
+    let meta = match &r.workspace_line {
+        Some(ws) => format!("{} · {ws}", r.project),
+        None => r.project.clone(),
+    };
+    let handover_cb = on_action.clone();
+    let handover_id = r.id.clone();
     h_flex()
         .id(SharedString::from(format!("row-{}", r.id)))
         .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(r.spoken.clone()))
-        .h(px(56.))
-        .px_4()
+        .min_h(px(58.))
+        .px_5()
+        .py_2()
         .gap_3()
         .items_center()
         .border_b_1()
         .border_color(c(pal.line))
         .cursor_pointer()
-        .hover(|s| s.bg(c(pal.surface)))
+        .hover(|st| st.bg(c(pal.surface)))
         .on_click(move |_, window, cx| cb.emit(Action::OpenWork(id.clone()), window, cx))
-        .child(
-            h_flex()
-                .w(px(190.))
-                .flex_none()
-                .child(StateChip::new(r.style.clone(), r.lane.pulse)),
-        )
+        // Column 1: Provider icon avatar + status dot
+        .child(ProviderAvatar::new(
+            r.agent_word.clone(),
+            30.,
+            Some(r.style.tone),
+            r.lane.pulse,
+        ))
+        // Column 2: Title + quiet workspace metadata + single compact PlanBar
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(px(2.))
+                .gap(px(3.))
                 .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(pal.ink))
-                        .truncate()
-                        .child(r.title.clone()),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(pal.ink))
+                                .min_w_0()
+                                .truncate()
+                                .child(r.title.clone()),
+                        )
+                        .when(show_state_tag, |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(brand::RADIUS_CONTROL)
+                                    .bg(c(s.wash))
+                                    .text_color(c(s.text))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(r.style.word.clone()),
+                            )
+                        }),
                 )
-                .child(parts::quiet(format!("{} · {}", r.tool, r.project), pal).truncate()),
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .min_w_0()
+                        .child(parts::quiet(meta, pal).min_w_0().truncate())
+                        .when_some(r.plan.as_ref(), |el, p| {
+                            el.child(PlanBar::new(p.done, p.total, 52., true))
+                        }),
+                ),
         )
-        .child(div().w(px(170.)).flex_none().child(Lane::new(
-            format!("lane-{}", r.id),
-            r.lane.clone(),
-            false,
-            0.,
-        )))
+        // Column 3: Short time + quick Continue button (on Needs Attention) or subtle chevron
         .child(
-            v_flex()
-                .w(px(120.))
+            h_flex()
                 .flex_none()
-                .items_end()
-                .gap(px(2.))
-                .child(parts::quiet(r.since.clone(), pal))
+                .gap_3()
+                .items_center()
                 .child(
                     div()
                         .text_size(brand::TEXT_12)
                         .text_color(c(pal.ink_3))
-                        .child(r.when.clone()),
-                ),
+                        .child(r.short_time.clone()),
+                )
+                .child(if r.needs_attention {
+                    h_flex()
+                        .id(SharedString::from(format!("quick-continue-{}", r.id)))
+                        .h(px(24.))
+                        .px_2()
+                        .gap(px(5.))
+                        .items_center()
+                        .rounded(brand::RADIUS_CONTROL)
+                        .bg(c(pal.ink))
+                        .text_color(c(pal.on_ink))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .hover(|st| st.opacity(0.88))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            handover_cb.emit(
+                                Action::OpenWorkHandover(handover_id.clone()),
+                                window,
+                                cx,
+                            );
+                        })
+                        .when_some(r.suggested_target.as_ref(), |el, target| {
+                            el.child(ProviderIcon::new(target.clone(), 12.))
+                        })
+                        .child("Continue")
+                        .into_any_element()
+                } else {
+                    UiIcon::muted("chevron-right", 13.).into_any_element()
+                }),
         )
         .into_any_element()
 }
@@ -97,10 +208,21 @@ pub fn render_now(
             .on_click(move |_, window, cx| cb.emit(Action::SetOrder(o), window, cx))
     };
     let dim = props.look.stale_since.is_some();
+    let empty_action = props
+        .empty
+        .as_ref()
+        .and_then(|e| e.button.as_deref())
+        .map_or(Action::ShowTools, |lbl| {
+            if lbl.contains("repo") {
+                Action::OpenAddRepo
+            } else {
+                Action::ShowTools
+            }
+        });
     let list: AnyElement = if props.look.loading {
         parts::loading_rows(4, pal)
     } else if let Some(e) = &props.empty {
-        parts::empty(e, Action::ShowTools, pal, &on_action)
+        parts::empty(e, empty_action, pal, &on_action)
     } else {
         v_flex()
             .w_full()
@@ -110,10 +232,11 @@ pub fn render_now(
                     .w_full()
                     .child(
                         h_flex()
-                            .px_4()
+                            .px_5()
                             .pt_4()
                             .pb_1()
                             .gap_2()
+                            .items_center()
                             .child(parts::heading(g.title.clone(), pal))
                             .child(
                                 div()
@@ -128,10 +251,31 @@ pub fn render_now(
     };
     v_flex()
         .size_full()
+        // Screen header with Live | History segmented switch and order controls
+        .child(
+            h_flex()
+                .px_5()
+                .py_3()
+                .gap_3()
+                .items_center()
+                .border_b_1()
+                .border_color(c(pal.line))
+                .child(parts::title("Sessions", pal))
+                .child(sessions_tabs(
+                    true,
+                    props.live_count,
+                    props.history_count,
+                    pal,
+                    &on_action,
+                ))
+                .child(div().flex_1())
+                .child(order("Needs you first", Order::NeedsYouFirst))
+                .child(order("By project", Order::ByProject)),
+        )
         .when_some(props.files_need.clone(), |el, text| {
             el.child(
                 h_flex()
-                    .px_4()
+                    .px_5()
                     .pt_3()
                     .gap_2()
                     .items_center()
@@ -143,22 +287,13 @@ pub fn render_now(
                     )))
                     .child(parts::plain(
                         "open-files",
-                        "Open Files",
+                        "Open Projects",
                         Action::ShowFiles,
                         &on_action,
                     )),
             )
         })
-        .child(
-            h_flex()
-                .px_4()
-                .pt_3()
-                .gap_2()
-                .items_center()
-                .child(div().flex_1().children(parts::look_line(&props.look, pal)))
-                .child(order("Needs you first", Order::NeedsYouFirst))
-                .child(order("By project", Order::ByProject)),
-        )
+        .children(parts::look_line(&props.look, pal).map(|l| div().px_5().pt_2().child(l)))
         .child(
             div()
                 .id("now-list")

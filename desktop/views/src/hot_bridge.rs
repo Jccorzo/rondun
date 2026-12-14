@@ -12,7 +12,9 @@ pub type UiSlots = hot_ui::HotSlots<gpui_kit::AnyElement>;
 
 #[cfg(feature = "hot-ui")]
 mod inner {
-    use crate::widgets::{Lane, Logo, StateChip, StateMark};
+    use crate::widgets::{
+        Lane, Logo, PlanBar, ProviderAvatar, ProviderIcon, StateChip, StateMark, UiIcon,
+    };
 
     hot_ui::bind_gpui!(gpui_kit);
     hot_ui::bind_gpui_kit!(gpui_kit);
@@ -31,6 +33,10 @@ mod inner {
             register_widget::<StateChip>(table);
             register_widget::<StateMark>(table);
             register_widget::<Logo>(table);
+            register_widget::<ProviderIcon>(table);
+            register_widget::<ProviderAvatar>(table);
+            register_widget::<UiIcon>(table);
+            register_widget::<PlanBar>(table);
         });
         let cfg = hot_ui::WatchConfig::for_crate(env!("CARGO_MANIFEST_DIR"));
         start_hot_ui_watcher(cx, cfg, |_evt, _cx| {});

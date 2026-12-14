@@ -64,6 +64,11 @@ fn connected(words: &[(&str, &str)]) -> AppModel {
         &ask_for(&out, "/local/projects"),
         serde_json::json!({"server_time": T0.0, "projects": []}),
     );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/sessions/summary"),
+        serde_json::json!({"server_time": T0.0, "sessions": []}),
+    );
     let out = answer(
         &mut m,
         &ask_for(&out, "/local/repositories"),
@@ -485,6 +490,11 @@ fn continue_offers_codex_and_grok_build() {
         &ask_for(&out, "/local/projects"),
         serde_json::json!({"server_time": T0.0, "projects": []}),
     );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/sessions/summary"),
+        serde_json::json!({"server_time": T0.0, "sessions": []}),
+    );
     let out = answer(
         &mut m,
         &ask_for(&out, "/local/repositories"),
@@ -503,7 +513,7 @@ fn continue_offers_codex_and_grok_build() {
     let Screen::Work(w) = &m.screen else {
         panic!("{:?}", m.screen)
     };
-    let props = m.work_props(&session, &w.cont, T0);
+    let props = m.work_props(w, T0);
     for word in ["codex", "cursor"] {
         let t = props.cont.tools.iter().find(|t| t.word == word).unwrap();
         assert!(t.enabled, "{word}: {}", t.reason);
@@ -518,4 +528,73 @@ fn codex_first_steps_ask_to_trust_the_hooks() {
     assert!(p.checks[0].contains("/hooks"), "{:?}", p.checks);
     let p = m.first_steps_props(Agent::Cursor);
     assert!(p.checks[0].contains("Grok Build"), "{:?}", p.checks);
+}
+
+#[test]
+fn cancel_continue_closes_picking_and_back_remembers_history() {
+    let mut m = connected(&[("stopped", "s1"), ("ended", "e1")]);
+    m.update(Msg::Show {
+        section: Section::History,
+        now: T0,
+    });
+    m.update(Msg::OpenWork {
+        session: SessionId::new("e1"),
+    });
+    m.update(Msg::OpenContinue);
+    assert!(matches!(
+        &m.screen,
+        Screen::Work(w) if matches!(w.cont, Continue::Picking { .. })
+    ));
+    m.update(Msg::CancelContinue { now: T0 });
+    assert!(matches!(
+        &m.screen,
+        Screen::Work(w) if w.cont == Continue::Closed
+    ));
+    m.update(Msg::Back);
+    assert_eq!(m.screen, Screen::Section(Section::History));
+}
+
+#[test]
+fn onboarding_and_add_repo_folder_picker_flow() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/tools"),
+        serde_json::json!({
+            "server_time": T0.0,
+            "tools": [
+                {"tool": "claude-code", "connection": "not_connected", "found": true, "file": "~/.claude/settings.json"}
+            ]
+        }),
+    );
+    m.welcome_if_first_open();
+    assert_eq!(m.screen, Screen::Welcome);
+    assert_eq!(m.onboarding_step, OnboardingStep::SignIn);
+
+    m.update(Msg::ChooseLocalOnly);
+    assert_eq!(m.onboarding_step, OnboardingStep::Providers);
+
+    let out = m.update(Msg::OpenAddRepo { now: T0 });
+    assert!(
+        asks(&out)
+            .iter()
+            .any(|a| a.path.ends_with("/local/repositories/scan"))
+    );
+    let out = m.update(Msg::PickFolder);
+    assert_eq!(out, vec![Out::PickFolder]);
+    m.update(Msg::FolderPicked(Some("/Users/ana/Code/shop-api".into())));
+    assert_eq!(m.add_repo.folder, "/Users/ana/Code/shop-api");
+    assert_eq!(m.add_repo.project_name, "shop-api");
+
+    let out = m.update(Msg::SubmitAddRepo { now: T0 });
+    assert!(
+        asks(&out)
+            .iter()
+            .any(|a| a.path.ends_with("/local/repositories/add"))
+    );
 }

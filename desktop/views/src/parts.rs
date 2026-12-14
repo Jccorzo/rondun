@@ -219,9 +219,13 @@ pub fn loading_rows(count: usize, pal: &Palette) -> AnyElement {
 /// A list of short lines, each with a mark.
 pub fn list(lines: &[String], sign: &str, pal: &Palette) -> AnyElement {
     v_flex()
+        .w_full()
+        .min_w_0()
         .gap_1()
         .children(lines.iter().map(|l| {
             h_flex()
+                .w_full()
+                .min_w_0()
                 .gap_2()
                 .items_start()
                 .child(
@@ -231,7 +235,7 @@ pub fn list(lines: &[String], sign: &str, pal: &Palette) -> AnyElement {
                         .text_color(c(pal.ink_3))
                         .child(sign.to_owned()),
                 )
-                .child(body(l.clone(), pal).flex_1())
+                .child(body(l.clone(), pal).flex_1().min_w_0())
         }))
         .into_any_element()
 }

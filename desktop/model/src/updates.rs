@@ -28,7 +28,7 @@ use hot_ui::HotValue;
 use rules::Millis;
 use rules::update::Update;
 
-use crate::menu::{MenuAction, MenuRow};
+use crate::menu::{MenuAction, MenuRow, MenuSection};
 
 /// How often the app looks for a newer version, besides at start and on the button.
 pub const CHECK_EVERY_MS: i64 = 6 * 60 * 60 * 1000;
@@ -401,7 +401,10 @@ impl UpdateProps {
             text,
             detail: String::new(),
             tone: None,
-            action: MenuAction::OpenTools,
+            agent: None,
+            plan_badge: None,
+            section: MenuSection::Footer,
+            action: MenuAction::OpenSettings,
             separated: true,
         }];
         if let Some(label) = &self.button {
@@ -409,6 +412,9 @@ impl UpdateProps {
                 text: label.clone(),
                 detail: String::new(),
                 tone: None,
+                agent: None,
+                plan_badge: None,
+                section: MenuSection::Footer,
                 action: if self.update_now {
                     MenuAction::Update
                 } else {

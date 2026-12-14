@@ -1,9 +1,12 @@
-//! Files: where this computer's project files are, whether they are safe, and what needs the
-//! person. What needs a decision is on top. The app never shows a file's content: [Open folder]
-//! and [Open] hand it to the system, whose editor does that better.
+//! Projects & Project Files:
+//! - Hub: clean 2-row project cards (workspace, status, live writing/reading count, linked repos)
+//!   plus local-only repos and `+ Add repo`.
+//! - Detail: compact 2-line header, split Folder Tree (`Tree | Attention | Recent` + search +
+//!   `+ New file`), and right-hand File Inspector with local version history and Restore.
 
 use desktop_model::files::{
-    FileRowProps, FilesProps, HistoryProps, NeedProps, OpenProjectProps, ProjectRowProps,
+    FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode, HistoryProps, NeedProps,
+    OpenProjectProps, ProjectRowProps,
 };
 use desktop_model::props::Action;
 use desktop_model::style::Tone;
@@ -17,17 +20,26 @@ use gpui_kit::{
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
+use crate::widgets::UiIcon;
+
+fn activity_suffix(writing: u32, reading: u32) -> Option<String> {
+    match (writing, reading) {
+        (0, 0) => None,
+        (w, 0) => Some(format!("{w} writing")),
+        (0, r) => Some(format!("{r} reading")),
+        (w, r) => Some(format!("{w} writing, {r} reading")),
+    }
+}
 
 /// A row that needs the person: the sentence in its signal's colours, the files it names, and
 /// its buttons.
 fn need(n: &NeedProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let s = pal.signal(n.tone);
     let off = n.busy || !n.enabled;
-    let mut buttons = h_flex().gap_2().items_center();
+    let mut buttons = h_flex().gap_2().items_center().flex_wrap();
     for (i, (word, label)) in n.choices.iter().enumerate() {
         let id = SharedString::from(format!("choice-{word}-{}", n.id));
         let action = Action::FolderDecision(n.project.clone(), word.clone());
-        // The first choice moves the screen on; the other is an outline.
         let b = if i == 0 {
             parts::primary(id, label.clone(), action, on_action).loading(n.busy)
         } else {
@@ -105,64 +117,99 @@ fn follow(p: &ProjectRowProps, on_action: &UiCallback<Action>) -> Button {
         .on_click(move |_, window, cx| cb.emit(Action::SetFollow(id.clone(), to), window, cx))
 }
 
-/// One project: name, its sentence, its folder with [Open folder], and the switch when the core
-/// allows one.
-fn project(
-    p: &ProjectRowProps,
-    pal: &Palette,
-    on_action: &UiCallback<Action>,
-    opened: bool,
-) -> AnyElement {
+/// Clean 2-row project card on the Projects Hub.
+fn project_card(p: &ProjectRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let s = pal.signal(p.tone);
     let cb = on_action.clone();
     let id = p.id.clone();
-    let name = div()
-        .id(SharedString::from(format!("project-{}", p.id)))
-        .test_support()
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("{}: {}", p.name, p.sentence)))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(pal.ink))
-        .when(!opened, |el| {
-            el.cursor_pointer()
-                .hover(|st| st.text_color(c(pal.ink_2)))
-                .on_click(move |_, window, cx| cb.emit(Action::OpenProject(id.clone()), window, cx))
-        })
-        .child(p.name.clone());
+    let workspace =
+        p.team_name
+            .as_deref()
+            .unwrap_or(if p.is_local_only { "Local" } else { "Team" });
+    let mut relations = Vec::new();
+    if !p.repositories.is_empty() {
+        relations.push(format!("Repos: {}", p.repositories.join(", ")));
+    }
+    if !p.shortcuts.is_empty() {
+        relations.push(format!("Reads: {}", p.shortcuts.join(", ")));
+    }
+    let files_str = if p.file_count == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{} files", p.file_count)
+    };
+    relations.push(files_str);
+    let relation_line = relations.join(" · ");
+    let live = activity_suffix(p.active_writing, p.active_reading);
+
     v_flex()
+        .id(SharedString::from(format!("project-card-{}", p.id)))
         .w_full()
-        .gap_1()
+        .gap_2()
         .px_4()
         .py_3()
-        .border_b_1()
+        .rounded(brand::RADIUS_PANEL)
+        .border_1()
         .border_color(c(pal.line))
-        .child(
-            h_flex()
-                .gap_3()
-                .items_center()
-                .child(name)
-                .child(
-                    div()
-                        .px(px(6.))
-                        .rounded(brand::RADIUS_CONTROL)
-                        .bg(c(s.wash))
-                        .text_color(c(s.text))
-                        .text_size(brand::TEXT_12)
-                        .child(p.sentence.clone()),
-                )
-                .child(div().flex_1())
-                .when(p.has_follow, |el| el.child(follow(p, on_action))),
-        )
+        .hover(|st| st.border_color(c(pal.line_strong)))
+        // Row 1: Name, workspace badge, status badge, quiet live session count, follow switch
         .child(
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(parts::copyable(
-                    &format!("folder-{}", p.id),
-                    &p.folder,
-                    pal,
-                    on_action,
-                ))
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("project-{}", p.id)))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(format!("{}: {}", p.name, p.sentence)))
+                        .gap_2()
+                        .items_center()
+                        .cursor_pointer()
+                        .hover(|st| st.opacity(0.8))
+                        .on_click(move |_, window, cx| {
+                            cb.emit(Action::OpenProject(id.clone()), window, cx)
+                        })
+                        .child(UiIcon::new("folder", 15.))
+                        .child(
+                            div()
+                                .text_size(brand::TEXT_15)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(pal.ink))
+                                .child(p.name.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(brand::RADIUS_CONTROL)
+                        .bg(c(pal.surface_2))
+                        .text_size(px(11.))
+                        .text_color(c(pal.ink_2))
+                        .child(workspace.to_owned()),
+                )
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(brand::RADIUS_CONTROL)
+                        .bg(c(s.wash))
+                        .text_color(c(s.text))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(p.sentence.clone()),
+                )
+                .when_some(live, |el, txt| el.child(parts::quiet(format!("· {txt}"), pal)))
+                .child(div().flex_1())
+                .when(p.has_follow, |el| el.child(follow(p, on_action))),
+        )
+        // Row 2: Linked repos + shortcuts + file count + Open folder action
+        .child(
+            h_flex()
+                .gap_3()
+                .items_center()
+                .child(parts::quiet(relation_line, pal).flex_1().min_w_0().truncate())
                 .child(parts::ghost(
                     SharedString::from(format!("open-folder-{}", p.id)),
                     "Open folder",
@@ -181,8 +228,8 @@ fn project(
         .into_any_element()
 }
 
-/// One file: its word and why, who sees it, when it changed. Pressing it opens its history.
-fn file(
+/// Flat file row for `Attention` and `Recent` modes.
+fn flat_file_row(
     f: &FileRowProps,
     project: &str,
     pal: &Palette,
@@ -201,73 +248,237 @@ fn file(
         .role(Role::Button)
         .aria_label(SharedString::from(spoken))
         .w_full()
-        .min_h(px(40.))
+        .min_h(px(36.))
         .px_4()
-        .gap_3()
+        .py_1()
+        .gap_2()
         .items_center()
         .border_b_1()
         .border_color(c(pal.line))
         .cursor_pointer()
-        .when(f.open, |el| el.bg(c(pal.surface)))
+        .when(f.open, |el| el.bg(c(pal.surface_2)))
         .hover(|st| st.bg(c(pal.surface)))
         .on_click(move |_, window, cx| {
             cb.emit(Action::OpenFileHistory(p.clone(), id.clone()), window, cx)
         })
+        .child(UiIcon::muted(
+            if !f.visibility.is_empty() {
+                "lock"
+            } else {
+                "file"
+            },
+            13.,
+        ))
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(px(2.))
+                .gap(px(1.))
                 .child(parts::mono(f.path.clone(), pal).truncate())
-                .when_some(f.reason.clone(), |el, r| el.child(parts::quiet(r, pal))),
+                .when_some(f.reason.clone(), |el, r| {
+                    el.child(parts::quiet(r, pal).truncate())
+                }),
         )
-        .when(!f.visibility.is_empty(), |el| {
-            el.child(parts::quiet(f.visibility.clone(), pal))
+        .when(f.needs_attention, |el| {
+            el.child(
+                div()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(brand::RADIUS_CONTROL)
+                    .bg(c(s.wash))
+                    .text_color(c(s.text))
+                    .text_size(px(11.))
+                    .child(f.word.clone()),
+            )
+        })
+        .child(parts::quiet(f.when.clone(), pal))
+        .into_any_element()
+}
+
+/// One indented folder or file row in the collapsible Folder Tree.
+fn tree_row(
+    r: &FileTreeRowProps,
+    project: &str,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let indent = 12. + (r.depth as f32 * 16.);
+    if r.is_folder {
+        let cb = on_action.clone();
+        let dir = r.full_path.clone();
+        let warn = pal.signal(Tone::Warn);
+        return h_flex()
+            .id(SharedString::from(format!("dir-{}", r.full_path)))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!(
+                "Folder {}, {} files",
+                r.full_path, r.file_count
+            )))
+            .h(px(30.))
+            .pl(px(indent))
+            .pr_3()
+            .gap(px(6.))
+            .items_center()
+            .cursor_pointer()
+            .hover(|st| st.bg(c(pal.surface)))
+            .on_click(move |_, window, cx| cb.emit(Action::ToggleDir(dir.clone()), window, cx))
+            .child(UiIcon::muted(
+                if r.expanded {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                12.,
+            ))
+            .child(UiIcon::muted(
+                if r.is_personal {
+                    "lock"
+                } else if r.expanded {
+                    "folder-open"
+                } else {
+                    "folder"
+                },
+                13.,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(brand::TEXT_13)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(pal.ink))
+                    .truncate()
+                    .child(r.name.clone()),
+            )
+            .when(r.is_personal, |el| el.child(parts::quiet("Only you", pal)))
+            .when(r.attention_count > 0 && !r.expanded, |el| {
+                el.child(
+                    div()
+                        .px(px(5.))
+                        .rounded(brand::RADIUS_CONTROL)
+                        .bg(c(warn.wash))
+                        .text_color(c(warn.text))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(r.attention_count.to_string()),
+                )
+            })
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(c(pal.ink_3))
+                    .child(r.file_count.to_string()),
+            )
+            .into_any_element();
+    }
+
+    let Some(f) = &r.file else {
+        return parts::nothing();
+    };
+    let s = pal.signal(f.tone);
+    let cb = on_action.clone();
+    let (p, id) = (project.to_owned(), f.id.clone());
+    let spoken = match &f.reason {
+        Some(reason) => format!("{}: {}, {}", f.path, f.word, reason),
+        None => format!("{}: {}", f.path, f.word),
+    };
+    h_flex()
+        .id(SharedString::from(format!("tree-file-{}", f.id)))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(SharedString::from(spoken))
+        .h(px(30.))
+        .pl(px(indent + 18.))
+        .pr_3()
+        .gap(px(6.))
+        .items_center()
+        .cursor_pointer()
+        .when(f.open, |el| el.bg(c(pal.surface_2)))
+        .hover(|st| st.bg(c(pal.surface)))
+        .on_click(move |_, window, cx| {
+            cb.emit(Action::OpenFileHistory(p.clone(), id.clone()), window, cx)
+        })
+        .child(UiIcon::muted(
+            if r.is_personal { "lock" } else { "file" },
+            13.,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(brand::TEXT_13)
+                .text_color(c(pal.ink))
+                .truncate()
+                .child(r.name.clone()),
+        )
+        .when(f.needs_attention, |el| {
+            el.child(
+                div()
+                    .px(px(5.))
+                    .rounded(brand::RADIUS_CONTROL)
+                    .bg(c(s.wash))
+                    .text_color(c(s.text))
+                    .text_size(px(11.))
+                    .child(f.word.clone()),
+            )
         })
         .child(
             div()
-                .px(px(6.))
-                .rounded(brand::RADIUS_CONTROL)
-                .bg(c(s.wash))
-                .text_color(c(s.text))
-                .text_size(brand::TEXT_12)
-                .child(f.word.clone()),
-        )
-        .child(
-            div()
-                .w(px(70.))
-                .flex_none()
-                .text_size(brand::TEXT_12)
-                .text_color(c(pal.ink_3))
-                .child(f.size.clone()),
-        )
-        .child(
-            div()
-                .w(px(60.))
-                .flex_none()
-                .text_size(brand::TEXT_12)
+                .text_size(px(11.))
                 .text_color(c(pal.ink_3))
                 .child(f.when.clone()),
         )
         .into_any_element()
 }
 
-/// A file's local history: each version, where it came from, and [Restore this version].
-fn history(
-    h: &HistoryProps,
-    project: &str,
+/// Right-hand File Inspector showing file metadata, linked session plan, and version history.
+fn inspector(
+    project: &ProjectRowProps,
+    selected: Option<&FileRowProps>,
+    hist: Option<&HistoryProps>,
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
-    let body: AnyElement = if h.loading {
-        parts::loading_rows(2, pal)
-    } else if let Some(failed) = &h.failed {
-        parts::banner("history-failed", failed, Tone::Stop, pal)
-    } else {
-        v_flex()
-            .gap_1()
+    let Some(f) = selected else {
+        return v_flex()
+            .w(px(292.))
+            .flex_none()
+            .h_full()
+            .bg(c(pal.surface))
+            .border_l_1()
+            .border_color(c(pal.line))
+            .p_4()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(UiIcon::muted("file", 20.))
+            .child(
+                parts::quiet(
+                    "Select any file to inspect its sync status and local version history.",
+                    pal,
+                )
+                .text_center(),
+            )
+            .into_any_element();
+    };
+    let s = pal.signal(f.tone);
+    let full = desktop_model::files::full_path(&project.folder, &f.path);
+    let versions_body: AnyElement = match hist {
+        Some(h) if h.loading => parts::loading_rows(2, pal),
+        Some(h) if h.failed.is_some() => parts::banner(
+            "history-failed",
+            h.failed.as_deref().unwrap_or_default(),
+            Tone::Stop,
+            pal,
+        ),
+        Some(h) => v_flex()
+            .gap_2()
+            .when_some(h.said.clone(), |el, said| {
+                el.child(parts::banner("restore-said", &said, Tone::Stop, pal))
+            })
             .children(h.versions.iter().map(|v| {
-                h_flex()
+                v_flex()
                     .id(SharedString::from(format!("version-{}", v.n)))
                     .test_support()
                     .role(Role::Group)
@@ -275,91 +486,347 @@ fn history(
                         "{} {}, {}",
                         v.kind, v.when, v.from
                     )))
-                    .gap_3()
-                    .items_center()
+                    .p_2()
+                    .gap_1()
+                    .rounded(brand::RADIUS_CONTROL)
+                    .border_1()
+                    .border_color(c(pal.line))
+                    .bg(c(pal.ground))
                     .when(!v.kept, |el| el.opacity(0.5))
-                    .child(div().w(px(110.)).flex_none().child(v.when.clone()))
-                    .child(div().w(px(70.)).flex_none().child(v.kind.clone()))
-                    .child(parts::quiet(v.from.clone(), pal).flex_1())
-                    .child(parts::quiet(v.size.clone(), pal))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(brand::TEXT_12)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(v.kind.clone()),
+                            )
+                            .child(parts::quiet(v.when.clone(), pal)),
+                    )
+                    .child(parts::quiet(format!("{} · {}", v.from, v.size), pal))
                     .when(v.can_restore, |el| {
                         el.child(
-                            parts::plain(
-                                SharedString::from(format!("restore-{}", v.n)),
-                                "Restore this version",
-                                Action::RestoreVersion(project.to_owned(), h.file.clone(), v.n),
-                                on_action,
-                            )
-                            .loading(v.busy)
-                            .disabled(v.busy),
+                            div().pt_1().child(
+                                parts::plain(
+                                    SharedString::from(format!("restore-{}", v.n)),
+                                    "Restore this version",
+                                    Action::RestoreVersion(project.id.clone(), h.file.clone(), v.n),
+                                    on_action,
+                                )
+                                .loading(v.busy)
+                                .disabled(v.busy),
+                            ),
                         )
                     })
             }))
-            .into_any_element()
+            .into_any_element(),
+        None => parts::quiet("Loading history…", pal).into_any_element(),
     };
+
     v_flex()
-        .w_full()
-        .gap_2()
-        .px_4()
-        .py_3()
+        .id("file-inspector")
+        .w(px(292.))
+        .flex_none()
+        .h_full()
         .bg(c(pal.surface))
-        .border_b_1()
+        .border_l_1()
         .border_color(c(pal.line))
-        .child(parts::heading(format!("History of {}", h.path), pal))
-        .when_some(h.said.clone(), |el, said| {
-            el.child(parts::banner("restore-said", &said, Tone::Stop, pal))
-        })
-        .child(body)
+        .overflow_y_scroll()
+        .child(
+            v_flex()
+                .p_3()
+                .gap_2()
+                .border_b_1()
+                .border_color(c(pal.line))
+                .child(parts::mono(f.path.clone(), pal).truncate())
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(brand::RADIUS_CONTROL)
+                                .bg(c(s.wash))
+                                .text_color(c(s.text))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(f.word.clone()),
+                        )
+                        .when(!f.visibility.is_empty(), |el| {
+                            el.child(parts::quiet(f.visibility.clone(), pal))
+                        })
+                        .child(parts::quiet(format!("{} · {}", f.size, f.when), pal)),
+                )
+                .when_some(f.reason.clone(), |el, reason| {
+                    el.child(parts::quiet(reason, pal))
+                })
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .pt_1()
+                        .child(parts::plain(
+                            "inspect-open",
+                            "Open",
+                            Action::OpenPath(full.clone()),
+                            on_action,
+                        ))
+                        .child(parts::ghost(
+                            "inspect-reveal",
+                            "Show in Finder",
+                            Action::RevealPath(full),
+                            on_action,
+                        )),
+                )
+                .when_some(f.plan_of.clone(), |el, sid| {
+                    el.child(div().pt_1().child(parts::plain(
+                        "inspect-session",
+                        "Open linked session →",
+                        Action::OpenWork(sid),
+                        on_action,
+                    )))
+                }),
+        )
+        .child(
+            v_flex()
+                .p_3()
+                .gap_2()
+                .child(parts::heading("Version history", pal))
+                .child(versions_body),
+        )
         .into_any_element()
 }
 
-fn opened(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
-    let id = o.project.id.clone();
-    let rows = |files: &[FileRowProps]| -> Vec<AnyElement> {
-        let mut out = Vec::new();
-        for f in files {
-            out.push(file(f, &id, pal, on_action));
-            if f.open
-                && let Some(h) = &o.history
-            {
-                out.push(history(h, &id, pal, on_action));
-            }
-        }
-        out
+fn opened(
+    o: &OpenProjectProps,
+    pal: &Palette,
+    slots: &mut UiSlots,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let p = &o.project;
+    let id = p.id.clone();
+    let s = pal.signal(p.tone);
+    let live = activity_suffix(p.active_writing, p.active_reading);
+    let workspace = p.team_name.as_deref().unwrap_or(if p.is_local_only {
+        "Local only"
+    } else {
+        "Team"
+    });
+    let mut rel_parts = vec![workspace.to_owned()];
+    if !p.repositories.is_empty() {
+        rel_parts.push(format!("Repos: {}", p.repositories.join(", ")));
+    }
+    if !p.shortcuts.is_empty() {
+        rel_parts.push(format!("Reads: {}", p.shortcuts.join(", ")));
+    }
+    let rel_line = rel_parts.join(" · ");
+
+    let mode_btn = |label: &'static str, mode: FilesViewMode| {
+        let cb = on_action.clone();
+        Button::new(SharedString::from(format!("files-mode-{label}")))
+            .ghost()
+            .xsmall()
+            .label(label)
+            .selected(o.view_mode == mode)
+            .on_click(move |_, window, cx| cb.emit(Action::SetFilesViewMode(mode), window, cx))
     };
+
+    let search_slot = slots.try_take("file-search").unwrap_or_else(|| {
+        div()
+            .w(px(160.))
+            .h(px(26.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded(brand::RADIUS_CONTROL)
+            .border_1()
+            .border_color(c(pal.line))
+            .bg(c(pal.ground))
+            .text_size(brand::TEXT_12)
+            .text_color(c(if o.search.is_empty() {
+                pal.ink_3
+            } else {
+                pal.ink
+            }))
+            .child(if o.search.is_empty() {
+                "Filter files…".to_owned()
+            } else {
+                o.search.clone()
+            })
+            .into_any_element()
+    });
+
+    let list_body: AnyElement = if let Some(empty) = &o.empty {
+        v_flex()
+            .p_6()
+            .items_center()
+            .gap_2()
+            .child(parts::quiet(empty.clone(), pal).text_center())
+            .child(parts::plain(
+                "empty-new-file",
+                "+ New file",
+                Action::OpenNewFile,
+                on_action,
+            ))
+            .into_any_element()
+    } else {
+        match o.view_mode {
+            FilesViewMode::Tree => v_flex()
+                .w_full()
+                .py_1()
+                .children(o.tree.iter().map(|r| tree_row(r, &id, pal, on_action)))
+                .into_any_element(),
+            FilesViewMode::Attention => {
+                if o.attention.is_empty() {
+                    div()
+                        .p_6()
+                        .child(parts::quiet("All files are up to date.", pal))
+                        .into_any_element()
+                } else {
+                    v_flex()
+                        .w_full()
+                        .children(
+                            o.attention
+                                .iter()
+                                .map(|f| flat_file_row(f, &id, pal, on_action)),
+                        )
+                        .into_any_element()
+                }
+            }
+            FilesViewMode::Recent => v_flex()
+                .w_full()
+                .children(
+                    o.recent
+                        .iter()
+                        .map(|f| flat_file_row(f, &id, pal, on_action)),
+                )
+                .into_any_element(),
+        }
+    };
+
     v_flex()
-        .w_full()
-        .child(h_flex().px_4().pt_3().child(parts::ghost(
-            "files-back",
-            "All projects",
-            Action::ShowFiles,
-            on_action,
-        )))
-        .child(project(&o.project, pal, on_action, true))
-        .children(parts::look_line(&o.look, pal).map(|l| div().px_4().pt_2().child(l)))
-        .when_some(o.empty.clone(), |el, text| {
-            el.child(div().px_4().py_6().child(parts::quiet(text, pal)))
-        })
-        .when(!o.attention.is_empty(), |el| {
-            el.child(
-                div()
-                    .px_4()
-                    .pt_4()
-                    .pb_1()
-                    .child(parts::heading("Not up to date", pal)),
-            )
-            .children(rows(&o.attention))
-        })
-        .when(!o.recent.is_empty(), |el| {
-            el.child(
-                div()
-                    .px_4()
-                    .pt_4()
-                    .pb_1()
-                    .child(parts::heading("Changed most recently", pal)),
-            )
-            .children(rows(&o.recent))
-        })
+        .size_full()
+        // Compact 2-line project detail header (no noisy ACTIVE SESSIONS row)
+        .child(
+            v_flex()
+                .px_5()
+                .py_3()
+                .gap_1()
+                .bg(c(pal.surface))
+                .border_b_1()
+                .border_color(c(pal.line))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(parts::ghost(
+                            "files-back",
+                            "← Projects",
+                            Action::ShowFiles,
+                            on_action,
+                        ))
+                        .child(parts::quiet("/", pal))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("project-{}", p.id)))
+                                .test_support()
+                                .role(Role::Group)
+                                .aria_label(SharedString::from(format!(
+                                    "{}: {}",
+                                    p.name, p.sentence
+                                )))
+                                .text_size(brand::TEXT_15)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(pal.ink))
+                                .child(p.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(brand::RADIUS_CONTROL)
+                                .bg(c(s.wash))
+                                .text_color(c(s.text))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(p.sentence.clone()),
+                        )
+                        .when_some(live, |el, txt| {
+                            el.child(parts::quiet(format!("· {txt}"), pal))
+                        })
+                        .child(div().flex_1())
+                        .child(parts::ghost(
+                            SharedString::from(format!("open-folder-{}", p.id)),
+                            "Open folder",
+                            Action::OpenPath(p.folder.clone()),
+                            on_action,
+                        ))
+                        .when(p.has_follow, |el| el.child(follow(p, on_action))),
+                )
+                .child(parts::quiet(rel_line, pal).truncate()),
+        )
+        .children(parts::look_line(&o.look, pal).map(|l| div().px_5().pt_2().child(l)))
+        // Split body: left folder tree + right file inspector
+        .child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(
+                            h_flex()
+                                .px_4()
+                                .py_2()
+                                .gap_2()
+                                .items_center()
+                                .border_b_1()
+                                .border_color(c(pal.line))
+                                .child(
+                                    h_flex()
+                                        .p(px(2.))
+                                        .gap(px(2.))
+                                        .rounded(brand::RADIUS_CONTROL)
+                                        .bg(c(pal.surface))
+                                        .border_1()
+                                        .border_color(c(pal.line))
+                                        .child(mode_btn("Tree", FilesViewMode::Tree))
+                                        .child(mode_btn("Attention", FilesViewMode::Attention))
+                                        .child(mode_btn("Recent", FilesViewMode::Recent)),
+                                )
+                                .child(div().flex_1())
+                                .child(search_slot)
+                                .child(parts::plain(
+                                    "open-new-file",
+                                    "+ New file",
+                                    Action::OpenNewFile,
+                                    on_action,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("tree-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .child(list_body),
+                        ),
+                )
+                .child(inspector(
+                    p,
+                    o.selected_file.as_ref(),
+                    o.history.as_ref(),
+                    pal,
+                    on_action,
+                )),
+        )
         .into_any_element()
 }
 
@@ -367,68 +834,132 @@ fn opened(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>) -
 pub fn render_files(
     props: &FilesProps,
     pal: &Palette,
-    _slots: &mut UiSlots,
+    slots: &mut UiSlots,
     on_action: UiCallback<Action>,
     _window: &mut Window,
     _cx: &mut App,
 ) -> AnyElement {
-    let needs = v_flex()
-        .w_full()
-        .gap_2()
-        .px_4()
-        .pt_3()
-        .children(props.needs.iter().map(|n| need(n, pal, &on_action)));
-    let content: AnyElement = if let Some(o) = &props.open {
-        opened(o, pal, &on_action)
-    } else if props.look.loading {
+    if let Some(o) = &props.open {
+        return v_flex()
+            .id("files")
+            .size_full()
+            .when(!props.needs.is_empty(), |el| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .px_5()
+                        .pt_3()
+                        .children(props.needs.iter().map(|n| need(n, pal, &on_action))),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(opened(o, pal, slots, &on_action)),
+            )
+            .into_any_element();
+    }
+
+    let content: AnyElement = if props.look.loading {
         parts::loading_rows(3, pal)
     } else if let Some(e) = &props.empty {
-        parts::empty(e, Action::ShowFiles, pal, &on_action)
+        parts::empty(e, Action::OpenAddRepo, pal, &on_action)
     } else {
         v_flex()
             .w_full()
+            .px_5()
+            .py_4()
+            .gap_3()
             .when(props.look.stale_since.is_some(), |el| el.opacity(0.6))
-            .child(
-                div()
-                    .px_4()
-                    .pt_4()
-                    .pb_1()
-                    .child(parts::heading("Projects", pal)),
-            )
             .children(
                 props
                     .projects
                     .iter()
-                    .map(|p| project(p, pal, &on_action, false)),
+                    .map(|p| project_card(p, pal, &on_action)),
             )
+            .when(!props.local_only_repos.is_empty(), |el| {
+                el.child(
+                    v_flex()
+                        .pt_2()
+                        .gap_2()
+                        .child(parts::heading("Tracked folders without a project", pal))
+                        .children(props.local_only_repos.iter().map(|r| {
+                            h_flex()
+                                .px_3()
+                                .py_2()
+                                .gap_3()
+                                .items_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .border_1()
+                                .border_color(c(pal.line))
+                                .child(UiIcon::muted("folder", 14.))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(r.name.clone()),
+                                        )
+                                        .child(parts::mono(r.folder.clone(), pal).truncate()),
+                                )
+                                .child(parts::plain(
+                                    SharedString::from(format!("link-unlinked-{}", r.id)),
+                                    "Link to project",
+                                    Action::OpenAddRepo,
+                                    &on_action,
+                                ))
+                        })),
+                )
+            })
             .into_any_element()
     };
-    div()
+
+    v_flex()
         .id("files")
         .size_full()
-        .overflow_y_scroll()
         .child(
-            v_flex()
-                .w_full()
-                .pb_4()
+            h_flex()
+                .px_5()
+                .py_3()
+                .gap_3()
+                .items_center()
+                .border_b_1()
+                .border_color(c(pal.line))
+                .child(parts::title("Projects", pal))
+                .child(div().flex_1())
+                .children(parts::look_line(&props.look, pal))
+                .child(parts::primary(
+                    "projects-add-repo",
+                    "+ Add repo",
+                    Action::OpenAddRepo,
+                    &on_action,
+                )),
+        )
+        .child(
+            div()
+                .id("files-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .child(
-                    h_flex()
-                        .px_4()
-                        .pt_4()
-                        .gap_2()
-                        .items_center()
-                        .child(parts::title("Files", pal))
-                        .child(div().flex_1())
-                        .children(
-                            props
-                                .open
-                                .is_none()
-                                .then(|| parts::look_line(&props.look, pal))
-                                .flatten(),
-                        ),
-                )
-                .when(!props.needs.is_empty(), |el| el.child(needs))
-                .child(content),
+                    v_flex()
+                        .w_full()
+                        .when(!props.needs.is_empty(), |el| {
+                            el.child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .px_5()
+                                    .pt_3()
+                                    .children(props.needs.iter().map(|n| need(n, pal, &on_action))),
+                            )
+                        })
+                        .child(content),
+                ),
         )
         .into_any_element()
 }

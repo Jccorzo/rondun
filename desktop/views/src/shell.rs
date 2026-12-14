@@ -1,10 +1,15 @@
-//! The window frame: the logo and the product's name, the three sections, the connection
-//! banner, the screen, and the footer.
+//! The window frame: left workspace sidebar (team switcher, 4 sections, clean projects list,
+//! Add repo action), connection banner, active screen, overlay modals, and calm bottom status
+//! bar with clickable provider icons. During onboarding, the sidebar hides so the 4-step flow has
+//! full focus.
 
 use desktop_model::app::Section;
-use desktop_model::props::{Action, ShellProps};
+use desktop_model::props::{
+    Action, AddRepoModalProps, CreateTeamModalProps, NewFileModalProps, ShellProps,
+};
 use desktop_model::style::Tone;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
@@ -13,7 +18,1026 @@ use gpui_kit::{
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
-use crate::widgets::Logo;
+use crate::widgets::{Logo, ProviderIcon, UiIcon};
+
+/// Reusable folder-input fallback when a live GPUI input slot is not supplied (e.g. headless
+/// preview renders).
+fn input_box(
+    slot: Option<AnyElement>,
+    value: &str,
+    placeholder: &str,
+    pal: &Palette,
+) -> AnyElement {
+    if let Some(el) = slot {
+        return el;
+    }
+    let shown = if value.is_empty() { placeholder } else { value };
+    div()
+        .w_full()
+        .h(px(30.))
+        .px_2()
+        .flex()
+        .items_center()
+        .rounded(brand::RADIUS_CONTROL)
+        .border_1()
+        .border_color(c(pal.line_strong))
+        .bg(c(pal.ground))
+        .text_size(brand::TEXT_12)
+        .text_color(c(if value.is_empty() { pal.ink_3 } else { pal.ink }))
+        .truncate()
+        .child(shown.to_owned())
+        .into_any_element()
+}
+
+/// Shared Add Repo form body — used both in the global Add Repo modal and Onboarding Step 3.
+pub fn add_repo_body(
+    m: &AddRepoModalProps,
+    pal: &Palette,
+    slots: &mut UiSlots,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let folder_input = input_box(
+        slots.try_take("add-repo-folder"),
+        &m.folder,
+        "/Users/you/Code/my-repo or any folder",
+        pal,
+    );
+    let project_input = input_box(
+        slots.try_take("add-repo-project"),
+        &m.project_name,
+        "New project name (e.g. shop)",
+        pal,
+    );
+    let team_label = m
+        .selected_team
+        .as_deref()
+        .and_then(|id| m.teams.iter().find(|t| t.id == id))
+        .map_or("Local only", |t| t.name.as_str());
+    let project_label = m
+        .selected_project
+        .as_deref()
+        .and_then(|id| m.projects.iter().find(|p| p.id == id))
+        .map(|p| p.name.as_str())
+        .or_else(|| (!m.project_name.trim().is_empty()).then_some(m.project_name.trim()))
+        .unwrap_or("project");
+    let folder_short = m
+        .folder
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("folder");
+
+    v_flex()
+        .w_full()
+        .gap_3()
+        .when(m.scanning, |el| {
+            el.child(parts::quiet("Scanning common code folders…", pal))
+        })
+        .when(!m.scanned.is_empty(), |el| {
+            el.child(
+                v_flex()
+                    .gap_1()
+                    .child(parts::heading("Detected on this computer", pal))
+                    .child(
+                        div()
+                            .id("scanned-folders")
+                            .max_h(px(172.))
+                            .overflow_y_scroll()
+                            .rounded(brand::RADIUS_CONTROL)
+                            .border_1()
+                            .border_color(c(pal.line))
+                            .child(v_flex().children(m.scanned.iter().enumerate().map(|(i, f)| {
+                                let cb = on_action.clone();
+                                let folder = f.folder.clone();
+                                h_flex()
+                                    .id(("scanned-folder", i))
+                                    .px_3()
+                                    .py(px(6.))
+                                    .gap_2()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .when(i > 0, |r| r.border_t_1().border_color(c(pal.line)))
+                                    .when(f.selected, |r| r.bg(c(pal.surface_2)))
+                                    .hover(|s| s.bg(c(pal.surface)))
+                                    .on_click(move |_, window, cx| {
+                                        cb.emit(Action::SetAddRepoFolder(folder.clone()), window, cx)
+                                    })
+                                    .child(UiIcon::muted("folder", 13.))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_size(brand::TEXT_12)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(c(pal.ink))
+                                                    .truncate()
+                                                    .child(f.name.clone()),
+                                            )
+                                            .child(parts::mono(f.folder.clone(), pal).truncate()),
+                                    )
+                                    .when(f.already_tracked, |r| {
+                                        r.child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(brand::RADIUS_CONTROL)
+                                                .bg(c(pal.surface_2))
+                                                .text_size(px(11.))
+                                                .text_color(c(pal.ink_2))
+                                                .child("Tracked"),
+                                        )
+                                    })
+                            }))),
+                    ),
+            )
+        })
+        .child(
+            v_flex()
+                .gap_1()
+                .child(parts::heading("Folder or git repository", pal))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().flex_1().min_w_0().child(folder_input))
+                        .child(parts::plain(
+                            "pick-folder",
+                            "Browse…",
+                            Action::PickFolder,
+                            on_action,
+                        )),
+                )
+                .when(m.is_plain_folder, |el| {
+                    el.child(parts::quiet(
+                        "Plain folder (not a git repo): tracked directly so plans, notes, and hooks work without git.",
+                        pal,
+                    ))
+                }),
+        )
+        .child(
+            v_flex()
+                .gap_1()
+                .child(parts::heading("Workspace", pal))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child({
+                            let selected = m.selected_team.is_none();
+                            let cb = on_action.clone();
+                            Button::new("add-repo-team-local")
+                                .small()
+                                .outline()
+                                .label("Local only")
+                                .when(selected, |b| b.primary())
+                                .on_click(move |_, window, cx| {
+                                    cb.emit(Action::SetAddRepoTeam(None), window, cx)
+                                })
+                        })
+                        .children(m.teams.iter().map(|t| {
+                            let selected = m.selected_team.as_deref() == Some(t.id.as_str());
+                            let cb = on_action.clone();
+                            let id = t.id.clone();
+                            let label = if t.is_personal {
+                                format!("{} (Personal)", t.name)
+                            } else {
+                                t.name.clone()
+                            };
+                            Button::new(SharedString::from(format!("add-repo-team-{}", t.id)))
+                                .small()
+                                .outline()
+                                .label(label)
+                                .when(selected, |b| b.primary())
+                                .on_click(move |_, window, cx| {
+                                    cb.emit(Action::SetAddRepoTeam(Some(id.clone())), window, cx)
+                                })
+                        })),
+                ),
+        )
+        .child(
+            v_flex()
+                .gap_1()
+                .child(parts::heading("Project workspace (shared plans & files)", pal))
+                .when(!m.projects.is_empty(), |el| {
+                    el.child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .child({
+                                let selected = m.selected_project.is_none();
+                                let cb = on_action.clone();
+                                Button::new("add-repo-proj-new")
+                                    .xsmall()
+                                    .outline()
+                                    .label("+ New project")
+                                    .when(selected, |b| b.primary())
+                                    .on_click(move |_, window, cx| {
+                                        cb.emit(Action::SetAddRepoProject(None), window, cx)
+                                    })
+                            })
+                            .children(m.projects.iter().map(|p| {
+                                let cb = on_action.clone();
+                                let id = p.id.clone();
+                                Button::new(SharedString::from(format!("add-repo-proj-{}", p.id)))
+                                    .xsmall()
+                                    .outline()
+                                    .label(p.name.clone())
+                                    .when(p.selected, |b| b.primary())
+                                    .on_click(move |_, window, cx| {
+                                        cb.emit(
+                                            Action::SetAddRepoProject(Some(id.clone())),
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                            })),
+                    )
+                })
+                .when(m.selected_project.is_none(), |el| el.child(project_input)),
+        )
+        .child(
+            h_flex()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .rounded(brand::RADIUS_CONTROL)
+                .bg(c(pal.surface))
+                .border_1()
+                .border_color(c(pal.line))
+                .text_size(brand::TEXT_12)
+                .child(parts::quiet(team_label.to_owned(), pal))
+                .child(parts::quiet("→", pal))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(pal.ink))
+                        .child(project_label.to_owned()),
+                )
+                .child(parts::quiet("↔", pal))
+                .child(parts::mono(folder_short.to_owned(), pal).truncate()),
+        )
+        .child(
+            v_flex()
+                .gap_1()
+                .child(h_flex().child(parts::ghost(
+                    "toggle-cli-cmd",
+                    if m.show_cli {
+                        "Hide CLI equivalent"
+                    } else {
+                        "Show CLI equivalent"
+                    },
+                    Action::ToggleAddRepoCli,
+                    on_action,
+                )))
+                .when(m.show_cli, |el| {
+                    el.child(parts::copyable("add-repo-cli", &m.cli_command, pal, on_action))
+                }),
+        )
+        .when_some(m.error.clone(), |el, err| {
+            el.child(parts::banner("add-repo-error", &err, Tone::Stop, pal))
+        })
+        .into_any_element()
+}
+
+fn add_repo_modal(
+    m: &AddRepoModalProps,
+    pal: &Palette,
+    slots: &mut UiSlots,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let close_cb = on_action.clone();
+    let submit_cb = on_action.clone();
+    div()
+        .id("add-repo-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(brand::backdrop(pal.dark))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(move |_, window, cx| close_cb.emit(Action::CloseAddRepo, window, cx))
+        .child(
+            v_flex()
+                .id("add-repo-modal")
+                .test_support()
+                .role(Role::Dialog)
+                .aria_label("Add repository or folder")
+                .w(px(540.))
+                .max_h(px(620.))
+                .rounded(brand::RADIUS_PANEL)
+                .bg(c(pal.ground))
+                .border_1()
+                .border_color(c(pal.line))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .px_4()
+                        .py_3()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(c(pal.line))
+                        .child(parts::title("Add repository or folder", pal))
+                        .child(parts::ghost(
+                            "close-add-repo",
+                            "Close",
+                            Action::CloseAddRepo,
+                            on_action,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("add-repo-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .p_4()
+                        .child(add_repo_body(m, pal, slots, on_action)),
+                )
+                .child(
+                    h_flex()
+                        .px_4()
+                        .py_3()
+                        .gap_2()
+                        .justify_end()
+                        .bg(c(pal.surface))
+                        .border_t_1()
+                        .border_color(c(pal.line))
+                        .child(parts::ghost(
+                            "cancel-add-repo",
+                            "Cancel",
+                            Action::CloseAddRepo,
+                            on_action,
+                        ))
+                        .child(
+                            Button::new("submit-add-repo")
+                                .primary()
+                                .small()
+                                .label("Link folder")
+                                .loading(m.busy)
+                                .disabled(!m.can_submit)
+                                .on_click(move |_, window, cx| {
+                                    submit_cb.emit(Action::SubmitAddRepo, window, cx)
+                                }),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+fn create_team_modal(
+    m: &CreateTeamModalProps,
+    pal: &Palette,
+    slots: &mut UiSlots,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let close_cb = on_action.clone();
+    let submit_cb = on_action.clone();
+    let name_input = input_box(
+        slots.try_take("create-team-name"),
+        &m.name,
+        "e.g. Acme Engineering",
+        pal,
+    );
+    div()
+        .id("create-team-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(brand::backdrop(pal.dark))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(move |_, window, cx| close_cb.emit(Action::CloseCreateTeam, window, cx))
+        .child(
+            v_flex()
+                .id("create-team-modal")
+                .test_support()
+                .role(Role::Dialog)
+                .aria_label("Create team")
+                .w(px(420.))
+                .rounded(brand::RADIUS_PANEL)
+                .bg(c(pal.ground))
+                .border_1()
+                .border_color(c(pal.line))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .px_4()
+                        .py_3()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(c(pal.line))
+                        .child(parts::title("Create team", pal))
+                        .child(parts::ghost(
+                            "close-create-team",
+                            "Close",
+                            Action::CloseCreateTeam,
+                            on_action,
+                        )),
+                )
+                .child(
+                    v_flex()
+                        .p_4()
+                        .gap_3()
+                        .child(parts::quiet(
+                            "Teams share projects, plans, and live session status across your machines and teammates.",
+                            pal,
+                        ))
+                        .when(!m.signed_in, |el| {
+                            el.child(parts::banner(
+                                "create-team-signin",
+                                "Sign in with GitHub in Settings → Account before creating a team.",
+                                Tone::Wait,
+                                pal,
+                            ))
+                        })
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(parts::heading("Team name", pal))
+                                .child(name_input),
+                        )
+                        .when_some(m.error.clone(), |el, err| {
+                            el.child(parts::banner("create-team-error", &err, Tone::Stop, pal))
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .px_4()
+                        .py_3()
+                        .gap_2()
+                        .justify_end()
+                        .bg(c(pal.surface))
+                        .border_t_1()
+                        .border_color(c(pal.line))
+                        .child(parts::ghost(
+                            "cancel-create-team",
+                            "Cancel",
+                            Action::CloseCreateTeam,
+                            on_action,
+                        ))
+                        .child(
+                            Button::new("submit-create-team")
+                                .primary()
+                                .small()
+                                .label("Create team")
+                                .loading(m.busy)
+                                .disabled(!m.signed_in || m.busy || m.name.trim().is_empty())
+                                .on_click(move |_, window, cx| {
+                                    submit_cb.emit(Action::CreateTeam, window, cx)
+                                }),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+fn new_file_modal(
+    m: &NewFileModalProps,
+    pal: &Palette,
+    slots: &mut UiSlots,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let close_cb = on_action.clone();
+    let submit_cb = on_action.clone();
+    let path_input = input_box(
+        slots.try_take("new-file-path"),
+        &m.path,
+        "notes/architecture.md",
+        pal,
+    );
+    let content_input = input_box(
+        slots.try_take("new-file-content"),
+        &m.content,
+        "Optional first line or heading",
+        pal,
+    );
+    div()
+        .id("new-file-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(brand::backdrop(pal.dark))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(move |_, window, cx| close_cb.emit(Action::CloseNewFile, window, cx))
+        .child(
+            v_flex()
+                .id("new-file-modal")
+                .test_support()
+                .role(Role::Dialog)
+                .aria_label("New project file")
+                .w(px(440.))
+                .rounded(brand::RADIUS_PANEL)
+                .bg(c(pal.ground))
+                .border_1()
+                .border_color(c(pal.line))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .px_4()
+                        .py_3()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(c(pal.line))
+                        .child(parts::title(format!("New file in {}", m.project_name), pal))
+                        .child(parts::ghost(
+                            "close-new-file",
+                            "Close",
+                            Action::CloseNewFile,
+                            on_action,
+                        )),
+                )
+                .child(
+                    v_flex()
+                        .p_4()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(parts::heading("Path", pal))
+                                .child(path_input)
+                                .child(parts::quiet(
+                                    "Put files under personal/ to keep them private to you.",
+                                    pal,
+                                )),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(parts::heading("Initial text", pal))
+                                .child(content_input),
+                        )
+                        .when_some(m.error.clone(), |el, err| {
+                            el.child(parts::banner("new-file-error", &err, Tone::Stop, pal))
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .px_4()
+                        .py_3()
+                        .gap_2()
+                        .justify_end()
+                        .bg(c(pal.surface))
+                        .border_t_1()
+                        .border_color(c(pal.line))
+                        .child(parts::ghost(
+                            "cancel-new-file",
+                            "Cancel",
+                            Action::CloseNewFile,
+                            on_action,
+                        ))
+                        .child(
+                            Button::new("submit-new-file")
+                                .primary()
+                                .small()
+                                .label("Create file")
+                                .loading(m.busy)
+                                .disabled(m.busy || m.path.trim().is_empty())
+                                .on_click(move |_, window, cx| {
+                                    submit_cb.emit(Action::CreateNewFile, window, cx)
+                                }),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let all_cb = on_action.clone();
+    v_flex()
+        .id("team-popover")
+        .test_support()
+        .role(Role::Menu)
+        .aria_label("Workspaces")
+        .absolute()
+        .top(px(54.))
+        .left(px(8.))
+        .w(px(264.))
+        .rounded(brand::RADIUS_PANEL)
+        .bg(c(pal.ground))
+        .border_1()
+        .border_color(c(pal.line_strong))
+        .child(
+            div()
+                .px_3()
+                .py_2()
+                .bg(c(pal.surface))
+                .border_b_1()
+                .border_color(c(pal.line))
+                .text_size(px(11.))
+                .text_color(c(pal.ink_2))
+                .child(
+                    "Teams sync project files, plans, and sessions across machines and teammates.",
+                ),
+        )
+        .child(
+            v_flex()
+                .p_1()
+                .gap(px(2.))
+                .child(
+                    h_flex()
+                        .id("team-opt-all")
+                        .px_2()
+                        .py(px(6.))
+                        .gap_2()
+                        .items_center()
+                        .rounded(brand::RADIUS_CONTROL)
+                        .cursor_pointer()
+                        .when(props.active_team_id.is_none(), |el| el.bg(c(pal.surface_2)))
+                        .hover(|s| s.bg(c(pal.surface_2)))
+                        .on_click(move |_, window, cx| {
+                            all_cb.emit(Action::SelectTeam(None), window, cx)
+                        })
+                        .child(UiIcon::muted("building", 13.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(brand::TEXT_12)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("All workspaces"),
+                        ),
+                )
+                .children(props.teams.iter().map(|t| {
+                    let selected = props.active_team_id.as_deref() == Some(t.id.as_str());
+                    let cb = on_action.clone();
+                    let tid = t.id.clone();
+                    h_flex()
+                        .id(SharedString::from(format!("team-opt-{}", t.id)))
+                        .px_2()
+                        .py(px(6.))
+                        .gap_2()
+                        .items_center()
+                        .rounded(brand::RADIUS_CONTROL)
+                        .cursor_pointer()
+                        .when(selected, |el| el.bg(c(pal.surface_2)))
+                        .hover(|s| s.bg(c(pal.surface_2)))
+                        .on_click(move |_, window, cx| {
+                            cb.emit(Action::SelectTeam(Some(tid.clone())), window, cx)
+                        })
+                        .child(UiIcon::muted(
+                            if t.is_personal { "user" } else { "building" },
+                            13.,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(brand::TEXT_12)
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate()
+                                .child(t.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(brand::RADIUS_CONTROL)
+                                .bg(c(pal.surface_2))
+                                .text_size(px(11.))
+                                .text_color(c(pal.ink_2))
+                                .child(if t.is_personal {
+                                    "Personal".to_owned()
+                                } else {
+                                    t.role.clone()
+                                }),
+                        )
+                })),
+        )
+        .child(
+            v_flex()
+                .p_1()
+                .border_t_1()
+                .border_color(c(pal.line))
+                .child(if props.signed_in {
+                    parts::ghost(
+                        "popover-create-team",
+                        "+ Create team…",
+                        Action::OpenCreateTeam,
+                        on_action,
+                    )
+                    .w_full()
+                    .into_any_element()
+                } else {
+                    parts::ghost(
+                        "popover-sign-in",
+                        "Sign in to sync teams…",
+                        Action::ShowSettings,
+                        on_action,
+                    )
+                    .w_full()
+                    .into_any_element()
+                }),
+        )
+        .into_any_element()
+}
+
+fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let nav_items = [
+        (
+            "Sessions",
+            "sessions",
+            matches!(props.section, Section::Now | Section::History),
+            Action::ShowNow,
+            props.needs_you,
+        ),
+        (
+            "Projects",
+            "projects",
+            props.section == Section::Files,
+            Action::ShowFiles,
+            0,
+        ),
+        (
+            "Providers",
+            "providers",
+            props.section == Section::Tools,
+            Action::ShowTools,
+            0,
+        ),
+        (
+            "Settings",
+            "settings",
+            props.section == Section::Settings,
+            Action::ShowSettings,
+            0,
+        ),
+    ];
+    let team_cb = on_action.clone();
+    v_flex()
+        .relative()
+        .w(px(216.))
+        .flex_none()
+        .h_full()
+        .bg(c(pal.surface))
+        .border_r_1()
+        .border_color(c(pal.line))
+        // Workspace / team switcher
+        .child(
+            h_flex()
+                .id("team-switcher")
+                .test_support()
+                .role(Role::Button)
+                .aria_label(SharedString::from(format!(
+                    "Workspace: {}",
+                    props.active_team_name
+                )))
+                .m_2()
+                .px_2()
+                .py(px(6.))
+                .gap_2()
+                .items_center()
+                .rounded(brand::RADIUS_CONTROL)
+                .cursor_pointer()
+                .when(props.team_menu_open, |el| el.bg(c(pal.surface_2)))
+                .hover(|s| s.bg(c(pal.surface_2)))
+                .on_click(move |_, window, cx| team_cb.emit(Action::ToggleTeamMenu, window, cx))
+                .child(Logo::new(18.))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(brand::TEXT_13)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(pal.ink))
+                                .truncate()
+                                .child(props.active_team_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(c(pal.ink_3))
+                                .truncate()
+                                .child(props.active_team_sub.clone()),
+                        ),
+                )
+                .child(UiIcon::muted("chevrons-up-down", 13.)),
+        )
+        // Primary 4-item navigation
+        .child(
+            v_flex()
+                .px_2()
+                .gap(px(2.))
+                .children(nav_items.into_iter().map(|(label, icon, selected, action, count)| {
+                    let cb = on_action.clone();
+                    let spoken: SharedString = if count > 0 {
+                        format!("{label}, {count} need you").into()
+                    } else {
+                        label.into()
+                    };
+                    h_flex()
+                        .id(SharedString::from(format!("nav-{label}")))
+                        .test_support()
+                        .role(Role::Tab)
+                        .aria_label(spoken)
+                        .h(px(30.))
+                        .px_2()
+                        .gap_2()
+                        .items_center()
+                        .rounded(brand::RADIUS_CONTROL)
+                        .cursor_pointer()
+                        .when(selected, |el| el.bg(c(pal.surface_2)))
+                        .text_color(if selected { c(pal.ink) } else { c(pal.ink_2) })
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                        .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
+                        .child(UiIcon::new(icon, 14.))
+                        .child(div().flex_1().child(label))
+                        .when(count > 0, |el| {
+                            let s = pal.signal(Tone::Stop);
+                            el.child(
+                                div()
+                                    .px(px(5.))
+                                    .rounded(brand::RADIUS_CONTROL)
+                                    .bg(c(s.wash))
+                                    .text_color(c(s.text))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(count.to_string()),
+                            )
+                        })
+                })),
+        )
+        // Clean PROJECTS section (no repo counts, no duplicate + button)
+        .child(
+            div()
+                .px_4()
+                .pt_4()
+                .pb_1()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(pal.ink_3))
+                .child("PROJECTS"),
+        )
+        .child(
+            div()
+                .id("sidebar-projects")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px_2()
+                .child(
+                    v_flex()
+                        .gap(px(2.))
+                        .when(props.projects.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .text_size(brand::TEXT_12)
+                                    .text_color(c(pal.ink_3))
+                                    .child("No projects yet"),
+                            )
+                        })
+                        .children(props.projects.iter().map(|p| {
+                            let cb = on_action.clone();
+                            let pid = p.id.clone();
+                            let warn = pal.signal(Tone::Warn);
+                            h_flex()
+                                .id(SharedString::from(format!("side-proj-{}", p.id)))
+                                .h(px(27.))
+                                .px_2()
+                                .gap_2()
+                                .items_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .cursor_pointer()
+                                .when(p.open, |el| el.bg(c(pal.surface_2)))
+                                .text_size(brand::TEXT_12)
+                                .text_color(if p.open { c(pal.ink) } else { c(pal.ink_2) })
+                                .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                                .on_click(move |_, window, cx| {
+                                    cb.emit(Action::OpenProject(pid.clone()), window, cx)
+                                })
+                                .child(UiIcon::muted(
+                                    if p.open { "folder-open" } else { "folder" },
+                                    13.,
+                                ))
+                                .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
+                                .when(p.needs_you, |el| {
+                                    el.child(div().size(px(6.)).rounded_full().bg(c(warn.mark)))
+                                })
+                        })),
+                ),
+        )
+        // Bottom + Add repo CTA
+        .child(
+            div()
+                .p_2()
+                .border_t_1()
+                .border_color(c(pal.line))
+                .child(
+                    parts::plain("sidebar-add-repo", "+ Add repo", Action::OpenAddRepo, on_action)
+                        .w_full(),
+                ),
+        )
+        .when(props.team_menu_open, |el| {
+            el.child(team_popover(props, pal, on_action))
+        })
+        .into_any_element()
+}
+
+fn status_bar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let core_dot = c(if props.core_running { pal.ok } else { pal.warn });
+    let files_sig = pal.signal(props.files_tone);
+    let files_cb = on_action.clone();
+    let acct_cb = on_action.clone();
+    let acct_label = props
+        .person_name
+        .as_deref()
+        .map_or_else(|| "Local only".to_owned(), |n| format!("@{n}"));
+    h_flex()
+        .h(px(28.))
+        .px_3()
+        .gap_2()
+        .items_center()
+        .bg(c(pal.surface))
+        .border_t_1()
+        .border_color(c(pal.line))
+        .text_size(px(11.))
+        .text_color(c(pal.ink_2))
+        // Left: Core status + clickable 4 provider icons
+        .child(
+            h_flex()
+                .gap(px(6.))
+                .items_center()
+                .child(div().size(px(7.)).rounded_full().bg(core_dot))
+                .child(props.core_status.clone()),
+        )
+        .when(!props.providers.is_empty(), |el| {
+            el.child(div().w(px(1.)).h(px(12.)).bg(c(pal.line)))
+                .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .items_center()
+                        .children(props.providers.iter().map(|p| {
+                            let cb = on_action.clone();
+                            let tip = if p.connected {
+                                format!("Status bar: {} (Connected)", p.name)
+                            } else {
+                                format!("Status bar: {} (Not connected)", p.name)
+                            };
+                            h_flex()
+                                .id(SharedString::from(format!("status-prov-{}", p.word)))
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(SharedString::from(tip))
+                                .size(px(22.))
+                                .items_center()
+                                .justify_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .cursor_pointer()
+                                .when(!p.connected, |el| el.opacity(0.35))
+                                .hover(|s| s.bg(c(pal.surface_2)).opacity(1.0))
+                                .on_click(move |_, window, cx| {
+                                    cb.emit(Action::ShowTools, window, cx)
+                                })
+                                .child(ProviderIcon::muted(p.word.clone(), 13., !p.connected))
+                        })),
+                )
+        })
+        .child(div().flex_1())
+        // Right: Files sync status + Account
+        .child(
+            h_flex()
+                .id("status-files")
+                .px_2()
+                .h(px(20.))
+                .gap(px(5.))
+                .items_center()
+                .rounded(brand::RADIUS_CONTROL)
+                .cursor_pointer()
+                .hover(|s| s.bg(c(pal.surface_2)))
+                .on_click(move |_, window, cx| files_cb.emit(Action::ShowFiles, window, cx))
+                .child(div().size(px(6.)).rounded_full().bg(c(files_sig.mark)))
+                .child(props.files_status.clone()),
+        )
+        .child(div().w(px(1.)).h(px(12.)).bg(c(pal.line)))
+        .child(
+            h_flex()
+                .id("status-account")
+                .px_2()
+                .h(px(20.))
+                .items_center()
+                .rounded(brand::RADIUS_CONTROL)
+                .cursor_pointer()
+                .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                .on_click(move |_, window, cx| acct_cb.emit(Action::ShowSettings, window, cx))
+                .child(acct_label),
+        )
+        .into_any_element()
+}
 
 #[hot_ui::hot_ui]
 pub fn render_shell(
@@ -24,81 +1048,11 @@ pub fn render_shell(
     _window: &mut Window,
     _cx: &mut App,
 ) -> AnyElement {
-    let tabs = [
-        ("Now", Section::Now, Action::ShowNow, props.needs_you),
-        ("History", Section::History, Action::ShowHistory, 0),
-        ("Files", Section::Files, Action::ShowFiles, 0),
-        ("Tools", Section::Tools, Action::ShowTools, 0),
-    ];
-    let bar = h_flex()
-        .h(px(44.))
-        .px_4()
-        .gap_2()
-        .items_center()
-        .bg(c(pal.surface))
-        .border_b_1()
-        .border_color(c(pal.line))
-        .child(Logo::new(18.))
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(pal.ink))
-                .child(props.product.clone()),
-        )
-        .child(div().flex_1())
-        .when(props.show_tabs, |el| {
-            el.children(tabs.into_iter().map(|(label, section, action, count)| {
-                let selected = props.section == section;
-                let cb = on_action.clone();
-                let spoken: SharedString = if count > 0 {
-                    format!("{label}, {count} need you").into()
-                } else {
-                    label.into()
-                };
-                h_flex()
-                    .id(SharedString::from(format!("tab-{label}")))
-                    .test_support()
-                    .role(Role::Tab)
-                    .aria_label(spoken)
-                    .h_full()
-                    .px_3()
-                    .gap_1()
-                    .items_center()
-                    .cursor_pointer()
-                    .border_b_2()
-                    .border_color(if selected { c(pal.ink) } else { c(pal.surface) })
-                    .text_color(if selected { c(pal.ink) } else { c(pal.ink_2) })
-                    .font_weight(if selected {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .hover(|s| s.text_color(c(pal.ink)))
-                    .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
-                    .child(label)
-                    .when(count > 0, |el| {
-                        let s = pal.signal(Tone::Stop);
-                        el.child(
-                            div()
-                                .px(px(5.))
-                                .rounded(brand::RADIUS_CONTROL)
-                                .bg(c(s.wash))
-                                .text_color(c(s.text))
-                                .text_size(brand::TEXT_12)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(count.to_string()),
-                        )
-                    })
-            }))
-        });
     let screen = slots.try_take("screen").unwrap_or_else(parts::nothing);
-    v_flex()
-        .size_full()
-        .bg(c(pal.ground))
-        .text_color(c(pal.ink))
-        .font_family(brand::SANS)
-        .text_size(brand::TEXT_13)
-        .child(bar)
+    let main_pane = v_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
         .when_some(props.banner.clone(), |el, text| {
             el.child(
                 div()
@@ -107,18 +1061,59 @@ pub fn render_shell(
                     .child(parts::banner("connection", &text, Tone::Wait, pal)),
             )
         })
-        .child(div().flex_1().min_h_0().child(screen))
-        .child(
-            h_flex()
-                .h(px(28.))
-                .px_4()
-                .items_center()
-                .bg(c(pal.surface))
-                .border_t_1()
-                .border_color(c(pal.line))
-                .text_size(brand::TEXT_12)
-                .text_color(c(pal.ink_3))
-                .child(props.footer.clone()),
-        )
+        .child(div().flex_1().min_h_0().child(screen));
+
+    let body: AnyElement = if props.show_tabs {
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(sidebar(props, pal, &on_action))
+            .child(main_pane)
+            .into_any_element()
+    } else {
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                h_flex()
+                    .h(px(44.))
+                    .px_4()
+                    .gap_2()
+                    .items_center()
+                    .bg(c(pal.surface))
+                    .border_b_1()
+                    .border_color(c(pal.line))
+                    .child(Logo::new(18.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(pal.ink))
+                            .child(props.product.clone()),
+                    ),
+            )
+            .child(main_pane)
+            .into_any_element()
+    };
+
+    v_flex()
+        .relative()
+        .size_full()
+        .bg(c(pal.ground))
+        .text_color(c(pal.ink))
+        .font_family(brand::SANS)
+        .text_size(brand::TEXT_13)
+        .child(body)
+        .child(status_bar(props, pal, &on_action))
+        .when_some(props.add_repo.as_ref(), |el, m| {
+            el.child(add_repo_modal(m, pal, slots, &on_action))
+        })
+        .when_some(props.create_team.as_ref(), |el, m| {
+            el.child(create_team_modal(m, pal, slots, &on_action))
+        })
+        .when_some(props.new_file.as_ref(), |el, m| {
+            el.child(new_file_modal(m, pal, slots, &on_action))
+        })
         .into_any_element()
 }

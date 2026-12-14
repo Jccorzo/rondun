@@ -15,12 +15,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use desktop_link::{Link, LinkEvent};
-use desktop_model::app::Section;
+use desktop_model::app::{Section, ThemeChoice};
 use desktop_model::clock::Offset;
-use desktop_model::menu::{MenuAction, menu_with_files, with_update};
+use desktop_model::menu::{MenuAction, menu_rich, with_update};
 use desktop_model::{AppModel, Msg, Out};
 use desktop_native::StatusItem;
 use desktop_views::{Action, Root, UiCallback, brand};
+use gpui_kit::component::ThemeMode;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem, Entity, Global, QuitMode,
     SystemNotification, WindowBounds, WindowOptions, px, size,
@@ -330,6 +331,17 @@ fn pump(cx: &mut App) {
                     now: t,
                 });
             }
+            Some(MenuAction::OpenSettings) => {
+                show_window(cx);
+                msgs.push(Msg::Show {
+                    section: Section::Settings,
+                    now: t,
+                });
+            }
+            Some(MenuAction::AddRepo) => {
+                show_window(cx);
+                msgs.push(Msg::OpenAddRepo { now: t });
+            }
             Some(MenuAction::CheckForUpdates) => msgs.push(Msg::CheckForUpdates { now: t }),
             Some(MenuAction::Update) => msgs.push(Msg::UpdateNow),
             Some(MenuAction::Quit) => cx.quit(),
@@ -448,6 +460,19 @@ fn apply(cx: &mut App, msg: Msg) {
                 }
             }
             Out::RestartCore => restart_core(cx.global::<Desk>().folders.clone()),
+            Out::PickFolder => {
+                let picked = desktop_native::pick_folder();
+                apply(cx, Msg::FolderPicked(picked));
+            }
+            Out::SetTheme(choice) => {
+                if let Some((handle, _)) = cx.global::<Desk>().window.clone() {
+                    let _ = handle.update(cx, |_, window, cx| match choice {
+                        ThemeChoice::System => brand::follow_system(window, cx),
+                        ThemeChoice::Light => brand::set_mode(ThemeMode::Light, Some(window), cx),
+                        ThemeChoice::Dark => brand::set_mode(ThemeMode::Dark, Some(window), cx),
+                    });
+                }
+            }
         }
     }
 }
@@ -458,12 +483,15 @@ fn refresh(cx: &mut App) {
     let (shell, screen, window, m) = {
         let desk = cx.global::<Desk>();
         let m = with_update(
-            menu_with_files(
+            menu_rich(
                 &desk.model.rows(),
                 desk.model.needs_you(),
                 t,
                 desk.model.offset,
                 desk.model.files_need().is_some(),
+                desk.model.active_team_name(),
+                desk.model.menu_providers(),
+                &desk.model.plan_badges(),
             ),
             desk.model.update.props().menu_rows(),
         );

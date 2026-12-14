@@ -1,6 +1,5 @@
-//! Review: where the change goes, the exact lines, the backup, what the hooks do and never do,
-//! and how to undo. Nothing is written before the person presses the button. Failures are
-//! explained here too. The buttons sit in a bar under the scrolling part.
+//! Review: where the hook change goes, the exact lines, the backup, what the hooks do and
+//! never do, and how to undo. Nothing is written before the person presses the button.
 
 use desktop_model::props::{Action, ReviewPhase, ReviewProps};
 use desktop_model::style::Tone;
@@ -14,6 +13,7 @@ use gpui_kit::{
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
+use crate::widgets::ProviderIcon;
 
 #[hot_ui::hot_ui]
 pub fn render_review(
@@ -44,6 +44,7 @@ pub fn render_review(
                 .child(
                     div()
                         .size(px(14.))
+                        .flex_none()
                         .rounded_full()
                         .border_1()
                         .border_color(c(pal.line_strong))
@@ -54,11 +55,12 @@ pub fn render_review(
                             el.child(div().size(px(6.)).rounded_full().bg(c(pal.ink)))
                         }),
                 )
-                .child(parts::body(s.label.clone(), pal))
+                .child(parts::body(s.label.clone(), pal).flex_1().min_w_0())
         }));
-    let diff = v_flex()
+    let diff = div()
         .id("diff")
         .w_full()
+        .overflow_x_scroll()
         .py_2()
         .rounded(brand::RADIUS_PANEL)
         .border_1()
@@ -66,7 +68,7 @@ pub fn render_review(
         .bg(c(pal.surface))
         .font_family(brand::MONO)
         .text_size(brand::TEXT_12)
-        .children(props.lines.iter().map(|l| {
+        .child(v_flex().children(props.lines.iter().map(|l| {
             // Added lines are ink on grey with a plus, never green.
             h_flex()
                 .px_3()
@@ -74,7 +76,7 @@ pub fn render_review(
                 .text_color(if l.changed { c(pal.ink) } else { c(pal.ink_2) })
                 .child(div().w(px(16.)).flex_none().child(l.sign.clone()))
                 .child(div().whitespace_nowrap().child(l.text.clone()))
-        }));
+        })));
     let body: AnyElement = if loading {
         parts::loading_rows(5, pal)
     } else {
@@ -107,11 +109,14 @@ pub fn render_review(
             )
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap_6()
                     .items_start()
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .gap_2()
                             .child(parts::heading("What the hooks do", pal))
                             .child(parts::list(&props.does, "+", pal)),
@@ -119,6 +124,7 @@ pub fn render_review(
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .gap_2()
                             .child(parts::heading("What they never do", pal))
                             .child(parts::list(&props.never, "–", pal)),
@@ -138,15 +144,23 @@ pub fn render_review(
                 .overflow_y_scroll()
                 .child(
                     v_flex()
-                        .p_4()
+                        .p_5()
                         .gap_4()
-                        .child(parts::title(props.title.clone(), pal))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .when(!props.agent_word.is_empty(), |el| {
+                                    el.child(ProviderIcon::new(props.agent_word.clone(), 18.))
+                                })
+                                .child(parts::title(props.title.clone(), pal)),
+                        )
                         .child(body),
                 ),
         )
         .child(
             h_flex()
-                .px_4()
+                .px_5()
                 .py_3()
                 .gap_2()
                 .justify_end()

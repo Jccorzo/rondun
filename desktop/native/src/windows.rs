@@ -161,7 +161,7 @@ impl StatusItem {
         }
     }
 
-    pub fn set(&mut self, lines: &[MenuLine], badge: &str) {
+    pub fn set(&mut self, _menu: &desktop_model::menu::Menu, lines: &[MenuLine], badge: &str) {
         LINES.with(|l| *l.borrow_mut() = lines.to_vec());
         let text = if badge.is_empty() {
             desktop_model::PRODUCT.to_owned()
@@ -174,6 +174,10 @@ impl StatusItem {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &self.data);
         }
     }
+}
+
+pub fn pick_folder() -> Option<String> {
+    None
 }
 
 impl Drop for StatusItem {

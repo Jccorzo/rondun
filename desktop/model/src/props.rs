@@ -5,17 +5,22 @@
 use hot_ui::{HotAction, HotValue};
 use rules::ClosedList;
 use rules::Millis;
+use rules::project_file::PlanStep;
 use rules::session::Agent;
 use rules::setup::{ConnectionWord, DiffSide, SetupChange};
 
-use crate::app::{AppModel, Msg, Screen, Section};
-use crate::clock::hh_mm;
+use crate::account::{AccountProps, TeamItemProps};
+use crate::app::{
+    AppModel, DemoPhase, Msg, OnboardingStep, Screen, Section, SettingsTab, ThemeChoice,
+};
+use crate::clock::{hh_mm, when};
 use crate::connection::Connection;
+use crate::files::FilesViewMode;
 use crate::load::{Load, Look};
 use crate::now::{Group, Order, Row, history_rows, now_rows};
 use crate::review::{Review, apply_label};
 use crate::style::{StateStyle, Tone};
-use crate::work::{Continue, DOES_NOT_GET, GETS, continue_command};
+use crate::work::{Continue, DOES_NOT_GET, GETS, WorkTab, continue_command};
 
 /// Everything a view can ask for.
 #[derive(Clone, Debug, PartialEq, HotAction)]
@@ -23,8 +28,9 @@ pub enum Action {
     ShowNow,
     ShowHistory,
     ShowTools,
+    ShowSettings,
     LookForTools,
-    /// A tool's word, such as `claude-code`.
+    /// A provider's word, such as `claude-code`.
     Connect(String),
     Disconnect(String),
     /// `None`: every folder; else one folder.
@@ -34,6 +40,9 @@ pub enum Action {
     Copy(String),
     /// A session id.
     OpenWork(String),
+    /// Open Session Detail directly on the Handover tab.
+    OpenWorkHandover(String),
+    SetWorkTab(WorkTab),
     Back,
     OpenContinue,
     PickTool(String),
@@ -64,12 +73,49 @@ pub enum Action {
     SignIn,
     CancelSignIn,
     SignOut,
-    /// Opens a web page (the sign-in's approval page).
+    /// Opens a web page (the sign-in's approval page or web dashboard).
     OpenUrl(String),
     /// Looks for a newer version of rondun.
     CheckForUpdates,
     /// Updates rondun to the version that is ready.
     Update,
+    /// Onboarding.
+    SetOnboardingStep(OnboardingStep),
+    ChooseLocalOnly,
+    FinishOnboarding,
+    SetDemoPhase(DemoPhase),
+    ToggleOnboardingCli,
+    /// Project file tree, search & create file.
+    SetFilesViewMode(FilesViewMode),
+    ToggleDir(String),
+    SetFileSearch(String),
+    OpenNewFile,
+    CloseNewFile,
+    SetNewFilePath(String),
+    SetNewFileContent(String),
+    CreateNewFile,
+    /// Workspace / team switcher & native create team.
+    ToggleTeamMenu,
+    CloseTeamMenu,
+    SelectTeam(Option<String>),
+    OpenCreateTeam,
+    CloseCreateTeam,
+    SetCreateTeamName(String),
+    CreateTeam,
+    /// Add repo / folder picker modal.
+    OpenAddRepo,
+    CloseAddRepo,
+    PickFolder,
+    SetAddRepoFolder(String),
+    SetAddRepoTeam(Option<String>),
+    SetAddRepoProject(Option<String>),
+    SetAddRepoProjectName(String),
+    ToggleAddRepoCli,
+    SubmitAddRepo,
+    /// Settings tabs & theme.
+    SetSettingsTab(SettingsTab),
+    SelectSettingsRepo(String),
+    SetTheme(ThemeChoice),
 }
 
 impl Action {
@@ -90,6 +136,10 @@ impl Action {
                 section: Section::Tools,
                 now,
             },
+            Action::ShowSettings => Msg::Show {
+                section: Section::Settings,
+                now,
+            },
             Action::LookForTools => Msg::LookForTools { now },
             Action::Connect(w) => Msg::Connect {
                 tool: tool(&w)?,
@@ -106,6 +156,10 @@ impl Action {
             Action::OpenWork(id) => Msg::OpenWork {
                 session: api::SessionId::new(id),
             },
+            Action::OpenWorkHandover(id) => Msg::OpenWorkHandover {
+                session: api::SessionId::new(id),
+            },
+            Action::SetWorkTab(tab) => Msg::SetWorkTab(tab),
             Action::Back => Msg::Back,
             Action::OpenContinue => Msg::OpenContinue,
             Action::PickTool(w) => Msg::PickTool(tool(&w)?),
@@ -163,6 +217,41 @@ impl Action {
             Action::OpenUrl(url) => Msg::OpenUrl(url),
             Action::CheckForUpdates => Msg::CheckForUpdates { now },
             Action::Update => Msg::UpdateNow,
+            Action::SetOnboardingStep(step) => Msg::SetOnboardingStep { step, now },
+            Action::ChooseLocalOnly => Msg::ChooseLocalOnly,
+            Action::FinishOnboarding => Msg::FinishOnboarding { now },
+            Action::SetDemoPhase(phase) => Msg::SetDemoPhase(phase),
+            Action::ToggleOnboardingCli => Msg::ToggleOnboardingCli,
+            Action::SetFilesViewMode(mode) => Msg::SetFilesViewMode(mode),
+            Action::ToggleDir(dir) => Msg::ToggleDir(dir),
+            Action::SetFileSearch(q) => Msg::SetFileSearch(q),
+            Action::OpenNewFile => Msg::OpenNewFile,
+            Action::CloseNewFile => Msg::CloseNewFile,
+            Action::SetNewFilePath(p) => Msg::SetNewFilePath(p),
+            Action::SetNewFileContent(c) => Msg::SetNewFileContent(c),
+            Action::CreateNewFile => Msg::CreateNewFile { now },
+            Action::ToggleTeamMenu => Msg::ToggleTeamMenu,
+            Action::CloseTeamMenu => Msg::CloseTeamMenu,
+            Action::SelectTeam(id) => Msg::SelectTeam(id.map(api::TeamId::new)),
+            Action::OpenCreateTeam => Msg::OpenCreateTeam,
+            Action::CloseCreateTeam => Msg::CloseCreateTeam,
+            Action::SetCreateTeamName(name) => Msg::SetCreateTeamName(name),
+            Action::CreateTeam => Msg::CreateTeam { now },
+            Action::OpenAddRepo => Msg::OpenAddRepo { now },
+            Action::CloseAddRepo => Msg::CloseAddRepo,
+            Action::PickFolder => Msg::PickFolder,
+            Action::SetAddRepoFolder(f) => Msg::SetAddRepoFolder(f),
+            Action::SetAddRepoTeam(t) => Msg::SetAddRepoTeam(t.map(api::TeamId::new)),
+            Action::SetAddRepoProject(p) => Msg::SetAddRepoProject(p.map(api::ProjectId::new)),
+            Action::SetAddRepoProjectName(n) => Msg::SetAddRepoProjectName(n),
+            Action::ToggleAddRepoCli => Msg::ToggleAddRepoCli,
+            Action::SubmitAddRepo => Msg::SubmitAddRepo { now },
+            Action::SetSettingsTab(tab) => Msg::SetSettingsTab { tab, now },
+            Action::SelectSettingsRepo(r) => Msg::SelectSettingsRepo {
+                repo: api::RepositoryId::new(r),
+                now,
+            },
+            Action::SetTheme(choice) => Msg::SetTheme(choice),
         })
     }
 }
@@ -211,7 +300,82 @@ pub fn look_of<T>(load: &Load<T>, now: Millis, offset: crate::clock::Offset) -> 
     }
 }
 
-/// The window frame.
+/// One project shortcut in the left sidebar.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct SidebarProjectProps {
+    pub id: String,
+    pub name: String,
+    pub open: bool,
+    pub needs_you: bool,
+    pub is_local_only: bool,
+}
+
+/// One provider icon in the calm bottom status bar.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct StatusProviderProps {
+    pub word: String,
+    pub name: String,
+    pub connected: bool,
+    pub tone: Tone,
+}
+
+/// One scanned folder offered in the Add Repo modal and Onboarding Step 3.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct ScannedFolderProps {
+    pub folder: String,
+    pub name: String,
+    pub is_git: bool,
+    pub already_tracked: bool,
+    pub selected: bool,
+}
+
+/// One existing project choice in the Add Repo modal.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct ProjectChoiceProps {
+    pub id: String,
+    pub name: String,
+    pub selected: bool,
+}
+
+/// Props for the Add Repo / Link Folder modal (also reused inside Onboarding Step 3).
+#[derive(Clone, Debug, PartialEq, Default, HotValue)]
+pub struct AddRepoModalProps {
+    pub scanned: Vec<ScannedFolderProps>,
+    pub scanning: bool,
+    pub folder: String,
+    pub is_plain_folder: bool,
+    pub teams: Vec<TeamItemProps>,
+    pub selected_team: Option<String>,
+    pub projects: Vec<ProjectChoiceProps>,
+    pub selected_project: Option<String>,
+    pub project_name: String,
+    pub show_cli: bool,
+    pub cli_command: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub can_submit: bool,
+}
+
+/// Props for the native Create Team modal.
+#[derive(Clone, Debug, PartialEq, Default, HotValue)]
+pub struct CreateTeamModalProps {
+    pub name: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub signed_in: bool,
+}
+
+/// Props for the Create New Project File modal.
+#[derive(Clone, Debug, PartialEq, Default, HotValue)]
+pub struct NewFileModalProps {
+    pub project_name: String,
+    pub path: String,
+    pub content: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+/// The window frame: left sidebar, connection banner, active screen, modals, and calm bottom bar.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ShellProps {
     pub product: String,
@@ -221,8 +385,28 @@ pub struct ShellProps {
     /// The connection banner, if any.
     pub banner: Option<String>,
     pub footer: String,
-    /// The section tabs are hidden on the first-open screen.
+    /// The sidebar is hidden on the onboarding screen.
     pub show_tabs: bool,
+    /// Workspace / team switcher.
+    pub active_team_id: Option<String>,
+    pub active_team_name: String,
+    pub active_team_sub: String,
+    pub team_menu_open: bool,
+    pub teams: Vec<TeamItemProps>,
+    pub signed_in: bool,
+    pub person_name: Option<String>,
+    /// Projects listed in the left sidebar (clean, no repo count badges).
+    pub projects: Vec<SidebarProjectProps>,
+    /// Bottom status bar segments.
+    pub core_running: bool,
+    pub core_status: String,
+    pub providers: Vec<StatusProviderProps>,
+    pub files_status: String,
+    pub files_tone: Tone,
+    /// Active overlay modals.
+    pub add_repo: Option<AddRepoModalProps>,
+    pub create_team: Option<CreateTeamModalProps>,
+    pub new_file: Option<NewFileModalProps>,
 }
 
 /// A lane: where the last event sits on the last two hours, and how it is drawn.
@@ -242,32 +426,113 @@ pub struct LaneProps {
 /// The span a lane covers.
 pub const LANE_SPAN: Millis = Millis(2 * 3_600_000);
 
-/// One row of Now or History.
+/// Compact plan step progress shown on a Sessions row.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct PlanProgressProps {
+    pub done: u32,
+    pub total: u32,
+    pub left: u32,
+    pub in_progress: u32,
+    pub current_step: Option<String>,
+}
+
+/// One row of Sessions (Live or History).
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct RowProps {
     pub id: String,
     pub title: String,
     pub tool: String,
+    /// Provider closed word (`claude-code`, `antigravity`, `codex`, `cursor`) for icon rendering.
+    pub agent_word: String,
     pub project: String,
     pub style: StateStyle,
     /// "for 12 min".
     pub since: String,
+    /// Compact time such as "12m" or "14:05".
+    pub short_time: String,
     /// "last event 14:05".
     pub when: String,
     pub lane: LaneProps,
-    /// What a screen reader reads: state, work, tool, time.
+    /// What a screen reader reads: state, work, provider, time.
     pub spoken: String,
+    /// Single compact plan progress indicator, if this session has a saved plan.
+    pub plan: Option<PlanProgressProps>,
+    /// Quiet muted workspace activity line, e.g. `"writing shop, reading brand"`.
+    pub workspace_line: Option<String>,
+    /// True when the row needs attention and can be handed over right away.
+    pub needs_attention: bool,
+    /// Suggested target provider word for quick handover button (e.g. `"antigravity"`).
+    pub suggested_target: Option<String>,
+}
+
+fn short_time_label(r: &Row, now: Millis, offset: crate::clock::Offset) -> String {
+    if r.group == Group::Ended {
+        hh_mm(r.ended_at.unwrap_or(r.last_event_at), offset)
+    } else {
+        r.since(now)
+            .replace(" min", "m")
+            .replace(" hr", "h")
+            .replace(" s", "s")
+    }
+}
+
+fn format_workspace_line(
+    writing: &[api::project::ProjectRef],
+    reading: &[api::project::ProjectRef],
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if !writing.is_empty() {
+        let names: Vec<&str> = writing.iter().map(|p| p.name.as_str()).collect();
+        parts.push(format!("writing {}", names.join(", ")));
+    }
+    if !reading.is_empty() {
+        let names: Vec<&str> = reading.iter().map(|p| p.name.as_str()).collect();
+        parts.push(format!("reading {}", names.join(", ")));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     let age = (now - r.last_event_at).0.max(0) as f32;
     let head = (1.0 - age / LANE_SPAN.0 as f32).clamp(0.0, 1.0);
+    let summary = m
+        .sessions_summary
+        .data()
+        .and_then(|s| s.sessions.iter().find(|x| x.session == r.session));
+    let plan = summary.and_then(|s| s.plan.as_ref()).and_then(|p| {
+        let total = p.done + p.in_progress + p.pending;
+        (total > 0).then(|| PlanProgressProps {
+            done: p.done,
+            total,
+            left: p.in_progress + p.pending,
+            in_progress: p.in_progress,
+            current_step: p.current_step.clone(),
+        })
+    });
+    let workspace_line =
+        summary.and_then(|s| format_workspace_line(&s.writing_projects, &s.reading_projects));
+    let current = r.session_view.agent.known();
+    let suggested_target = m
+        .tool_views()
+        .iter()
+        .filter_map(|t| {
+            let a = t.tool.known()?;
+            let ready = matches!(
+                t.connection.known(),
+                Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)
+            );
+            (ready && Some(a) != current).then(|| a.as_str().to_owned())
+        })
+        .next();
+    let needs_attention = r.group == Group::NeedsYou;
     RowProps {
         id: r.session.0.clone(),
         title: r.title.clone(),
         tool: r.tool.clone(),
+        agent_word: r.session_view.agent.as_str().to_owned(),
         project: r.project.clone(),
         since: format!("for {}", r.since(now)),
+        short_time: short_time_label(r, now, m.offset),
         when: format!("last event {}", hh_mm(r.last_event_at, m.offset)),
         lane: LaneProps {
             tone: r.style.tone,
@@ -278,10 +543,14 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         },
         spoken: r.spoken(m.offset),
         style: r.style.clone(),
+        plan,
+        workspace_line,
+        needs_attention,
+        suggested_target,
     }
 }
 
-/// A group of Now with its own count.
+/// A group of Sessions with its own count.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct GroupProps {
     pub title: String,
@@ -296,7 +565,7 @@ pub struct EmptyProps {
     pub button: Option<String>,
 }
 
-/// Now.
+/// Sessions (Live).
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct NowProps {
     pub groups: Vec<GroupProps>,
@@ -305,22 +574,27 @@ pub struct NowProps {
     pub look: LookProps,
     /// Writes are off: the core can't be reached.
     pub read_only: bool,
-    /// "Project files need you: …", on top, linking to Files.
+    /// "Project files need you: …", on top, linking to Projects.
     pub files_need: Option<String>,
+    /// Counts for the Live | History segmented tab.
+    pub live_count: u32,
+    pub history_count: u32,
 }
 
-/// History: one line per piece of work that ended.
+/// Sessions (History): one line per piece of work that ended.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct HistoryProps {
     pub sentence: String,
     pub rows: Vec<RowProps>,
     pub empty: Option<EmptyProps>,
+    pub live_count: u32,
+    pub history_count: u32,
 }
 
-/// One tool in the Tools table.
+/// One provider in the Providers list.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ToolRowProps {
-    /// The tool's word, for actions.
+    /// The provider's word, for actions and icons.
     pub word: String,
     pub name: String,
     pub found: bool,
@@ -328,13 +602,13 @@ pub struct ToolRowProps {
     pub connection: String,
     pub tone: Tone,
     pub file: String,
-    /// What the tool says when it stops.
+    /// What the provider says when it stops.
     pub reports: String,
     pub can_connect: bool,
     pub can_disconnect: bool,
 }
 
-/// Tools.
+/// Providers.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ToolsProps {
     pub rows: Vec<ToolRowProps>,
@@ -349,10 +623,53 @@ pub struct ToolsProps {
     pub settings: Vec<String>,
     pub empty: Option<EmptyProps>,
     /// This computer's sign-in to the team server.
-    pub account: crate::account::AccountProps,
+    pub account: AccountProps,
 }
 
-/// The start at login line of Tools.
+/// One repository entry in Settings → Repository Policies.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct SettingsRepoItemProps {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub team_name: Option<String>,
+    pub is_local_only: bool,
+    pub selected: bool,
+}
+
+/// Read-only live policy details for the selected repository in Settings → Policies.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct SettingsRepoDetailProps {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub is_local_only: bool,
+    pub loading: bool,
+    pub failed: Option<String>,
+    pub checkpoint_storage: String,
+    pub checkpoint_retention: String,
+    pub overlap_rule: String,
+    pub active_lease: String,
+    pub idle_lease: String,
+    pub web_url: Option<String>,
+}
+
+/// Settings screen props (4 tabs: General, Account & Teams, Repository Policies, Cloud Keys).
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct SettingsProps {
+    pub tab: SettingsTab,
+    pub theme: ThemeChoice,
+    pub login: LoginProps,
+    pub update: crate::updates::UpdateProps,
+    pub tray_line: Option<String>,
+    pub core_version: String,
+    pub account: AccountProps,
+    pub repos: Vec<SettingsRepoItemProps>,
+    pub selected_repo: Option<SettingsRepoDetailProps>,
+    pub web_url: Option<String>,
+}
+
+/// The start at login line.
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct LoginProps {
     /// "Start at login: off".
@@ -365,7 +682,7 @@ pub struct LoginProps {
     pub failed: Option<String>,
 }
 
-/// What a tool says when it stops (desktop/experience.md, section 7).
+/// What a provider says when it stops (desktop/experience.md, section 7).
 pub fn reports(tool: Agent) -> &'static str {
     match tool {
         Agent::ClaudeCode => "Says why it stopped: usage limit, billing or an error",
@@ -419,6 +736,7 @@ pub struct ScopeProps {
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ReviewProps {
     pub title: String,
+    pub agent_word: String,
     pub phase: ReviewPhase,
     pub file: String,
     pub scopes: Vec<ScopeProps>,
@@ -447,11 +765,12 @@ pub struct StepProps {
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct FirstStepsProps {
     pub tool: String,
+    pub agent_word: String,
     pub steps: Vec<StepProps>,
     pub checks: Vec<String>,
 }
 
-/// A tool to continue with.
+/// A provider to continue with.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ToolChoiceProps {
     pub word: String,
@@ -491,21 +810,78 @@ pub struct ContinueProps {
     pub refused: String,
 }
 
-/// One piece of work.
+/// One structured step in a session's saved plan.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct PlanStepProps {
+    pub text: String,
+    /// `"done"`, `"in_progress"`, `"pending"`, or `"dropped"`.
+    pub status: String,
+    pub label: String,
+    pub tone: Tone,
+}
+
+/// The Plan tab of Session Detail.
+#[derive(Clone, Debug, PartialEq, Default, HotValue)]
+pub struct SessionPlanProps {
+    pub loading: bool,
+    pub file_path: Option<String>,
+    pub full_path: Option<String>,
+    pub approved: Option<bool>,
+    pub done: u32,
+    pub total: u32,
+    pub left: u32,
+    pub steps: Vec<PlanStepProps>,
+}
+
+/// One project workspace a session may write to or read from.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct WorkspaceAccessProps {
+    pub project_id: String,
+    pub project_name: String,
+    pub folder: String,
+    pub access: String,
+    pub via: String,
+}
+
+/// One project file read or written by a session.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct FileTouchProps {
+    pub project_id: String,
+    pub project_name: String,
+    pub path: String,
+    pub access: String,
+    pub source: String,
+    pub when: String,
+}
+
+/// The Project files tab of Session Detail.
+#[derive(Clone, Debug, PartialEq, Default, HotValue)]
+pub struct SessionWorkspaceProps {
+    pub loading: bool,
+    pub workspaces: Vec<WorkspaceAccessProps>,
+    pub activity: Vec<FileTouchProps>,
+}
+
+/// One piece of work (Session Detail).
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct WorkProps {
     pub row: Option<RowProps>,
-    /// Label and value pairs: tool, project, folder, item, claim, last event.
+    pub tab: WorkTab,
+    pub back_label: String,
+    /// Label and value pairs: provider, project, folder, item, claim, last event.
     pub facts: Vec<(String, String)>,
     pub cont: ContinueProps,
     pub read_only: bool,
     /// The session's saved plan: its path in the project, and its full path for [Open].
     pub plan: Option<(String, String)>,
+    pub plan_detail: SessionPlanProps,
+    pub workspace_detail: SessionWorkspaceProps,
 }
 
-/// The first open: one sentence, a picture of a lane with a joint, three promises, one button.
+/// Guided 4-step Onboarding props.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct WelcomeProps {
+    pub step: OnboardingStep,
     pub title: String,
     pub lead: String,
     pub caption: String,
@@ -513,33 +889,48 @@ pub struct WelcomeProps {
     pub promises: Vec<(String, String)>,
     pub button: String,
     pub button_note: String,
+    pub account: AccountProps,
+    pub providers: Vec<ToolRowProps>,
+    pub connected_count: u32,
+    pub add_repo: AddRepoModalProps,
+    pub demo_phase: DemoPhase,
+    pub show_cli: bool,
+    pub local_only: bool,
 }
 
-/// The words of the first open (desktop/experience.md, section 2, step 1).
+/// The words of the first open.
 pub fn welcome_props() -> WelcomeProps {
     let p = crate::PRODUCT;
     WelcomeProps {
+        step: OnboardingStep::SignIn,
         title: "When one agent stops, another continues the work.".into(),
         lead: format!(
-            "{p} stays beside the clock. After every turn it saves what an agent did: the code, also what is not committed, and the facts. When a tool stops at its limit, you continue in another tool from the same point."
+            "{p} stays in your menu bar, saves your agent's progress after every turn, and hands off work cleanly between providers."
         ),
         caption: "One piece of work. Claude Code stopped at its usage limit. Antigravity continued it three minutes later. Sample data.".into(),
         promises: vec![
             (
-                "It adds hooks to tools you already use".into(),
-                "You see each file before it changes. One button removes the lines again.".into(),
+                "Connects to providers you already use".into(),
+                "You review every hook file before it changes. One click disconnects cleanly.".into(),
             ),
             (
-                "It never asks for a login".into(),
-                format!("Your tools stay signed in as they are. {p} does not ask for, read or store those sign-ins."),
+                "Never asks for provider logins".into(),
+                format!("Your providers stay signed in as they are. {p} never reads or stores their credentials."),
             ),
             (
-                "Everything stays on this computer".into(),
-                "No account. The only network use is the check for updates, and you can turn that off.".into(),
+                "Personal workspace ready on signup".into(),
+                "Sign in with GitHub for a private workspace and teams, or stay local on this computer.".into(),
             ),
         ],
-        button: "Look for tools on this computer".into(),
-        button_note: "Looks for four programs on this computer. It reads no settings and changes nothing.".into(),
+        button: "Look for providers on this computer".into(),
+        button_note: "Checks for Claude Code, Antigravity, Codex and Grok Build without changing any files.".into(),
+        account: AccountProps::default(),
+        providers: Vec::new(),
+        connected_count: 0,
+        add_repo: AddRepoModalProps::default(),
+        demo_phase: DemoPhase::Working,
+        show_cli: false,
+        local_only: false,
     }
 }
 
@@ -554,15 +945,215 @@ pub enum ScreenProps {
     FirstSteps(FirstStepsProps),
     Work(WorkProps),
     Files(crate::files::FilesProps),
+    Settings(SettingsProps),
+}
+
+fn duration_label(ms: i64) -> String {
+    if ms <= 0 {
+        return "Off".into();
+    }
+    let mins = ms / 60_000;
+    if mins < 60 {
+        format!("{mins} min")
+    } else if mins < 24 * 60 {
+        let h = mins / 60;
+        if h == 1 {
+            "1 hour".into()
+        } else {
+            format!("{h} hours")
+        }
+    } else {
+        let d = mins / (24 * 60);
+        if d == 1 {
+            "1 day".into()
+        } else {
+            format!("{d} days")
+        }
+    }
 }
 
 impl AppModel {
+    fn add_repo_modal_props(&self) -> AddRepoModalProps {
+        let account = self.account.props();
+        let folder = self.add_repo.folder.clone();
+        let scanned_list = self
+            .add_repo
+            .scanned
+            .data()
+            .map(|s| s.folders.as_slice())
+            .unwrap_or(&[]);
+        let scanned: Vec<ScannedFolderProps> = scanned_list
+            .iter()
+            .map(|f| ScannedFolderProps {
+                folder: f.folder.clone(),
+                name: f.name.clone(),
+                is_git: f.is_git,
+                already_tracked: f.already_tracked,
+                selected: f.folder == folder,
+            })
+            .collect();
+        let is_plain_folder = !folder.is_empty()
+            && scanned_list
+                .iter()
+                .find(|f| f.folder == folder)
+                .is_some_and(|f| !f.is_git);
+        let projects: Vec<ProjectChoiceProps> = self
+            .files
+            .views()
+            .iter()
+            .map(|v| ProjectChoiceProps {
+                id: v.project.id.as_str().to_owned(),
+                name: v.project.name.clone(),
+                selected: self.add_repo.project.as_ref() == Some(&v.project.id),
+            })
+            .collect();
+        let team_arg = self
+            .add_repo
+            .team
+            .as_ref()
+            .and_then(|tid| account.teams.iter().find(|t| t.id == tid.as_str()))
+            .map(|t| t.name.clone());
+        let cli_command = match (folder.as_str(), team_arg.as_deref()) {
+            ("", Some(t)) => format!("rondun join \"{t}\""),
+            ("", None) => "rondun files new <project>".into(),
+            (f, Some(t)) => format!("cd \"{f}\" && rondun join \"{t}\""),
+            (f, None) => {
+                let pname = if self.add_repo.project_name.is_empty() {
+                    "project"
+                } else {
+                    self.add_repo.project_name.as_str()
+                };
+                format!("cd \"{f}\" && rondun files new \"{pname}\"")
+            }
+        };
+        AddRepoModalProps {
+            scanned,
+            scanning: self.add_repo.scanned.is_waiting(),
+            can_submit: !folder.trim().is_empty()
+                && !self.add_repo.busy
+                && self.connection.may_write(),
+            folder,
+            is_plain_folder,
+            teams: account.teams,
+            selected_team: self.add_repo.team.as_ref().map(|t| t.as_str().to_owned()),
+            projects,
+            selected_project: self
+                .add_repo
+                .project
+                .as_ref()
+                .map(|p| p.as_str().to_owned()),
+            project_name: self.add_repo.project_name.clone(),
+            show_cli: self.add_repo.show_cli,
+            cli_command,
+            busy: self.add_repo.busy,
+            error: self.add_repo.error.clone(),
+        }
+    }
+
     pub fn shell_props(&self) -> ShellProps {
         let section = match &self.screen {
             Screen::Section(s) => *s,
             Screen::Review(_) | Screen::FirstSteps { .. } => Section::Tools,
-            Screen::Welcome | Screen::Work(_) => Section::Now,
+            Screen::Welcome => Section::Now,
+            Screen::Work(w) => w.return_to,
         };
+        let account = self.account.props();
+        let active_team_obj = self
+            .active_team
+            .as_ref()
+            .and_then(|id| account.teams.iter().find(|t| t.id == id.as_str()));
+        let (active_team_name, active_team_sub) = if let Some(t) = active_team_obj {
+            (
+                t.name.clone(),
+                if t.is_personal {
+                    "Personal workspace".into()
+                } else {
+                    format!("Team · {}", t.role)
+                },
+            )
+        } else if account.person_name.is_some() {
+            ("All workspaces".into(), "All teams & local".into())
+        } else {
+            ("Local workspace".into(), "On this computer".into())
+        };
+        let needing: std::collections::BTreeSet<api::ProjectId> =
+            self.files.needs().into_iter().map(|n| n.project).collect();
+        let mut projects: Vec<SidebarProjectProps> = self
+            .files
+            .views()
+            .iter()
+            .filter(|v| match &self.active_team {
+                Some(t) => {
+                    v.team.as_ref() == Some(t)
+                        || v.home.known() == Some(rules::repository::Home::Machine)
+                }
+                None => true,
+            })
+            .map(|v| SidebarProjectProps {
+                id: v.project.id.as_str().to_owned(),
+                name: v.project.name.clone(),
+                open: section == Section::Files && self.files.open.as_ref() == Some(&v.project.id),
+                needs_you: needing.contains(&v.project.id),
+                is_local_only: v.home.known() == Some(rules::repository::Home::Machine),
+            })
+            .collect();
+        projects.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let mut providers: Vec<StatusProviderProps> = self
+            .tool_views()
+            .iter()
+            .map(|t| {
+                let word = t.connection.known();
+                StatusProviderProps {
+                    word: t.tool.as_str().to_owned(),
+                    name: crate::now::agent_name(&t.tool),
+                    connected: matches!(
+                        word,
+                        Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)
+                    ),
+                    tone: connection_tone(word),
+                }
+            })
+            .collect();
+        providers.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let core_running = matches!(self.connection, Connection::Connected { .. });
+        let core_status = match &self.connection {
+            Connection::Connected { .. } => "Core running".into(),
+            Connection::Connecting => "Connecting…".into(),
+            Connection::Lost { .. } => "Core offline".into(),
+            Connection::TooOld { .. } => "Core update needed".into(),
+        };
+
+        let needs_count = self
+            .files
+            .needs()
+            .iter()
+            .filter(|n| n.kind.decides())
+            .count();
+        let (files_status, files_tone) = if needs_count > 0 {
+            (
+                if needs_count == 1 {
+                    "1 file needs attention".into()
+                } else {
+                    format!("{needs_count} files need attention")
+                },
+                Tone::Warn,
+            )
+        } else if self.files.views().is_empty() {
+            ("Local".into(), Tone::Off)
+        } else {
+            ("Synced".into(), Tone::Ok)
+        };
+
+        let open_proj_name = self
+            .files
+            .open
+            .as_ref()
+            .and_then(|id| self.files.project(id))
+            .map(|v| v.project.name.clone())
+            .unwrap_or_default();
+
         ShellProps {
             product: crate::PRODUCT.into(),
             section,
@@ -570,20 +1161,66 @@ impl AppModel {
             banner: self.connection.banner(self.offset),
             footer: format!("{}. {}", self.connection.footer(), self.account.footer()),
             show_tabs: self.screen != Screen::Welcome,
+            active_team_id: self.active_team.as_ref().map(|t| t.as_str().to_owned()),
+            active_team_name,
+            active_team_sub,
+            team_menu_open: self.team_menu_open,
+            teams: account.teams,
+            signed_in: self.account.signed_in().is_some(),
+            person_name: account.person_name,
+            projects,
+            core_running,
+            core_status,
+            providers,
+            files_status,
+            files_tone,
+            add_repo: self.add_repo.open.then(|| self.add_repo_modal_props()),
+            create_team: self.create_team.open.then(|| CreateTeamModalProps {
+                name: self.create_team.name.clone(),
+                busy: self.create_team.busy,
+                error: self.create_team.error.clone(),
+                signed_in: self.account.signed_in().is_some(),
+            }),
+            new_file: self.new_file.open.then(|| NewFileModalProps {
+                project_name: open_proj_name,
+                path: self.new_file.path.clone(),
+                content: self.new_file.content.clone(),
+                busy: self.new_file.busy,
+                error: self.new_file.error.clone(),
+            }),
         }
     }
 
     pub fn screen_props(&self, now: Millis) -> ScreenProps {
         match &self.screen {
-            Screen::Welcome => ScreenProps::Welcome(welcome_props()),
+            Screen::Welcome => ScreenProps::Welcome(self.onboarding_props(now)),
             Screen::Section(Section::Now) => ScreenProps::Now(self.now_props(now)),
             Screen::Section(Section::History) => ScreenProps::History(self.history_props(now)),
             Screen::Section(Section::Tools) => ScreenProps::Tools(self.tools_props(now)),
             Screen::Section(Section::Files) => ScreenProps::Files(self.files_props(now)),
+            Screen::Section(Section::Settings) => ScreenProps::Settings(self.settings_props(now)),
             Screen::Review(r) => ScreenProps::Review(self.review_props(r)),
             Screen::FirstSteps { tool } => ScreenProps::FirstSteps(self.first_steps_props(*tool)),
-            Screen::Work(w) => ScreenProps::Work(self.work_props(&w.session, &w.cont, now)),
+            Screen::Work(w) => ScreenProps::Work(self.work_props(w, now)),
         }
+    }
+
+    pub fn onboarding_props(&self, now: Millis) -> WelcomeProps {
+        let mut w = welcome_props();
+        let tools = self.tools_props(now);
+        w.step = self.onboarding_step;
+        w.account = self.account.props();
+        w.connected_count = tools
+            .rows
+            .iter()
+            .filter(|r| r.tone == Tone::Ok || r.tone == Tone::Wait)
+            .count() as u32;
+        w.providers = tools.rows;
+        w.add_repo = self.add_repo_modal_props();
+        w.demo_phase = self.ob_demo_phase;
+        w.show_cli = self.ob_show_cli;
+        w.local_only = self.local_only_chosen;
+        w
     }
 
     fn boards_look(&self, now: Millis) -> LookProps {
@@ -599,7 +1236,10 @@ impl AppModel {
     }
 
     pub fn now_props(&self, now: Millis) -> NowProps {
-        let rows = now_rows(self.rows(), self.order);
+        let all = self.rows();
+        let history_count = history_rows(all.clone()).len() as u32;
+        let rows = now_rows(all, self.order);
+        let live_count = rows.len() as u32;
         let mut groups: Vec<GroupProps> = Vec::new();
         for r in &rows {
             let title = match self.order {
@@ -622,15 +1262,15 @@ impl AppModel {
         let empty = (rows.is_empty() && !look.loading).then(|| {
             if connected {
                 EmptyProps {
-                    title: "Nothing is running".into(),
-                    text: "Your connected tools are quiet. Start a session in one of them; it shows here when its first turn ends.".into(),
-                    button: None,
+                    title: "All providers are quiet".into(),
+                    text: "Start a session in Claude Code, Antigravity, Codex or Grok Build. It appears here as soon as its first turn finishes.".into(),
+                    button: Some("+ Add repo".into()),
                 }
             } else {
                 EmptyProps {
-                    title: "No tool is connected".into(),
-                    text: "Connect a tool to see its sessions here.".into(),
-                    button: Some("Look for tools".into()),
+                    title: "No provider connected".into(),
+                    text: "Connect a coding provider so rondun can save turns and hand off work when one hits a limit.".into(),
+                    button: Some("Connect a provider".into()),
                 }
             }
         });
@@ -643,17 +1283,31 @@ impl AppModel {
             files_need: self
                 .files_need()
                 .map(|n| format!("Project files need you: {n}")),
+            live_count,
+            history_count,
         }
     }
 
     pub fn files_props(&self, now: Millis) -> crate::files::FilesProps {
         let look = look(&self.files.projects, now, self);
-        self.files
-            .props(now, self.offset, self.connection.may_write(), look)
+        let activity = self.project_activity();
+        let unlinked = self.unlinked_repositories();
+        self.files.props_with_context(
+            now,
+            self.offset,
+            self.connection.may_write(),
+            look,
+            self.active_team.as_ref(),
+            &activity,
+            unlinked,
+        )
     }
 
     pub fn history_props(&self, now: Millis) -> HistoryProps {
-        let rows = history_rows(self.rows());
+        let all = self.rows();
+        let live_count = now_rows(all.clone(), self.order).len() as u32;
+        let rows = history_rows(all);
+        let history_count = rows.len() as u32;
         let today = crate::clock::day(now, self.offset);
         let ended_today = rows
             .iter()
@@ -664,15 +1318,17 @@ impl AppModel {
         HistoryProps {
             sentence: match ended_today {
                 0 => "Nothing ended today.".into(),
-                1 => "Today: 1 piece of work ended.".into(),
-                n => format!("Today: {n} pieces of work ended."),
+                1 => "Today: 1 session ended.".into(),
+                n => format!("Today: {n} sessions ended."),
             },
             empty: rows.is_empty().then(|| EmptyProps {
-                title: "No ended work".into(),
-                text: "Work that ends shows here for 14 days, like its save points.".into(),
+                title: "No ended sessions".into(),
+                text: "Completed and handed-over sessions stay here for 14 days along with their save points.".into(),
                 button: None,
             }),
             rows: rows.iter().map(|r| row_props(r, now, self)).collect(),
+            live_count,
+            history_count,
         }
     }
 
@@ -708,13 +1364,13 @@ impl AppModel {
                 }
             })
             .collect();
-        // Four tools, shown the same way, alphabetical (brand rule).
+        // Four providers, shown the same way, alphabetical (brand rule).
         rows.sort_by(|a, b| a.name.cmp(&b.name));
         let look = look(&self.tools, now, self);
         ToolsProps {
             empty: (!look.loading && rows.iter().all(|r| !r.found)).then(|| EmptyProps {
-                title: "No tool found".into(),
-                text: "None of the four tools is on this computer. Install Claude Code, Antigravity, Codex or Grok Build, then look again.".into(),
+                title: "No provider found".into(),
+                text: "None of the four providers is on this computer. Install Claude Code, Antigravity, Codex or Grok Build, then look again.".into(),
                 button: Some("Look again".into()),
             }),
             rows,
@@ -732,6 +1388,133 @@ impl AppModel {
                 "Saved work is kept 14 days".into(),
             ],
             account: self.account.props(),
+        }
+    }
+
+    pub fn settings_props(&self, _now: Millis) -> SettingsProps {
+        let account = self.account.props();
+        let web_url = account.server.clone();
+        let core_version = match &self.connection {
+            Connection::Connected { core_version, .. } | Connection::TooOld { core_version } => {
+                core_version.clone()
+            }
+            _ => "Not connected".into(),
+        };
+        let repo_list = self
+            .repositories
+            .data()
+            .map(|r| r.repositories.as_slice())
+            .unwrap_or(&[]);
+        let selected_id = self
+            .settings_repo
+            .as_ref()
+            .or_else(|| repo_list.first().map(|r| &r.repository.id));
+        let repos: Vec<SettingsRepoItemProps> = repo_list
+            .iter()
+            .map(|l| {
+                let team_name = l.team.as_ref().and_then(|tid| {
+                    account
+                        .teams
+                        .iter()
+                        .find(|t| t.id == tid.as_str())
+                        .map(|t| t.name.clone())
+                });
+                SettingsRepoItemProps {
+                    id: l.repository.id.as_str().to_owned(),
+                    name: l.repository.name.clone(),
+                    folder: l.folder.clone(),
+                    team_name,
+                    is_local_only: l.team.is_none(),
+                    selected: selected_id == Some(&l.repository.id),
+                }
+            })
+            .collect();
+        let selected_repo = selected_id
+            .and_then(|id| repo_list.iter().find(|l| &l.repository.id == id))
+            .map(|l| {
+                let is_local_only = l.team.is_none();
+                let load = self.repo_settings.get(&l.repository.id);
+                let data = load.and_then(Load::data);
+                let repo_web_url = match (&web_url, &l.team) {
+                    (Some(base), Some(team)) => Some(format!(
+                        "{}/teams/{}/repositories/{}/settings",
+                        base.trim_end_matches('/'),
+                        team.as_str(),
+                        l.repository.id.as_str()
+                    )),
+                    _ => web_url.clone(),
+                };
+                if is_local_only {
+                    SettingsRepoDetailProps {
+                        id: l.repository.id.as_str().to_owned(),
+                        name: l.repository.name.clone(),
+                        folder: l.folder.clone(),
+                        is_local_only: true,
+                        loading: false,
+                        failed: None,
+                        checkpoint_storage: "Code only (local on this computer)".into(),
+                        checkpoint_retention: "14 days".into(),
+                        overlap_rule: "Warn when two sessions touch the same files".into(),
+                        active_lease: "15 min".into(),
+                        idle_lease: "2 hours".into(),
+                        web_url: repo_web_url,
+                    }
+                } else if let Some(s) = data {
+                    let storage = s.checkpoints.known().map_or_else(
+                        || s.checkpoints.as_str().to_owned(),
+                        |c| c.label().to_owned(),
+                    );
+                    let overlap = s
+                        .overlap
+                        .known()
+                        .map_or_else(|| s.overlap.as_str().to_owned(), |o| o.label().to_owned());
+                    SettingsRepoDetailProps {
+                        id: l.repository.id.as_str().to_owned(),
+                        name: l.repository.name.clone(),
+                        folder: l.folder.clone(),
+                        is_local_only: false,
+                        loading: false,
+                        failed: None,
+                        checkpoint_storage: storage,
+                        checkpoint_retention: duration_label(s.checkpoint_keep_ms),
+                        overlap_rule: overlap,
+                        active_lease: duration_label(s.lease_ms),
+                        idle_lease: duration_label(s.idle_lease_ms),
+                        web_url: repo_web_url,
+                    }
+                } else {
+                    SettingsRepoDetailProps {
+                        id: l.repository.id.as_str().to_owned(),
+                        name: l.repository.name.clone(),
+                        folder: l.folder.clone(),
+                        is_local_only: false,
+                        loading: load.is_some_and(Load::is_waiting),
+                        failed: load.and_then(Load::failure).map(|f| f.message.clone()),
+                        checkpoint_storage: "—".into(),
+                        checkpoint_retention: "—".into(),
+                        overlap_rule: "—".into(),
+                        active_lease: "—".into(),
+                        idle_lease: "—".into(),
+                        web_url: repo_web_url,
+                    }
+                }
+            });
+        SettingsProps {
+            tab: self.settings_tab,
+            theme: self.theme_choice,
+            login: LoginProps {
+                line: self.start_at_login.line(),
+                button: self.start_at_login.button().map(|(l, _)| l.to_owned()),
+                turn_on: self.start_at_login.button().is_some_and(|(_, on)| on),
+                failed: self.start_at_login.failure().map(str::to_owned),
+            },
+            update: self.update.props(),
+            tray_line: self.tray.tools_line().map(str::to_owned),
+            core_version,
+            account,
+            repos,
+            selected_repo,
+            web_url,
         }
     }
 
@@ -758,24 +1541,16 @@ impl AppModel {
                 None => (None, None, None),
             },
         };
-        let name = tool.map_or("the tool", |t| t.label());
+        let name = tool.map_or("the provider", |t| t.label());
+        let agent_word = tool.map_or_else(String::new, |t| t.as_str().to_owned());
         let disconnect = change == Some(SetupChange::Disconnect);
         let p = r.preview();
-        let mut scopes = vec![ScopeProps {
+        // Hooks live in the provider's user-home settings file and apply across folders.
+        let scopes = vec![ScopeProps {
             label: "Every folder (your settings file in the home folder)".into(),
             folder: None,
             selected: folder.is_none(),
         }];
-        if let Some(repos) = self.repositories.data() {
-            // `""`: the core doesn't know this repository's folder.
-            for l in repos.repositories.iter().filter(|l| !l.folder.is_empty()) {
-                scopes.push(ScopeProps {
-                    label: format!("Only {}", l.folder),
-                    folder: Some(l.folder.clone()),
-                    selected: folder.as_deref() == Some(l.folder.as_str()),
-                });
-            }
-        }
         let message = match r {
             Review::Dropped { .. } => Some("The file changed after the preview. Nothing was written. These are the lines it would get now.".into()),
             Review::Denied { message, .. } => Some(format!("{message} Nothing was changed.")),
@@ -789,6 +1564,7 @@ impl AppModel {
             } else {
                 format!("Connect {name}")
             },
+            agent_word,
             phase,
             file: p.map_or_else(String::new, |p| p.file.clone()),
             scopes,
@@ -832,10 +1608,10 @@ impl AppModel {
             never: vec![
                 "Never sends your code or your conversation anywhere.".into(),
                 "Never asks for your login.".into(),
-                "Never blocks the tool: if rondun fails, the tool goes on.".into(),
+                "Never blocks the provider: if rondun fails, the provider goes on.".into(),
             ],
             undo: format!(
-                "To undo, press Disconnect beside {name} in Tools, or run `rondun disconnect`. Only our lines are removed."
+                "To undo, press Disconnect beside {name} in Providers, or run `rondun disconnect`. Only our lines are removed."
             ),
         }
     }
@@ -845,6 +1621,7 @@ impl AppModel {
         let name = tool.label();
         FirstStepsProps {
             tool: name.into(),
+            agent_word: tool.as_str().into(),
             steps: vec![
                 StepProps {
                     text: "Hooks are in the settings file".into(),
@@ -861,8 +1638,6 @@ impl AppModel {
             ],
             checks: vec![
                 match tool {
-                    // Codex runs a new hook only once it is trusted in `/hooks` (codex-cli
-                    // 0.177.4 keeps that in its config.toml); a trusted folder isn't enough.
                     Agent::Codex => "Did you trust rondun's hooks? In Codex, type /hooks and trust them. They don't run until you do.".into(),
                     _ => format!("Is {name} running in a folder you trust? Hooks wait for that answer."),
                 },
@@ -873,12 +1648,14 @@ impl AppModel {
         }
     }
 
-    pub fn work_props(&self, session: &api::SessionId, cont: &Continue, now: Millis) -> WorkProps {
+    pub fn work_props(&self, work: &crate::work::WorkScreen, now: Millis) -> WorkProps {
+        let session = &work.session;
+        let cont = &work.cont;
         let rows = self.rows();
         let row = rows.iter().find(|r| &r.session == session);
         let mut facts = Vec::new();
         if let Some(r) = row {
-            facts.push(("Tool".into(), r.tool.clone()));
+            facts.push(("Provider".into(), r.tool.clone()));
             facts.push(("Project".into(), r.project.clone()));
             if let Some(f) = self.folder(&r.repository) {
                 facts.push(("Folder".into(), f.to_owned()));
@@ -938,7 +1715,7 @@ impl AppModel {
                     selected: picked == Some(a),
                     enabled,
                     reason: if Some(a) == current {
-                        "The tool of this work".into()
+                        "Current provider".into()
                     } else if !ready {
                         "Not connected".into()
                     } else {
@@ -949,11 +1726,104 @@ impl AppModel {
             .collect();
         let item = row.and_then(|r| r.item.clone());
         let plan = self.files.plan_of(session).map(|(full, path)| (path, full));
+        let plan_detail = match work.plan.data() {
+            Some(p) => {
+                let steps: Vec<PlanStepProps> = p
+                    .steps
+                    .iter()
+                    .map(|s| {
+                        let known = s.status.known();
+                        let (label, tone) = match known {
+                            Some(PlanStep::Done) => ("Done".into(), Tone::Ok),
+                            Some(PlanStep::InProgress) => ("Doing".into(), Tone::Wait),
+                            Some(PlanStep::Dropped) => ("Dropped".into(), Tone::Off),
+                            Some(PlanStep::Pending) | None => ("Pending".into(), Tone::Off),
+                        };
+                        PlanStepProps {
+                            text: s.text.clone(),
+                            status: s.status.as_str().to_owned(),
+                            label,
+                            tone,
+                        }
+                    })
+                    .collect();
+                let (done, total, left) = match &p.summary {
+                    Some(s) => (
+                        s.done,
+                        s.done + s.in_progress + s.pending,
+                        s.in_progress + s.pending,
+                    ),
+                    None => (0, 0, 0),
+                };
+                let full_path = p
+                    .project
+                    .as_ref()
+                    .zip(p.file_path.as_ref())
+                    .and_then(|(pid, rel)| {
+                        self.files
+                            .project(pid)
+                            .map(|v| crate::files::full_path(&v.folder, rel))
+                    })
+                    .or_else(|| plan.as_ref().map(|(_, full)| full.clone()));
+                SessionPlanProps {
+                    loading: false,
+                    file_path: p
+                        .file_path
+                        .clone()
+                        .or_else(|| plan.as_ref().map(|(rel, _)| rel.clone())),
+                    full_path,
+                    approved: p.approved,
+                    done,
+                    total,
+                    left,
+                    steps,
+                }
+            }
+            None => SessionPlanProps {
+                loading: work.plan.is_waiting(),
+                file_path: plan.as_ref().map(|(rel, _)| rel.clone()),
+                full_path: plan.as_ref().map(|(_, full)| full.clone()),
+                ..SessionPlanProps::default()
+            },
+        };
+        let workspace_detail = match work.workspace.data() {
+            Some(ws) => SessionWorkspaceProps {
+                loading: false,
+                workspaces: ws
+                    .workspaces
+                    .iter()
+                    .map(|w| WorkspaceAccessProps {
+                        project_id: w.project.id.as_str().to_owned(),
+                        project_name: w.project.name.clone(),
+                        folder: w.folder.clone(),
+                        access: w.access.clone(),
+                        via: w.via.clone(),
+                    })
+                    .collect(),
+                activity: ws
+                    .activity
+                    .iter()
+                    .map(|a| FileTouchProps {
+                        project_id: a.project.id.as_str().to_owned(),
+                        project_name: a.project.name.clone(),
+                        path: a.path.clone(),
+                        access: a.access.clone(),
+                        source: a.source.clone(),
+                        when: when(a.at.into(), now, self.offset),
+                    })
+                    .collect(),
+            },
+            None => SessionWorkspaceProps {
+                loading: work.workspace.is_waiting(),
+                ..SessionWorkspaceProps::default()
+            },
+        };
+
         let mut gets: Vec<String> = GETS.iter().map(|s| (*s).to_owned()).collect();
-        if plan.is_some() {
+        if plan.is_some() || plan_detail.file_path.is_some() {
             gets.push("The plan".into());
         }
-        let tool_name = picked.map_or("the tool", |t| t.label());
+        let tool_name = picked.map_or("the provider", |t| t.label());
         let (phase, message) = match cont {
             Continue::Closed => (ContinuePhase::Closed, String::new()),
             Continue::Picking { .. } => (ContinuePhase::Picking, String::new()),
@@ -988,8 +1858,15 @@ impl AppModel {
                 format!("{} Nothing moved.", failure.message),
             ),
         };
+        let back_label = if work.return_to == Section::History {
+            "← History".into()
+        } else {
+            "← Sessions".into()
+        };
         WorkProps {
             row: row.map(|r| row_props(r, now, self)),
+            tab: work.tab,
+            back_label,
             facts,
             cont: ContinueProps {
                 phase,
@@ -1007,6 +1884,8 @@ impl AppModel {
             },
             read_only: !self.connection.may_write(),
             plan,
+            plan_detail,
+            workspace_detail,
         }
     }
 }
@@ -1049,6 +1928,13 @@ mod tests {
             Action::Connect("claude-code".into()).msg(Millis(1), String::new),
             Some(Msg::Connect {
                 tool: Agent::ClaudeCode,
+                ..
+            })
+        ));
+        assert!(matches!(
+            Action::ShowSettings.msg(Millis(1), String::new),
+            Some(Msg::Show {
+                section: Section::Settings,
                 ..
             })
         ));

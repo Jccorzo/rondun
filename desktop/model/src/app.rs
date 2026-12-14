@@ -9,16 +9,21 @@ use std::collections::BTreeMap;
 
 use api::error::{Current, ErrorBody};
 use api::feed::{FeedKind, POLL_EVERY_MS};
-use api::local::{RepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView};
+use api::local::{
+    LocalFileCreate, LocalRepository, LocalRepositoryAdd, LocalSessionPlan, LocalSessionWorkspace,
+    LocalSessionsSummary, RepositoriesAnswer, ScanRepositoriesAnswer, SetupApply,
+    SetupPreviewRequest, SetupPreviewView,
+};
 use api::project::{
     FolderDecision, FollowSet, LocalFileRestore, LocalFileVersions, LocalProjectFiles,
     LocalProjects, ProjectShare,
 };
-use api::requests::{Board, One, TakeoverOffer, ToolsAnswer};
+use api::requests::{Board, One, TakeoverOffer, TeamCreate, ToolsAnswer};
 use api::routes::{self, Method};
-use api::views::{TakeoverView, ToolView};
+use api::views::{SettingsView, TakeoverView, TeamView, ToolView};
 use api::{
-    LOCAL_TEAM, OpenWord, ProjectFileId, ProjectId, RepositoryId, SessionId, TakeoverId, Time,
+    LOCAL_TEAM, OpenWord, ProjectFileId, ProjectId, RepositoryId, SessionId, TakeoverId, TeamId,
+    Time,
 };
 use rules::ClosedList;
 use rules::Millis;
@@ -32,14 +37,14 @@ use serde::de::DeserializeOwned;
 use crate::account::{Account, Code};
 use crate::clock::Offset;
 use crate::connection::Connection;
-use crate::files::{Act, ActMove, Button, FileHistory, Files, ProjectAsk};
+use crate::files::{Act, ActMove, Button, FileHistory, Files, FilesViewMode, ProjectAsk};
 use crate::load::{Failure, Load};
 use crate::login::StartAtLogin;
 use crate::now::{Order, ProjectNames, Row, rows};
 use crate::review::{Folder, Refused, Review, ReviewMove};
 use crate::tray::Tray;
 use crate::updates::{AppUpdate, Reach, UpdateOut};
-use crate::work::{Continue, ContinueMove, WorkScreen, continue_command};
+use crate::work::{Continue, ContinueMove, WorkScreen, WorkTab, continue_command};
 
 /// The window's sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
@@ -47,15 +52,57 @@ pub enum Section {
     #[default]
     Now,
     History,
-    /// Project files on this computer.
+    /// Projects and project files on this computer.
     Files,
+    /// Coding providers connected to rondun.
     Tools,
+    /// App preferences, account & teams, repository policies, and cloud keys.
+    Settings,
+}
+
+/// Which step of the 4-step guided onboarding flow is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
+pub enum OnboardingStep {
+    #[default]
+    SignIn,
+    Providers,
+    LinkRepo,
+    TryIt,
+}
+
+/// Interactive handover demo state on Step 4 of onboarding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
+pub enum DemoPhase {
+    #[default]
+    Working,
+    Stopped,
+    Continued,
+}
+
+/// Which tab of Settings is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Account,
+    Policies,
+    CloudKeys,
+}
+
+/// The appearance preference in Settings → General.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// What the window shows. Screens with their own state carry it here, in one place.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
-    /// First open: what it does, and one button.
+    /// Guided 4-step first-open onboarding.
     Welcome,
     Section(Section),
     Review(Review),
@@ -87,6 +134,22 @@ pub enum Target {
     ProjectAct(ProjectId, Button),
     /// Restoring a version of a file.
     Restore(ProjectFileId),
+    /// Per-session plan progress and live project usage.
+    SessionsSummary,
+    /// Full saved plan of an opened session.
+    SessionPlan(SessionId),
+    /// Live project workspace access and file touches of an opened session.
+    SessionWorkspace(SessionId),
+    /// Scan home folders for git repositories.
+    RepositoriesScan,
+    /// Link a folder/repo to a team/project.
+    RepositoryAdd,
+    /// Create a new team from the desktop app.
+    TeamCreate,
+    /// Create a new file inside an opened project.
+    ProjectFileCreate(ProjectId),
+    /// Read-only live repository settings for Settings → Policies.
+    RepoSettings(RepositoryId),
 }
 
 /// A request for the link to send.
@@ -155,6 +218,10 @@ pub enum Out {
     Relaunch,
     /// Stop the core and start it again from the installed command.
     RestartCore,
+    /// Open the OS folder picker and answer with [`Msg::FolderPicked`].
+    PickFolder,
+    /// Apply the requested appearance theme.
+    SetTheme(ThemeChoice),
 }
 
 /// What comes in.
@@ -320,6 +387,101 @@ pub enum Msg {
         end: rules::update::Update,
     },
     RelaunchFailed(String),
+    /// Guided onboarding moves.
+    SetOnboardingStep {
+        step: OnboardingStep,
+        now: Millis,
+    },
+    ChooseLocalOnly,
+    FinishOnboarding {
+        now: Millis,
+    },
+    SetDemoPhase(DemoPhase),
+    ToggleOnboardingCli,
+    /// Opens Session Detail directly on the Handover tab with picker open.
+    OpenWorkHandover {
+        session: SessionId,
+    },
+    SetWorkTab(WorkTab),
+    /// Project file tree & search & file creation.
+    SetFilesViewMode(FilesViewMode),
+    ToggleDir(String),
+    SetFileSearch(String),
+    OpenNewFile,
+    CloseNewFile,
+    SetNewFilePath(String),
+    SetNewFileContent(String),
+    CreateNewFile {
+        now: Millis,
+    },
+    /// Sidebar workspace / team switcher & native team creation.
+    ToggleTeamMenu,
+    CloseTeamMenu,
+    SelectTeam(Option<TeamId>),
+    OpenCreateTeam,
+    CloseCreateTeam,
+    SetCreateTeamName(String),
+    CreateTeam {
+        now: Millis,
+    },
+    /// Add repo / folder modal.
+    OpenAddRepo {
+        now: Millis,
+    },
+    CloseAddRepo,
+    PickFolder,
+    FolderPicked(Option<String>),
+    SetAddRepoFolder(String),
+    SetAddRepoTeam(Option<TeamId>),
+    SetAddRepoProject(Option<ProjectId>),
+    SetAddRepoProjectName(String),
+    ToggleAddRepoCli,
+    SubmitAddRepo {
+        now: Millis,
+    },
+    /// Settings tabs & theme.
+    SetSettingsTab {
+        tab: SettingsTab,
+        now: Millis,
+    },
+    SelectSettingsRepo {
+        repo: RepositoryId,
+        now: Millis,
+    },
+    SetTheme(ThemeChoice),
+}
+
+/// Modal state for linking a local git repository or plain folder from the UI.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct AddRepoState {
+    pub open: bool,
+    pub scanned: Load<ScanRepositoriesAnswer>,
+    pub folder: String,
+    pub team: Option<TeamId>,
+    pub project: Option<ProjectId>,
+    pub project_name: String,
+    pub show_cli: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+/// Modal state for creating a new team natively from the desktop app.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct CreateTeamState {
+    pub open: bool,
+    pub name: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+/// Modal state for creating a new file in an opened project.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct NewFileState {
+    pub open: bool,
+    pub path: String,
+    pub content: String,
+    pub busy: bool,
+    pub error: Option<String>,
 }
 
 /// The app's state.
@@ -331,6 +493,7 @@ pub struct AppModel {
     pub tools: Load<ToolsAnswer>,
     pub repositories: Load<RepositoriesAnswer>,
     pub boards: BTreeMap<RepositoryId, Load<Board>>,
+    pub sessions_summary: Load<LocalSessionsSummary>,
     pub order: Order,
     pub tray: Tray,
     pub reduce_motion: bool,
@@ -341,6 +504,24 @@ pub struct AppModel {
     pub files: Files,
     /// Updates of rondun.
     pub update: AppUpdate,
+    /// Guided onboarding state.
+    pub onboarding_step: OnboardingStep,
+    pub onboarding_return: bool,
+    pub local_only_chosen: bool,
+    pub ob_demo_phase: DemoPhase,
+    pub ob_show_cli: bool,
+    /// Active team filter (`None` = all workspaces).
+    pub active_team: Option<TeamId>,
+    pub team_menu_open: bool,
+    /// Settings state.
+    pub settings_tab: SettingsTab,
+    pub settings_repo: Option<RepositoryId>,
+    pub repo_settings: BTreeMap<RepositoryId, Load<SettingsView>>,
+    pub theme_choice: ThemeChoice,
+    /// Modals.
+    pub add_repo: AddRepoState,
+    pub create_team: CreateTeamState,
+    pub new_file: NewFileState,
     /// The last word seen per session, to notify once when one stops or goes quiet.
     seen_words: BTreeMap<SessionId, String>,
     pending: BTreeMap<u64, Target>,
@@ -360,6 +541,7 @@ impl AppModel {
             tools: Load::Idle,
             repositories: Load::Idle,
             boards: BTreeMap::new(),
+            sessions_summary: Load::Idle,
             order: Order::default(),
             tray: Tray::default(),
             reduce_motion: false,
@@ -367,6 +549,20 @@ impl AppModel {
             account: Account::default(),
             files: Files::default(),
             update: AppUpdate::default(),
+            onboarding_step: OnboardingStep::SignIn,
+            onboarding_return: false,
+            local_only_chosen: false,
+            ob_demo_phase: DemoPhase::Working,
+            ob_show_cli: false,
+            active_team: None,
+            team_menu_open: false,
+            settings_tab: SettingsTab::General,
+            settings_repo: None,
+            repo_settings: BTreeMap::new(),
+            theme_choice: ThemeChoice::System,
+            add_repo: AddRepoState::default(),
+            create_team: CreateTeamState::default(),
+            new_file: NewFileState::default(),
             seen_words: BTreeMap::new(),
             pending: BTreeMap::new(),
             next_generation: 1,
@@ -565,6 +761,188 @@ impl AppModel {
         );
     }
 
+    fn read_sessions_summary(&mut self, out: &mut Vec<Out>, now: Millis) {
+        let g = self.ask(
+            out,
+            Target::SessionsSummary,
+            "local_sessions_summary",
+            &[],
+            None,
+        );
+        self.sessions_summary = std::mem::take(&mut self.sessions_summary).request(g, now);
+    }
+
+    fn read_session_plan(&mut self, out: &mut Vec<Out>, session: &SessionId, now: Millis) {
+        let g = self.ask(
+            out,
+            Target::SessionPlan(session.clone()),
+            "local_session_plan",
+            &[session.as_str()],
+            None,
+        );
+        if let Screen::Work(w) = &mut self.screen
+            && &w.session == session
+        {
+            w.plan = std::mem::take(&mut w.plan).request(g, now);
+        }
+    }
+
+    fn read_session_workspace(&mut self, out: &mut Vec<Out>, session: &SessionId, now: Millis) {
+        let g = self.ask(
+            out,
+            Target::SessionWorkspace(session.clone()),
+            "local_session_workspace",
+            &[session.as_str()],
+            None,
+        );
+        if let Screen::Work(w) = &mut self.screen
+            && &w.session == session
+        {
+            w.workspace = std::mem::take(&mut w.workspace).request(g, now);
+        }
+    }
+
+    fn scan_repositories(&mut self, out: &mut Vec<Out>, now: Millis) {
+        let g = self.ask(
+            out,
+            Target::RepositoriesScan,
+            "local_repositories_scan",
+            &[],
+            None,
+        );
+        self.add_repo.scanned = std::mem::take(&mut self.add_repo.scanned).request(g, now);
+    }
+
+    fn read_repo_settings(&mut self, out: &mut Vec<Out>, repo: &RepositoryId, now: Millis) {
+        let team = self
+            .repositories
+            .data()
+            .and_then(|r| {
+                r.repositories
+                    .iter()
+                    .find(|l| &l.repository.id == repo)
+                    .and_then(|l| l.team.as_ref())
+            })
+            .map(|t| t.as_str().to_owned());
+        let Some(team) = team else {
+            return;
+        };
+        if team == LOCAL_TEAM {
+            return;
+        }
+        let g = self.ask(
+            out,
+            Target::RepoSettings(repo.clone()),
+            "settings",
+            &[team.as_str(), repo.as_str()],
+            None,
+        );
+        let load = self.repo_settings.remove(repo).unwrap_or_default();
+        self.repo_settings
+            .insert(repo.clone(), load.request(g, now));
+    }
+
+    /// Live per-project `(active_writing, active_reading)` session counts from `sessions_summary`.
+    pub fn project_activity(&self) -> BTreeMap<ProjectId, (u32, u32)> {
+        let mut counts: BTreeMap<ProjectId, (u32, u32)> = BTreeMap::new();
+        let active_ids: std::collections::BTreeSet<SessionId> = self
+            .rows()
+            .into_iter()
+            .filter(|r| r.group != crate::now::Group::Ended)
+            .map(|r| r.session)
+            .collect();
+        if let Some(summary) = self.sessions_summary.data() {
+            for s in &summary.sessions {
+                if !active_ids.is_empty() && !active_ids.contains(&s.session) {
+                    continue;
+                }
+                for p in &s.writing_projects {
+                    counts.entry(p.id.clone()).or_default().0 += 1;
+                }
+                for p in &s.reading_projects {
+                    counts.entry(p.id.clone()).or_default().1 += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    /// Repositories on this machine not yet paired with any project.
+    pub fn unlinked_repositories(&self) -> Vec<crate::files::UnlinkedRepoProps> {
+        let paired: std::collections::BTreeSet<&RepositoryId> = self
+            .files
+            .views()
+            .iter()
+            .flat_map(|v| v.repositories.iter().map(|r| &r.id))
+            .collect();
+        self.repositories
+            .data()
+            .map(|r| {
+                r.repositories
+                    .iter()
+                    .filter(|l| !paired.contains(&l.repository.id))
+                    .map(|l| crate::files::UnlinkedRepoProps {
+                        id: l.repository.id.as_str().to_owned(),
+                        name: l.repository.name.clone(),
+                        folder: l.folder.clone(),
+                        is_git: l.is_git,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The active team's name for headers and the menu bar popover.
+    pub fn active_team_name(&self) -> Option<String> {
+        let me = self.account.signed_in()?;
+        if let Some(id) = &self.active_team {
+            return me
+                .teams
+                .iter()
+                .find(|t| &t.id == id)
+                .map(|t| t.name.clone());
+        }
+        me.teams
+            .iter()
+            .find(|t| t.is_personal)
+            .or_else(|| me.teams.first())
+            .map(|t| t.name.clone())
+    }
+
+    /// Per-session compact plan badges (`"done/total"`) for the macOS menu bar popover.
+    pub fn plan_badges(&self) -> BTreeMap<SessionId, String> {
+        let mut out = BTreeMap::new();
+        if let Some(summary) = self.sessions_summary.data() {
+            for s in &summary.sessions {
+                if let Some(p) = &s.plan {
+                    let total = p.done + p.in_progress + p.pending;
+                    if total > 0 {
+                        out.insert(s.session.clone(), format!("{}/{total}", p.done));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Provider status strip entries for the macOS menu bar popover.
+    pub fn menu_providers(&self) -> Vec<crate::menu::MenuProvider> {
+        let mut out: Vec<crate::menu::MenuProvider> = self
+            .tool_views()
+            .iter()
+            .map(|t| crate::menu::MenuProvider {
+                word: t.tool.as_str().to_owned(),
+                name: crate::now::agent_name(&t.tool),
+                connected: matches!(
+                    t.connection.known(),
+                    Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)
+                ),
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
     /// The one update function.
     pub fn update(&mut self, msg: Msg) -> Vec<Out> {
         let mut out = Vec::new();
@@ -590,6 +968,7 @@ impl AppModel {
                 self.read_tools(&mut out, now);
                 self.read_repositories(&mut out, now);
                 self.read_projects(&mut out, now);
+                self.read_sessions_summary(&mut out, now);
                 // A list or history asked while the core was away was never answered.
                 let lists: Vec<ProjectId> = self.files.lists.keys().cloned().collect();
                 for p in lists {
@@ -650,6 +1029,9 @@ impl AppModel {
                     self.read_tools(&mut out, now);
                 }
                 self.read_board(&mut out, repository, now);
+                if !self.sessions_summary.is_waiting() {
+                    self.read_sessions_summary(&mut out, now);
+                }
             }
             Msg::Tick { now } => {
                 self.now = now;
@@ -676,6 +1058,9 @@ impl AppModel {
                     if !self.files.projects.is_waiting() {
                         self.read_projects(&mut out, now);
                     }
+                    if !self.sessions_summary.is_waiting() {
+                        self.read_sessions_summary(&mut out, now);
+                    }
                     if let Screen::Work(w) = &self.screen
                         && let Continue::Waiting { takeover, .. } = &w.cont
                     {
@@ -687,32 +1072,41 @@ impl AppModel {
                 }
             }
             Msg::LookForTools { now } => {
+                self.onboarding_return = false;
                 self.screen = Screen::Section(Section::Tools);
                 self.read_tools(&mut out, now);
             }
             Msg::Show { section, now } => {
+                self.team_menu_open = false;
+                self.onboarding_return = false;
                 self.screen = Screen::Section(section);
                 if section == Section::Tools && !self.tools.is_waiting() {
                     self.read_tools(&mut out, now);
                 }
-                if section == Section::Tools {
-                    // A sign-in made with the command shows when Tools opens.
+                if matches!(section, Section::Tools | Section::Settings) {
+                    // A sign-in made with the command shows when Providers or Settings opens.
                     self.read_account(&mut out);
+                }
+                if section == Section::Settings && self.settings_tab == SettingsTab::Policies {
+                    self.ensure_settings_repo(&mut out, now);
                 }
                 if section == Section::Files {
                     // The tab shows every project; a project opened before is closed.
                     self.files.open = None;
                     self.files.history = None;
+                    self.files.search.clear();
                     if !self.files.projects.is_waiting() {
                         self.read_projects(&mut out, now);
                     }
                 }
             }
             Msg::Connect { tool, now } => {
-                self.open_review(&mut out, tool, SetupChange::Connect, None, now)
+                self.onboarding_return = self.screen == Screen::Welcome;
+                self.open_review(&mut out, tool, SetupChange::Connect, None, now);
             }
             Msg::Disconnect { tool, now } => {
-                self.open_review(&mut out, tool, SetupChange::Disconnect, None, now)
+                self.onboarding_return = self.screen == Screen::Welcome;
+                self.open_review(&mut out, tool, SetupChange::Disconnect, None, now);
             }
             Msg::SetScope { folder, now } => {
                 let open = match &self.screen {
@@ -747,29 +1141,80 @@ impl AppModel {
                 }
             }
             Msg::CancelReview => {
-                self.screen = Screen::Section(Section::Tools);
+                if self.onboarding_return {
+                    self.onboarding_return = false;
+                    self.screen = Screen::Welcome;
+                } else {
+                    self.screen = Screen::Section(Section::Tools);
+                }
             }
             Msg::OpenWork { session } => {
+                let return_to = if self.screen == Screen::Section(Section::History) {
+                    Section::History
+                } else {
+                    Section::Now
+                };
+                let sid = session.clone();
                 self.screen = Screen::Work(WorkScreen {
                     session,
                     cont: Continue::Closed,
+                    tab: WorkTab::Plan,
+                    return_to,
+                    plan: Load::Idle,
+                    workspace: Load::Idle,
                 });
-                // Its project's files say whether the session has a saved plan.
                 let now = self.now;
                 self.read_wanted_lists(&mut out, now);
+                self.read_session_plan(&mut out, &sid, now);
+                self.read_session_workspace(&mut out, &sid, now);
+            }
+            Msg::OpenWorkHandover { session } => {
+                let return_to = if self.screen == Screen::Section(Section::History) {
+                    Section::History
+                } else {
+                    Section::Now
+                };
+                let sid = session.clone();
+                self.screen = Screen::Work(WorkScreen {
+                    session,
+                    cont: Continue::Picking { tool: None },
+                    tab: WorkTab::Handover,
+                    return_to,
+                    plan: Load::Idle,
+                    workspace: Load::Idle,
+                });
+                let now = self.now;
+                self.read_wanted_lists(&mut out, now);
+                self.read_session_plan(&mut out, &sid, now);
+                self.read_session_workspace(&mut out, &sid, now);
+            }
+            Msg::SetWorkTab(tab) => {
+                if let Screen::Work(w) = &mut self.screen {
+                    w.tab = tab;
+                    if tab == WorkTab::Handover && w.cont == Continue::Closed {
+                        w.cont = Continue::Picking { tool: None };
+                    }
+                }
             }
             Msg::Back => {
                 if self.screen == Screen::Section(Section::Files) && self.files.open.is_some() {
                     self.files.open = None;
                     self.files.history = None;
+                    self.files.search.clear();
                     return out;
                 }
                 self.screen = Screen::Section(match &self.screen {
                     Screen::Review(_) | Screen::FirstSteps { .. } => Section::Tools,
+                    Screen::Work(w) => w.return_to,
                     _ => Section::Now,
                 });
             }
-            Msg::OpenContinue => self.move_continue(ContinueMove::Open),
+            Msg::OpenContinue => {
+                if let Screen::Work(w) = &mut self.screen {
+                    w.tab = WorkTab::Handover;
+                }
+                self.move_continue(ContinueMove::Open);
+            }
             Msg::PickTool(tool) => self.move_continue(ContinueMove::Pick(tool)),
             Msg::Continue { takeover, now: _ } => self.start_continue(&mut out, takeover),
             Msg::OpenTerminal => {
@@ -788,19 +1233,26 @@ impl AppModel {
                 }
             }
             Msg::CancelContinue { now: _ } => {
-                if let Screen::Work(w) = &self.screen
-                    && let Continue::Waiting { takeover, .. } = &w.cont
-                    && let Some(repo) = self.repo_of(&w.session)
-                {
-                    let id = takeover.id.clone();
-                    let g = self.ask(
-                        &mut out,
-                        Target::Cancel,
-                        "takeover_cancel",
-                        &[LOCAL_TEAM, repo.as_str(), id.as_str()],
-                        None,
-                    );
-                    self.move_continue(ContinueMove::Cancel { generation: g });
+                if let Screen::Work(w) = &self.screen {
+                    match &w.cont {
+                        Continue::Picking { .. } => {
+                            self.move_continue(ContinueMove::Close);
+                        }
+                        Continue::Waiting { takeover, .. } => {
+                            if let Some(repo) = self.repo_of(&w.session) {
+                                let id = takeover.id.clone();
+                                let g = self.ask(
+                                    &mut out,
+                                    Target::Cancel,
+                                    "takeover_cancel",
+                                    &[LOCAL_TEAM, repo.as_str(), id.as_str()],
+                                    None,
+                                );
+                                self.move_continue(ContinueMove::Cancel { generation: g });
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             Msg::Copy(text) => out.push(Out::Copy(text)),
@@ -1006,10 +1458,246 @@ impl AppModel {
                 generation,
                 read,
                 failed,
-            } => self.account.answered(generation, read, failed),
+            } => {
+                let was_signed_in = self.account.signed_in().is_some();
+                self.account.answered(generation, read, failed);
+                if let Some(me) = self.account.signed_in() {
+                    if self.active_team.is_none() {
+                        self.active_team = me
+                            .teams
+                            .iter()
+                            .find(|t| t.is_personal)
+                            .or_else(|| me.teams.first())
+                            .map(|t| t.id.clone());
+                    }
+                    if !was_signed_in
+                        && self.screen == Screen::Welcome
+                        && self.onboarding_step == OnboardingStep::SignIn
+                    {
+                        self.onboarding_step = OnboardingStep::Providers;
+                        let now = self.now;
+                        self.read_tools(&mut out, now);
+                    }
+                }
+            }
             Msg::OpenUrl(url) => out.push(Out::OpenUrl(url)),
+            Msg::SetOnboardingStep { step, now } => {
+                self.onboarding_step = step;
+                if step == OnboardingStep::Providers && !self.tools.is_waiting() {
+                    self.read_tools(&mut out, now);
+                }
+                if step == OnboardingStep::LinkRepo && !self.add_repo.scanned.is_waiting() {
+                    self.scan_repositories(&mut out, now);
+                }
+            }
+            Msg::ChooseLocalOnly => {
+                self.local_only_chosen = true;
+                self.onboarding_step = OnboardingStep::Providers;
+            }
+            Msg::FinishOnboarding { now } => {
+                self.local_only_chosen = true;
+                self.onboarding_return = false;
+                self.screen = Screen::Section(Section::Now);
+                if !self.files.projects.is_waiting() {
+                    self.read_projects(&mut out, now);
+                }
+                if !self.repositories.is_waiting() {
+                    self.read_repositories(&mut out, now);
+                }
+            }
+            Msg::SetDemoPhase(phase) => self.ob_demo_phase = phase,
+            Msg::ToggleOnboardingCli => self.ob_show_cli = !self.ob_show_cli,
+            Msg::SetFilesViewMode(mode) => self.files.view_mode = mode,
+            Msg::ToggleDir(dir) => {
+                if !self.files.collapsed_dirs.remove(&dir) {
+                    self.files.collapsed_dirs.insert(dir);
+                }
+            }
+            Msg::SetFileSearch(q) => self.files.search = q,
+            Msg::OpenNewFile => {
+                self.new_file = NewFileState {
+                    open: true,
+                    path: "notes/".into(),
+                    content: String::new(),
+                    busy: false,
+                    error: None,
+                };
+            }
+            Msg::CloseNewFile => self.new_file.open = false,
+            Msg::SetNewFilePath(p) => self.new_file.path = p,
+            Msg::SetNewFileContent(c) => self.new_file.content = c,
+            Msg::CreateNewFile { now: _ } => {
+                let path = self.new_file.path.trim().to_owned();
+                if path.is_empty() || path.ends_with('/') {
+                    self.new_file.error = Some("Enter a file path such as notes/brief.md.".into());
+                } else if let Some(project) = self.files.open.clone()
+                    && self.connection.may_write()
+                    && !self.new_file.busy
+                {
+                    self.new_file.busy = true;
+                    self.new_file.error = None;
+                    let body = LocalFileCreate {
+                        path,
+                        content: self.new_file.content.clone(),
+                    };
+                    self.ask(
+                        &mut out,
+                        Target::ProjectFileCreate(project.clone()),
+                        "local_project_file_create",
+                        &[project.as_str()],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::ToggleTeamMenu => self.team_menu_open = !self.team_menu_open,
+            Msg::CloseTeamMenu => self.team_menu_open = false,
+            Msg::SelectTeam(team) => {
+                self.active_team = team;
+                self.team_menu_open = false;
+            }
+            Msg::OpenCreateTeam => {
+                self.team_menu_open = false;
+                self.create_team = CreateTeamState {
+                    open: true,
+                    name: String::new(),
+                    busy: false,
+                    error: None,
+                };
+            }
+            Msg::CloseCreateTeam => self.create_team.open = false,
+            Msg::SetCreateTeamName(name) => self.create_team.name = name,
+            Msg::CreateTeam { now: _ } => {
+                let name = self.create_team.name.trim().to_owned();
+                if name.is_empty() {
+                    self.create_team.error = Some("Enter a team name.".into());
+                } else if self.connection.may_write() && !self.create_team.busy {
+                    self.create_team.busy = true;
+                    self.create_team.error = None;
+                    let body = TeamCreate { name };
+                    self.ask(
+                        &mut out,
+                        Target::TeamCreate,
+                        "local_team_create",
+                        &[],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::OpenAddRepo { now } => {
+                self.team_menu_open = false;
+                let default_team = self.active_team.clone();
+                self.add_repo.open = true;
+                self.add_repo.team = default_team;
+                self.add_repo.error = None;
+                self.add_repo.busy = false;
+                self.scan_repositories(&mut out, now);
+            }
+            Msg::CloseAddRepo => self.add_repo.open = false,
+            Msg::PickFolder => out.push(Out::PickFolder),
+            Msg::FolderPicked(Some(folder)) => {
+                let base = folder
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("project")
+                    .to_owned();
+                self.add_repo.folder = folder;
+                if self.add_repo.project.is_none() && self.add_repo.project_name.is_empty() {
+                    self.add_repo.project_name = rules::project::name_from(&base);
+                }
+                self.add_repo.error = None;
+            }
+            Msg::FolderPicked(None) => {}
+            Msg::SetAddRepoFolder(folder) => {
+                let base = folder
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("")
+                    .to_owned();
+                self.add_repo.folder = folder;
+                if self.add_repo.project.is_none() && !base.is_empty() {
+                    self.add_repo.project_name = rules::project::name_from(&base);
+                }
+                self.add_repo.error = None;
+            }
+            Msg::SetAddRepoTeam(team) => self.add_repo.team = team,
+            Msg::SetAddRepoProject(project) => {
+                self.add_repo.project = project;
+                if self.add_repo.project.is_some() {
+                    self.add_repo.project_name.clear();
+                }
+            }
+            Msg::SetAddRepoProjectName(name) => {
+                self.add_repo.project = None;
+                self.add_repo.project_name = name;
+            }
+            Msg::ToggleAddRepoCli => self.add_repo.show_cli = !self.add_repo.show_cli,
+            Msg::SubmitAddRepo { now: _ } => {
+                let folder = self.add_repo.folder.trim().to_owned();
+                if folder.is_empty() {
+                    self.add_repo.error = Some("Choose a folder or repository first.".into());
+                } else if self.connection.may_write() && !self.add_repo.busy {
+                    self.add_repo.busy = true;
+                    self.add_repo.error = None;
+                    let project_name = if self.add_repo.project.is_none() {
+                        let n = self.add_repo.project_name.trim();
+                        (!n.is_empty()).then(|| n.to_owned())
+                    } else {
+                        None
+                    };
+                    let body = LocalRepositoryAdd {
+                        folder,
+                        team: self.add_repo.team.clone(),
+                        project: self.add_repo.project.clone(),
+                        project_name,
+                    };
+                    self.ask(
+                        &mut out,
+                        Target::RepositoryAdd,
+                        "local_repository_add",
+                        &[],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::SetSettingsTab { tab, now } => {
+                self.settings_tab = tab;
+                if tab == SettingsTab::Account {
+                    self.read_account(&mut out);
+                }
+                if tab == SettingsTab::Policies {
+                    self.ensure_settings_repo(&mut out, now);
+                }
+            }
+            Msg::SelectSettingsRepo { repo, now } => {
+                self.settings_repo = Some(repo.clone());
+                self.read_repo_settings(&mut out, &repo, now);
+            }
+            Msg::SetTheme(choice) => {
+                self.theme_choice = choice;
+                out.push(Out::SetTheme(choice));
+            }
         }
         out
+    }
+
+    fn ensure_settings_repo(&mut self, out: &mut Vec<Out>, now: Millis) {
+        let selected = self.settings_repo.clone().or_else(|| {
+            self.repositories.data().and_then(|r| {
+                r.repositories
+                    .iter()
+                    .find(|l| l.team.is_some())
+                    .or_else(|| r.repositories.first())
+                    .map(|l| l.repository.id.clone())
+            })
+        });
+        if let Some(repo) = selected {
+            self.settings_repo = Some(repo.clone());
+            if !self.repo_settings.get(&repo).is_some_and(Load::is_waiting) {
+                self.read_repo_settings(out, &repo, now);
+            }
+        }
     }
 
     /// A project's button was pressed: send it unless that button is busy or writes are off.
@@ -1222,11 +1910,17 @@ impl AppModel {
                     result: r,
                 });
                 if let Screen::Review(Review::Done { tool, change }) = &self.screen {
-                    // The change is on disk: leave the review, and read the tools again.
-                    self.screen = match (change, tool.tool.known()) {
-                        (SetupChange::Connect, Some(t)) => Screen::FirstSteps { tool: t },
-                        _ => Screen::Section(Section::Tools),
-                    };
+                    // The change is on disk: leave the review, and read the providers again.
+                    if self.onboarding_return {
+                        self.onboarding_return = false;
+                        self.screen = Screen::Welcome;
+                        self.onboarding_step = OnboardingStep::Providers;
+                    } else {
+                        self.screen = match (change, tool.tool.known()) {
+                            (SetupChange::Connect, Some(t)) => Screen::FirstSteps { tool: t },
+                            _ => Screen::Section(Section::Tools),
+                        };
+                    }
                     self.read_tools(out, now);
                 }
             }
@@ -1363,6 +2057,103 @@ impl AppModel {
                     };
                 }
             }
+            Target::SessionsSummary => {
+                let r = parse::<LocalSessionsSummary>(result).map_err(|(f, _)| f);
+                self.sessions_summary =
+                    std::mem::take(&mut self.sessions_summary).answer(id, r, now);
+            }
+            Target::SessionPlan(session) => {
+                let r = parse::<One<LocalSessionPlan>>(result)
+                    .map(|o| o.view)
+                    .map_err(|(f, _)| f);
+                if let Screen::Work(w) = &mut self.screen
+                    && w.session == session
+                {
+                    w.plan = std::mem::take(&mut w.plan).answer(id, r, now);
+                }
+            }
+            Target::SessionWorkspace(session) => {
+                let r = parse::<One<LocalSessionWorkspace>>(result)
+                    .map(|o| o.view)
+                    .map_err(|(f, _)| f);
+                if let Screen::Work(w) = &mut self.screen
+                    && w.session == session
+                {
+                    w.workspace = std::mem::take(&mut w.workspace).answer(id, r, now);
+                }
+            }
+            Target::RepositoriesScan => {
+                let r = parse::<ScanRepositoriesAnswer>(result).map_err(|(f, _)| f);
+                self.add_repo.scanned =
+                    std::mem::take(&mut self.add_repo.scanned).answer(id, r, now);
+            }
+            Target::RepositoryAdd => {
+                self.add_repo.busy = false;
+                match parse::<One<LocalRepository>>(result) {
+                    Ok(_) => {
+                        self.add_repo.open = false;
+                        self.add_repo.folder.clear();
+                        self.add_repo.project_name.clear();
+                        self.add_repo.project = None;
+                        self.add_repo.error = None;
+                        self.read_repositories(out, now);
+                        self.read_projects(out, now);
+                        if self.screen == Screen::Welcome
+                            && self.onboarding_step == OnboardingStep::LinkRepo
+                        {
+                            self.onboarding_step = OnboardingStep::TryIt;
+                        }
+                    }
+                    Err((f, _)) => {
+                        self.add_repo.error = Some(f.message);
+                    }
+                }
+            }
+            Target::TeamCreate => {
+                self.create_team.busy = false;
+                match parse::<One<TeamView>>(result) {
+                    Ok(one) => {
+                        self.active_team = Some(one.view.id);
+                        self.create_team.open = false;
+                        self.create_team.name.clear();
+                        self.create_team.error = None;
+                        self.read_account(out);
+                    }
+                    Err((f, _)) => {
+                        self.create_team.error = Some(f.message);
+                    }
+                }
+            }
+            Target::ProjectFileCreate(project) => {
+                self.new_file.busy = false;
+                match parse::<One<api::project::LocalFileView>>(result) {
+                    Ok(one) => {
+                        self.new_file.open = false;
+                        self.new_file.path.clear();
+                        self.new_file.content.clear();
+                        self.new_file.error = None;
+                        self.read_files(out, project.clone(), now);
+                        self.read_projects(out, now);
+                        self.files.history = Some(FileHistory {
+                            project,
+                            file: one.view.id,
+                            versions: Load::Idle,
+                            restore: Act::Idle,
+                        });
+                        self.read_versions(out, now);
+                    }
+                    Err((f, _)) => {
+                        self.new_file.error = Some(f.message);
+                    }
+                }
+            }
+            Target::RepoSettings(repo) => {
+                let r = parse::<One<SettingsView>>(result)
+                    .map(|o| o.view)
+                    .map_err(|(f, _)| f);
+                let load = self.repo_settings.remove(&repo).unwrap_or_default();
+                self.repo_settings.insert(repo, load.answer(id, r, now));
+            }
         }
     }
 
@@ -1481,6 +2272,11 @@ impl AppModel {
     /// are in.
     pub fn welcome_if_first_open(&mut self) {
         if self.is_first_open() && self.screen == Screen::Section(Section::Now) {
+            self.onboarding_step = if self.account.signed_in().is_some() {
+                OnboardingStep::Providers
+            } else {
+                OnboardingStep::SignIn
+            };
             self.screen = Screen::Welcome;
         }
     }

@@ -124,16 +124,16 @@ fn welcome() {
 }
 
 fn tools_found() {
-    check("tools-found", scenes::tools_found(), &["Tools"]);
+    check("tools-found", scenes::tools_found(), &["Providers"]);
 }
 
 fn tools_connected() {
-    check("tools-connected", scenes::tools_connected(), &["Tools"]);
+    check("tools-connected", scenes::tools_connected(), &["Providers"]);
 }
 
 fn tools_up_to_date() {
-    let scene = scenes::tools_update(Ok(None));
-    assert_eq!(tools(&scene).update.line, "rondun 0.1.2 · Up to date");
+    let scene = scenes::settings_update(Ok(None));
+    assert_eq!(settings(&scene).update.line, "rondun 0.1.2 · Up to date");
     check_without(
         "tools-up-to-date",
         scene,
@@ -143,8 +143,8 @@ fn tools_up_to_date() {
 }
 
 fn tools_update_ready() {
-    let scene = scenes::tools_update(Ok(Some("0.1.3")));
-    assert_eq!(tools(&scene).update.line, "rondun 0.1.3 is ready");
+    let scene = scenes::settings_update(Ok(Some("0.1.3")));
+    assert_eq!(settings(&scene).update.line, "rondun 0.1.3 is ready");
     check_without(
         "tools-update-ready",
         scene,
@@ -154,12 +154,12 @@ fn tools_update_ready() {
 }
 
 fn tools_updating() {
-    let scene = scenes::tools_updating();
-    assert_eq!(tools(&scene).update.line, "Downloading rondun 0.1.3…");
+    let scene = scenes::settings_updating();
+    assert_eq!(settings(&scene).update.line, "Downloading rondun 0.1.3…");
     check_without(
         "tools-updating",
         scene,
-        &["Tools"],
+        &["Settings"],
         &["Update", "Check for updates", "Try again"],
     );
 }
@@ -169,28 +169,28 @@ fn tools_update_failed() {
         "Couldn't read the list of versions: https://rondun.com/download/versions.json: timed out";
     check(
         "tools-update-failed",
-        scenes::tools_update(Err(why)),
+        scenes::settings_update(Err(why)),
         &["Try again", why],
     );
 }
 
 fn tools_dev_build() {
-    let scene = scenes::tools_dev_build();
-    let p = tools(&scene).update;
+    let scene = scenes::settings_dev_build();
+    let p = settings(&scene).update;
     assert_eq!(p.line, "rondun 0.1.2");
     assert!(p.note.is_some());
     check_without(
         "tools-dev-build",
         scene,
-        &["Tools"],
+        &["Settings"],
         &["Update", "Check for updates", "Try again"],
     );
 }
 
-fn tools(scene: &Scene) -> desktop_model::props::ToolsProps {
+fn settings(scene: &Scene) -> desktop_model::props::SettingsProps {
     match scene.props().1 {
-        desktop_model::props::ScreenProps::Tools(t) => t,
-        _ => panic!("Tools is shown"),
+        desktop_model::props::ScreenProps::Settings(s) => s,
+        _ => panic!("Settings is shown"),
     }
 }
 
@@ -208,7 +208,7 @@ fn tools_all_found() {
 }
 
 fn review_codex() {
-    check("review-codex", scenes::review_codex(), &["Tools"]);
+    check("review-codex", scenes::review_codex(), &["Providers"]);
 }
 
 fn review() {
@@ -232,7 +232,7 @@ fn first_steps() {
 }
 
 fn now() {
-    check("now", scenes::now(), &["Now, 2 need you"]);
+    check("now", scenes::now(), &["Sessions, 2 need you"]);
 }
 
 fn now_by_project() {
@@ -248,7 +248,11 @@ fn now_empty() {
 }
 
 fn work_stopped() {
-    check("work-stopped", scenes::work_stopped(), &["Continue"]);
+    check(
+        "work-stopped",
+        scenes::work_stopped(),
+        &["Sessions, 2 need you"],
+    );
 }
 
 fn continue_picking() {
@@ -260,11 +264,15 @@ fn continue_picking() {
 }
 
 fn continue_waiting() {
-    check("continue-waiting", scenes::continue_waiting(), &[]);
+    check(
+        "continue-waiting",
+        scenes::continue_waiting(),
+        &["Continue"],
+    );
 }
 
 fn continued() {
-    check("continued", scenes::continued(), &[]);
+    check("continued", scenes::continued(), &["Continue"]);
 }
 
 fn history() {
@@ -279,7 +287,7 @@ fn files_up_to_date() {
     check(
         "files-up-to-date",
         scenes::files_up_to_date(),
-        &["shop: Up to date", "Files", "Synced on this machine"],
+        &["shop: Up to date", "Projects", "Synced on this machine"],
     );
 }
 
@@ -372,7 +380,29 @@ fn work_with_plan() {
         plan.contains(&rules::project::name_from(title)),
         "{plan} is named after {title:?}"
     );
-    check("work-with-plan", scene, &["Continue"]);
+    assert_eq!(w.plan_detail.done, 3);
+    assert_eq!(w.plan_detail.left, 3);
+    check("work-with-plan", scene, &["Sessions, 2 need you"]);
+}
+
+fn work_project_files() {
+    check(
+        "work-project-files",
+        scenes::work_project_files(),
+        &["Sessions, 2 need you"],
+    );
+}
+
+fn add_repo_modal() {
+    check(
+        "add-repo-modal",
+        scenes::add_repo_modal(),
+        &["Add repository or folder"],
+    );
+}
+
+fn welcome_try_it() {
+    check("welcome-try-it", scenes::welcome_try_it(), &[]);
 }
 
 fn now_files_need_you() {
@@ -452,6 +482,9 @@ const TESTS: &[(&str, fn())] = &[
     ("files_share_offer", files_share_offer),
     ("files_history", files_history),
     ("work_with_plan", work_with_plan),
+    ("work_project_files", work_project_files),
+    ("add_repo_modal", add_repo_modal),
+    ("welcome_try_it", welcome_try_it),
     ("now_files_need_you", now_files_need_you),
 ];
 

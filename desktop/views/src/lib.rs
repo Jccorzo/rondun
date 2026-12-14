@@ -14,6 +14,7 @@ pub mod first_steps;
 pub mod history;
 pub mod now;
 pub mod review;
+pub mod settings;
 pub mod shell;
 pub mod tools;
 pub mod welcome;

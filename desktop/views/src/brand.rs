@@ -180,9 +180,20 @@ pub const TEXT_15: Pixels = px(15.);
 pub const RADIUS_PANEL: Pixels = px(6.);
 pub const RADIUS_CONTROL: Pixels = px(4.);
 pub const RADIUS_MARK: Pixels = px(2.);
+/// Provider brand accent colours (canonical brand marks; all hex values stay in `brand.rs`).
+pub const CLAUDE_ORANGE: u32 = 0xd97757;
+pub const ANTIGRAVITY_BLUE: u32 = 0x4285f4;
+
+/// Translucent modal backdrop over the window.
+pub fn backdrop(dark: bool) -> Hsla {
+    let mut bg = color(if dark { 0x000000 } else { 0x0d0e11 });
+    bg.a = if dark { 0.62 } else { 0.42 };
+    bg
+}
+
 /// The window's size at first open.
-pub const WINDOW_W: f32 = 880.;
-pub const WINDOW_H: f32 = 620.;
+pub const WINDOW_W: f32 = 1000.;
+pub const WINDOW_H: f32 = 660.;
 
 /// The font files, embedded unmodified (brand/fonts, SIL OFL 1.1).
 pub fn fonts() -> Vec<Cow<'static, [u8]>> {

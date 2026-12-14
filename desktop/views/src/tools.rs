@@ -1,5 +1,5 @@
-//! Tools: what is on this computer, what each tool can report, and connect or disconnect. The
-//! four tools are shown the same way, in alphabetical order.
+//! Providers: what coding providers are installed on this computer, what each one reports,
+//! and Connect / Disconnect (with full file diff review before changing anything).
 
 use desktop_model::props::{Action, ToolsProps};
 use desktop_model::style::Tone;
@@ -12,6 +12,7 @@ use gpui_kit::{
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
+use crate::widgets::ProviderAvatar;
 
 #[hot_ui::hot_ui]
 pub fn render_tools(
@@ -26,7 +27,7 @@ pub fn render_tools(
         parts::loading_rows(4, pal)
     } else {
         v_flex()
-            .gap_2()
+            .gap_3()
             .children(props.rows.iter().map(|t| {
                 let s = pal.signal(t.tone);
                 let button: AnyElement = if t.can_connect {
@@ -55,128 +56,108 @@ pub fn render_tools(
                     .disabled(true)
                     .into_any_element()
                 };
-                v_flex()
+                h_flex()
                     .id(SharedString::from(format!("tool-{}", t.word)))
                     .test_support()
                     .role(Role::Group)
                     .aria_label(SharedString::from(format!("{}: {}", t.name, t.connection)))
-                    .gap_1()
+                    .gap_3()
                     .px_4()
                     .py_3()
+                    .items_start()
                     .rounded(brand::RADIUS_PANEL)
                     .border_1()
                     .border_color(c(pal.line))
+                    .child(ProviderAvatar::card(t.word.clone(), !t.found))
                     .child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(130.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(t.name.clone()),
-                            )
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
                             .child(
                                 h_flex()
-                                    .gap(px(6.))
+                                    .gap_2()
                                     .items_center()
-                                    .px(px(6.))
-                                    .h(px(22.))
-                                    .rounded(brand::RADIUS_CONTROL)
-                                    .bg(c(s.wash))
-                                    .text_color(c(s.text))
-                                    .text_size(brand::TEXT_12)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(div().size(px(7.)).rounded_full().bg(c(s.mark)))
-                                    .child(t.connection.clone()),
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(pal.ink))
+                                            .child(t.name.clone()),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(5.))
+                                            .items_center()
+                                            .px(px(6.))
+                                            .h(px(20.))
+                                            .rounded(brand::RADIUS_CONTROL)
+                                            .bg(c(s.wash))
+                                            .text_color(c(s.text))
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(div().size(px(6.)).rounded_full().bg(c(s.mark)))
+                                            .child(t.connection.clone()),
+                                    ),
                             )
-                            .child(div().flex_1())
-                            .child(button),
+                            .when(!t.reports.is_empty(), |el| {
+                                el.child(parts::quiet(t.reports.clone(), pal))
+                            })
+                            .when(!t.file.is_empty(), |el| {
+                                el.child(parts::copyable(&t.word, &t.file, pal, &on_action))
+                            }),
                     )
-                    .when(!t.reports.is_empty(), |el| {
-                        el.child(parts::quiet(t.reports.clone(), pal))
-                    })
-                    .when(!t.file.is_empty(), |el| {
-                        el.child(parts::copyable(&t.word, &t.file, pal, &on_action))
-                    })
+                    .child(button)
             }))
             .into_any_element()
     };
-    div()
+
+    v_flex()
         .id("tools")
         .size_full()
-        .overflow_y_scroll()
         .child(
-            v_flex()
-                .p_4()
+            h_flex()
+                .px_5()
+                .py_3()
                 .gap_3()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .gap_1()
-                                .child(parts::title("Tools", pal))
-                                .child(parts::quiet(
-                                    "What is on this computer, what each tool reports, and which file connecting changes. Nothing is read or written before you review it.",
-                                    pal,
-                                )),
-                        )
-                        .child(parts::plain("look-again", "Look again", Action::LookForTools, &on_action)),
-                )
-                .child(crate::account::account_part(&props.account, pal, &on_action))
-                .children(parts::look_line(&props.look, pal))
-                .when_some(props.empty.as_ref(), |el, e| {
-                    el.child(parts::empty(e, Action::LookForTools, pal, &on_action))
-                })
-                .child(rows)
-                .when_some(props.tray_line.clone(), |el, line| {
-                    el.child(parts::banner("tray", &line, Tone::Wait, pal))
-                })
+                .items_center()
+                .border_b_1()
+                .border_color(c(pal.line))
                 .child(
                     v_flex()
-                        .pt_2()
-                        .gap_1()
-                        .child(parts::heading("On this computer", pal))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(parts::body(props.login.line.clone(), pal))
-                                .when_some(props.login.button.clone(), |el, label| {
-                                    el.child(parts::plain(
-                                        "start-at-login",
-                                        label,
-                                        Action::SetStartAtLogin(props.login.turn_on),
-                                        &on_action,
-                                    ))
-                                }),
-                        )
-                        .when_some(props.login.failed.clone(), |el, why| {
-                            el.child(parts::banner("start-at-login-failed", &why, Tone::Stop, pal))
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(parts::title("Providers", pal))
+                        .child(parts::quiet(
+                            "Coding providers detected on this computer. You review every hook file before anything changes.",
+                            pal,
+                        )),
+                )
+                .child(parts::plain(
+                    "look-again",
+                    "Look again",
+                    Action::LookForTools,
+                    &on_action,
+                )),
+        )
+        .child(
+            div()
+                .id("tools-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .p_5()
+                        .gap_3()
+                        .children(parts::look_line(&props.look, pal))
+                        .when_some(props.empty.as_ref(), |el, e| {
+                            el.child(parts::empty(e, Action::LookForTools, pal, &on_action))
                         })
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(parts::body(props.update.line.clone(), pal))
-                                .when_some(props.update.button.clone(), |el, label| {
-                                    el.child(if props.update.update_now {
-                                        parts::primary("update", label, Action::Update, &on_action)
-                                    } else {
-                                        parts::plain("update", label, Action::CheckForUpdates, &on_action)
-                                    })
-                                }),
-                        )
-                        .when_some(props.update.failed.clone(), |el, why| {
-                            el.child(parts::banner("update-failed", &why, Tone::Stop, pal))
-                        })
-                        .when_some(props.update.note.clone(), |el, why| {
-                            el.child(parts::quiet(why, pal))
-                        })
-                        .children(props.settings.iter().map(|s| parts::body(s.clone(), pal))),
+                        .child(rows)
+                        .when_some(props.tray_line.clone(), |el, line| {
+                            el.child(parts::banner("tray", &line, Tone::Wait, pal))
+                        }),
                 ),
         )
         .into_any_element()

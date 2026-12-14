@@ -140,8 +140,92 @@ impl FakeFiles {
         path: &str,
         body: Option<&Value>,
     ) -> Option<(u16, Value)> {
-        let rest = path.strip_prefix("/v0/local/projects")?;
         let now = api::examples::NOW.0;
+        if method == api::Method::Get && path == "/v0/local/sessions/summary" {
+            return Some((
+                200,
+                json!({
+                    "server_time": now,
+                    "sessions": [{
+                        "session": STOPPED,
+                        "plan": {
+                            "done": 3,
+                            "in_progress": 1,
+                            "pending": 2,
+                            "dropped": 0,
+                            "current_step": "Wire retry backoff into webhook worker"
+                        },
+                        "writing_projects": [{"id": PROJECT, "name": "shop"}],
+                        "reading_projects": [{"id": "9a0e0000-0000-4000-8000-000000000002", "name": "brand"}]
+                    }]
+                }),
+            ));
+        }
+        if method == api::Method::Post && path == "/v0/local/repositories/scan" {
+            return Some((
+                200,
+                json!({
+                    "server_time": now,
+                    "folders": [
+                        {"folder": "/Users/ana/Code/shop", "name": "shop", "root_key": "git:shop", "is_git": true, "already_tracked": true},
+                        {"folder": "/Users/ana/Code/brand-kit", "name": "brand-kit", "root_key": "git:brand-kit", "is_git": true, "already_tracked": false},
+                        {"folder": "/Users/ana/Notes/roadmap", "name": "roadmap", "root_key": "folder:/Users/ana/Notes/roadmap", "is_git": false, "already_tracked": false}
+                    ]
+                }),
+            ));
+        }
+        if let Some(rest) = path.strip_prefix("/v0/local/sessions/") {
+            let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+            match (method, parts.as_slice()) {
+                (api::Method::Get, [sid, "plan"]) => {
+                    return Some((
+                        200,
+                        json!({
+                            "server_time": now,
+                            "session": sid,
+                            "project": PROJECT,
+                            "file_path": stopped_plan(),
+                            "approved": true,
+                            "summary": {
+                                "done": 3,
+                                "in_progress": 1,
+                                "pending": 2,
+                                "dropped": 0,
+                                "current_step": "Wire retry backoff into webhook worker"
+                            },
+                            "steps": [
+                                {"text": "Add idempotency key column to webhook_events", "status": "done"},
+                                {"text": "Parse Stripe signature header before handler", "status": "done"},
+                                {"text": "Record failed attempts in dead-letter table", "status": "done"},
+                                {"text": "Wire retry backoff into webhook worker", "status": "in_progress"},
+                                {"text": "Add integration test for duplicate delivery", "status": "pending"},
+                                {"text": "Update ops runbook in notes/rollout.md", "status": "pending"}
+                            ],
+                            "markdown": "## Plan (approved)\n- [x] Add idempotency key\n"
+                        }),
+                    ));
+                }
+                (api::Method::Get, [sid, "workspace"]) => {
+                    return Some((
+                        200,
+                        json!({
+                            "server_time": now,
+                            "session": sid,
+                            "workspaces": [
+                                {"project": {"id": PROJECT, "name": "shop"}, "folder": FOLDER, "prefix": "", "access": "write", "via": "Repository project (shop)"},
+                                {"project": {"id": "9a0e0000-0000-4000-8000-000000000002", "name": "brand"}, "folder": "/Users/ana/rondun/projects/brand", "prefix": "design/", "access": "read", "via": "Read-only shortcut"}
+                            ],
+                            "activity": [
+                                {"project": {"id": PROJECT, "name": "shop"}, "path": "notes/rollout.md", "access": "write", "source": "MCP write", "at": now - 180_000},
+                                {"project": {"id": "9a0e0000-0000-4000-8000-000000000002", "name": "brand"}, "path": "design/tokens.md", "access": "read", "source": "Shortcut read", "at": now - 420_000}
+                            ]
+                        }),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let rest = path.strip_prefix("/v0/local/projects")?;
         let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
         let find = |projects: &mut Vec<Value>, id: &str| {
             projects.iter_mut().position(|p| p["project"]["id"] == id)
@@ -723,8 +807,12 @@ pub fn all() -> Vec<(&'static str, Scene)> {
 pub fn ana_signed_in() -> api::local::AccountAnswer {
     let mut me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
     me.person.name = "Ana".into();
+    me.teams[0].is_personal = true;
+    me.teams[0].name = "Ana's Workspace".into();
     let mut lab = me.teams[0].clone();
-    lab.name = "lab".into();
+    lab.id = api::TeamId::new("7ea70000-0000-4000-8000-000000000002");
+    lab.name = "Acme".into();
+    lab.is_personal = false;
     lab.role = rules::people::Role::Member.into();
     me.teams.push(lab);
     api::local::AccountAnswer::SignedIn {
@@ -733,14 +821,84 @@ pub fn ana_signed_in() -> api::local::AccountAnswer {
     }
 }
 
-/// Tools on a computer that isn't signed in.
-pub fn tools_signed_out() -> Scene {
-    tools_connected()
+/// Settings (General) with rondun's update in `answer`'s state.
+pub fn settings_update(answer: Result<Option<&str>, &str>) -> Scene {
+    use desktop_model::updates::{Reach, UpdateState};
+    let mut s = now();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::UpdatesReach {
+        reach: Reach::CommandAndApp,
+        version: "0.1.2".into(),
+        now,
+    });
+    let UpdateState::Checking { generation } = s.model.update.state().clone() else {
+        panic!("it checks at start");
+    };
+    s.send(Msg::UpdateChecked {
+        generation,
+        answer: answer.map(|v| v.map(str::to_owned)).map_err(str::to_owned),
+    });
+    s
 }
 
-/// Sign in pressed: the code is shown while it waits for approval in the browser.
+/// Settings (General) in a development build.
+pub fn settings_dev_build() -> Scene {
+    use desktop_model::updates::Reach;
+    let mut s = now();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::UpdatesReach {
+        reach: Reach::Nothing(
+            "This copy runs from /Users/ana/src/rondun/target/debug, not ~/Applications/rondun.app, so it doesn't update itself.".into(),
+        ),
+        version: "0.1.2".into(),
+        now,
+    });
+    s
+}
+
+/// Settings (General) while an update downloads.
+pub fn settings_updating() -> Scene {
+    use desktop_model::updates::UpdateState;
+    let mut s = settings_update(Ok(Some("0.1.3")));
+    s.send(Msg::UpdateNow);
+    let UpdateState::Running { generation, .. } = s.model.update.state().clone() else {
+        panic!("Update runs");
+    };
+    s.send(Msg::UpdateStep {
+        generation,
+        step: rules::update::Update::Downloading {
+            version: "0.1.3".into(),
+        },
+    });
+    s
+}
+
+/// Settings → Account & Teams on a computer that isn't signed in.
+pub fn tools_signed_out() -> Scene {
+    let mut s = now();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::SetSettingsTab {
+        tab: desktop_model::app::SettingsTab::Account,
+        now,
+    });
+    s
+}
+
+/// Sign in pressed in Settings → Account: the code is shown while waiting.
 pub fn tools_sign_in_waiting() -> Scene {
-    let mut s = tools_connected();
+    let mut s = tools_signed_out();
     let out = s.model.update(Msg::AskSignIn);
     let Some(Out::SignIn { attempt }) = out.first() else {
         panic!("Sign in runs the command: {out:?}");
@@ -753,13 +911,44 @@ pub fn tools_sign_in_waiting() -> Scene {
     s
 }
 
-/// Tools signed in as Ana.
+/// Settings → Account & Teams signed in as Ana.
 pub fn tools_signed_in() -> Scene {
     let mut s = now();
     s.account = ana_signed_in();
     let now = s.now;
     s.send(Msg::Show {
-        section: Section::Tools,
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::SetSettingsTab {
+        tab: desktop_model::app::SettingsTab::Account,
+        now,
+    });
+    s
+}
+
+/// Add repo modal opened from Projects.
+pub fn add_repo_modal() -> Scene {
+    let mut s = files_up_to_date();
+    s.account = ana_signed_in();
+    let now = s.now;
+    s.send(Msg::OpenAddRepo { now });
+    s
+}
+
+/// Session Detail opened on the Project files tab.
+pub fn work_project_files() -> Scene {
+    let mut s = work_with_plan();
+    s.send(Msg::SetWorkTab(desktop_model::work::WorkTab::Files));
+    s
+}
+
+/// Onboarding Step 4 (Try it handover preview).
+pub fn welcome_try_it() -> Scene {
+    let mut s = welcome();
+    let now = s.now;
+    s.send(Msg::SetOnboardingStep {
+        step: desktop_model::app::OnboardingStep::TryIt,
         now,
     });
     s

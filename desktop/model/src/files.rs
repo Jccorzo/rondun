@@ -11,7 +11,7 @@
 //!   nothing else is rolled back;
 //! - an answer to a request that isn't the newest one for that button is dropped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use api::project::{
     LocalFileVersions, LocalFileView, LocalProjectFiles, LocalProjectView, LocalProjects, TeamRef,
@@ -192,6 +192,15 @@ pub struct FileHistory {
     pub restore: Act<i64>,
 }
 
+/// How an opened project's file list is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
+pub enum FilesViewMode {
+    #[default]
+    Tree,
+    Attention,
+    Recent,
+}
+
 /// Everything Files shows, as the core sent it, and the state of its buttons.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Files {
@@ -205,6 +214,12 @@ pub struct Files {
     /// The core said a project changed after the projects read now out was sent: its answer
     /// may be from before, so one more read follows it. Cleared by every read sent.
     pub changed_since_read: bool,
+    /// Active view mode inside an opened project (`Tree`, `Attention`, `Recent`).
+    pub view_mode: FilesViewMode,
+    /// Collapsed folder paths (`"notes"`, `"notes/archive"`) inside the opened project.
+    pub collapsed_dirs: BTreeSet<String>,
+    /// File path search query inside the opened project.
+    pub search: String,
 }
 
 /// The kinds of things Files puts on top, in the order they show.
@@ -557,10 +572,21 @@ impl Files {
     }
 
     /// One project's row.
-    pub fn project_row(&self, v: &LocalProjectView, enabled: bool) -> ProjectRowProps {
+    pub fn project_row(
+        &self,
+        v: &LocalProjectView,
+        enabled: bool,
+        active_writing: u32,
+        active_reading: u32,
+    ) -> ProjectRowProps {
         let (sentence, tone) = project_sentence(v);
         let follow = self.follow_shown(v);
         let act = self.act(&v.project.id, Button::Follow);
+        let is_local_only = v.home.known() == Some(Home::Machine);
+        let mut shortcuts: Vec<String> =
+            v.shortcuts.iter().map(|s| s.source.name.clone()).collect();
+        shortcuts.sort();
+        shortcuts.dedup();
         ProjectRowProps {
             id: v.project.id.as_str().to_owned(),
             name: v.project.name.clone(),
@@ -584,6 +610,14 @@ impl Files {
                 )
                 .is_some(),
             needs_you: self.needs().iter().any(|n| n.project == v.project.id),
+            team_id: v.team.as_ref().map(|t| t.as_str().to_owned()),
+            team_name: v.team_name.clone(),
+            is_local_only,
+            repositories: v.repositories.iter().map(|r| r.name.clone()).collect(),
+            shortcuts,
+            file_count: v.counts.files,
+            active_writing,
+            active_reading,
         }
     }
 
@@ -596,6 +630,7 @@ impl Files {
                 .as_ref()
                 .map(|o| format!("A conflict copy of {o}")),
         };
+        let needs_attention = attention_rank(f.word.known()).is_some();
         FileRowProps {
             id: f.id.as_str().to_owned(),
             path: f.path.clone(),
@@ -610,6 +645,8 @@ impl Files {
             when: when(f.changed_at.into(), now, offset),
             size: f.size.map_or_else(String::new, size),
             open: self.history.as_ref().is_some_and(|h| h.file == f.id),
+            plan_of: f.plan_of.as_ref().map(|s| s.as_str().to_owned()),
+            needs_attention,
         }
     }
 
@@ -620,13 +657,17 @@ impl Files {
         offset: Offset,
         enabled: bool,
         look: LookProps,
+        activity: &BTreeMap<ProjectId, (u32, u32)>,
     ) -> Option<OpenProjectProps> {
         let id = self.open.as_ref()?;
         let v = self.project(id)?;
         let files = self.files(id);
+        let q = self.search.trim().to_lowercase();
+        let matches_search =
+            |f: &&LocalFileView| q.is_empty() || f.path.to_lowercase().contains(&q);
         let mut attention: Vec<&LocalFileView> = files
             .iter()
-            .filter(|f| attention_rank(f.word.known()).is_some())
+            .filter(|f| attention_rank(f.word.known()).is_some() && matches_search(f))
             .collect();
         attention.sort_by(|a, b| {
             (attention_rank(a.word.known()), &a.path)
@@ -634,10 +675,25 @@ impl Files {
         });
         let mut recent: Vec<&LocalFileView> = files
             .iter()
-            .filter(|f| attention_rank(f.word.known()).is_none())
+            .filter(|f| attention_rank(f.word.known()).is_none() && matches_search(f))
             .collect();
         recent.sort_by_key(|f| (std::cmp::Reverse(f.changed_at), f.path.clone()));
         recent.truncate(RECENT);
+
+        let all_rows: Vec<FileRowProps> = files
+            .iter()
+            .filter(|f| matches_search(f))
+            .map(|f| self.file_row(f, now, offset))
+            .collect();
+        let tree = build_file_tree(&all_rows, &self.collapsed_dirs, !q.is_empty());
+
+        let selected_file = self
+            .history
+            .as_ref()
+            .filter(|h| &h.project == id)
+            .and_then(|h| files.iter().find(|f| f.id == h.file))
+            .map(|f| self.file_row(f, now, offset));
+
         let history = self.history.as_ref().filter(|h| &h.project == id).map(|h| {
             let current = h
                 .versions
@@ -688,8 +744,9 @@ impl Files {
             }
         });
         let list_loaded = self.lists.get(id).is_some_and(|l| l.data().is_some());
+        let (writing, reading) = activity.get(id).copied().unwrap_or((0, 0));
         Some(OpenProjectProps {
-            project: self.project_row(v, enabled),
+            project: self.project_row(v, enabled, writing, reading),
             attention: attention
                 .into_iter()
                 .map(|f| self.file_row(f, now, offset))
@@ -698,11 +755,15 @@ impl Files {
                 .into_iter()
                 .map(|f| self.file_row(f, now, offset))
                 .collect(),
+            tree,
+            view_mode: self.view_mode,
+            search: self.search.clone(),
+            selected_file,
             history,
             look,
             empty: (list_loaded && files.is_empty()).then(|| {
                 format!(
-                    "No files in this project yet. Put a file in {} and it shows here.",
+                    "No files in this project yet. Put a file in {} or click + New file.",
                     v.folder
                 )
             }),
@@ -752,7 +813,37 @@ impl Files {
     /// Files: the needs on top, then the projects (those that need the person first), or the
     /// opened project.
     pub fn props(&self, now: Millis, offset: Offset, enabled: bool, look: LookProps) -> FilesProps {
-        let mut views: Vec<&LocalProjectView> = self.views().iter().collect();
+        self.props_with_context(
+            now,
+            offset,
+            enabled,
+            look,
+            None,
+            &BTreeMap::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Files with active team filter, live per-project session counts, and unlinked local repos.
+    #[allow(clippy::too_many_arguments)]
+    pub fn props_with_context(
+        &self,
+        now: Millis,
+        offset: Offset,
+        enabled: bool,
+        look: LookProps,
+        active_team: Option<&TeamId>,
+        activity: &BTreeMap<ProjectId, (u32, u32)>,
+        local_only_repos: Vec<UnlinkedRepoProps>,
+    ) -> FilesProps {
+        let mut views: Vec<&LocalProjectView> = self
+            .views()
+            .iter()
+            .filter(|v| match active_team {
+                Some(t) => v.team.as_ref() == Some(t) || v.home.known() == Some(Home::Machine),
+                None => true,
+            })
+            .collect();
         let needing: Vec<ProjectId> = self.needs().into_iter().map(|n| n.project).collect();
         views.sort_by_key(|v| (!needing.contains(&v.project.id), v.project.name.clone()));
         let list_look = self
@@ -764,14 +855,18 @@ impl Files {
             needs: self.need_rows(enabled),
             projects: views
                 .into_iter()
-                .map(|v| self.project_row(v, enabled))
+                .map(|v| {
+                    let (w, r) = activity.get(&v.project.id).copied().unwrap_or((0, 0));
+                    self.project_row(v, enabled, w, r)
+                })
                 .collect(),
-            open: self.open_props(now, offset, enabled, list_look.unwrap_or_default()),
+            local_only_repos,
+            open: self.open_props(now, offset, enabled, list_look.unwrap_or_default(), activity),
             empty: (self.projects.data().is_some_and(|p| p.projects.is_empty())).then(|| {
                 EmptyProps {
-                    title: "No project files yet".into(),
-                    text: "When an agent saves a plan, or you put a file in ~/rondun/projects/<project>/, it shows here.".into(),
-                    button: None,
+                    title: "No projects yet".into(),
+                    text: "Link a git repository or folder to create a project workspace for plans, notes, and docs.".into(),
+                    button: Some("+ Add repo".into()),
                 }
             }),
             look,
@@ -839,6 +934,29 @@ pub struct ProjectRowProps {
     pub enabled: bool,
     /// Something of this project needs the person.
     pub needs_you: bool,
+    /// Team id if shared with a team.
+    pub team_id: Option<String>,
+    /// Team name if shared with a team (`None` for local-only).
+    pub team_name: Option<String>,
+    pub is_local_only: bool,
+    /// Repository/folder names linked to this project.
+    pub repositories: Vec<String>,
+    /// Read-only shortcut project names attached to this project's repos.
+    pub shortcuts: Vec<String>,
+    pub file_count: i64,
+    /// Number of active sessions writing to this project.
+    pub active_writing: u32,
+    /// Number of active sessions reading this project.
+    pub active_reading: u32,
+}
+
+/// A local-only repository not yet linked to a team project.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct UnlinkedRepoProps {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub is_git: bool,
 }
 
 /// One file of an opened project.
@@ -855,8 +973,131 @@ pub struct FileRowProps {
     /// "14:05" or "12 Dec".
     pub when: String,
     pub size: String,
-    /// Its local history is open below it.
+    /// Its local history is open below it (or selected in the inspector).
     pub open: bool,
+    /// Session id if this file is a session's saved plan.
+    pub plan_of: Option<String>,
+    /// True if conflict, held back, refused, pending, or incoming.
+    pub needs_attention: bool,
+}
+
+/// One row of the deterministic collapsible folder tree inside an opened project.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct FileTreeRowProps {
+    pub is_folder: bool,
+    pub depth: u32,
+    pub name: String,
+    pub full_path: String,
+    pub expanded: bool,
+    pub file_count: u32,
+    pub attention_count: u32,
+    pub is_personal: bool,
+    pub file: Option<FileRowProps>,
+}
+
+#[derive(Default)]
+struct TreeNode {
+    dirs: BTreeMap<String, TreeNode>,
+    files: Vec<FileRowProps>,
+}
+
+impl TreeNode {
+    fn counts(&self) -> (u32, u32) {
+        let mut total = self.files.len() as u32;
+        let mut attn = self.files.iter().filter(|f| f.needs_attention).count() as u32;
+        for child in self.dirs.values() {
+            let (ct, ca) = child.counts();
+            total += ct;
+            attn += ca;
+        }
+        (total, attn)
+    }
+
+    fn flatten(
+        &self,
+        prefix: &str,
+        depth: u32,
+        collapsed: &BTreeSet<String>,
+        force_expand: bool,
+        out: &mut Vec<FileTreeRowProps>,
+    ) {
+        // Order folders with `personal` first, then alphabetical.
+        let mut dir_names: Vec<&String> = self.dirs.keys().collect();
+        dir_names.sort_by(|a, b| {
+            (a.as_str() != "personal", a.as_str()).cmp(&(b.as_str() != "personal", b.as_str()))
+        });
+        for name in dir_names {
+            let child = &self.dirs[name];
+            let full = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let (file_count, attention_count) = child.counts();
+            let expanded = force_expand || !collapsed.contains(&full);
+            let is_personal = full == "personal" || full.starts_with("personal/");
+            out.push(FileTreeRowProps {
+                is_folder: true,
+                depth,
+                name: name.clone(),
+                full_path: full.clone(),
+                expanded,
+                file_count,
+                attention_count,
+                is_personal,
+                file: None,
+            });
+            if expanded {
+                child.flatten(&full, depth + 1, collapsed, force_expand, out);
+            }
+        }
+        let mut files = self.files.clone();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        for f in files {
+            let name = f
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(f.path.as_str())
+                .to_owned();
+            let is_personal = !f.visibility.is_empty() || f.path.starts_with("personal/");
+            let attention_count = u32::from(f.needs_attention);
+            out.push(FileTreeRowProps {
+                is_folder: false,
+                depth,
+                name,
+                full_path: f.path.clone(),
+                expanded: false,
+                file_count: 1,
+                attention_count,
+                is_personal,
+                file: Some(f),
+            });
+        }
+    }
+}
+
+/// Builds a flat, deterministic folder-tree representation of project files.
+pub fn build_file_tree(
+    files: &[FileRowProps],
+    collapsed: &BTreeSet<String>,
+    force_expand: bool,
+) -> Vec<FileTreeRowProps> {
+    let mut root = TreeNode::default();
+    for f in files {
+        let parts: Vec<&str> = f.path.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let mut node = &mut root;
+        for dir in &parts[..parts.len() - 1] {
+            node = node.dirs.entry((*dir).to_owned()).or_default();
+        }
+        node.files.push(f.clone());
+    }
+    let mut out = Vec::new();
+    root.flatten("", 0, collapsed, force_expand, &mut out);
+    out
 }
 
 /// One version in a file's local history.
@@ -895,16 +1136,23 @@ pub struct OpenProjectProps {
     pub attention: Vec<FileRowProps>,
     /// Then the 20 most recently changed.
     pub recent: Vec<FileRowProps>,
+    /// Collapsible folder tree of all matching files.
+    pub tree: Vec<FileTreeRowProps>,
+    pub view_mode: FilesViewMode,
+    pub search: String,
+    /// Currently selected file for the right-hand inspector.
+    pub selected_file: Option<FileRowProps>,
     pub history: Option<HistoryProps>,
     pub look: LookProps,
     pub empty: Option<String>,
 }
 
-/// Files.
+/// Files / Projects.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct FilesProps {
     pub needs: Vec<NeedProps>,
     pub projects: Vec<ProjectRowProps>,
+    pub local_only_repos: Vec<UnlinkedRepoProps>,
     pub open: Option<OpenProjectProps>,
     pub empty: Option<EmptyProps>,
     pub look: LookProps,
@@ -1017,5 +1265,66 @@ mod tests {
             assert!(a.busy());
             assert_eq!(a.sentence(), None);
         }
+    }
+
+    fn fake_file(path: &str, needs_attention: bool) -> FileRowProps {
+        FileRowProps {
+            id: path.into(),
+            path: path.into(),
+            word: if needs_attention {
+                "Conflict".into()
+            } else {
+                "Up to date".into()
+            },
+            reason: None,
+            tone: if needs_attention {
+                Tone::Warn
+            } else {
+                Tone::Ok
+            },
+            visibility: if path.starts_with("personal/") {
+                "Only you".into()
+            } else {
+                String::new()
+            },
+            when: "14:00".into(),
+            size: "1.2 KiB".into(),
+            open: false,
+            plan_of: None,
+            needs_attention,
+        }
+    }
+
+    #[test]
+    fn file_tree_orders_personal_first_and_bubbles_attention_to_collapsed_folders() {
+        let files = vec![
+            fake_file("README.md", false),
+            fake_file("notes/rollout.md", true),
+            fake_file("notes/ideas.md", false),
+            fake_file("personal/todo.md", false),
+            fake_file("plans/2026/checkout.md", true),
+        ];
+        let mut collapsed = BTreeSet::new();
+        collapsed.insert("notes".to_owned());
+        let rows = build_file_tree(&files, &collapsed, false);
+        let summary: Vec<(&str, bool, u32, u32)> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.is_folder, r.depth, r.attention_count))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("personal", true, 0, 0),
+                ("todo.md", false, 1, 0),
+                ("notes", true, 0, 1), // collapsed: children hidden, attention count bubbled!
+                ("plans", true, 0, 1),
+                ("2026", true, 1, 1),
+                ("checkout.md", false, 2, 1),
+                ("README.md", false, 0, 0),
+            ]
+        );
+        // Searching force-expands collapsed branches.
+        let expanded = build_file_tree(&files, &collapsed, true);
+        assert!(expanded.iter().any(|r| r.full_path == "notes/rollout.md"));
     }
 }

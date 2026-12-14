@@ -19,9 +19,13 @@ pub enum MenuAction {
     OpenWork(String),
     OpenNow,
     OpenHistory,
-    /// Opens Files: project files need the person.
+    /// Opens Projects / Files: project files need the person.
     OpenFiles,
     OpenTools,
+    /// Opens Settings.
+    OpenSettings,
+    /// Opens the Add repo modal in the window.
+    AddRepo,
     /// Looks for a newer version of rondun.
     CheckForUpdates,
     /// Updates rondun to the version that is ready.
@@ -31,43 +35,78 @@ pub enum MenuAction {
     None,
 }
 
+/// Which visual section of the menu bar popover a row belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
+pub enum MenuSection {
+    Attention,
+    Active,
+    #[default]
+    Info,
+    Footer,
+}
+
+/// One provider shown in the macOS menu bar popover header.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct MenuProvider {
+    /// Closed word, e.g. `claude-code`, `antigravity`, `codex`, `cursor`.
+    pub word: String,
+    pub name: String,
+    pub connected: bool,
+}
+
 /// One row of the menu.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct MenuRow {
     /// One line: "state · title" (Windows and dbusmenu rows have one line).
     pub text: String,
-    /// A second line where the system shows one (macOS): tool and project.
+    /// A second line where the system shows one (macOS): provider and project.
     pub detail: String,
     /// The mark's tone, for systems that draw a coloured dot.
     pub tone: Option<Tone>,
+    /// Provider word for icon/badge rendering on macOS, if this row is a session.
+    pub agent: Option<String>,
+    /// Compact plan step count such as `"3/6"`, if this session has a saved plan.
+    pub plan_badge: Option<String>,
+    /// Which section of the popover this row sits in.
+    pub section: MenuSection,
     pub action: MenuAction,
     /// A separator goes above this row.
     pub separated: bool,
 }
 
-/// The whole menu: its rows and the number beside the icon.
+/// The whole menu: its rows, popover header metadata, and the number beside the icon.
 #[derive(Clone, Debug, PartialEq, Eq, Default, HotValue)]
 pub struct Menu {
     pub rows: Vec<MenuRow>,
     /// What needs the person, from the core's counts; 0 shows no number.
     pub badge: u32,
+    /// Active team or workspace name shown in the macOS popover header.
+    pub active_team: Option<String>,
+    /// The four providers and their connection status for the macOS popover header.
+    pub providers: Vec<MenuProvider>,
 }
 
-fn work_row(r: &Row) -> MenuRow {
+fn work_row(r: &Row, section: MenuSection, plan_badge: Option<String>) -> MenuRow {
     MenuRow {
         text: format!("{} · {}", r.style.word, r.title),
         detail: format!("{} · {}", r.tool, r.project),
         tone: Some(r.style.tone),
+        agent: Some(r.session_view.agent.as_str().to_owned()),
+        plan_badge,
+        section,
         action: MenuAction::OpenWork(r.session.0.clone()),
         separated: false,
     }
 }
 
-fn line(text: String, action: MenuAction, separated: bool) -> MenuRow {
+fn line(text: String, section: MenuSection, action: MenuAction, separated: bool) -> MenuRow {
     MenuRow {
         text,
         detail: String::new(),
         tone: None,
+        agent: None,
+        plan_badge: None,
+        section,
         action,
         separated,
     }
@@ -88,13 +127,43 @@ pub fn menu_with_files(
     offset: Offset,
     files_need_you: bool,
 ) -> Menu {
+    menu_rich(
+        rows,
+        badge,
+        now,
+        offset,
+        files_need_you,
+        None,
+        Vec::new(),
+        &std::collections::BTreeMap::new(),
+    )
+}
+
+/// The full menu with workspace header, provider strip, and per-session plan badges for the
+/// macOS popover (while remaining a clean flat list on Linux and Windows).
+#[allow(clippy::too_many_arguments)]
+pub fn menu_rich(
+    rows: &[Row],
+    badge: u32,
+    now: Millis,
+    offset: Offset,
+    files_need_you: bool,
+    active_team: Option<String>,
+    providers: Vec<MenuProvider>,
+    plan_badges: &std::collections::BTreeMap<api::SessionId, String>,
+) -> Menu {
     let mut out = Vec::new();
     if files_need_you {
-        out.push(line(
-            "Project files need you".into(),
-            MenuAction::OpenFiles,
-            false,
-        ));
+        out.push(MenuRow {
+            text: "Project files need you".into(),
+            detail: "Open Projects to resolve conflicts or folder issues".into(),
+            tone: Some(Tone::Warn),
+            agent: None,
+            plan_badge: None,
+            section: MenuSection::Attention,
+            action: MenuAction::OpenFiles,
+            separated: false,
+        });
     }
     let mut by_time: Vec<&Row> = rows.iter().collect();
     by_time.sort_by_key(|r| std::cmp::Reverse(r.last_event_at));
@@ -102,18 +171,27 @@ pub fn menu_with_files(
         .iter()
         .filter(|r| r.group == Group::NeedsYou || r.group == Group::Other)
     {
-        out.push(work_row(r));
+        out.push(work_row(
+            r,
+            MenuSection::Attention,
+            plan_badges.get(&r.session).cloned(),
+        ));
     }
     let working: Vec<&&Row> = by_time
         .iter()
         .filter(|r| r.group == Group::Working)
         .collect();
     for r in working.iter().take(MAX_WORKING) {
-        out.push(work_row(r));
+        out.push(work_row(
+            r,
+            MenuSection::Active,
+            plan_badges.get(&r.session).cloned(),
+        ));
     }
     if working.len() > MAX_WORKING {
         out.push(line(
             format!("{} more working…", working.len() - MAX_WORKING),
+            MenuSection::Active,
             MenuAction::OpenNow,
             false,
         ));
@@ -128,10 +206,15 @@ pub fn menu_with_files(
         } else {
             format!("{waiting} wait for your next message")
         };
-        out.push(line(text, MenuAction::OpenNow, false));
+        out.push(line(text, MenuSection::Info, MenuAction::OpenNow, false));
     }
     if out.iter().all(|r| r.action == MenuAction::OpenFiles) {
-        out.push(line("No agent is working".into(), MenuAction::None, false));
+        out.push(line(
+            "No agent is working".into(),
+            MenuSection::Info,
+            MenuAction::None,
+            false,
+        ));
     }
     let today = day(now, offset);
     let ended = rows
@@ -142,15 +225,53 @@ pub fn menu_with_files(
     if ended > 0 {
         out.push(line(
             format!("{ended} ended today"),
+            MenuSection::Info,
             MenuAction::OpenHistory,
             true,
         ));
     }
-    out.push(line("History".into(), MenuAction::OpenHistory, ended == 0));
-    out.push(line("Open rondun".into(), MenuAction::OpenNow, true));
-    out.push(line("Tools".into(), MenuAction::OpenTools, false));
-    out.push(line("Quit rondun".into(), MenuAction::Quit, true));
-    Menu { rows: out, badge }
+    out.push(line(
+        "History".into(),
+        MenuSection::Info,
+        MenuAction::OpenHistory,
+        ended == 0,
+    ));
+    out.push(line(
+        "+ Add repo…".into(),
+        MenuSection::Footer,
+        MenuAction::AddRepo,
+        true,
+    ));
+    out.push(line(
+        "Open rondun".into(),
+        MenuSection::Footer,
+        MenuAction::OpenNow,
+        false,
+    ));
+    out.push(line(
+        "Providers".into(),
+        MenuSection::Footer,
+        MenuAction::OpenTools,
+        false,
+    ));
+    out.push(line(
+        "Settings".into(),
+        MenuSection::Footer,
+        MenuAction::OpenSettings,
+        false,
+    ));
+    out.push(line(
+        "Quit rondun".into(),
+        MenuSection::Footer,
+        MenuAction::Quit,
+        true,
+    ));
+    Menu {
+        rows: out,
+        badge,
+        active_team,
+        providers,
+    }
 }
 
 /// The menu with the update's rows ([`crate::updates::UpdateProps::menu_rows`]) above Quit.
@@ -217,7 +338,8 @@ mod tests {
     fn the_update_rows_go_above_quit() {
         let rows = vec![line(
             "rondun 0.1.3 is ready".into(),
-            MenuAction::OpenTools,
+            MenuSection::Footer,
+            MenuAction::OpenSettings,
             true,
         )];
         let m = with_update(menu(&[], 0, Millis(0), Offset(0)), rows);
