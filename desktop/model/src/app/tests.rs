@@ -412,7 +412,11 @@ fn continue_offers_codex_and_grok_build() {
         compatible: true,
         now: T0,
     });
-    answer(&mut m, &ask_for(&out, "/local/tools"), four_tools("connected"));
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/tools"),
+        four_tools("connected"),
+    );
     answer(
         &mut m,
         &ask_for(&out, "/local/projects"),
@@ -423,7 +427,11 @@ fn continue_offers_codex_and_grok_build() {
         &ask_for(&out, "/local/repositories"),
         testkit::example("local.repositories"),
     );
-    answer(&mut m, &ask_for(&out, "/board"), board_with(&[("stopped", session)]));
+    answer(
+        &mut m,
+        &ask_for(&out, "/board"),
+        board_with(&[("stopped", session)]),
+    );
     let session = SessionId::new(session);
     m.update(Msg::OpenWork {
         session: session.clone(),

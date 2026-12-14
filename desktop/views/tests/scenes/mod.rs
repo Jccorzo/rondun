@@ -280,7 +280,12 @@ pub fn tools_found() -> Scene {
 /// All four tools found and none connected: each row offers Connect.
 pub fn tools_all_found() -> Scene {
     let s = welcome();
-    for tool in [Agent::ClaudeCode, Agent::Antigravity, Agent::Codex, Agent::Cursor] {
+    for tool in [
+        Agent::ClaudeCode,
+        Agent::Antigravity,
+        Agent::Codex,
+        Agent::Cursor,
+    ] {
         s.core.set_tool(tool, true, ConnectionWord::NotConnected);
     }
     let mut s = s;
