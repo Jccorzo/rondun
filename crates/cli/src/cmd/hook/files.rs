@@ -101,11 +101,23 @@ fn laptop_line(
     store: &mut Store,
     folders: &Folders,
     repository: &str,
+    session: Option<&str>,
     find: impl FnOnce(&str) -> Found,
 ) -> Option<String> {
     let project =
         local_core::files::project_of_repository(store, folders, repository, now()).ok()?;
     let found = find(&project.id);
+    if let Some(sid) = session {
+        let t = now();
+        if let Some(plan) = &found.plan {
+            let _ =
+                store.record_session_access(sid, &project.id, plan, "read", "Session briefing", t);
+        }
+        for path in &found.mentions {
+            let _ =
+                store.record_session_access(sid, &project.id, path, "read", "Session briefing", t);
+        }
+    }
     let folder = local_core::files::folder_of(folders, &project);
     let scope = store.scope_of(repository).ok()?;
     let read_only: Vec<String> = scope
@@ -175,15 +187,21 @@ pub fn at_event(
         let line = due
             .then(|| {
                 let wait = find_wait(deadline);
-                laptop_line(&mut store, &folders, &repository, |project| {
-                    local_core::files::find::found_in_time(
-                        &folders,
-                        project,
-                        ids.item.as_deref(),
-                        now(),
-                        wait,
-                    )
-                })
+                laptop_line(
+                    &mut store,
+                    &folders,
+                    &repository,
+                    ids.session.as_deref(),
+                    |project| {
+                        local_core::files::find::found_in_time(
+                            &folders,
+                            project,
+                            ids.item.as_deref(),
+                            now(),
+                            wait,
+                        )
+                    },
+                )
             })
             .flatten();
         return say(line);
@@ -396,7 +414,7 @@ mod tests {
     fn a_slow_store_gives_the_line_in_time_without_what_it_would_find() {
         let (root, folders, mut store, repo) = home("slow");
         let started = Instant::now();
-        let line = laptop_line(&mut store, &folders, &repo, |_| {
+        let line = laptop_line(&mut store, &folders, &repo, None, |_| {
             local_core::files::find::found_within(
                 || {
                     std::thread::sleep(Duration::from_secs(5));
@@ -418,7 +436,7 @@ mod tests {
         assert!(line.starts_with("Project files (not in git): "), "{line}");
         assert!(!line.contains("A plan for"), "{line}");
         // In time, the same call names the plan.
-        let line = laptop_line(&mut store, &folders, &repo, |_| Found {
+        let line = laptop_line(&mut store, &folders, &repo, None, |_| Found {
             item: Some("#42".into()),
             plan: Some("personal/plans/p.md".into()),
             ..Found::default()

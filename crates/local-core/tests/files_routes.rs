@@ -326,3 +326,129 @@ fn a_folder_decision_with_an_old_seen_state_is_409() {
         "one"
     );
 }
+
+#[test]
+fn new_local_routes_add_folder_create_file_and_summarize_plan_and_workspace() {
+    let s = Setup::new();
+    let p = s.project.as_str();
+
+    // Create a new file via local_project_file_create.
+    let (status, body) = s.ask(
+        "local_project_file_create",
+        &[p],
+        Some(json!({"path": "docs/spec.md", "content": "# Spec\n\nDetails.\n"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["path"], "docs/spec.md");
+
+    // Creating the same path again refuses with 409 stale.
+    let (status, _) = s.ask(
+        "local_project_file_create",
+        &[p],
+        Some(json!({"path": "docs/spec.md", "content": "duplicate"})),
+    );
+    assert_eq!(status, 409);
+
+    // Cache a team name and verify share_to / team_name resolve it instead of showing the raw UUID.
+    s.local.with(|st, now| {
+        st.upsert_team(
+            &store::TeamCacheRow {
+                id: "team-acme-1".into(),
+                name: "Acme".into(),
+                role: rules::people::Role::Owner,
+                is_personal: false,
+                updated_at: now,
+            },
+            now,
+        )
+        .unwrap();
+    });
+
+    // Add a plain non-git folder and join it to team-acme-1.
+    let plain = s._home.0.join("plain-notes");
+    std::fs::create_dir_all(&plain).unwrap();
+    let (status, body) = s.ask(
+        "local_repository_add",
+        &[],
+        Some(json!({
+            "folder": plain.to_string_lossy(),
+            "team": "team-acme-1",
+            "project_name": "Notes Hub"
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["is_git"], false);
+    assert_eq!(body["team"], "team-acme-1");
+    let added_repo_id = body["repository"]["id"].as_str().unwrap().to_owned();
+
+    // local_projects now shows resolved team_name = "Acme" on Notes Hub.
+    let (status, body) = s.ask("local_projects", &[], None);
+    assert_eq!(status, 200, "{body}");
+    let notes_proj = body["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pr| pr["project"]["name"] == "notes-hub")
+        .expect("notes-hub created");
+    assert_eq!(notes_proj["team_name"], "Acme");
+
+    // Leave and re-join via local routes.
+    let (status, body) = s.ask("local_repository_leave", &[&added_repo_id], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["repository"]["home"], "machine");
+    let (status, body) = s.ask(
+        "local_repository_join",
+        &[&added_repo_id],
+        Some(json!({"team": "team-acme-1", "share_project": true})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["team"], "team-acme-1");
+
+    // Save a session plan and verify local_session_plan, local_session_workspace, and summary.
+    let session_id = s
+        .local
+        .with(|st, now| st.open_sessions(&s.repository, now).unwrap()[0].id.clone());
+    s.local.with(|st, now| {
+        local_core::files::save_session_plan(
+            st,
+            &s.folders,
+            &session_id,
+            "# Plan\n\n## Plan (approved)\n\n- [x] Build API\n- [ ] (doing) Wire desktop UI\n- [ ] Ship release\n",
+            now,
+        )
+        .unwrap();
+    });
+
+    let (status, body) = s.ask("local_session_plan", &[&session_id], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["approved"], true);
+    assert_eq!(body["summary"]["done"], 1);
+    assert_eq!(body["summary"]["in_progress"], 1);
+    assert_eq!(body["summary"]["pending"], 1);
+    assert_eq!(body["summary"]["current_step"], "Wire desktop UI");
+    assert_eq!(body["steps"].as_array().unwrap().len(), 3);
+
+    let (status, body) = s.ask("local_session_workspace", &[&session_id], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["workspaces"][0]["access"], "write");
+    assert_eq!(body["workspaces"][0]["project"]["name"], "shop");
+    assert!(
+        body["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["source"] == "Saved plan" && a["access"] == "write"),
+        "{body}"
+    );
+
+    let (status, body) = s.ask("local_sessions_summary", &[], None);
+    assert_eq!(status, 200, "{body}");
+    let sum = body["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["session"] == session_id)
+        .expect("session summary present");
+    assert_eq!(sum["plan"]["done"], 1);
+    assert_eq!(sum["writing_projects"][0]["name"], "shop");
+}

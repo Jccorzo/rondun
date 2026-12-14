@@ -17,12 +17,16 @@ use crate::local::{ApiAnswer, ApiCall};
 use crate::setup_journal::{StoreJournal, import_old_journal};
 use crate::stored::StoreLocal;
 use api::local::{
-    DiffLine, LocalRepository, RepositoriesAnswer, SetupApply, SetupPreviewRequest,
-    SetupPreviewView,
+    DiffLine, LocalRepository, LocalRepositoryAdd, LocalRepositoryJoin, RepositoriesAnswer,
+    ScanRepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView,
 };
 use api::requests::{One, ToolsAnswer};
-use api::views::{RepositoryRef, ToolView};
+use api::views::{RepositoryRef, TeamView, ToolView};
 use api::{Current, ErrorBody, RepositoryId};
+use rules::actions::Surface;
+use rules::item::ItemStatus;
+use rules::people::Role;
+use rules::repository::Home;
 use rules::session::Agent;
 use rules::setup::{ConnectionWord, DiffSide, SetupChange};
 use rules::{ClosedList, Code, Millis, Refusal};
@@ -30,21 +34,77 @@ use settings_writer::{
     AGENTS, Error, FilePreview, Journal, Machine, RealDisk, Target, UndoPreview, Writer, diff,
     hash_of,
 };
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// What the routes read from this machine's store.
 pub trait MachineFacts: Send + Sync {
     /// The repositories the store knows.
     fn repositories(&self) -> Result<Vec<LocalRepository>, String>;
+    /// The tracked repository root keys, for marking already-tracked folders during scan.
+    fn repository_keys(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
     /// The newest hook event of a tool on this machine.
     fn last_event_of(&self, agent: Agent) -> Result<Option<Millis>, String>;
 
-    /// One of the project files routes (`api::routes::LOCAL_PROJECT_ROUTES`). `None`: this store
-    /// keeps no project files.
+    /// One of the project files routes (`api::routes::LOCAL_PROJECT_ROUTES` or
+    /// `local_project_file_create`). `None`: this store keeps no project files.
     fn project_route(&self, _call: &ApiCall<'_>) -> Option<ApiAnswer> {
         None
     }
+
+    /// Add a git repository or plain non-git folder from the desktop UI.
+    fn add_repository(&self, _req: &LocalRepositoryAdd, _surface: Surface) -> Option<ApiAnswer> {
+        None
+    }
+
+    /// Join a local repository to a team (optionally sharing its project too).
+    fn join_repository(
+        &self,
+        _repository: &str,
+        _req: &LocalRepositoryJoin,
+        _surface: Surface,
+    ) -> Option<ApiAnswer> {
+        None
+    }
+
+    /// Move a local repository back to this machine only.
+    fn leave_repository(&self, _repository: &str, _surface: Surface) -> Option<ApiAnswer> {
+        None
+    }
+
+    /// Session plan, workspace access, and batch session summary routes.
+    fn session_route(&self, _call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        None
+    }
+
+    /// Cache one team in the local store so project views show real names instead of UUIDs.
+    fn cache_team(&self, _team: &TeamView) {}
+
+    /// Replace cached teams in the local store from `GET /v0/me`.
+    fn cache_teams(&self, _teams: &[TeamView]) {}
+}
+
+fn local_repo_view(
+    s: &mut store::Store,
+    r: store::RepositoryRow,
+    now: Millis,
+) -> Result<LocalRepository, store::StoreError> {
+    let seen = s.checkouts(&r.id, now)?.into_iter().next();
+    let project = s.project_of(&r.id)?.map(|p| api::ProjectId::new(p.id));
+    Ok(LocalRepository {
+        folder: seen.unwrap_or_else(|| folder_of(&r.root_key)),
+        is_git: !r.root_key.starts_with("folder:"),
+        team: r.team_id.map(api::TeamId::new),
+        project,
+        repository: RepositoryRef {
+            id: RepositoryId::new(r.id),
+            name: r.name,
+            home: r.home.into(),
+        },
+    })
 }
 
 impl MachineFacts for StoreLocal {
@@ -52,21 +112,21 @@ impl MachineFacts for StoreLocal {
         self.with(|s, now| {
             let mut out = Vec::new();
             for r in s.repositories(now)? {
-                let seen = s.checkouts(&r.id, now)?.into_iter().next();
-                let project = s.project_of(&r.id)?.map(|p| api::ProjectId::new(p.id));
-                out.push(LocalRepository {
-                    folder: seen.unwrap_or_else(|| folder_of(&r.root_key)),
-                    is_git: !r.root_key.starts_with("folder:"),
-                    team: r.team_id.map(api::TeamId::new),
-                    project,
-                    repository: RepositoryRef {
-                        id: RepositoryId::new(r.id),
-                        name: r.name,
-                        home: r.home.into(),
-                    },
-                });
+                out.push(local_repo_view(s, r, now)?);
             }
             Ok::<_, store::StoreError>(out)
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    fn repository_keys(&self) -> Result<Vec<String>, String> {
+        self.with(|s, now| {
+            Ok::<_, store::StoreError>(
+                s.repositories(now)?
+                    .into_iter()
+                    .map(|r| r.root_key)
+                    .collect(),
+            )
         })
         .map_err(|e| e.to_string())
     }
@@ -79,6 +139,309 @@ impl MachineFacts for StoreLocal {
     fn project_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
         let folders = self.files_folders()?.clone();
         Some(self.with(|s, now| project_answer(s, &folders, call, now)))
+    }
+
+    fn add_repository(&self, req: &LocalRepositoryAdd, surface: Surface) -> Option<ApiAnswer> {
+        if !surface.is_person() {
+            return Some(refuse(
+                Code::NotAllowed,
+                "Only a person adds repositories from the app.",
+                None,
+            ));
+        }
+        let inspected = match crate::repo_scan::inspect_folder(Path::new(&req.folder)) {
+            Ok(i) => i,
+            Err(why) => return Some(refuse(Code::BadInput, &why, None)),
+        };
+        let folders = self.files_folders().cloned();
+        Some(self.with(|s, now| {
+            let repo = match s.ensure_repository(
+                &store::RepositorySpec {
+                    root_key: inspected.root_key.clone(),
+                    name: inspected.name.clone(),
+                },
+                now,
+            ) {
+                Ok(r) => r,
+                Err(e) => return broken(&e.to_string()),
+            };
+            let folder_str = inspected.root.to_string_lossy().into_owned();
+            if let Err(e) = s.record_checkout(&repo.id, &folder_str, now) {
+                return broken(&e.to_string());
+            }
+            if let Some(team) = &req.team
+                && repo.home == Home::Machine
+            {
+                let ids: Vec<String> = s
+                    .items(&repo.id, now)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|i| !matches!(i.status, ItemStatus::Done | ItemStatus::Held))
+                    .map(|i| i.id)
+                    .collect();
+                if let Err(e) = s.start_join(&repo.id, team.as_str(), &ids, now) {
+                    return match e {
+                        store::StoreError::Refused(r) => {
+                            let body = ErrorBody::from_refusal(&r, None);
+                            json(body.http_status(), &body)
+                        }
+                        other => broken(&other.to_string()),
+                    };
+                }
+            }
+            if let Some(folders) = &folders {
+                let current_project = s.project_of(&repo.id).ok().flatten();
+                let target_project_id = if let Some(pid) = &req.project {
+                    let set = api::project::RepositoryProjectSet {
+                        project: pid.clone(),
+                        name: req.project_name.clone(),
+                        seen: current_project.as_ref().map(|p| api::ProjectId::new(&p.id)),
+                    };
+                    match crate::files::views::repository_project(
+                        s, folders, &repo.id, &set, surface,
+                    ) {
+                        Ok(v) => Some(v.project.id.as_str().to_owned()),
+                        Err(e) => {
+                            let r = e.refusal();
+                            let body = ErrorBody::from_refusal(&r, None);
+                            return json(body.http_status(), &body);
+                        }
+                    }
+                } else if let Some(name) = req
+                    .project_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                {
+                    let name = rules::project::name_from(name);
+                    let existing = s
+                        .projects()
+                        .ok()
+                        .and_then(|all| all.into_iter().find(|p| p.name == name));
+                    let pid = existing.map(|p| p.id).unwrap_or_else(crate::files::new_id);
+                    let set = api::project::RepositoryProjectSet {
+                        project: api::ProjectId::new(pid),
+                        name: Some(name),
+                        seen: current_project.as_ref().map(|p| api::ProjectId::new(&p.id)),
+                    };
+                    match crate::files::views::repository_project(
+                        s, folders, &repo.id, &set, surface,
+                    ) {
+                        Ok(v) => Some(v.project.id.as_str().to_owned()),
+                        Err(e) => {
+                            let r = e.refusal();
+                            let body = ErrorBody::from_refusal(&r, None);
+                            return json(body.http_status(), &body);
+                        }
+                    }
+                } else {
+                    crate::files::project_of_repository(s, folders, &repo.id, now)
+                        .ok()
+                        .map(|p| p.id)
+                };
+                if let (Some(team), Some(pid)) = (&req.team, target_project_id)
+                    && let Ok(proj) = s.project(&pid)
+                    && proj.home == Home::Machine
+                {
+                    let _ = crate::files::views::share(
+                        s,
+                        folders,
+                        &pid,
+                        &api::project::ProjectShare { team: team.clone() },
+                        surface,
+                    );
+                }
+            }
+            match s
+                .repository(&repo.id, now)
+                .and_then(|r| local_repo_view(s, r, now))
+            {
+                Ok(view) => ok(&One {
+                    server_time: now.into(),
+                    view,
+                }),
+                Err(e) => broken(&e.to_string()),
+            }
+        }))
+    }
+
+    fn join_repository(
+        &self,
+        repository: &str,
+        req: &LocalRepositoryJoin,
+        surface: Surface,
+    ) -> Option<ApiAnswer> {
+        if !surface.is_person() {
+            return Some(refuse(
+                Code::NotAllowed,
+                "Only a person joins a repository to a team.",
+                None,
+            ));
+        }
+        let folders = self.files_folders().cloned();
+        Some(self.with(|s, now| {
+            let repo = match s.repository(repository, now) {
+                Ok(r) => r,
+                Err(store::StoreError::Refused(r)) => {
+                    let body = ErrorBody::from_refusal(&r, None);
+                    return json(body.http_status(), &body);
+                }
+                Err(e) => return broken(&e.to_string()),
+            };
+            if repo.home == Home::Machine {
+                let ids: Vec<String> = s
+                    .items(&repo.id, now)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|i| !matches!(i.status, ItemStatus::Done | ItemStatus::Held))
+                    .map(|i| i.id)
+                    .collect();
+                if let Err(e) = s.start_join(&repo.id, req.team.as_str(), &ids, now) {
+                    return match e {
+                        store::StoreError::Refused(r) => {
+                            let body = ErrorBody::from_refusal(&r, None);
+                            json(body.http_status(), &body)
+                        }
+                        other => broken(&other.to_string()),
+                    };
+                }
+            }
+            if req.share_project
+                && let Some(folders) = &folders
+                && let Ok(Some(proj)) = s.project_of(&repo.id)
+                && proj.home == Home::Machine
+            {
+                let _ = crate::files::views::share(
+                    s,
+                    folders,
+                    &proj.id,
+                    &api::project::ProjectShare {
+                        team: req.team.clone(),
+                    },
+                    surface,
+                );
+            }
+            match s
+                .repository(&repo.id, now)
+                .and_then(|r| local_repo_view(s, r, now))
+            {
+                Ok(view) => ok(&One {
+                    server_time: now.into(),
+                    view,
+                }),
+                Err(e) => broken(&e.to_string()),
+            }
+        }))
+    }
+
+    fn leave_repository(&self, repository: &str, surface: Surface) -> Option<ApiAnswer> {
+        if !surface.is_person() {
+            return Some(refuse(
+                Code::NotAllowed,
+                "Only a person removes a repository from a team.",
+                None,
+            ));
+        }
+        Some(self.with(|s, now| {
+            let repo = match s.repository(repository, now) {
+                Ok(r) => r,
+                Err(store::StoreError::Refused(r)) => {
+                    let body = ErrorBody::from_refusal(&r, None);
+                    return json(body.http_status(), &body);
+                }
+                Err(e) => return broken(&e.to_string()),
+            };
+            if repo.home != Home::Machine
+                && let Err(e) = s.not_a_member(&repo.id, now)
+            {
+                return broken(&e.to_string());
+            }
+            match s
+                .repository(&repo.id, now)
+                .and_then(|r| local_repo_view(s, r, now))
+            {
+                Ok(view) => ok(&One {
+                    server_time: now.into(),
+                    view,
+                }),
+                Err(e) => broken(&e.to_string()),
+            }
+        }))
+    }
+
+    fn session_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        let folders = self.files_folders()?.clone();
+        Some(self.with(|s, now| session_answer(s, &folders, call, now)))
+    }
+
+    fn cache_team(&self, team: &TeamView) {
+        self.with(|s, now| {
+            let row = store::TeamCacheRow {
+                id: team.id.as_str().to_owned(),
+                name: team.name.clone(),
+                role: team.role.known().unwrap_or(Role::Member),
+                is_personal: team.is_personal,
+                updated_at: now,
+            };
+            let _ = s.upsert_team(&row, now);
+        });
+    }
+
+    fn cache_teams(&self, teams: &[TeamView]) {
+        self.with(|s, now| {
+            let rows: Vec<store::TeamCacheRow> = teams
+                .iter()
+                .map(|t| store::TeamCacheRow {
+                    id: t.id.as_str().to_owned(),
+                    name: t.name.clone(),
+                    role: t.role.known().unwrap_or(Role::Member),
+                    is_personal: t.is_personal,
+                    updated_at: now,
+                })
+                .collect();
+            let _ = s.save_teams(&rows, now);
+        });
+    }
+}
+
+fn session_answer(
+    s: &mut store::Store,
+    folders: &platform::Folders,
+    call: &ApiCall<'_>,
+    now: Millis,
+) -> ApiAnswer {
+    use crate::files::views;
+    let Some(matched) = api::routes::find(call.method, call.path) else {
+        return refuse(Code::NotFound, "No such route.", None);
+    };
+    let param = |name: &str| matched.param(name).unwrap_or_default().to_owned();
+    let result = match matched.route.name {
+        "local_sessions_summary" => views::sessions_summary(s, folders, now)
+            .map(|v| serde_json::to_value(v).unwrap_or_default()),
+        "local_session_plan" => views::session_plan(s, folders, &param("session"), now).map(|v| {
+            serde_json::to_value(One {
+                server_time: now.into(),
+                view: v,
+            })
+            .unwrap_or_default()
+        }),
+        "local_session_workspace" => views::session_workspace(s, folders, &param("session"), now)
+            .map(|v| {
+                serde_json::to_value(One {
+                    server_time: now.into(),
+                    view: v,
+                })
+                .unwrap_or_default()
+            }),
+        _ => return refuse(Code::NotFound, "No such route.", None),
+    };
+    match result {
+        Ok(body) => ApiAnswer { status: 200, body },
+        Err(e) => {
+            let r = e.refusal();
+            let body = ErrorBody::from_refusal(&r, None);
+            json(body.http_status(), &body)
+        }
     }
 }
 
@@ -125,6 +488,8 @@ fn project_answer(
     let answer = match matched.route.name {
         "local_projects" => view(views::projects(s, folders, surface)),
         "local_project_files" => view(views::files(s, folders, &project)),
+        "local_project_file_create" => input(call)
+            .and_then(|b| view(views::create_file(s, folders, &project, &b, surface, now))),
         "local_project_file_versions" => {
             view(views::versions(s, folders, &project, &param("file")))
         }
@@ -202,6 +567,7 @@ fn project_answer(
 pub fn folder_of(root_key: &str) -> String {
     root_key
         .strip_prefix("path:")
+        .or_else(|| root_key.strip_prefix("folder:"))
         .map(str::to_owned)
         .unwrap_or_default()
 }
@@ -278,6 +644,79 @@ impl LocalRoutes {
                 }),
                 Err(e) => broken(&e),
             },
+            "local_repositories_scan" => {
+                let home = self
+                    .setup
+                    .as_ref()
+                    .ok()
+                    .map(|s| s.machine.home.clone())
+                    .or_else(|| platform::Vars::from_process().ok().and_then(|v| v.home));
+                let Some(home) = home else {
+                    return Some(broken("no home folder is set"));
+                };
+                let tracked_keys: HashSet<String> = self
+                    .facts
+                    .repository_keys()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                let tracked_folders: HashSet<String> = self
+                    .facts
+                    .repositories()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .flat_map(|r| {
+                        let norm = r.folder.replace('\\', "/");
+                        [r.folder, norm]
+                    })
+                    .filter(|f| !f.is_empty())
+                    .collect();
+                let folders = crate::repo_scan::scan_home(&home, &tracked_keys, &tracked_folders);
+                ok(&ScanRepositoriesAnswer {
+                    server_time: (self.now)().into(),
+                    folders,
+                })
+            }
+            "local_repository_add" => {
+                let Some(r) = body::<LocalRepositoryAdd>(call) else {
+                    return Some(refuse(
+                        Code::BadInput,
+                        "Not an add-repository request.",
+                        None,
+                    ));
+                };
+                self.facts
+                    .add_repository(&r, call.surface)
+                    .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None))
+            }
+            "local_repository_join" => {
+                let Some(repo_id) = matched.param("repository") else {
+                    return Some(refuse(Code::NotFound, "No such repository.", None));
+                };
+                let Some(r) = body::<LocalRepositoryJoin>(call) else {
+                    return Some(refuse(
+                        Code::BadInput,
+                        "Not a join-repository request.",
+                        None,
+                    ));
+                };
+                self.facts
+                    .join_repository(repo_id, &r, call.surface)
+                    .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None))
+            }
+            "local_repository_leave" => {
+                let Some(repo_id) = matched.param("repository") else {
+                    return Some(refuse(Code::NotFound, "No such repository.", None));
+                };
+                self.facts
+                    .leave_repository(repo_id, call.surface)
+                    .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None))
+            }
+            "local_sessions_summary" | "local_session_plan" | "local_session_workspace" => {
+                self.facts.session_route(call).unwrap_or_else(|| {
+                    refuse(Code::Unavailable, "This core keeps no project files.", None)
+                })
+            }
             "local_tool_preview" => {
                 let Some(agent) = tool() else {
                     return Some(refuse(Code::NotFound, "No such tool.", None));
@@ -308,6 +747,9 @@ impl LocalRoutes {
                     None => self.apply(s, agent, &r),
                 })
             }
+            "local_project_file_create" => self.facts.project_route(call).unwrap_or_else(|| {
+                refuse(Code::Unavailable, "This core keeps no project files.", None)
+            }),
             _ if api::routes::LOCAL_PROJECT_ROUTES.contains(&name) => {
                 self.facts.project_route(call).unwrap_or_else(|| {
                     refuse(Code::Unavailable, "This core keeps no project files.", None)

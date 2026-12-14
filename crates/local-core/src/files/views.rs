@@ -4,6 +4,10 @@
 
 use super::blobs::Blobs;
 use super::{FilesError, folder_of, lock_project, make_folder, put_back};
+use api::local::{
+    LocalFileCreate, LocalSessionPlan, LocalSessionWorkspace, LocalSessionsSummary, PlanStepView,
+    PlanSummary, SessionActivitySummary, SessionFileTouch, SessionWorkspaceAccess,
+};
 use api::project::{
     FileCounts, FolderDecision, FollowSet, LocalFileRestore, LocalFileVersion, LocalFileVersions,
     LocalFileView, LocalProjectFiles, LocalProjectView, LocalProjects, MissingFiles, ProjectRef,
@@ -123,10 +127,14 @@ pub fn project_view(
             && share_to.is_none()
             && let Some(team) = &r.team_id
         {
-            // The store keeps no team names: the team is named by its id (PF22).
+            let name = store
+                .team_name(team)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| team.clone());
             share_to = Some(api::project::TeamRef {
                 id: api::TeamId::new(team),
-                name: team.clone(),
+                name,
             });
         }
         repositories.push(RepositoryRef {
@@ -141,6 +149,10 @@ pub fn project_view(
             message: v.get("message")?.as_str()?.to_owned(),
         })
     });
+    let team_name = match p.team_id.as_deref() {
+        Some(tid) => store.team_name(tid).ok().flatten(),
+        None => None,
+    };
     Ok(LocalProjectView {
         project: ProjectRef {
             id: api::ProjectId::new(&p.id),
@@ -148,7 +160,7 @@ pub fn project_view(
         },
         home: p.home.into(),
         team: p.team_id.as_deref().map(api::TeamId::new),
-        team_name: None,
+        team_name,
         follow: p.follow.into(),
         folder: folder.to_string_lossy().into_owned(),
         folder_state: p.folder_state.into(),
@@ -492,4 +504,260 @@ pub fn remove_shortcut(
         ));
     }
     Ok(shortcut_view(&s, surface))
+}
+
+/// `local_project_file_create`: create a new text file in a project from the desktop app.
+pub fn create_file(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    body: &LocalFileCreate,
+    surface: Surface,
+    now: Millis,
+) -> Result<LocalFileView, FilesError> {
+    if !surface.is_person() {
+        return Err(refused(
+            Code::NotAllowed,
+            "Only a person creates project files from the app.",
+        ));
+    }
+    let row = super::local::write_text(
+        store,
+        folders,
+        project,
+        &body.path,
+        &body.content,
+        None,
+        VersionSource::Folder,
+        None,
+        now,
+    )?;
+    Ok(file_view(store, &Blobs::new(folders), &row))
+}
+
+fn read_plan_markdown(
+    folders: &platform::Folders,
+    project: &ProjectRow,
+    file: &FileRow,
+) -> Option<String> {
+    let full = folder_of(folders, project).join(&file.path);
+    if let Ok(text) = std::fs::read_to_string(platform::long_path(&full)) {
+        return Some(text);
+    }
+    let sha = file.disk_sha256.as_deref()?;
+    let bytes = Blobs::new(folders).get(sha).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn find_plan_for_session(
+    store: &mut Store,
+    folders: &platform::Folders,
+    session: &store::SessionRow,
+    now: Millis,
+) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
+    if let Some(f) = store.session_plan_file(&session.id)?
+        && let Ok(proj) = store.project(&f.project_id)
+    {
+        return Ok(Some((proj, f)));
+    }
+    if let Some(claim) = store.held_claim(&session.id, now)?
+        && let Some(proj) = store.project_of(&session.repository_id)?
+    {
+        let blobs = Blobs::new(folders);
+        let _ = super::find::read_plan_items(store, &blobs, &proj.id);
+        if let Some(f) = store
+            .item_plans(&proj.id, &claim.item_id)?
+            .into_iter()
+            .next()
+        {
+            return Ok(Some((proj, f)));
+        }
+    }
+    Ok(None)
+}
+
+fn plan_summary_of(parsed: &pf::ParsedPlan) -> PlanSummary {
+    let c = parsed.counts();
+    PlanSummary {
+        done: c.done,
+        in_progress: c.in_progress,
+        pending: c.pending,
+        dropped: c.dropped,
+        current_step: c.current_step,
+    }
+}
+
+/// `local_session_plan`: the parsed plan steps and markdown for one session.
+pub fn session_plan(
+    store: &mut Store,
+    folders: &platform::Folders,
+    session_id: &str,
+    now: Millis,
+) -> Result<LocalSessionPlan, FilesError> {
+    let session = store.session(session_id, now)?;
+    let Some((project, file)) = find_plan_for_session(store, folders, &session, now)? else {
+        return Ok(LocalSessionPlan {
+            session: api::SessionId::new(&session.id),
+            project: None,
+            file_path: None,
+            approved: None,
+            summary: None,
+            steps: Vec::new(),
+            markdown: None,
+        });
+    };
+    let markdown = read_plan_markdown(folders, &project, &file);
+    let (approved, summary, steps) = match markdown.as_deref() {
+        Some(text) => {
+            let parsed = pf::parse_plan_steps(text);
+            let sum = plan_summary_of(&parsed);
+            let steps = parsed
+                .steps
+                .into_iter()
+                .map(|s| PlanStepView {
+                    text: s.text,
+                    status: s.status.into(),
+                })
+                .collect();
+            (parsed.approved, Some(sum), steps)
+        }
+        None => (None, None, Vec::new()),
+    };
+    Ok(LocalSessionPlan {
+        session: api::SessionId::new(&session.id),
+        project: Some(api::ProjectId::new(&project.id)),
+        file_path: Some(file.path),
+        approved,
+        summary,
+        steps,
+        markdown,
+    })
+}
+
+/// `local_session_workspace`: which project folders a session can access and which project files
+/// it has read or written.
+pub fn session_workspace(
+    store: &mut Store,
+    folders: &platform::Folders,
+    session_id: &str,
+    now: Millis,
+) -> Result<LocalSessionWorkspace, FilesError> {
+    let session = store.session(session_id, now)?;
+    let scope = store.scope_of(&session.repository_id)?;
+    let mut workspaces = Vec::new();
+    if let Some(own_id) = &scope.own
+        && let Ok(p) = store.project(own_id)
+    {
+        workspaces.push(SessionWorkspaceAccess {
+            project: ProjectRef {
+                id: api::ProjectId::new(&p.id),
+                name: p.name.clone(),
+            },
+            folder: folder_of(folders, &p).to_string_lossy().into_owned(),
+            prefix: String::new(),
+            access: "write".into(),
+            via: "Repository project".into(),
+        });
+    }
+    for (src_id, prefix) in &scope.shortcuts {
+        if let Ok(p) = store.project(src_id) {
+            workspaces.push(SessionWorkspaceAccess {
+                project: ProjectRef {
+                    id: api::ProjectId::new(&p.id),
+                    name: p.name.clone(),
+                },
+                folder: folder_of(folders, &p).to_string_lossy().into_owned(),
+                prefix: prefix.clone(),
+                access: "read".into(),
+                via: "Read-only shortcut".into(),
+            });
+        }
+    }
+    let activity = store
+        .session_access(&session.id)?
+        .into_iter()
+        .map(|row| SessionFileTouch {
+            project: ProjectRef {
+                id: api::ProjectId::new(&row.project_id),
+                name: row.project_name,
+            },
+            path: row.path,
+            access: row.access,
+            source: row.source,
+            at: Time(row.at.0),
+        })
+        .collect();
+    Ok(LocalSessionWorkspace {
+        session: api::SessionId::new(&session.id),
+        workspaces,
+        activity,
+    })
+}
+
+/// `local_sessions_summary`: batch plan progress and live project file usage across all local
+/// sessions for the desktop Sessions view.
+pub fn sessions_summary(
+    store: &mut Store,
+    folders: &platform::Folders,
+    now: Millis,
+) -> Result<LocalSessionsSummary, FilesError> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut session_ids = BTreeSet::new();
+    for repo in store.repositories(now)? {
+        for s in store.open_sessions(&repo.id, now)? {
+            session_ids.insert(s.id);
+        }
+    }
+    let mut writes_by_session: BTreeMap<String, Vec<ProjectRef>> = BTreeMap::new();
+    let mut reads_by_session: BTreeMap<String, Vec<ProjectRef>> = BTreeMap::new();
+    for row in store.all_session_access(now)? {
+        session_ids.insert(row.session_id.clone());
+        let pref = ProjectRef {
+            id: api::ProjectId::new(&row.project_id),
+            name: row.project_name,
+        };
+        let target = if row.access == "write" {
+            writes_by_session.entry(row.session_id).or_default()
+        } else {
+            reads_by_session.entry(row.session_id).or_default()
+        };
+        if !target.iter().any(|p| p.id == pref.id) {
+            target.push(pref);
+        }
+    }
+    for p in store.projects()? {
+        for f in store.files(&p.id)? {
+            if let Some(sid) = f.plan_of_session {
+                session_ids.insert(sid);
+            }
+        }
+    }
+
+    let mut sessions = Vec::new();
+    for sid in session_ids {
+        let Ok(s) = store.session(&sid, now) else {
+            continue;
+        };
+        let plan = match find_plan_for_session(store, folders, &s, now)? {
+            Some((proj, file)) => read_plan_markdown(folders, &proj, &file)
+                .map(|md| plan_summary_of(&pf::parse_plan_steps(&md)))
+                .filter(|sum| sum.done + sum.in_progress + sum.pending + sum.dropped > 0),
+            None => None,
+        };
+        let writing_projects = writes_by_session.remove(&sid).unwrap_or_default();
+        let reading_projects = reads_by_session.remove(&sid).unwrap_or_default();
+        if plan.is_some() || !writing_projects.is_empty() || !reading_projects.is_empty() {
+            sessions.push(SessionActivitySummary {
+                session: api::SessionId::new(sid),
+                plan,
+                writing_projects,
+                reading_projects,
+            });
+        }
+    }
+    Ok(LocalSessionsSummary {
+        server_time: Time(now.0),
+        sessions,
+    })
 }

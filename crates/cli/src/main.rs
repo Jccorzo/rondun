@@ -88,6 +88,7 @@ mod tests {
             "rondun checkpoint delete",
             "rondun join my-team",
             "rondun leave",
+            "rondun team create my-team",
             "rondun sign-in",
             "rondun sign-out",
             "rondun mcp",

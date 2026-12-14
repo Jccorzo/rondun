@@ -167,7 +167,17 @@ pub(crate) fn write_bytes(
         },
         now,
     )?;
-    hold_secret(store, written, &path, bytes)
+    let row = hold_secret(store, written, &path, bytes)?;
+    if let Some(session_id) = session {
+        let source = match made_by {
+            VersionSource::Plan => "Saved plan",
+            VersionSource::Tool => "MCP write",
+            VersionSource::Folder => "File write",
+            VersionSource::Team => "Team sync",
+        };
+        let _ = store.record_session_access(session_id, project, &row.path, "write", source, now);
+    }
+    Ok(row)
 }
 
 /// Holds a pending file back when its name or its bytes hold a secret (plan 07, 9.2), so the

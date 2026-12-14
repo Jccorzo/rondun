@@ -590,9 +590,11 @@ impl crate::local::LocalApi for StoreLocal {
             FilesCall::List(i) => tools::files_list(s, folders, repository, i, now)
                 .map_err(|e| e.refusal())
                 .and_then(|v| json(serde_json::to_value(v))),
-            FilesCall::Read(i) => tools::file_read(s, folders, repository, i, now)
-                .map_err(|e| e.refusal())
-                .and_then(|v| json(serde_json::to_value(v))),
+            FilesCall::Read(i) => {
+                tools::file_read(s, folders, repository, session.session.as_str(), i, now)
+                    .map_err(|e| e.refusal())
+                    .and_then(|v| json(serde_json::to_value(v)))
+            }
             FilesCall::Search(i) => crate::files::find::search(s, folders, repository, i, now)
                 .map_err(|e| e.refusal())
                 .and_then(|v| json(serde_json::to_value(v))),

@@ -180,7 +180,11 @@ fn handle(
     };
     drop(bytes);
     let folder = ev.workspace.as_ref().or(ev.cwd.as_ref())?;
-    let repo = repo::find(std::path::Path::new(&folder.text))?;
+    let folder_path = std::path::Path::new(&folder.text);
+    let repo = repo::find(folder_path).or_else(|| {
+        let folders = platform::Folders::from_env().ok()?;
+        repo::find_with_store(folder_path, &folders)
+    })?;
     let root = ToolPath::new(&repo.root.to_string_lossy());
     let paths = ev.repo_paths(&root);
     // An edit outside the repository is none of its business.

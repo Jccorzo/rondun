@@ -62,6 +62,20 @@ pub enum Command {
     },
     /// Leave the team; your own records stay on this machine.
     Leave,
+    /// Manage teams from the terminal.
+    Team {
+        #[command(subcommand)]
+        what: TeamCommand,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum TeamCommand {
+    /// Create a new shared team.
+    Create {
+        /// The team's name.
+        name: String,
+    },
 }
 
 /// What the team commands need from outside: folders, secrets, the folder they run in, and
@@ -130,6 +144,9 @@ pub fn run_with(cmd: Command, env: &mut Env<'_>) -> Exit {
         Command::Account { json } => account(env, json),
         Command::Join { team, yes } => join(env, &team, yes),
         Command::Leave => leave(env),
+        Command::Team {
+            what: TeamCommand::Create { name },
+        } => team_create(env, &name),
     };
     match result {
         Ok(exit) => exit,
@@ -263,6 +280,7 @@ fn account_answer(env: &Env<'_>) -> Result<AccountAnswer, (Exit, String)> {
         runtime()?.block_on(signed.route::<(), _>("me", &[], None, None));
     Ok(match reply {
         local_core::net::Reply::Done { answer, .. } => {
+            cache_teams(env.folders, &answer.teams);
             AccountAnswer::SignedIn { server, me: answer }
         }
         local_core::net::Reply::SignedOut => AccountAnswer::Refused { server },
@@ -335,13 +353,13 @@ fn this_repository(
     env: &Env<'_>,
     store: &mut Store,
 ) -> Result<store::RepositoryRow, (Exit, String)> {
-    let found = repo::find(env.cwd).ok_or_else(|| {
+    let found = repo::find_with_store(env.cwd, env.folders).ok_or_else(|| {
         (
             Exit::WrongUse,
-            "run this inside a git repository".to_owned(),
+            "run this inside a git repository or a folder linked with rondun".to_owned(),
         )
     })?;
-    store
+    let row = store
         .ensure_repository(
             &RepositorySpec {
                 root_key: found.root_key,
@@ -349,7 +367,9 @@ fn this_repository(
             },
             system_now(),
         )
-        .map_err(unexpected)
+        .map_err(unexpected)?;
+    let _ = store.record_checkout(&row.id, &found.root.to_string_lossy(), system_now());
+    Ok(row)
 }
 
 /// One send round now, at most [`SEND_WAIT`]; the core sends later otherwise.
@@ -370,14 +390,116 @@ fn signed_in(env: &Env<'_>) -> Result<Server, (Exit, String)> {
         .ok_or_else(|| (Exit::WrongUse, "sign in first: rondun sign-in".to_owned()))
 }
 
+fn cache_teams(folders: &Folders, teams: &[api::views::TeamView]) {
+    let Ok(mut store) = Store::open(&folders.data().join(store::FILE_NAME)) else {
+        return;
+    };
+    let now = system_now();
+    let rows: Vec<store::TeamCacheRow> = teams
+        .iter()
+        .map(|t| store::TeamCacheRow {
+            id: t.id.as_str().to_owned(),
+            name: t.name.clone(),
+            role: t.role.known().unwrap_or(rules::people::Role::Member),
+            is_personal: t.is_personal,
+            updated_at: now,
+        })
+        .collect();
+    let _ = store.save_teams(&rows, now);
+}
+
+fn cache_one_team(folders: &Folders, team: &api::views::TeamView) {
+    let Ok(mut store) = Store::open(&folders.data().join(store::FILE_NAME)) else {
+        return;
+    };
+    let now = system_now();
+    let row = store::TeamCacheRow {
+        id: team.id.as_str().to_owned(),
+        name: team.name.clone(),
+        role: team.role.known().unwrap_or(rules::people::Role::Member),
+        is_personal: team.is_personal,
+        updated_at: now,
+    };
+    let _ = store.upsert_team(&row, now);
+}
+
+/// Resolves a team name or id to its UUID using `GET /v0/me` (or the local cache when offline).
+pub(crate) fn resolve_team_id(folders: &Folders, given: &str) -> Result<String, (Exit, String)> {
+    let net = NetConfig::from_env().map_err(unexpected)?;
+    let secrets = platform::secrets::system(folders).map_err(unexpected)?;
+    let http = http_client(&net).map_err(unexpected)?;
+    if let Some(server) =
+        config::signed_in_server(folders, secrets.as_ref(), &http).map_err(unexpected)?
+    {
+        return team_id(folders, &server, given);
+    }
+    if let Ok(mut store) = Store::open(&folders.data().join(store::FILE_NAME))
+        && let Ok(cached) = store.cached_teams(system_now())
+    {
+        if let Some(t) = cached.iter().find(|t| t.id == given) {
+            return Ok(t.id.clone());
+        }
+        let named: Vec<_> = cached.iter().filter(|t| t.name == given).collect();
+        if let [one] = named.as_slice() {
+            return Ok(one.id.clone());
+        }
+    }
+    Ok(given.to_owned())
+}
+
+fn team_create(env: &mut Env<'_>, name: &str) -> Outcome {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err((Exit::WrongUse, "give a name for the new team".to_owned()));
+    }
+    let server = signed_in(env)?;
+    let id = local_core::files::new_id();
+    let req = api::requests::TeamCreate {
+        name: name.to_owned(),
+    };
+    let reply: local_core::net::Reply<api::requests::One<api::views::TeamView>> = runtime()?
+        .block_on(server.for_surface(local_core::net::Surface::Command).route(
+            "team_create",
+            &[&id],
+            None,
+            Some(&req),
+        ));
+    match reply {
+        local_core::net::Reply::Done { answer, .. } => {
+            cache_one_team(env.folders, &answer.view);
+            let _ = writeln!(
+                env.out,
+                "Created team {} ({}).",
+                answer.view.name,
+                answer.view.id.as_str()
+            );
+            Ok(Exit::Done)
+        }
+        local_core::net::Reply::SignedOut => Err((
+            Exit::WrongUse,
+            "the server says this machine is signed out: rondun sign-in".to_owned(),
+        )),
+        local_core::net::Reply::NoAnswer(why) => Err((
+            Exit::ServerNotReached,
+            format!("the team server didn't answer: {why}"),
+        )),
+        local_core::net::Reply::Refused { body, .. }
+        | local_core::net::Reply::NotMember(body)
+        | local_core::net::Reply::UpdateRequired(body) => Err((Exit::Conflict, body.error.message)),
+    }
+}
+
 /// The id of the team `given` names: one of the person's teams (`GET /v0/me`) by its id or
 /// its name. Two teams with that name are refused, with their ids. A server that doesn't answer
 /// leaves `given` as the id: the join waits in the outbox, and the team decides.
-fn team_id(server: &Server, given: &str) -> Result<String, (Exit, String)> {
+fn team_id(folders: &Folders, server: &Server, given: &str) -> Result<String, (Exit, String)> {
     let reply: local_core::net::Reply<api::requests::MeAnswer> =
         runtime()?.block_on(server.route::<(), _>("me", &[], None, None));
     let me = match reply {
-        local_core::net::Reply::Done { answer, .. } => answer,
+        local_core::net::Reply::Done { answer, .. } => {
+            cache_teams(folders, &answer.teams);
+            answer
+        }
         local_core::net::Reply::SignedOut => {
             return Err((
                 Exit::WrongUse,
@@ -423,7 +545,7 @@ fn team_id(server: &Server, given: &str) -> Result<String, (Exit, String)> {
 
 fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
     let server = signed_in(env)?;
-    let team_id = team_id(&server, team)?;
+    let team_id = team_id(env.folders, &server, team)?;
     let shown = team.to_owned();
     let team = team_id.as_str();
     let mut store = open_store(env.folders)?;

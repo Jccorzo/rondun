@@ -192,6 +192,7 @@ pub fn file_read(
     store: &mut Store,
     folders: &platform::Folders,
     repository: &str,
+    session: &str,
     input: &FileReadInput,
     now: Millis,
 ) -> Result<FileRead, FilesError> {
@@ -236,10 +237,14 @@ pub fn file_read(
             bytes
         }
     };
-    Ok(FileRead {
-        file,
-        text: text_of(bytes, &full)?,
-    })
+    let text = text_of(bytes, &full)?;
+    let source = if r == Reach::Read {
+        "Shortcut read"
+    } else {
+        "MCP read"
+    };
+    let _ = store.record_session_access(session, &t.project.id, &f.path, "read", source, now);
+    Ok(FileRead { file, text })
 }
 
 /// `sync_file_write`. Only the session's own project; the change is sent by the core.

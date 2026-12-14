@@ -143,7 +143,7 @@ fn open() -> Result<Ctx, Stop> {
 /// This folder's repository, if the command runs inside one.
 fn this_repository(c: &mut Ctx) -> Result<Option<store::RepositoryRow>, Stop> {
     let cwd = std::env::current_dir().map_err(unexpected)?;
-    let Some(found) = super::hook::repo::find(&cwd) else {
+    let Some(found) = super::hook::repo::find_with_store(&cwd, &c.folders) else {
         return Ok(None);
     };
     let repo = c
@@ -302,13 +302,18 @@ fn go(what: What) -> Result<(), Stop> {
         What::Pull | What::Push => Ok(()),
         What::Share { project: p, team } => {
             person_only(&mut c)?;
+            let resolved_team =
+                super::team::resolve_team_id(&c.folders, &team).map_err(|(e, msg)| {
+                    eprintln!("rondun: {msg}");
+                    Stop(e)
+                })?;
             let p = project(&mut c, Some(&p))?;
             views::share(
                 &mut c.store,
                 &c.folders,
                 &p.id,
                 &api::project::ProjectShare {
-                    team: api::TeamId::new(&team),
+                    team: api::TeamId::new(&resolved_team),
                 },
                 Surface::Command,
             )

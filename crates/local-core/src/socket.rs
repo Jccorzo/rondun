@@ -146,6 +146,21 @@ async fn send<W: AsyncWrite + Unpin, T: serde::Serialize>(
 
 /// The answer to one request: the store's, or the server's for what the store doesn't keep.
 async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketAnswer {
+    let matched = api::routes::find(req.method, &req.path);
+    if matched
+        .as_ref()
+        .is_some_and(|m| m.route.name == "local_team_create")
+    {
+        let (status, body) = match &c.server {
+            Some(server) => create_team(server, c.routes.as_deref(), req.body.as_ref()).await,
+            None => refused(Refusal::new(Code::SignedOut)),
+        };
+        return SocketAnswer {
+            id: req.id,
+            status,
+            body,
+        };
+    }
     let call = ApiCall {
         method: req.method,
         path: &req.path,
@@ -159,19 +174,83 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
     .or_else(|| c.api.answer(&call));
     // `local` names this machine, and `/v0/local/…` routes are only the socket's: the server
     // knows nothing of them, so they are never forwarded and never "signed out".
-    let here = api::routes::find(req.method, &req.path).is_some_and(|m| {
+    let here = matched.as_ref().is_some_and(|m| {
         m.param("team") == Some(api::LOCAL_TEAM) || m.route.caller == api::routes::Caller::Local
     });
     let (status, body) = match (local, &c.server) {
         (Some(a), _) => (a.status, a.body),
         (None, _) if here => refused(Refusal::new(Code::NotFound)),
-        (None, Some(server)) => forward(server, req).await,
+        (None, Some(server)) => {
+            let (status, body) = forward(server, req).await;
+            if status == 200
+                && matched.as_ref().is_some_and(|m| m.route.name == "me")
+                && let Some(routes) = &c.routes
+                && let Ok(me) = serde_json::from_value::<api::requests::MeAnswer>(body.clone())
+            {
+                routes.facts.cache_teams(&me.teams);
+            }
+            (status, body)
+        }
         (None, None) => refused(Refusal::new(Code::SignedOut)),
     };
     SocketAnswer {
         id: req.id,
         status,
         body,
+    }
+}
+
+async fn create_team(
+    server: &Server,
+    routes: Option<&crate::local_routes::LocalRoutes>,
+    body: Option<&serde_json::Value>,
+) -> (u16, serde_json::Value) {
+    let Some(body) = body else {
+        return refused(Refusal::with_message(
+            Code::BadInput,
+            "Give a name for the new team.",
+        ));
+    };
+    if serde_json::from_value::<api::requests::TeamCreate>(body.clone()).is_err() {
+        return refused(Refusal::with_message(
+            Code::BadInput,
+            "Give a name for the new team.",
+        ));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let path = api::routes::fill(
+        api::routes::route("team_create").expect("team_create").path,
+        &[&id],
+    );
+    match server
+        .for_surface(Surface::App)
+        .raw(api::routes::Method::Put, &path, Some(body))
+        .await
+    {
+        Reply::Done { status, answer } => {
+            if (200..300).contains(&status)
+                && let Some(routes) = routes
+                && let Ok(one) = serde_json::from_value::<api::requests::One<api::views::TeamView>>(
+                    answer.clone(),
+                )
+            {
+                routes.facts.cache_team(&one.view);
+            }
+            (status, answer)
+        }
+        Reply::Refused { status, body } => (status, json(&body)),
+        Reply::SignedOut => refused(Refusal::new(Code::SignedOut)),
+        Reply::NotMember(body) | Reply::UpdateRequired(body) => (body.http_status(), json(&body)),
+        Reply::NoAnswer(why) => (
+            503,
+            json(&ErrorBody {
+                error: api::ErrorDetail {
+                    code: Code::NoAnswer.into(),
+                    message: format!("The team server didn't answer: {why}"),
+                },
+                current: None,
+            }),
+        ),
     }
 }
 

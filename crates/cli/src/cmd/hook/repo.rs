@@ -40,6 +40,25 @@ pub fn find(start: &Path) -> Option<Repo> {
     })
 }
 
+/// Finds a git repository containing `start`, or falls back to a linked plain folder recorded in
+/// the local store's `checkouts` table.
+pub fn find_with_store(start: &Path, folders: &platform::Folders) -> Option<Repo> {
+    if let Some(git) = find(start) {
+        return Some(git);
+    }
+    let canon = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    let path_str = canon.to_string_lossy();
+    let mut store = store::Store::open(&folders.data().join(store::FILE_NAME)).ok()?;
+    let (row, folder) = store
+        .find_repository_by_folder(&path_str, local_core::daemon::system_now())
+        .ok()??;
+    Some(Repo {
+        root: PathBuf::from(folder),
+        root_key: row.root_key,
+        name: row.name,
+    })
+}
+
 /// The text of the repository's `config`: in `.git/`, or for a worktree in the common folder its
 /// `.git` file leads to.
 fn git_dir_config(dot_git: &Path) -> Option<String> {

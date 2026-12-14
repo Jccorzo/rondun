@@ -30,6 +30,7 @@ pub mod local_routes;
 pub mod mcp;
 pub mod memory;
 pub mod net;
+pub mod repo_scan;
 pub mod run;
 pub mod setup_journal;
 pub mod signin;
