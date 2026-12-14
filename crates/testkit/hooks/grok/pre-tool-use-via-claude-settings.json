@@ -1,52 +1,51 @@
 {
-  "source": "documented",
-  "note": "Grok Build terminal hooks reference (docs.grok.com/build/features/hooks) and the docs embedded in grok 1.0.112, read 2026-12-13. Not recorded: grok runs project hooks only in a folder trusted in the person's own ~/.grok, and a temporary HOME has no sign-in. grok also runs hooks from `.claude/settings.json`; the hook line there says `--agent claude-code`, and the GROK_ variables tell the real agent",
+  "source": "recorded",
+  "note": "grok 1.0.112 on macOS, recorded 2026-12-13 with `grok -p --always-approve` in a throwaway repository: hooks in a temporary GROK_HOME (`hooks/*.json`) and a local mock model server (`[model.*] base_url`), so no sign-in. grok also runs the hooks of `~/.claude/settings.json`; the hook line there says `--agent claude-code`, and the GROK_ variables tell the real agent",
   "agent_flag": "claude-code",
   "event_arg": "PreToolUse",
   "env": {
-    "GROK_HOOK_EVENT": "pre_tool_use",
-    "GROK_HOOK_NAME": "rondun",
-    "GROK_SESSION_ID": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
     "GROK_WORKSPACE_ROOT": "/Users/someone/work/shop",
-    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop"
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "GROK_HOOK_NAME": "global/settings:pre_tool_use[0].hooks[0]",
+    "GROK_SESSION_ID": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "GROK_HOOK_EVENT": "pre_tool_use"
   },
   "input": {
-    "sessionId": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
-    "session_id": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "hookEventName": "pre_tool_use",
+    "sessionId": "01a271fc-09c2-73b1-85c2-90d222553591",
     "cwd": "/Users/someone/work/shop",
     "workspaceRoot": "/Users/someone/work/shop",
-    "timestamp": "2026-12-13T12:00:00Z",
-    "permissionMode": "default",
-    "permission_mode": "default",
-    "transcriptPath": "/Users/someone/.grok/sessions/5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b.jsonl",
-    "transcript_path": "/Users/someone/.grok/sessions/5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b.jsonl",
-    "hookEventName": "pre_tool_use",
-    "hook_event_name": "PreToolUse",
+    "timestamp": "2026-12-14T00:37:53.118764+00:00",
+    "transcriptPath": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271fc-09c2-73b1-85c2-90d222553591/updates.jsonl",
+    "permissionMode": "bypassPermissions",
     "toolName": "search_replace",
-    "tool_name": "search_replace",
+    "toolUseId": "call_mock_edit",
     "toolInput": {
-      "file_path": "src/app.rs",
-      "old_string": "a",
-      "new_string": "b"
+      "file_path": "README.md",
+      "old_string": "# demo",
+      "new_string": "# demo shop"
     },
-    "tool_input": {
-      "file_path": "src/app.rs",
-      "old_string": "a",
-      "new_string": "b"
-    },
-    "toolUseId": "call_g1",
-    "tool_use_id": "call_g1",
     "toolInputTruncated": false,
-    "resolvedPath": "/Users/someone/work/shop/src/app.rs"
+    "hook_event_name": "PreToolUse",
+    "session_id": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "transcript_path": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271fc-09c2-73b1-85c2-90d222553591/updates.jsonl",
+    "permission_mode": "bypassPermissions",
+    "tool_name": "search_replace",
+    "tool_input": {
+      "file_path": "README.md",
+      "old_string": "# demo",
+      "new_string": "# demo shop"
+    },
+    "tool_use_id": "call_mock_edit"
   },
   "expect": {
     "agent": "cursor",
-    "session": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "session": "01a271fc-09c2-73b1-85c2-90d222553591",
     "root": "/Users/someone/work/shop",
     "event": "before_edit",
     "paths": [
-      "src/app.rs"
+      "README.md"
     ],
-    "tool_call": "call_g1"
+    "tool_call": "call_mock_edit"
   }
 }

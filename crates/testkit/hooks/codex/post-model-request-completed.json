@@ -1,24 +1,31 @@
 {
-  "source": "documented",
-  "note": "Codex hooks reference (learn.chatgpt.com/docs/hooks), read 2026-12-13. Not recorded: codex-cli 0.177.4 is installed, but project hooks need trust that is saved in the person's own ~/.codex, and a temporary CODEX_HOME has no sign-in",
+  "source": "recorded",
+  "note": "codex-cli 0.177.4 on macOS, recorded 2026-12-13 with `codex exec` in a throwaway repository: user hooks in a temporary CODEX_HOME, trusted there (`hooks.state`), and a local mock model server as the provider (model `gpt-5.5`), so no sign-in",
   "agent_flag": "codex",
   "event_arg": "PostModelRequest",
-  "env": {
-    "CODEX_SANDBOX": "seatbelt"
-  },
+  "env": {},
   "input": {
-    "session_id": "019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f",
-    "transcript_path": "/Users/someone/.codex/sessions/2026/12/13/rollout-019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f.jsonl",
+    "kind": "sampling",
+    "request_id": "45870d94-fbf9-4636-9290-97048647b5b5",
+    "attempt_number": 1,
+    "session_id": "01a271fd-0bf1-7db3-bb52-bfcb97d05601",
+    "thread_id": "01a271fd-0bf1-7db3-bb52-bfcb97d05601",
+    "turn_id": "01a271fd-0d4f-7780-a2f2-0c1245442afe",
     "cwd": "/Users/someone/work/shop",
-    "model": "gpt-5.5-codex",
+    "transcript_path": "/Users/someone/.codex/sessions/2026/12/13/rollout-2026-12-13T19-38-58-01a271fd-0bf1-7db3-bb52-bfcb97d05601.jsonl",
+    "model": "gpt-5.5",
     "hook_event_name": "PostModelRequest",
-    "turn_id": "019b1f0e-8a00-7000-8000-000000000001",
     "status": "completed",
     "error": null,
     "token_usage": {
-      "input_tokens": 10,
-      "output_tokens": 5
-    }
+      "input_tokens": 100,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 10,
+      "reasoning_output_tokens": 0,
+      "total_tokens": 110
+    },
+    "response_id": "resp_ae0a4b25bd08"
   },
   "expect": {
     "ignored": true

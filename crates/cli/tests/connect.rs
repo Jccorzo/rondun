@@ -212,6 +212,38 @@ fn on_a_machine_without_the_settings_file_connect_creates_it_and_disconnect_dele
     }
 }
 
+/// Grok Build's terminal without its desktop app: connect writes the terminal's file only, and
+/// doctor counts the tool as connected, not "Not connected" for the app that isn't there.
+#[test]
+fn grok_builds_terminal_alone_gets_only_its_own_file() {
+    let h = Home::new("grok-terminal");
+    std::fs::create_dir_all(h.home().join(".grok")).unwrap();
+    let terminal = h.home().join(".grok/hooks/rondun.json");
+    let desktop = h.home().join(".cursor/hooks.json");
+    let o = h.run(&["connect", "grok-build", "--preview"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains(".grok"), "{}", text(&o));
+    assert!(!text(&o).contains(".cursor"), "{}", text(&o));
+    let o = h.run(&["connect", "grok-build", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(read(&terminal).is_some());
+    assert!(
+        read(&desktop).is_none(),
+        "no file for a desktop app that isn't there"
+    );
+    assert!(!h.home().join(".cursor").exists());
+    let o = h.run(&["doctor"]);
+    assert!(
+        text(&o).contains("Waiting for the first event"),
+        "{}",
+        text(&o)
+    );
+    assert!(!text(&o).contains(".cursor"), "{}", text(&o));
+    let o = h.run(&["disconnect", "grok-build"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(read(&terminal), None);
+}
+
 /// An empty settings file is a file: disconnect gives it back empty, it doesn't delete it.
 #[test]
 fn an_empty_settings_file_is_given_back_empty() {

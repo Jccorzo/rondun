@@ -324,8 +324,6 @@ pub struct ToolRowProps {
     pub file: String,
     /// What the tool says when it stops.
     pub reports: String,
-    /// Codex and Grok Build: "Not in this version".
-    pub in_version: bool,
     pub can_connect: bool,
     pub can_disconnect: bool,
 }
@@ -364,14 +362,9 @@ pub fn reports(tool: Agent) -> &'static str {
     match tool {
         Agent::ClaudeCode => "Says why it stopped: usage limit, billing or an error",
         Agent::Antigravity => "Says that it stopped, with an error text; not a usage limit",
-        Agent::Codex => "Says that its turn ended, not why",
-        Agent::Cursor => "Says when a turn fails",
+        Agent::Codex => "Says when it stops at a usage limit or for billing; other stops, not why",
+        Agent::Cursor => "Says why a turn failed: usage limit or an error",
     }
-}
-
-/// The tools of the first version (desktop/experience.md, section 8).
-pub fn in_this_version(tool: Agent) -> bool {
-    matches!(tool, Agent::ClaudeCode | Agent::Antigravity)
 }
 
 fn connection_tone(w: Option<ConnectionWord>) -> Tone {
@@ -682,7 +675,6 @@ impl AppModel {
             .map(|t| {
                 let known = t.tool.known();
                 let word = t.connection.known();
-                let in_version = known.is_some_and(in_this_version);
                 ToolRowProps {
                     word: t.tool.as_str().to_owned(),
                     name: crate::now::agent_name(&t.tool),
@@ -698,12 +690,11 @@ impl AppModel {
                     tone: connection_tone(word),
                     file: t.file.clone(),
                     reports: known.map_or("", reports).to_owned(),
-                    in_version,
-                    can_connect: in_version
+                    can_connect: known.is_some()
                         && t.found
                         && word == Some(ConnectionWord::NotConnected)
                         && self.connection.may_write(),
-                    can_disconnect: in_version
+                    can_disconnect: known.is_some()
                         && word.is_some_and(|w| w != ConnectionWord::NotConnected)
                         && self.connection.may_write(),
                 }
@@ -715,7 +706,7 @@ impl AppModel {
         ToolsProps {
             empty: (!look.loading && rows.iter().all(|r| !r.found)).then(|| EmptyProps {
                 title: "No tool found".into(),
-                text: "None of the four tools is on this computer. Install Claude Code or Antigravity, then look again.".into(),
+                text: "None of the four tools is on this computer. Install Claude Code, Antigravity, Codex or Grok Build, then look again.".into(),
                 button: Some("Look again".into()),
             }),
             rows,
@@ -860,7 +851,12 @@ impl AppModel {
                 },
             ],
             checks: vec![
-                format!("Is {name} running in a folder you trust? Hooks wait for that answer."),
+                match tool {
+                    // Codex runs a new hook only once it is trusted in `/hooks` (codex-cli
+                    // 0.177.4 keeps that in its config.toml); a trusted folder isn't enough.
+                    Agent::Codex => "Did you trust rondun's hooks? In Codex, type /hooks and trust them. They don't run until you do.".into(),
+                    _ => format!("Is {name} running in a folder you trust? Hooks wait for that answer."),
+                },
                 "Was the session started after connecting? Open a new one if not.".into(),
                 format!("Are hooks switched off in {name}'s settings?"),
                 "Does `~/.rondun/bin/rondun --version` answer in a terminal?".into(),
@@ -926,7 +922,7 @@ impl AppModel {
                     t.connection.known(),
                     Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)
                 );
-                let enabled = ready && Some(a) != current && in_this_version(a);
+                let enabled = ready && Some(a) != current;
                 Some(ToolChoiceProps {
                     word: a.as_str().into(),
                     name: a.label().into(),
@@ -934,8 +930,6 @@ impl AppModel {
                     enabled,
                     reason: if Some(a) == current {
                         "The tool of this work".into()
-                    } else if !in_this_version(a) {
-                        "Not in this version".into()
                     } else if !ready {
                         "Not connected".into()
                     } else {
@@ -1049,13 +1043,5 @@ mod tests {
                 ..
             })
         ));
-    }
-
-    #[test]
-    fn only_the_first_versions_tools_connect() {
-        assert!(in_this_version(Agent::ClaudeCode));
-        assert!(in_this_version(Agent::Antigravity));
-        assert!(!in_this_version(Agent::Codex));
-        assert!(!in_this_version(Agent::Cursor));
     }
 }

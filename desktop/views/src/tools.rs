@@ -29,9 +29,7 @@ pub fn render_tools(
             .gap_2()
             .children(props.rows.iter().map(|t| {
                 let s = pal.signal(t.tone);
-                let button: AnyElement = if !t.in_version {
-                    parts::quiet("Not in this version", pal).into_any_element()
-                } else if t.can_connect {
+                let button: AnyElement = if t.can_connect {
                     parts::primary(
                         SharedString::from(format!("connect-{}", t.word)),
                         "Connect…",

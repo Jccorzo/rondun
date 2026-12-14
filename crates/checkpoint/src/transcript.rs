@@ -131,7 +131,7 @@ impl Transcript {
 /// The shell command of a tool call, for the tools' shell tools.
 pub fn shell_command(name: &str, input: &Value) -> Option<String> {
     match name {
-        "Bash" | "run_shell_command" | "run_command" | "terminal" => input
+        "Bash" | "run_shell_command" | "run_command" | "run_terminal_command" | "terminal" => input
             .get("command")
             .or_else(|| input.get("CommandLine"))
             .and_then(Value::as_str)
@@ -155,10 +155,17 @@ pub fn shell_command(name: &str, input: &Value) -> Option<String> {
     }
 }
 
-/// `Exit code 2` (Claude Code), `Exit code: 2` or `"exit_code": 2` (Codex).
+/// `Exit code 2` (Claude Code), `Exit code: 2`, `"exit_code": 2` or `Process exited with code 2`
+/// (Codex; the last from `exec_command` in codex-cli 0.177.4).
 fn exit_code(text: &str) -> Option<i32> {
     let head: String = text.chars().take(200).collect();
-    for key in ["Exit code: ", "Exit code ", "\"exit_code\":", "exit_code: "] {
+    for key in [
+        "Exit code: ",
+        "Exit code ",
+        "\"exit_code\":",
+        "exit_code: ",
+        "Process exited with code ",
+    ] {
         if let Some(i) = head.find(key) {
             let rest = head[i + key.len()..].trim_start();
             let n: String = rest
@@ -283,14 +290,21 @@ pub fn from_team(bytes: &[u8]) -> Result<Transcript, String> {
     serde_json::from_slice(bytes).map_err(|e| format!("the team's conversation file: {e}"))
 }
 
-/// Reads a tool's conversation file. Antigravity's and Grok Build's formats aren't known yet.
+/// Reads a tool's conversation file. Antigravity's format isn't known yet; Grok Build's is its
+/// terminal's (`updates.jsonl`), the file its hooks name.
 pub fn read(agent: Agent, path: &Path) -> Result<Transcript, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("the conversation file can't be read: {e}"))?;
     match agent {
         Agent::ClaudeCode => Ok(claude_code(&text)),
         Agent::Codex => Ok(codex(&text)),
-        Agent::Antigravity | Agent::Cursor => Err(format!(
+        // Only its terminal's file is known: another (the desktop app's, if it ever names one)
+        // is said not to be read rather than read as empty.
+        Agent::Cursor if text.lines().any(|l| l.contains("\"session/update\"")) || text.is_empty() => {
+            Ok(grok(&text))
+        }
+        Agent::Cursor => Err("this Grok Build conversation file isn't read yet: only the terminal's `updates.jsonl` is".into()),
+        Agent::Antigravity => Err(format!(
             "{}'s conversation file isn't read yet",
             rules::ClosedList::label(agent)
         )),
@@ -412,9 +426,17 @@ pub fn claude_code(text: &str) -> Transcript {
 }
 
 /// Codex's session file (`~/.codex/sessions/…/rollout-*.jsonl`).
+///
+/// What the person typed is an `event_msg` `user_message` in older versions. codex-cli 0.177.4
+/// writes none: there it is an `item_completed` event whose item is a `UserMessage` (recorded
+/// 2026-12-13). A file with `user_message` events keeps only those, so a version that writes
+/// both doesn't show each message twice.
 pub fn codex(text: &str) -> Transcript {
     let mut t = Transcript::default();
     let mut private_ids: Vec<String> = Vec::new();
+    // Indexes of the entries read from `item_completed`, and whether a `user_message` was seen.
+    let mut from_items: Vec<usize> = Vec::new();
+    let mut user_message_events = false;
     for line in text.lines() {
         let Ok(d) = serde_json::from_str::<Value>(line) else {
             t.dropped += 1;
@@ -429,6 +451,7 @@ pub fn codex(text: &str) -> Transcript {
         let pkind = p.get("type").and_then(Value::as_str).unwrap_or("");
         match (kind, pkind) {
             ("event_msg", "user_message") => {
+                user_message_events = true;
                 let s = p.get("message").and_then(Value::as_str).unwrap_or("");
                 if is_tool_text(s) {
                     t.dropped += 1;
@@ -437,6 +460,17 @@ pub fn codex(text: &str) -> Transcript {
                         text: s.to_owned(),
                         at,
                     });
+                }
+            }
+            ("event_msg", "item_completed")
+                if p.pointer("/item/type").and_then(Value::as_str) == Some("UserMessage") =>
+            {
+                let s = text_of(p.pointer("/item/content").unwrap_or(&Value::Null));
+                if is_tool_text(&s) {
+                    t.dropped += 1;
+                } else {
+                    from_items.push(t.entries.len());
+                    t.entries.push(Entry::User { text: s, at });
                 }
             }
             ("response_item", "message")
@@ -519,6 +553,146 @@ pub fn codex(text: &str) -> Transcript {
             _ => t.dropped += 1,
         }
     }
+    if user_message_events {
+        for i in from_items.into_iter().rev() {
+            t.entries.remove(i);
+            t.dropped += 1;
+        }
+    }
+    t
+}
+
+/// Grok Build's terminal: `~/.grok/sessions/<folder>/<session>/updates.jsonl`, one session update
+/// per line (`session/update`, as the agent client protocol has it; read from grok 1.0.112's
+/// files, 2026-12-13). Messages come in chunks: the chunks of one message are next to each
+/// other. Grok's own updates (`_x.ai/session/update`: hooks, turn ends) are skipped and don't
+/// split a message; thinking is dropped and does.
+pub fn grok(text: &str) -> Transcript {
+    let mut t = Transcript::default();
+    let mut private_ids: Vec<String> = Vec::new();
+    // The message being put together from its chunks: who speaks, the text, its time.
+    let mut open: Option<(bool, String, Option<String>)> = None;
+    fn close(t: &mut Transcript, open: &mut Option<(bool, String, Option<String>)>) {
+        if let Some((user, text, at)) = open.take() {
+            if user && is_tool_text(&text) {
+                t.dropped += 1;
+            } else if user {
+                t.entries.push(Entry::User { text, at });
+            } else if !text.trim().is_empty() {
+                t.entries.push(Entry::Agent { text, at });
+            }
+        }
+    }
+    for line in text.lines() {
+        let Ok(d) = serde_json::from_str::<Value>(line) else {
+            t.dropped += 1;
+            continue;
+        };
+        if d.get("method").and_then(Value::as_str) != Some("session/update") {
+            t.dropped += 1;
+            continue;
+        }
+        // Seconds since 1970; written as the other tools write their times.
+        let at = d.get("timestamp").and_then(Value::as_i64).map(|secs| {
+            let m = rules::project_file::utc_minute(rules::Millis(secs * 1_000));
+            format!(
+                "{}T{}:{}:{:02}Z",
+                &m[..10],
+                &m[11..13],
+                &m[13..15],
+                secs.rem_euclid(60)
+            )
+        });
+        let u = d.pointer("/params/update").unwrap_or(&Value::Null);
+        let kind = u.get("sessionUpdate").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "user_message_chunk" | "agent_message_chunk" => {
+                let user = kind == "user_message_chunk";
+                let piece = u
+                    .pointer("/content/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match &mut open {
+                    Some((u2, text, _)) if *u2 == user => text.push_str(piece),
+                    _ => {
+                        close(&mut t, &mut open);
+                        open = Some((user, piece.to_owned(), at));
+                    }
+                }
+            }
+            "tool_call" => {
+                close(&mut t, &mut open);
+                let id = u
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let name = u
+                    .pointer("/_meta/x.ai~1tool/name")
+                    .or_else(|| u.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let input = u.get("rawInput").cloned().unwrap_or(Value::Null);
+                if is_private(&input) {
+                    private_ids.push(id);
+                    t.dropped += 1;
+                    continue;
+                }
+                t.entries.push(Entry::Call {
+                    id,
+                    name,
+                    input,
+                    at,
+                });
+            }
+            "tool_call_update" => {
+                let status = u.get("status").and_then(Value::as_str);
+                let id = u
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if !matches!(status, Some("completed" | "failed")) || private_ids.contains(&id) {
+                    t.dropped += 1;
+                    continue;
+                }
+                close(&mut t, &mut open);
+                let out = u.get("rawOutput").unwrap_or(&Value::Null);
+                let shown = out
+                    .get("output_for_prompt")
+                    .or_else(|| out.pointer("/EditsApplied/tool_output_for_prompt"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        u.get("content")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|c| c.pointer("/content/text").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    });
+                let exit = out.get("exit_code").and_then(Value::as_i64);
+                let text = match exit {
+                    Some(code) => format!("Exit code: {code}\n{shown}"),
+                    None => shown,
+                };
+                t.entries.push(Entry::Result {
+                    id,
+                    text,
+                    failed: status == Some("failed") || exit.is_some_and(|c| c != 0),
+                    at,
+                });
+            }
+            _ => {
+                // Thinking, plans and anything else: dropped, and a message ends there.
+                close(&mut t, &mut open);
+                t.dropped += 1;
+            }
+        }
+    }
+    close(&mut t, &mut open);
     t
 }
 
@@ -593,5 +767,105 @@ mod tests {
         assert_eq!(cmds[0].exit, Some(1));
         assert!(cmds[0].output.contains("--- FAIL: TestX"));
         assert_eq!(t.last_agent_message().as_deref(), Some("One test fails."));
+    }
+
+    /// The lines codex-cli 0.177.4 wrote in a recorded run (texts shortened): no `user_message`
+    /// event, and `exec_command` results that say "Process exited with code".
+    #[test]
+    fn codex_0_177_sessions_are_read() {
+        let text = lines(&[
+            json!({"timestamp":"t0","type":"session_meta","payload":{"session_id":"s","id":"s","cwd":"/Users/someone/work/shop"}}),
+            json!({"timestamp":"t1","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"<skills_instructions>\n## Skills"}]}}),
+            json!({"timestamp":"t1","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/Users/someone/work/shop</cwd>"}]}}),
+            json!({"timestamp":"t2","type":"response_item","payload":{"type":"message","id":"m","role":"user","content":[{"type":"input_text","text":"SHELL: show git status"}]}}),
+            json!({"timestamp":"t2","type":"event_msg","payload":{"type":"item_completed","thread_id":"s","turn_id":"u","item":{"type":"UserMessage","id":"x","content":[{"type":"text","text":"SHELL: show git status","text_elements":[]}]}}}),
+            json!({"timestamp":"t3","type":"response_item","payload":{"type":"function_call","status":"completed","id":"fc_1","name":"exec_command","arguments":"{\"cmd\": \"git status --short\"}","call_id":"call_mock_shell"}}),
+            json!({"timestamp":"t4","type":"response_item","payload":{"type":"function_call_output","call_id":"call_mock_shell","output":"Chunk ID: 844b1e\nWall time: 1.8827 seconds\nProcess exited with code 3\nOriginal token count: 4\nOutput:\n M README.md\n"}}),
+            json!({"timestamp":"t5","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"msg_1","content":[{"type":"Text","text":"Done."}]}}}),
+            json!({"timestamp":"t5","type":"response_item","payload":{"type":"message","status":"completed","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"Done.","annotations":[]}]}}),
+            json!({"timestamp":"t6","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Done."}}),
+        ]);
+        let t = codex(&text);
+        assert_eq!(t.user_messages(), ["SHELL: show git status"]);
+        let cmds = t.commands();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].command, "git status --short");
+        assert_eq!(cmds[0].exit, Some(3));
+        assert_eq!(t.last_agent_message().as_deref(), Some("Done."));
+        assert!(!format!("{:?}", t.entries).contains("skills_instructions"));
+    }
+
+    /// The lines grok 1.0.112 wrote in a recorded run (paths shortened), with the agent's answer
+    /// split into chunks and a hook update between them.
+    #[test]
+    fn grok_sessions_are_read() {
+        let up = |u: Value| json!({"timestamp": 1797208552, "method": "session/update", "params": {"sessionId": "s", "update": u}});
+        let text = lines(&[
+            json!({"timestamp": 1797208552, "method": "_x.ai/session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": "hook_execution", "event_name": "session_start"}}}),
+            up(
+                json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "SHELL: show git status"}, "_meta": {"modelId": "m", "promptIndex": 0}}),
+            ),
+            up(
+                json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hidden"}}),
+            ),
+            up(
+                json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "run_terminal_command", "rawInput": {"command": "git status --short", "description": "Show what changed"}, "_meta": {"x.ai/tool": {"version": 1, "name": "run_terminal_command", "kind": "execute"}}}),
+            ),
+            up(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "kind": "execute", "title": "Execute `git status --short`", "content": [{"type": "content", "content": {"type": "text", "text": "Show what changed"}}]}),
+            ),
+            up(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": ""}}], "rawOutput": {"type": "Bash", "output": [], "output_for_prompt": " M README.md\n", "exit_code": 1, "command": "git status --short"}}),
+            ),
+            up(
+                json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "read_file", "rawInput": {"file_path": "/Users/someone/.grok/config.toml"}}),
+            ),
+            up(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "completed", "rawOutput": {"output_for_prompt": "secret settings"}}),
+            ),
+            up(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done. "}}),
+            ),
+            json!({"timestamp": 1797208552, "method": "_x.ai/session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": "hook_annotation"}}}),
+            up(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "One file changed."}}),
+            ),
+            json!({"timestamp": 1797208552, "method": "_x.ai/session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": "turn_completed", "stop_reason": "end_turn"}}}),
+        ]);
+        let file = std::env::temp_dir().join(format!("grok-updates-{}.jsonl", std::process::id()));
+        std::fs::write(&file, &text).unwrap();
+        let read_back = read(Agent::Cursor, &file);
+        let _ = std::fs::remove_file(&file);
+        let t = read_back.expect("Grok Build's terminal conversation is read");
+        assert_eq!(t.user_messages(), ["SHELL: show git status"]);
+        assert_eq!(
+            t.last_agent_message().as_deref(),
+            Some("Done. One file changed.")
+        );
+        let cmds = t.commands();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].command, "git status --short");
+        assert_eq!(cmds[0].exit, Some(1));
+        assert!(
+            matches!(&t.entries[0], Entry::User { at: Some(at), .. } if at == "2026-12-14T00:35:52Z"),
+            "{:?}",
+            t.entries[0]
+        );
+        assert!(cmds[0].output.contains("M README.md"));
+        let all = format!("{:?}", t.entries);
+        assert!(
+            !all.contains("hidden") && !all.contains("secret settings"),
+            "{all}"
+        );
+    }
+
+    /// A version that writes both kinds shows each message once.
+    #[test]
+    fn codex_messages_written_both_ways_count_once() {
+        let text = lines(&[
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"Fix the bug."}}),
+            json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Fix the bug."}]}}}),
+        ]);
+        assert_eq!(codex(&text).user_messages(), ["Fix the bug."]);
     }
 }

@@ -1,0 +1,32 @@
+{
+  "source": "recorded",
+  "note": "grok 1.0.112 on macOS, recorded 2026-12-13 with `grok -p --always-approve` in a throwaway repository: hooks in a temporary GROK_HOME (`hooks/*.json`) and a local mock model server (`[model.*] base_url`), so no sign-in. grok sends a second `Stop` with `reason: shutdown` when the session ends, beside `SessionEnd`, also after a `StopFailure`",
+  "agent_flag": "cursor",
+  "event_arg": "Stop",
+  "env": {
+    "GROK_WORKSPACE_ROOT": "/Users/someone/work/shop",
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "GROK_HOOK_NAME": "global/rondun:stop[0].hooks[0]",
+    "GROK_SESSION_ID": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "GROK_HOOK_EVENT": "stop"
+  },
+  "input": {
+    "hookEventName": "stop",
+    "sessionId": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "cwd": "/Users/someone/work/shop",
+    "workspaceRoot": "/Users/someone/work/shop",
+    "timestamp": "2026-12-14T00:37:53.671032+00:00",
+    "transcriptPath": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271fc-09c2-73b1-85c2-90d222553591/updates.jsonl",
+    "permissionMode": "bypassPermissions",
+    "reason": "shutdown",
+    "stopHookActive": false,
+    "hook_event_name": "Stop",
+    "session_id": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "transcript_path": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271fc-09c2-73b1-85c2-90d222553591/updates.jsonl",
+    "permission_mode": "bypassPermissions",
+    "stop_hook_active": false
+  },
+  "expect": {
+    "ignored": true
+  }
+}

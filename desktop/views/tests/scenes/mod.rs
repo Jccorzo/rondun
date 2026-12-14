@@ -12,6 +12,7 @@ use desktop_model::props::{ScreenProps, ShellProps};
 use desktop_model::{AppModel, Msg, Out};
 use rules::Millis;
 use rules::session::{Agent, PauseReason};
+use rules::setup::ConnectionWord;
 use rules::words::SessionWord;
 use testkit::core::{ApplyFailure, FakeCore, REPO, STOPPED};
 
@@ -285,6 +286,34 @@ pub fn tools_found() -> Scene {
     let mut s = welcome();
     let now = s.now;
     s.send(Msg::LookForTools { now });
+    s
+}
+
+/// All four tools found and none connected: each row offers Connect.
+pub fn tools_all_found() -> Scene {
+    let s = welcome();
+    for tool in [
+        Agent::ClaudeCode,
+        Agent::Antigravity,
+        Agent::Codex,
+        Agent::Cursor,
+    ] {
+        s.core.set_tool(tool, true, ConnectionWord::NotConnected);
+    }
+    let mut s = s;
+    let now = s.now;
+    s.send(Msg::LookForTools { now });
+    s
+}
+
+/// Codex's review: its own hooks file.
+pub fn review_codex() -> Scene {
+    let mut s = tools_all_found();
+    let now = s.now;
+    s.send(Msg::Connect {
+        tool: Agent::Codex,
+        now,
+    });
     s
 }
 

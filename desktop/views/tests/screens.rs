@@ -131,6 +131,23 @@ fn tools_connected() {
     check("tools-connected", scenes::tools_connected(), &["Tools"]);
 }
 
+fn tools_all_found() {
+    check(
+        "tools-all-found",
+        scenes::tools_all_found(),
+        &[
+            "Claude Code: Not connected",
+            "Antigravity: Not connected",
+            "Codex: Not connected",
+            "Grok Build: Not connected",
+        ],
+    );
+}
+
+fn review_codex() {
+    check("review-codex", scenes::review_codex(), &["Tools"]);
+}
+
 fn review() {
     check(
         "review",
@@ -339,6 +356,8 @@ const TESTS: &[(&str, fn())] = &[
     ("tools_signed_out", tools_signed_out),
     ("tools_sign_in_waiting", tools_sign_in_waiting),
     ("tools_signed_in", tools_signed_in),
+    ("tools_all_found", tools_all_found),
+    ("review_codex", review_codex),
     ("review", review),
     ("review_denied", review_denied),
     ("review_changed", review_changed),
