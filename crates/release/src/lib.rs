@@ -230,7 +230,8 @@ pub const PROGRAMS: &[&str] = &["rondun"];
 
 /// The desktop app for macOS, as the list names it: `rondun.app` in a `.tar.gz`
 /// ([`mac_app_file_name`]). A release lists it for a macOS target when the folder has it;
-/// install.sh puts it in `~/Applications`. The updater never picks it: it asks for `rondun`.
+/// install.sh puts it in `~/Applications`, and the app's updater replaces it there
+/// (`update::AppWant`), from the same version as the command.
 pub const MAC_APP: &str = "rondun.app";
 
 /// The systems releases are built for (dist-workspace.toml's `targets`), as `(OS, ARCH)` of

@@ -2,7 +2,9 @@
 //! uninstall"; desktop/experience.md, 6.1 "Signed updates" and 12.1).
 //!
 //! It reads the signed list of versions, downloads the newer program into a part file beside
-//! the old one, checks it, and puts it in place. Each run is one [`rules::update::Update`],
+//! the old one, checks it, and puts it in place. On a Mac the app asks for the desktop app too
+//! ([`AppWant`]): both come from the same version, both are checked before either is placed,
+//! and the app's folder is swapped in whole ([`platform::AppBundle`]). Each run is one [`rules::update::Update`],
 //! moved only by `rules::update::update_step`, and every step runs under the program folder's
 //! update lock ([`platform::ProgramUpdate`]): a second run that starts meanwhile ends as `Busy`
 //! without a request, and whatever a crash leaves is finished by the next start
@@ -76,14 +78,96 @@ pub struct Want {
     pub path: PathBuf,
 }
 
-/// Runs one whole update and returns its last state. `on_state` sees each state as it is
-/// reached. Blocking: call it outside an async runtime, or use [`run_async`].
+/// The desktop app to update with the command, on a Mac: the app folder at `bundle`
+/// (`~/Applications/rondun.app`), listed as [`release::MAC_APP`] for `target`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppWant {
+    pub target: String,
+    /// The running app's version.
+    pub current: String,
+    pub bundle: PathBuf,
+}
+
+/// What the signed list offers: one version, and its entry for each program older than it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub version: String,
+    pub command: Option<Entry>,
+    pub app: Option<Entry>,
+}
+
+/// The newest version that has a build of every program asked for (both come from the same
+/// version) and is newer than at least one of them.
+fn pick(versions: Vec<Entry>, command: &Want, app: Option<&AppWant>) -> Option<Offer> {
+    let has = |program: &str, target: &str, version: &str| {
+        versions
+            .iter()
+            .find(|e| e.program == program && e.target == target && e.version == version)
+            .cloned()
+    };
+    let mut best: Option<Offer> = None;
+    for e in versions
+        .iter()
+        .filter(|e| e.program == command.program && e.target == command.target)
+    {
+        let v = &e.version;
+        let app_entry = match app {
+            Some(a) => match has(release::MAC_APP, &a.target, v) {
+                Some(found) => Some(found),
+                None => continue,
+            },
+            None => None,
+        };
+        let command_older = newer(v, &command.current);
+        let app_older = app.is_some_and(|a| newer(v, &a.current));
+        if !(command_older || app_older) || best.as_ref().is_some_and(|b| !newer(v, &b.version)) {
+            continue;
+        }
+        best = Some(Offer {
+            version: v.clone(),
+            command: command_older.then(|| e.clone()),
+            app: if app_older { app_entry } else { None },
+        });
+    }
+    best
+}
+
+/// Reads the signed list and says which version it offers, without downloading or locking
+/// anything: `None` when every program is up to date. Blocking.
+pub fn check(
+    feed: &Feed,
+    command: &Want,
+    app: Option<&AppWant>,
+) -> Result<Option<Offer>, UpdateFailure> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| UpdateFailure::List(e.to_string()))?;
+    rt.block_on(async {
+        let http = client().map_err(UpdateFailure::List)?;
+        offer(&http, feed, command, app).await
+    })
+}
+
+/// Runs one whole update of the command and returns its last state. `on_state` sees each state
+/// as it is reached. Blocking: call it outside an async runtime, or use [`run_async`].
 pub fn run(feed: &Feed, want: &Want, on_state: impl FnMut(&Update)) -> Update {
+    run_both(feed, want, None, on_state)
+}
+
+/// Runs one whole update of the command and, when `app` is given, the desktop app, from the
+/// same version. Blocking.
+pub fn run_both(
+    feed: &Feed,
+    command: &Want,
+    app: Option<&AppWant>,
+    on_state: impl FnMut(&Update),
+) -> Update {
     match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
-        Ok(rt) => rt.block_on(run_async(feed, want, on_state)),
+        Ok(rt) => rt.block_on(run_both_async(feed, command, app, on_state)),
         Err(e) => Update::Failed(UpdateFailure::Download(e.to_string())),
     }
 }
@@ -105,10 +189,31 @@ impl<F: FnMut(&Update)> Run<F> {
         self.state = next;
         (self.on_state)(&self.state);
     }
+
+    fn fail(&mut self, f: UpdateFailure) -> Update {
+        self.step(UpdateMove::Fail(f));
+        self.state.clone()
+    }
 }
 
 /// [`run`], for a caller already in an async runtime.
 pub async fn run_async(feed: &Feed, want: &Want, on_state: impl FnMut(&Update)) -> Update {
+    run_both_async(feed, want, None, on_state).await
+}
+
+/// [`run_both`], for a caller already in an async runtime.
+///
+/// Every step runs under the command folder's update lock, for both programs. Nothing is put
+/// in place until every download has passed every check: a bad file of either leaves both
+/// programs as they were. Then the command and the app are placed with their stamps
+/// (`Verified`), and swapped in (`Replaced`); a crash after placing is finished by the next
+/// start ([`platform::finish_update`], [`platform::AppBundle::finish`]).
+pub async fn run_both_async(
+    feed: &Feed,
+    want: &Want,
+    app: Option<&AppWant>,
+    on_state: impl FnMut(&Update),
+) -> Update {
     let mut run = Run {
         state: Update::Idle,
         on_state,
@@ -122,64 +227,82 @@ pub async fn run_async(feed: &Feed, want: &Want, on_state: impl FnMut(&Update)) 
         }
         Err(e) => {
             run.step(UpdateMove::Check { lock_taken: true });
-            run.step(UpdateMove::Fail(UpdateFailure::Install(format!(
+            return run.fail(UpdateFailure::Install(format!(
                 "{}: {e}",
                 want.path.display()
-            ))));
-            return run.state;
+            )));
         }
     };
     run.step(UpdateMove::Check { lock_taken: true });
+    let bundle = app.map(|a| platform::AppBundle::at(&a.bundle));
+    if let Some(b) = &bundle
+        && let Err(e) = b.finish(&update)
+    {
+        return run.fail(UpdateFailure::Install(format!(
+            "{}: {e}",
+            b.path().display()
+        )));
+    }
     let http = match client() {
         Ok(c) => c,
-        Err(e) => {
-            run.step(UpdateMove::Fail(UpdateFailure::List(e)));
-            return run.state;
-        }
+        Err(e) => return run.fail(UpdateFailure::List(e)),
     };
-    let entry = match newest(&http, feed, want).await {
-        Ok(e) => e,
-        Err(f) => {
-            run.step(UpdateMove::Fail(f));
-            return run.state;
-        }
+    let offer = match offer(&http, feed, want, app).await {
+        Ok(o) => o,
+        Err(f) => return run.fail(f),
     };
     run.step(UpdateMove::Listed(
-        entry.as_ref().map(|e| e.version.clone()),
+        offer.as_ref().map(|o| o.version.clone()),
     ));
-    let Some(entry) = entry else {
+    let Some(offer) = offer else {
         return run.state;
     };
+    let version = offer.version.clone();
 
-    // Downloading: into a part file, never trusted; a crash leaves it for the next start.
-    let part = match update.part() {
-        Ok((path, file)) => {
-            let written = download(&http, &entry, file).await;
-            if let Err(f) = written {
-                let _ = update.discard(&path);
-                run.step(UpdateMove::Fail(f));
-                return run.state;
-            }
-            path
-        }
-        Err(e) => {
-            run.step(UpdateMove::Fail(UpdateFailure::Install(e.to_string())));
-            return run.state;
+    // Downloading: each file into a part file beside the command, never trusted; a crash
+    // leaves them for the next start.
+    let mut parts: Vec<PathBuf> = Vec::new();
+    let discard = |parts: &[PathBuf]| {
+        for p in parts {
+            let _ = update.discard(p);
         }
     };
+    let mut fetched: Vec<(Entry, PathBuf)> = Vec::new();
+    for entry in [&offer.command, &offer.app].into_iter().flatten() {
+        match update.part() {
+            Ok((path, file)) => {
+                parts.push(path.clone());
+                if let Err(f) = download(&http, entry, file).await {
+                    discard(&parts);
+                    return run.fail(f);
+                }
+                fetched.push((entry.clone(), path));
+            }
+            Err(e) => {
+                discard(&parts);
+                return run.fail(UpdateFailure::Install(e.to_string()));
+            }
+        }
+    }
     run.step(UpdateMove::Downloaded);
 
-    // Checked from the file itself: what is placed is what was checked.
-    let (hash_ok, signature_ok) = match std::fs::read(&part) {
-        Ok(bytes) => file_checks(&feed.key, &entry, &bytes),
-        Err(e) => {
-            let _ = update.discard(&part);
-            run.step(UpdateMove::Fail(UpdateFailure::Download(e.to_string())));
-            return run.state;
+    // Checked from the files themselves: what is placed is what was checked.
+    let (mut hash_ok, mut signature_ok) = (true, true);
+    for (entry, path) in &fetched {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let (h, s) = file_checks(&feed.key, entry, &bytes);
+                hash_ok &= h;
+                signature_ok &= s;
+            }
+            Err(e) => {
+                discard(&parts);
+                return run.fail(UpdateFailure::Download(e.to_string()));
+            }
         }
-    };
+    }
     if !(hash_ok && signature_ok) {
-        let _ = update.discard(&part);
+        discard(&parts);
         run.step(UpdateMove::Checked {
             hash_ok,
             signature_ok,
@@ -187,10 +310,64 @@ pub async fn run_async(feed: &Feed, want: &Want, on_state: impl FnMut(&Update)) 
         });
         return run.state;
     }
-    if let Err(e) = update.place(&part, &entry.version) {
-        let _ = update.discard(&part);
-        run.step(UpdateMove::Fail(UpdateFailure::Install(e.to_string())));
-        return run.state;
+    // The app's archive, signed and whole, unpacked beside the app; then its version.
+    let mut unpacked: Option<PathBuf> = None;
+    if let (Some(b), Some(entry)) = (&bundle, &offer.app) {
+        let archive = fetched
+            .iter()
+            .find(|(e, _)| e == entry)
+            .map(|(_, p)| p.clone());
+        let opened = archive.map(|a| {
+            let r = b.unpack(&update, &a);
+            let _ = update.discard(&a);
+            r
+        });
+        match opened {
+            Some(Ok(app)) => {
+                let found = platform::bundle_version(&app).unwrap_or_else(|_| "no version".into());
+                if found != version {
+                    let _ = b.discard(&app);
+                    discard(&parts);
+                    run.step(UpdateMove::Checked {
+                        hash_ok,
+                        signature_ok,
+                        version: Err(found),
+                    });
+                    return run.state;
+                }
+                unpacked = Some(app);
+            }
+            Some(Err(e)) => {
+                discard(&parts);
+                return run.fail(UpdateFailure::Install(e.to_string()));
+            }
+            None => {
+                discard(&parts);
+                return run.fail(UpdateFailure::Install(
+                    "the app's download is missing".into(),
+                ));
+            }
+        }
+    }
+    // Placed with their stamps: from here a crash ends with the new version in place.
+    let placed = (|| -> std::io::Result<()> {
+        if let Some((_, part)) = fetched
+            .iter()
+            .find(|(e, _)| Some(e) == offer.command.as_ref())
+        {
+            update.place(part, &version)?;
+        }
+        if let (Some(b), Some(app)) = (&bundle, &unpacked) {
+            b.place(&update, app, &version)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = placed {
+        if let (Some(b), Some(app)) = (&bundle, &unpacked) {
+            let _ = b.discard(app);
+        }
+        discard(&parts);
+        return run.fail(UpdateFailure::Install(e.to_string()));
     }
     run.step(UpdateMove::Checked {
         hash_ok,
@@ -198,8 +375,11 @@ pub async fn run_async(feed: &Feed, want: &Want, on_state: impl FnMut(&Update)) 
         version: Ok(()),
     });
 
-    // Verified and placed: a crash from here ends with the new version at the next start.
-    match update.swap() {
+    let swapped = update.swap().and_then(|()| match &bundle {
+        Some(b) if unpacked.is_some() => b.swap(&update).map(|_| ()),
+        _ => Ok(()),
+    });
+    match swapped {
         Ok(()) => run.step(UpdateMove::Swapped),
         Err(e) => run.step(UpdateMove::Fail(UpdateFailure::Install(e.to_string()))),
     }
@@ -309,12 +489,13 @@ pub fn newer(candidate: &str, current: &str) -> bool {
     }
 }
 
-/// Reads and checks the list, and picks the newest version for `want` above its current one.
-async fn newest(
+/// Reads and checks the list, and picks what it offers for `want` (and `app`).
+async fn offer(
     http: &reqwest::Client,
     feed: &Feed,
     want: &Want,
-) -> Result<Option<Entry>, UpdateFailure> {
+    app: Option<&AppWant>,
+) -> Result<Option<Offer>, UpdateFailure> {
     let list = match signed_list(http, feed).await? {
         Some(list) => list,
         None => {
@@ -327,17 +508,7 @@ async fn newest(
     };
     let list: VersionList = serde_json::from_slice(&list)
         .map_err(|e| UpdateFailure::List(format!("the list of versions can't be read: {e}")))?;
-    let mut best: Option<Entry> = None;
-    for e in list.versions {
-        if e.program == want.program
-            && e.target == want.target
-            && newer(&e.version, &want.current)
-            && best.as_ref().is_none_or(|b| newer(&e.version, &b.version))
-        {
-            best = Some(e);
-        }
-    }
-    Ok(best)
+    Ok(pick(list.versions, want, app))
 }
 
 /// The list's bytes when its signature checks, `None` when it doesn't. The list is read before

@@ -612,3 +612,411 @@ fn a_list_read_while_a_release_is_written_is_read_again() {
     assert_eq!(seen.last(), Some(&replaced()), "{seen:?}");
     assert_eq!(s.times_asked("/download/versions.json"), 2);
 }
+
+// ---- The command and the desktop app, from the same version ----
+
+const APP_URL: &str = "/files/rondun.app-0.2.0.tar.gz";
+
+/// A home with the command and `Applications/rondun.app`, both at 0.1.0.
+struct AppHome {
+    home: Home,
+}
+
+fn info_plist(version: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>CFBundleShortVersionString</key>\n  <string>{version}</string>\n</dict>\n</plist>\n"
+    )
+}
+
+fn make_app(at: &Path, version: &str) {
+    std::fs::create_dir_all(at.join("Contents").join("MacOS")).unwrap();
+    std::fs::write(at.join("Contents").join("Info.plist"), info_plist(version)).unwrap();
+    std::fs::write(
+        at.join("Contents").join("MacOS").join("rondun-desktop"),
+        format!("app {version}"),
+    )
+    .unwrap();
+}
+
+impl AppHome {
+    fn new(name: &str) -> AppHome {
+        let home = Home::new(name);
+        make_app(&home.0.join("Applications").join("rondun.app"), "0.1.0");
+        AppHome { home }
+    }
+
+    fn bundle(&self) -> PathBuf {
+        self.home.0.join("Applications").join("rondun.app")
+    }
+
+    fn app(&self) -> update::AppWant {
+        update::AppWant {
+            target: TARGET.into(),
+            current: "0.1.0".into(),
+            bundle: self.bundle(),
+        }
+    }
+
+    fn app_version(&self) -> String {
+        platform::bundle_version(&self.bundle()).unwrap()
+    }
+
+    fn apps_files(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.home.0.join("Applications"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The next start of the app: the command's and the app's leftovers finished, under the lock.
+    fn next_start(&self) {
+        let held = platform::ProgramUpdate::try_begin(&self.home.program())
+            .unwrap()
+            .unwrap();
+        platform::AppBundle::at(self.bundle())
+            .finish(&held)
+            .unwrap();
+    }
+}
+
+/// A `.tar.gz` of `rondun.app` whose Info.plist says `version`.
+fn app_archive(version: &str) -> Vec<u8> {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let src = std::env::temp_dir().join(format!("as-app-src-{}-{n}", std::process::id()));
+    make_app(&src.join("rondun.app"), version);
+    let file = src.join("app.tar.gz");
+    assert!(
+        std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&file)
+            .arg("-C")
+            .arg(&src)
+            .arg("rondun.app")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bytes = std::fs::read(&file).unwrap();
+    let _ = std::fs::remove_dir_all(&src);
+    bytes
+}
+
+struct AppRelease<'a> {
+    key: &'a Ed25519KeyPair,
+    /// The key the app's archive is signed with.
+    app_key: &'a Ed25519KeyPair,
+    /// What the app's Info.plist says.
+    app_says: &'a str,
+    /// Whether the list has the app at 0.2.0 at all.
+    with_app: bool,
+}
+
+/// Publishes the command and the app at 0.2.0 (and a command-only 0.3.0 when there is no app,
+/// to show a version without the app is never picked for a Mac).
+fn publish_both(s: &StandIn, r: AppRelease) {
+    let program = b"new program".to_vec();
+    let archive = app_archive(r.app_says);
+    let entry = |program: &str, url: &str, bytes: &[u8], key: &Ed25519KeyPair, v: &str| {
+        serde_json::json!({
+            "version": v, "program": program, "target": TARGET,
+            "url": format!("{}{url}", s.base), "size": bytes.len(),
+            "sha256": hex(&Sha256::digest(bytes)),
+            "signature": hex(key.sign(bytes).as_ref()),
+        })
+    };
+    let mut versions = vec![entry(
+        "rondun",
+        "/files/rondun-0.2.0",
+        &program,
+        r.key,
+        "0.2.0",
+    )];
+    if r.with_app {
+        versions.push(entry("rondun.app", APP_URL, &archive, r.app_key, "0.2.0"));
+    }
+    versions.push(entry(
+        "rondun",
+        "/files/rondun-0.3.0",
+        b"newer program",
+        r.key,
+        "0.3.0",
+    ));
+    let list = serde_json::to_vec(&serde_json::json!({ "versions": versions })).unwrap();
+    s.put(
+        "/download/versions.json.sig",
+        hex(r.key.sign(&list).as_ref()).into_bytes(),
+    );
+    s.put("/download/versions.json", list);
+    s.put("/files/rondun-0.2.0", program);
+    s.put("/files/rondun-0.3.0", b"newer program".to_vec());
+    s.put(APP_URL, archive);
+}
+
+fn both_states(feed: &Feed, h: &AppHome) -> Vec<Update> {
+    let mut seen = Vec::new();
+    update::run_both(feed, &h.home.want(), Some(&h.app()), |u| {
+        seen.push(u.clone())
+    });
+    seen
+}
+
+#[test]
+fn the_command_and_the_app_are_replaced_from_the_same_version() {
+    let s = StandIn::start();
+    let k = key();
+    publish_both(
+        &s,
+        AppRelease {
+            key: &k,
+            app_key: &k,
+            app_says: "0.2.0",
+            with_app: true,
+        },
+    );
+    let h = AppHome::new("both");
+    let feed = feed(&s, &k);
+    // The check says 0.2.0, not the command-only 0.3.0, and changes nothing.
+    let offer = update::check(&feed, &h.home.want(), Some(&h.app()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.version, "0.2.0");
+    assert!(offer.command.is_some() && offer.app.is_some());
+    assert_eq!(h.app_version(), "0.1.0");
+    let seen = both_states(&feed, &h);
+    let v = || "0.2.0".to_owned();
+    assert_eq!(
+        seen,
+        [
+            Update::Checking,
+            Update::Downloading { version: v() },
+            Update::Downloaded { version: v() },
+            Update::Verified { version: v() },
+            replaced(),
+        ]
+    );
+    assert_eq!(std::fs::read(h.home.program()).unwrap(), b"new program");
+    assert_eq!(h.app_version(), "0.2.0");
+    assert_eq!(
+        h.home.bin_files(),
+        ["rondun"],
+        "nothing left beside the command"
+    );
+    assert_eq!(
+        h.apps_files(),
+        ["rondun.app"],
+        "nothing left beside the app"
+    );
+    assert_eq!(s.times_asked("/files/rondun-0.3.0"), 0);
+    // Up to date now: the check offers nothing.
+    let mut now = h.home.want();
+    now.current = "0.2.0".into();
+    let app = update::AppWant {
+        current: "0.2.0".into(),
+        ..h.app()
+    };
+    assert_eq!(update::check(&feed, &now, Some(&app)).unwrap(), None);
+}
+
+#[test]
+fn an_app_that_says_another_version_is_refused_and_nothing_changes() {
+    let s = StandIn::start();
+    let k = key();
+    publish_both(
+        &s,
+        AppRelease {
+            key: &k,
+            app_key: &k,
+            app_says: "0.1.9",
+            with_app: true,
+        },
+    );
+    let h = AppHome::new("appver");
+    let seen = both_states(&feed(&s, &k), &h);
+    assert_eq!(
+        seen.last(),
+        Some(&Update::Failed(UpdateFailure::Version {
+            expected: "0.2.0".into(),
+            found: "0.1.9".into()
+        }))
+    );
+    assert_eq!(
+        std::fs::read(h.home.program()).unwrap(),
+        b"old program",
+        "the command stays too"
+    );
+    assert_eq!(h.app_version(), "0.1.0");
+    assert_eq!(h.home.bin_files(), ["rondun"]);
+    assert_eq!(h.apps_files(), ["rondun.app"]);
+}
+
+#[test]
+fn an_app_signed_by_another_key_is_refused_and_nothing_changes() {
+    let s = StandIn::start();
+    let (ours, theirs) = (key(), key());
+    publish_both(
+        &s,
+        AppRelease {
+            key: &ours,
+            app_key: &theirs,
+            app_says: "0.2.0",
+            with_app: true,
+        },
+    );
+    let h = AppHome::new("appsig");
+    let seen = both_states(&feed(&s, &ours), &h);
+    assert_eq!(seen.last(), Some(&Update::Failed(UpdateFailure::Signature)));
+    assert_eq!(std::fs::read(h.home.program()).unwrap(), b"old program");
+    assert_eq!(h.app_version(), "0.1.0");
+    assert_eq!(h.home.bin_files(), ["rondun"]);
+    assert_eq!(h.apps_files(), ["rondun.app"]);
+}
+
+#[test]
+fn a_version_without_the_app_is_not_offered_to_a_mac() {
+    let s = StandIn::start();
+    let k = key();
+    publish_both(
+        &s,
+        AppRelease {
+            key: &k,
+            app_key: &k,
+            app_says: "0.2.0",
+            with_app: false,
+        },
+    );
+    let h = AppHome::new("noapp");
+    let feed = feed(&s, &k);
+    assert_eq!(
+        update::check(&feed, &h.home.want(), Some(&h.app())).unwrap(),
+        None
+    );
+    // Without the app (Linux, or the command alone), the newest command is offered.
+    let offer = update::check(&feed, &h.home.want(), None).unwrap().unwrap();
+    assert_eq!(offer.version, "0.3.0");
+}
+
+#[test]
+fn only_the_program_that_is_older_is_downloaded() {
+    let s = StandIn::start();
+    let k = key();
+    publish_both(
+        &s,
+        AppRelease {
+            key: &k,
+            app_key: &k,
+            app_says: "0.2.0",
+            with_app: true,
+        },
+    );
+    let h = AppHome::new("apponly");
+    // The command is 0.2.0 already (a crash between the two last time); the app is not.
+    let mut command = h.home.want();
+    command.current = "0.2.0".into();
+    let end = update::run_both(&feed(&s, &k), &command, Some(&h.app()), |_| {});
+    assert_eq!(end, replaced());
+    assert_eq!(s.times_asked("/files/rondun-0.2.0"), 0);
+    assert_eq!(std::fs::read(h.home.program()).unwrap(), b"old program");
+    assert_eq!(h.app_version(), "0.2.0");
+}
+
+/// The crash test's child for both programs; as `crash_child`, with the app's folder.
+#[test]
+fn crash_child_both() {
+    let Ok(spec) = std::env::var("UPDATE_TEST_CRASH_BOTH") else {
+        return;
+    };
+    let parts: Vec<&str> = spec.splitn(5, '|').collect();
+    let (at, list, key, program, bundle) = (parts[0], parts[1], parts[2], parts[3], parts[4]);
+    let feed = Feed {
+        list: list.into(),
+        key: ReleaseKey::from_hex(key).unwrap(),
+    };
+    let app = update::AppWant {
+        target: TARGET.into(),
+        current: "0.1.0".into(),
+        bundle: PathBuf::from(bundle),
+    };
+    update::run_both(&feed, &Home::at(Path::new(program)), Some(&app), |u| {
+        let name = match u {
+            Update::Checking => "checking",
+            Update::Downloaded { .. } => "downloaded",
+            Update::Verified { .. } => "verified",
+            _ => "",
+        };
+        if name == at {
+            std::process::exit(3);
+        }
+    });
+    std::process::exit(4);
+}
+
+/// A crash after each step of a run of both: the app's path holds an app all along, and the
+/// next start leaves the old pair or the new pair, never one of each, never neither.
+#[test]
+fn a_crash_between_steps_of_both_leaves_one_app_and_converges() {
+    let s = StandIn::start();
+    let k = key();
+    publish_both(
+        &s,
+        AppRelease {
+            key: &k,
+            app_key: &k,
+            app_says: "0.2.0",
+            with_app: true,
+        },
+    );
+    let feed = feed(&s, &k);
+    for (at, command_after, app_after) in [
+        ("checking", &b"old program"[..], "0.1.0"),
+        ("downloaded", b"old program", "0.1.0"),
+        ("verified", b"new program", "0.2.0"),
+    ] {
+        let h = AppHome::new(&format!("both-{at}"));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "crash_child_both",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(
+                "UPDATE_TEST_CRASH_BOTH",
+                format!(
+                    "{at}|{}|{}|{}|{}",
+                    feed.list,
+                    feed.key.to_hex(),
+                    h.home.program().display(),
+                    h.bundle().display()
+                ),
+            )
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(3), "the child stopped at {at}");
+        assert_eq!(
+            h.app_version(),
+            "0.1.0",
+            "{at}: the old app is in place while stopped"
+        );
+        if at == "verified" {
+            assert!(
+                h.apps_files().contains(&".rondun.app.new".to_owned()),
+                "{at}"
+            );
+        }
+        // The next start: the command's update and the app's are both finished.
+        h.next_start();
+        assert_eq!(
+            std::fs::read(h.home.program()).unwrap(),
+            command_after,
+            "{at}"
+        );
+        assert_eq!(h.app_version(), app_after, "{at}");
+        assert_eq!(h.home.bin_files(), ["rondun"], "{at}");
+        assert_eq!(h.apps_files(), ["rondun.app"], "{at}");
+    }
+}
