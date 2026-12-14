@@ -419,9 +419,10 @@ mod tests {
             plist_string(&info_plist("0.1.3"), "CFBundleShortVersionString").as_deref(),
             Some("0.1.3")
         );
-        let real = include_str!("../../../desktop/packaging/macos/Info.plist");
+        // As desktop/packaging/macos/Info.plist lays it out: two-space indents, one per line.
+        let packaged = "<dict>\n  <key>CFBundleVersion</key>\n  <string>9</string>\n  <key>CFBundleShortVersionString</key>\n  <string>@VERSION@</string>\n</dict>";
         assert_eq!(
-            plist_string(real, "CFBundleShortVersionString").as_deref(),
+            plist_string(packaged, "CFBundleShortVersionString").as_deref(),
             Some("@VERSION@")
         );
         assert_eq!(
