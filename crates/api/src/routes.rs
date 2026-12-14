@@ -176,7 +176,6 @@ pub const CLOUD_KEY_PROJECT_ROUTES: &[&str] = &[
 pub const LOCAL_PROJECT_ROUTES: &[&str] = &[
     "local_projects",
     "local_project_files",
-    "local_project_file_create",
     "local_project_file_versions",
     "local_project_file_restore",
     "local_project_folder",
