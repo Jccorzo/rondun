@@ -348,3 +348,103 @@ fn a_repository_that_appears_after_connecting_is_read_at_the_next_poll() {
     );
     assert_eq!(m.rows().len(), 1);
 }
+
+/// The core's tools answer: each of the four found, with `word` for every one.
+fn four_tools(word: &str) -> serde_json::Value {
+    serde_json::json!({
+        "server_time": T0.0,
+        "tools": [
+            {"tool": "claude-code", "connection": word, "found": true, "file": "/Users/ana/.claude/settings.json"},
+            {"tool": "antigravity", "connection": word, "found": true, "file": "/Users/ana/.gemini/config/hooks.json"},
+            {"tool": "codex", "connection": word, "found": true, "file": "/Users/ana/.codex/hooks.json"},
+            {"tool": "cursor", "connection": word, "found": true, "file": "/Users/ana/.grok/hooks/rondun.json"},
+        ],
+    })
+}
+
+/// Codex and Grok Build connect and disconnect like the other two, and each opens the review
+/// of its own file.
+#[test]
+fn all_four_tools_connect_and_disconnect() {
+    for (word, can_connect, can_disconnect) in [
+        ("not_connected", true, false),
+        ("waiting_first_event", false, true),
+    ] {
+        let mut m = AppModel::new(Offset(0));
+        let out = m.update(Msg::Connected {
+            core_version: "0.1.0".into(),
+            compatible: true,
+            now: T0,
+        });
+        answer(&mut m, &ask_for(&out, "/local/tools"), four_tools(word));
+        let props = m.tools_props(T0);
+        assert_eq!(props.rows.len(), 4);
+        for row in &props.rows {
+            assert_eq!(row.can_connect, can_connect, "{word}: {}", row.name);
+            assert_eq!(row.can_disconnect, can_disconnect, "{word}: {}", row.name);
+            assert!(!row.reports.is_empty(), "{}", row.name);
+        }
+        for tool in [Agent::Codex, Agent::Cursor] {
+            let msg = if can_connect {
+                Msg::Connect { tool, now: T0 }
+            } else {
+                Msg::Disconnect { tool, now: T0 }
+            };
+            let out = m.update(msg);
+            let preview = ask_for(&out, "/preview");
+            assert!(
+                preview.path.contains(&format!("/{}/", tool.as_str())),
+                "{}",
+                preview.path
+            );
+            m.update(Msg::Back);
+        }
+    }
+}
+
+/// Work can go to Codex or Grok Build once they are connected.
+#[test]
+fn continue_offers_codex_and_grok_build() {
+    let session = "5e55a1c0-0000-4000-8000-000000000001";
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(&mut m, &ask_for(&out, "/local/tools"), four_tools("connected"));
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/projects"),
+        serde_json::json!({"server_time": T0.0, "projects": []}),
+    );
+    let out = answer(
+        &mut m,
+        &ask_for(&out, "/local/repositories"),
+        testkit::example("local.repositories"),
+    );
+    answer(&mut m, &ask_for(&out, "/board"), board_with(&[("stopped", session)]));
+    let session = SessionId::new(session);
+    m.update(Msg::OpenWork {
+        session: session.clone(),
+    });
+    m.update(Msg::OpenContinue);
+    let Screen::Work(w) = &m.screen else {
+        panic!("{:?}", m.screen)
+    };
+    let props = m.work_props(&session, &w.cont, T0);
+    for word in ["codex", "cursor"] {
+        let t = props.cont.tools.iter().find(|t| t.word == word).unwrap();
+        assert!(t.enabled, "{word}: {}", t.reason);
+    }
+}
+
+/// Codex's first steps say how to trust its hooks: it runs none until then.
+#[test]
+fn codex_first_steps_ask_to_trust_the_hooks() {
+    let m = AppModel::new(Offset(0));
+    let p = m.first_steps_props(Agent::Codex);
+    assert!(p.checks[0].contains("/hooks"), "{:?}", p.checks);
+    let p = m.first_steps_props(Agent::Cursor);
+    assert!(p.checks[0].contains("Grok Build"), "{:?}", p.checks);
+}
