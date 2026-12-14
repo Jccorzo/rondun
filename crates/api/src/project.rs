@@ -406,6 +406,22 @@ pub struct LocalFileVersions {
     pub versions: Vec<LocalFileVersion>,
 }
 
+/// `GET /v0/local/projects/{project}/files/{file}/content`: file text preview for the desktop app.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFileContent {
+    pub file: LocalFileView,
+    /// UTF-8 text content when readable as text; `None` when binary or unavailable.
+    pub text: Option<String>,
+    /// Total byte size on disk (or in the local blob cache).
+    pub size: i64,
+    /// True when `text` was cut at the preview byte cap.
+    #[serde(default)]
+    pub truncated: bool,
+    /// True when the file contains NUL bytes or non-UTF-8 data.
+    #[serde(default)]
+    pub binary: bool,
+}
+
 /// `POST …/files/{file}/restore` on the socket: write an old content as a new edit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocalFileRestore {

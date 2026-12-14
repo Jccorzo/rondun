@@ -3863,6 +3863,45 @@
       ],
       "type": "object"
     },
+    "LocalFileContentAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "binary": {
+          "default": false,
+          "description": "True when the file contains NUL bytes or non-UTF-8 data.",
+          "type": "boolean"
+        },
+        "file": {
+          "$ref": "#/$defs/LocalFileView"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "size": {
+          "description": "Total byte size on disk (or in the local blob cache).",
+          "format": "int64",
+          "type": "integer"
+        },
+        "text": {
+          "description": "UTF-8 text content when readable as text; `None` when binary or unavailable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "truncated": {
+          "default": false,
+          "description": "True when `text` was cut at the preview byte cap.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "server_time",
+        "file",
+        "size"
+      ],
+      "type": "object"
+    },
     "LocalFileCreate": {
       "description": "`POST /v0/local/projects/{project}/files/create`: create a new context file in the project.",
       "properties": {
@@ -11348,6 +11387,14 @@
       "request": "SetupApply"
     },
     {
+      "answer": "ToolViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_tool_approve",
+      "path": "/v0/local/tools/{tool}/approve",
+      "request": null
+    },
+    {
       "answer": "ProjectsAnswer",
       "caller": "both",
       "method": "GET",
@@ -11506,6 +11553,14 @@
       "name": "local_project_file_create",
       "path": "/v0/local/projects/{project}/files/create",
       "request": "LocalFileCreate"
+    },
+    {
+      "answer": "LocalFileContentAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_project_file_content",
+      "path": "/v0/local/projects/{project}/files/{file}/content",
+      "request": null
     },
     {
       "answer": "LocalFileVersionsAnswer",

@@ -139,6 +139,7 @@ pub fn document() -> Value {
         One<LocalProjects>,
         One<LocalProjectFiles>,
         One<LocalFileVersions>,
+        One<LocalFileContent>,
         One<LocalFileView>,
         One<LocalProjectView>,
         LocalFileRestore,
