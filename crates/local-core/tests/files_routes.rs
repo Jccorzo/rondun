@@ -340,6 +340,14 @@ fn new_local_routes_add_folder_create_file_and_summarize_plan_and_workspace() {
     );
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["path"], "docs/spec.md");
+    let spec_id = body["id"].as_str().unwrap().to_owned();
+
+    // Read file content back via local_project_file_content.
+    let (status, content) = s.ask("local_project_file_content", &[p, &spec_id], None);
+    assert_eq!(status, 200, "{content}");
+    assert_eq!(content["text"], "# Spec\n\nDetails.\n");
+    assert_eq!(content["binary"], false);
+    assert_eq!(content["truncated"], false);
 
     // Creating the same path again refuses with 409 stale.
     let (status, _) = s.ask(

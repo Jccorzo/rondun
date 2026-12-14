@@ -613,6 +613,22 @@ impl FakeCore {
                     view,
                 })
             }
+            "local_tool_approve" => {
+                let Some(agent) = Agent::parse(&values[0]) else {
+                    return refuse(rules::Code::NotFound, "No such tool.", None);
+                };
+                let Some(t) = s.tools.iter_mut().find(|t| t.tool.known() == Some(agent)) else {
+                    return refuse(rules::Code::NotFound, "No such tool.", None);
+                };
+                if t.connection.known() == Some(ConnectionWord::NeedsApproval) {
+                    t.connection = ConnectionWord::WaitingFirstEvent.into();
+                }
+                let view = t.clone();
+                ok(&One {
+                    server_time: now,
+                    view,
+                })
+            }
             "takeover_offer" => {
                 let Ok(offer) = serde_json::from_value::<TakeoverOffer>(body) else {
                     return refuse(rules::Code::BadInput, "Not a takeover offer.", None);

@@ -9,9 +9,9 @@ use api::local::{
     PlanSummary, SessionActivitySummary, SessionFileTouch, SessionWorkspaceAccess,
 };
 use api::project::{
-    FileCounts, FolderDecision, FollowSet, LocalFileRestore, LocalFileVersion, LocalFileVersions,
-    LocalFileView, LocalProjectFiles, LocalProjectView, LocalProjects, MissingFiles, ProjectRef,
-    ProjectShare, RepositoryProjectSet, ShortcutView,
+    FileCounts, FolderDecision, FollowSet, LocalFileContent, LocalFileRestore, LocalFileVersion,
+    LocalFileVersions, LocalFileView, LocalProjectFiles, LocalProjectView, LocalProjects,
+    MissingFiles, ProjectRef, ProjectShare, RepositoryProjectSet, ShortcutView,
 };
 use api::views::{RepositoryRef, action_views};
 use api::{ErrorBody, ErrorDetail, Time};
@@ -258,6 +258,81 @@ pub fn versions(
         file: file_view(store, &blobs, &f),
         versions,
     })
+}
+
+/// `local_project_file_content`: UTF-8 text preview (up to 256 KiB) of one project file for the
+/// desktop viewer, reading from disk or falling back to the local blob store.
+pub fn content(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    file: &str,
+) -> Result<LocalFileContent, FilesError> {
+    const PREVIEW_MAX: usize = 256 * 1024;
+    let p = store.project(project)?;
+    let f = file_of(store, project, file)?;
+    let blobs = Blobs::new(folders);
+    let full = folder_of(folders, &p).join(&f.path);
+    let bytes = std::fs::read(platform::long_path(&full)).ok().or_else(|| {
+        f.disk_sha256
+            .as_deref()
+            .or(f.base_sha256.as_deref())
+            .and_then(|sha| blobs.get(sha).ok())
+            .or_else(|| {
+                store.versions(&f.id).ok().and_then(|vs| {
+                    vs.into_iter()
+                        .find_map(|v| v.sha256.as_deref().and_then(|sha| blobs.get(sha).ok()))
+                })
+            })
+    });
+    let file_view = file_view(store, &blobs, &f);
+    let Some(bytes) = bytes else {
+        return Ok(LocalFileContent {
+            size: f.disk_size.unwrap_or(0),
+            file: file_view,
+            text: None,
+            truncated: false,
+            binary: false,
+        });
+    };
+    let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+    let truncated = bytes.len() > PREVIEW_MAX;
+    let slice = &bytes[..bytes.len().min(PREVIEW_MAX)];
+    if slice.contains(&0) {
+        return Ok(LocalFileContent {
+            file: file_view,
+            text: None,
+            size,
+            truncated,
+            binary: true,
+        });
+    }
+    match std::str::from_utf8(slice) {
+        Ok(s) => Ok(LocalFileContent {
+            file: file_view,
+            text: Some(s.to_owned()),
+            size,
+            truncated,
+            binary: false,
+        }),
+        Err(e) if truncated && e.error_len().is_none() => {
+            let valid = std::str::from_utf8(&slice[..e.valid_up_to()]).unwrap_or_default();
+            Ok(LocalFileContent {
+                file: file_view,
+                text: Some(valid.to_owned()),
+                size,
+                truncated: true,
+                binary: false,
+            })
+        }
+        Err(_) => Ok(LocalFileContent {
+            file: file_view,
+            text: None,
+            size,
+            truncated,
+            binary: true,
+        }),
+    }
 }
 
 /// `local_project_file_restore`: version `n`'s bytes become the file's content again, if the

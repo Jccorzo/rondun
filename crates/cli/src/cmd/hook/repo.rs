@@ -59,6 +59,39 @@ pub fn find_with_store(start: &Path, folders: &platform::Folders) -> Option<Repo
     })
 }
 
+/// Finds a repository when an agent opens a multi-repo parent workspace (a folder that has no
+/// `.git` of its own): first checks tracked child checkouts recorded in the local store, then
+/// falls back to a unique direct child git repository if exactly one exists.
+pub fn find_in_parent_workspace(parent: &Path, folders: &platform::Folders) -> Option<Repo> {
+    let canon = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let path_str = canon.to_string_lossy();
+    if let Ok(mut store) = store::Store::open(&folders.data().join(store::FILE_NAME))
+        && let Ok(Some((row, folder))) =
+            store.find_child_repository_under(&path_str, local_core::daemon::system_now())
+    {
+        return Some(Repo {
+            root: PathBuf::from(folder),
+            root_key: row.root_key,
+            name: row.name,
+        });
+    }
+    let entries = std::fs::read_dir(&canon).ok()?;
+    let mut found: Option<Repo> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir()
+            && p.join(".git").exists()
+            && let Some(repo) = find(&p)
+        {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(repo);
+        }
+    }
+    found
+}
+
 /// The text of the repository's `config`: in `.git/`, or for a worktree in the common folder its
 /// `.git` file leads to.
 fn git_dir_config(dot_git: &Path) -> Option<String> {

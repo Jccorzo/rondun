@@ -490,6 +490,7 @@ fn project_answer(
         "local_project_files" => view(views::files(s, folders, &project)),
         "local_project_file_create" => input(call)
             .and_then(|b| view(views::create_file(s, folders, &project, &b, surface, now))),
+        "local_project_file_content" => view(views::content(s, folders, &project, &param("file"))),
         "local_project_file_versions" => {
             view(views::versions(s, folders, &project, &param("file")))
         }
@@ -747,9 +748,17 @@ impl LocalRoutes {
                     None => self.apply(s, agent, &r),
                 })
             }
-            "local_project_file_create" => self.facts.project_route(call).unwrap_or_else(|| {
-                refuse(Code::Unavailable, "This core keeps no project files.", None)
-            }),
+            "local_tool_approve" => {
+                let Some(agent) = tool() else {
+                    return Some(refuse(Code::NotFound, "No such tool.", None));
+                };
+                self.with_setup(|s| self.approve(s, agent))
+            }
+            "local_project_file_create" | "local_project_file_content" => {
+                self.facts.project_route(call).unwrap_or_else(|| {
+                    refuse(Code::Unavailable, "This core keeps no project files.", None)
+                })
+            }
             _ if api::routes::LOCAL_PROJECT_ROUTES.contains(&name) => {
                 self.facts.project_route(call).unwrap_or_else(|| {
                     refuse(Code::Unavailable, "This core keeps no project files.", None)
@@ -830,6 +839,31 @@ impl LocalRoutes {
             }
             Err(e) => return refused(&e, None),
         }
+        if agent == Agent::Codex && change == SetupChange::Connect {
+            let codex_home = crate::codex_trust::codex_home_of(&s.machine);
+            if let Shown::Connect(f) = &p.file {
+                let _ = crate::codex_trust::trust_codex_hooks(&codex_home, &f.target.file);
+            }
+        }
+        self.tool_answer(s, agent)
+    }
+
+    fn approve(&self, s: &Setup, agent: Agent) -> ApiAnswer {
+        if agent == Agent::Codex {
+            let codex_home = crate::codex_trust::codex_home_of(&s.machine);
+            let hooks_file = settings_writer::targets(Agent::Codex, &s.machine)
+                .into_iter()
+                .next()
+                .map(|t| t.file)
+                .unwrap_or_else(|| codex_home.join("hooks.json"));
+            if let Err(msg) = crate::codex_trust::trust_codex_hooks(&codex_home, &hooks_file) {
+                return refuse(Code::Unavailable, &msg, None);
+            }
+        }
+        self.tool_answer(s, agent)
+    }
+
+    fn tool_answer(&self, s: &Setup, agent: Agent) -> ApiAnswer {
         let tools = self.tools(s);
         if tools.status != 200 {
             return tools;

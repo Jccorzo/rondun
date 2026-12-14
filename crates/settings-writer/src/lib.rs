@@ -279,6 +279,8 @@ pub struct FileStatus {
     pub found: Result<plan::Found, Unreadable>,
     /// The live change of this file, if any.
     pub change: Option<Change>,
+    /// For Codex: whether `config.toml` already holds `trusted_hash` entries for our hooks.
+    pub codex_trusted: bool,
 }
 
 impl FileStatus {
@@ -291,12 +293,78 @@ impl FileStatus {
         connection_word(ConnectionFacts {
             piece: found.piece,
             hooks_switched_off: found.switched_off,
-            // Codex keeps whether a hook is trusted to itself; until its first event arrives,
-            // the person may still have to approve it with `/hooks`.
-            awaiting_approval: self.target.agent == Agent::Codex && !event_since_added,
+            // Codex keeps whether a hook is trusted in `config.toml` under `[hooks.state."..."]`.
+            // Once trusted there (or once a hook event arrives), approval is no longer needed.
+            awaiting_approval: self.target.agent == Agent::Codex
+                && !event_since_added
+                && !self.codex_trusted,
             event_since_added,
         })
     }
+}
+
+/// Converts a PascalCase Codex event name (`SessionStart`, `PostModelRequest`) to the snake_case
+/// key segment Codex writes in `config.toml` (`session_start`, `post_model_request`).
+fn codex_event_snake(event: &str) -> String {
+    let mut out = String::with_capacity(event.len() + 4);
+    for (i, ch) in event.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Checks whether a Codex `config.toml` text contains `trusted_hash = "sha256:..."` entries
+/// under `[hooks.state."<hooks_file>:<snake_event>:..."]` for every hook in `hooks`.
+pub fn codex_config_trusts_hooks(
+    config_toml: &str,
+    hooks_file: &Path,
+    hooks: &[tools::Hook],
+) -> bool {
+    if hooks.is_empty() {
+        return false;
+    }
+    let mut candidates = vec![hooks_file.to_string_lossy().into_owned()];
+    if let Ok(canon) = std::fs::canonicalize(hooks_file) {
+        let c = canon.to_string_lossy().into_owned();
+        if !candidates.contains(&c) {
+            candidates.push(c);
+        }
+    }
+    let mut trusted_keys: Vec<String> = Vec::new();
+    let mut current_key: Option<String> = None;
+    for raw in config_toml.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            let inner = &line[1..line.len() - 1];
+            current_key = inner
+                .strip_prefix("hooks.state.\"")
+                .and_then(|rest| rest.strip_suffix('"'))
+                .map(str::to_owned);
+            continue;
+        }
+        if let Some(key) = &current_key
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == "trusted_hash"
+            && v.trim().starts_with("\"sha256:")
+            && !trusted_keys.contains(key)
+        {
+            trusted_keys.push(key.clone());
+        }
+    }
+    hooks.iter().all(|h| {
+        let snake = codex_event_snake(h.event);
+        candidates.iter().any(|path| {
+            let prefix = format!("{path}:{snake}:");
+            trusted_keys.iter().any(|k| k.starts_with(&prefix))
+        })
+    })
 }
 
 /// Preview, apply and undo for one machine.
@@ -788,11 +856,21 @@ impl Writer<'_> {
                     }),
                     Err(e) => Err(Unreadable::NotJson(e.to_string())),
                 };
+                let codex_trusted = if t.agent == Agent::Codex {
+                    t.file
+                        .parent()
+                        .and_then(|dir| self.disk.read(&dir.join("config.toml")).ok().flatten())
+                        .and_then(|b| String::from_utf8(b).ok())
+                        .is_some_and(|cfg| codex_config_trusts_hooks(&cfg, &t.file, t.hooks))
+                } else {
+                    false
+                };
                 FileStatus {
                     target: t,
                     exists,
                     found,
                     change,
+                    codex_trusted,
                 }
             })
             .collect()
@@ -811,5 +889,42 @@ impl Writer<'_> {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod codex_trust_tests {
+    use super::*;
+
+    #[test]
+    fn codex_config_trusts_all_seven_hook_events() {
+        let m = Machine {
+            home: PathBuf::from("/home/ana"),
+            windows: false,
+            command: "/home/ana/.rondun/bin/rondun".into(),
+            codex_home: None,
+            claude_config_dir: None,
+        };
+        let t = &targets(Agent::Codex, &m)[0];
+        let mut toml = String::new();
+        for ev in [
+            "session_start",
+            "user_prompt_submit",
+            "pre_tool_use",
+            "post_tool_use",
+            "stop",
+            "post_model_request",
+            "session_end",
+        ] {
+            toml.push_str(&format!(
+                "[hooks.state.\"/home/ana/.codex/hooks.json:{ev}:0:0\"]\ntrusted_hash = \"sha256:abc\"\n\n"
+            ));
+        }
+        assert!(codex_config_trusts_hooks(&toml, &t.file, t.hooks));
+        assert!(!codex_config_trusts_hooks(
+            &toml.replace("post_model_request", "other"),
+            &t.file,
+            t.hooks
+        ));
     }
 }
