@@ -303,10 +303,42 @@ fn now_files_need_you() {
     );
 }
 
+fn tools_signed_out() {
+    check_without(
+        "tools-signed-out",
+        scenes::tools_signed_out(),
+        &["Account: Not signed in"],
+        &["Code 3F01-3536"],
+    );
+}
+
+fn tools_sign_in_waiting() {
+    check(
+        "tools-sign-in-waiting",
+        scenes::tools_sign_in_waiting(),
+        &[
+            "Account: Waiting for you to approve this computer",
+            "Code 3F01-3536",
+        ],
+    );
+}
+
+fn tools_signed_in() {
+    check_without(
+        "tools-signed-in",
+        scenes::tools_signed_in(),
+        &["Account: Signed in as Ana"],
+        &["Account: Not signed in"],
+    );
+}
+
 const TESTS: &[(&str, fn())] = &[
     ("welcome", welcome),
     ("tools_found", tools_found),
     ("tools_connected", tools_connected),
+    ("tools_signed_out", tools_signed_out),
+    ("tools_sign_in_waiting", tools_sign_in_waiting),
+    ("tools_signed_in", tools_signed_in),
     ("review", review),
     ("review_denied", review_denied),
     ("review_changed", review_changed),

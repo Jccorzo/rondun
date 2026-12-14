@@ -348,3 +348,66 @@ fn a_repository_that_appears_after_connecting_is_read_at_the_next_poll() {
     );
     assert_eq!(m.rows().len(), 1);
 }
+
+/// Tools reads the sign-in; Sign in runs the command, opens the approval page once when the
+/// code comes, and the footer says who is signed in only once that is read.
+#[test]
+fn account_sign_in_runs_the_command_and_the_footer_follows_what_is_read() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Show {
+        section: Section::Tools,
+        now: T0,
+    });
+    let read = out
+        .iter()
+        .find_map(|o| match o {
+            Out::ReadAccount { generation } => Some(*generation),
+            _ => None,
+        })
+        .expect("Tools reads the sign-in");
+    m.update(Msg::AccountRead {
+        generation: read,
+        read: Ok(api::local::AccountAnswer::SignedOut),
+        failed: None,
+    });
+    assert!(
+        m.shell_props()
+            .footer
+            .ends_with("Not signed in. Saved work stays on this computer.")
+    );
+    let crate::props::ScreenProps::Tools(tools) = m.screen_props(T0) else {
+        panic!("Tools");
+    };
+    assert!(tools.account.sign_in);
+
+    let out = m.update(Msg::AskSignIn);
+    let [Out::SignIn { attempt }] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    let attempt = *attempt;
+    let code = |m: &mut AppModel| {
+        m.update(Msg::SignInCode {
+            attempt,
+            code: "3F01-3536".into(),
+            url: "https://github.com/login/device".into(),
+        })
+    };
+    assert_eq!(
+        code(&mut m),
+        vec![Out::OpenUrl("https://github.com/login/device".into())]
+    );
+    assert!(code(&mut m).is_empty(), "the page opens once");
+    let mut me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    me.person.name = "Ana".into();
+    m.update(Msg::AccountRead {
+        generation: attempt,
+        read: Ok(api::local::AccountAnswer::SignedIn {
+            server: "https://sync.example.com".into(),
+            me,
+        }),
+        failed: None,
+    });
+    assert!(m.shell_props().footer.contains("Signed in as Ana."));
+    let out = m.update(Msg::AskSignOut);
+    assert!(matches!(out.as_slice(), [Out::SignOut { .. }]), "{out:?}");
+}

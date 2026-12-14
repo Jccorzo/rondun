@@ -128,6 +128,7 @@ pub fn render_tools(
                         )
                         .child(parts::plain("look-again", "Look again", Action::LookForTools, &on_action)),
                 )
+                .child(crate::account::account_part(&props.account, pal, &on_action))
                 .children(parts::look_line(&props.look, pal))
                 .when_some(props.empty.as_ref(), |el, e| {
                     el.child(parts::empty(e, Action::LookForTools, pal, &on_action))

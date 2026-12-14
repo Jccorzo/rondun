@@ -8,6 +8,7 @@ pub mod parts;
 pub mod root;
 pub mod widgets;
 
+pub mod account;
 pub mod files;
 pub mod first_steps;
 pub mod history;

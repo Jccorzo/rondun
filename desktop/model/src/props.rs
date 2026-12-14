@@ -60,6 +60,12 @@ pub enum Action {
     OpenPath(String),
     /// Shows a file in the system's file manager.
     RevealPath(String),
+    /// Account: sign this computer in, cancel that, or sign it out.
+    SignIn,
+    CancelSignIn,
+    SignOut,
+    /// Opens a web page (the sign-in's approval page).
+    OpenUrl(String),
 }
 
 impl Action {
@@ -147,6 +153,10 @@ impl Action {
             },
             Action::OpenPath(path) => Msg::OpenPath(path),
             Action::RevealPath(path) => Msg::RevealPath(path),
+            Action::SignIn => Msg::AskSignIn,
+            Action::CancelSignIn => Msg::CancelSignIn,
+            Action::SignOut => Msg::AskSignOut,
+            Action::OpenUrl(url) => Msg::OpenUrl(url),
         })
     }
 }
@@ -332,6 +342,8 @@ pub struct ToolsProps {
     /// The few settings ("On this Mac").
     pub settings: Vec<String>,
     pub empty: Option<EmptyProps>,
+    /// This computer's sign-in to the team server.
+    pub account: crate::account::AccountProps,
 }
 
 /// The start at login line of Tools.
@@ -555,10 +567,7 @@ impl AppModel {
             section,
             needs_you: self.needs_you(),
             banner: self.connection.banner(self.offset),
-            footer: format!(
-                "{}. Saved work stays on this computer.",
-                self.connection.footer()
-            ),
+            footer: format!("{}. {}", self.connection.footer(), self.account.footer()),
             show_tabs: self.screen != Screen::Welcome,
         }
     }
@@ -722,6 +731,7 @@ impl AppModel {
                 "Notifications: when an agent stops or goes quiet".into(),
                 "Saved work is kept 14 days".into(),
             ],
+            account: self.account.props(),
         }
     }
 

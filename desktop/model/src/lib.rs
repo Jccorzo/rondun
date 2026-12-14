@@ -8,6 +8,7 @@
 //! - [`app`]: the whole app's state and its one `update`, which returns what to do next.
 //! - [`props`]: what each view is given, built from the state.
 
+pub mod account;
 pub mod app;
 pub mod clock;
 pub mod connection;

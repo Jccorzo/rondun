@@ -24,6 +24,8 @@ pub struct Scene {
     pub files: Arc<Mutex<FakeFiles>>,
     pub model: AppModel,
     pub now: Millis,
+    /// What `rondun account --json` answers.
+    pub account: api::local::AccountAnswer,
 }
 
 /// This computer's projects and their files, as the core's socket routes answer them.
@@ -204,6 +206,7 @@ impl Scene {
             files: Arc::new(Mutex::new(FakeFiles::default())),
             model: AppModel::new(Offset(0)),
             now,
+            account: api::local::AccountAnswer::SignedOut,
         };
         s.send(Msg::Connected {
             core_version: "0.1.0".into(),
@@ -218,6 +221,15 @@ impl Scene {
     pub fn send(&mut self, msg: Msg) {
         let mut queue = self.model.update(msg);
         while let Some(out) = queue.pop() {
+            // The command's answers: reads and sign-outs are answered at once; a sign-in waits.
+            if let Out::ReadAccount { generation } | Out::SignOut { generation } = out {
+                queue.extend(self.model.update(Msg::AccountRead {
+                    generation,
+                    read: Ok(self.account.clone()),
+                    failed: None,
+                }));
+                continue;
+            }
             if let Out::Ask(Ask {
                 id,
                 method,
@@ -623,4 +635,50 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("work-with-plan", work_with_plan()),
         ("now-files-need-you", now_files_need_you()),
     ]
+}
+
+/// Ana, signed in, in two teams.
+pub fn ana_signed_in() -> api::local::AccountAnswer {
+    let mut me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    me.person.name = "Ana".into();
+    let mut lab = me.teams[0].clone();
+    lab.name = "lab".into();
+    lab.role = rules::people::Role::Member.into();
+    me.teams.push(lab);
+    api::local::AccountAnswer::SignedIn {
+        server: "https://sync.example.com".into(),
+        me,
+    }
+}
+
+/// Tools on a computer that isn't signed in.
+pub fn tools_signed_out() -> Scene {
+    tools_connected()
+}
+
+/// Sign in pressed: the code is shown while it waits for approval in the browser.
+pub fn tools_sign_in_waiting() -> Scene {
+    let mut s = tools_connected();
+    let out = s.model.update(Msg::AskSignIn);
+    let Some(Out::SignIn { attempt }) = out.first() else {
+        panic!("Sign in runs the command: {out:?}");
+    };
+    s.send(Msg::SignInCode {
+        attempt: *attempt,
+        code: "3F01-3536".into(),
+        url: "https://github.com/login/device".into(),
+    });
+    s
+}
+
+/// Tools signed in as Ana.
+pub fn tools_signed_in() -> Scene {
+    let mut s = now();
+    s.account = ana_signed_in();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Tools,
+        now,
+    });
+    s
 }

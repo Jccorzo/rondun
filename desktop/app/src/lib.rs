@@ -6,6 +6,7 @@
 //! (a terminal, a notification, the clipboard), and new props for the window and the menu. The
 //! app keeps nothing on disk: closing it loses nothing, because the core has it all.
 
+pub mod account;
 pub mod updater;
 pub mod wire;
 
@@ -113,6 +114,9 @@ struct Desk {
     first_open_decided: bool,
     last_tick: Millis,
     folders: Option<platform::Folders>,
+    /// Runs the command for the Account part; its answers come back on `account_msgs`.
+    accounts: account::Accounts,
+    account_msgs: Receiver<Msg>,
 }
 
 impl Global for Desk {}
@@ -150,6 +154,16 @@ pub fn run() {
         };
         model.update(Msg::TrayChanged(tray));
         model.update(read_start_at_login(None));
+        let (account_tx, account_msgs) = channel();
+        let accounts = account::Accounts::new(folders.as_ref().map(|f| f.command()), account_tx);
+        // The footer says whether this computer is signed in from the start.
+        let mut first = Vec::new();
+        model.read_account(&mut first);
+        for out in first {
+            if let Out::ReadAccount { generation } = out {
+                accounts.read(generation);
+            }
+        }
         cx.set_global(Desk {
             model,
             link,
@@ -160,6 +174,8 @@ pub fn run() {
             first_open_decided: false,
             last_tick: Millis::ZERO,
             folders,
+            accounts,
+            account_msgs,
         });
         // Started at login with a menu bar item or tray: no window until the person asks.
         if !(at_login && tray == desktop_native::Tray::Shown) {
@@ -205,6 +221,9 @@ fn pump(cx: &mut App) {
         }
         while let Ok(i) = desk.picks.try_recv() {
             picked.push(i);
+        }
+        while let Ok(m) = desk.account_msgs.try_recv() {
+            msgs.push(m);
         }
         if (t - desk.last_tick).0 >= 1000 {
             msgs.push(Msg::Tick { now: t });
@@ -322,6 +341,11 @@ fn apply(cx: &mut App, msg: Msg) {
                 let read = set_start_at_login(on);
                 cx.global_mut::<Desk>().model.update(read);
             }
+            Out::ReadAccount { generation } => cx.global::<Desk>().accounts.read(generation),
+            Out::SignIn { attempt } => cx.global::<Desk>().accounts.sign_in(attempt),
+            Out::StopSignIn { attempt } => cx.global::<Desk>().accounts.stop(attempt),
+            Out::SignOut { generation } => cx.global::<Desk>().accounts.sign_out(generation),
+            Out::OpenUrl(url) => cx.open_url(&url),
         }
     }
 }

@@ -29,6 +29,7 @@ use rules::takeover::TakeoverReason;
 use rules::words::SessionWord;
 use serde::de::DeserializeOwned;
 
+use crate::account::{Account, Code};
 use crate::clock::Offset;
 use crate::connection::Connection;
 use crate::files::{Act, ActMove, Button, FileHistory, Files, ProjectAsk};
@@ -121,6 +122,25 @@ pub enum Out {
     OpenPath(String),
     /// Show a file in the system's file manager.
     RevealPath(String),
+    /// Read this computer's sign-in, then answer [`Msg::AccountRead`] with `generation`.
+    ReadAccount {
+        generation: u64,
+    },
+    /// Run the sign-in `rondun sign-in` runs: [`Msg::SignInCode`] when the server gives the
+    /// code, then [`Msg::AccountRead`] with `attempt` when it ends.
+    SignIn {
+        attempt: u64,
+    },
+    /// Stop that sign-in; nothing more of it is kept or answered.
+    StopSignIn {
+        attempt: u64,
+    },
+    /// Forget the machine token, then answer [`Msg::AccountRead`] with `generation`.
+    SignOut {
+        generation: u64,
+    },
+    /// Open a web page in the browser.
+    OpenUrl(String),
 }
 
 /// What comes in.
@@ -240,6 +260,24 @@ pub enum Msg {
     },
     OpenPath(String),
     RevealPath(String),
+    AskSignIn,
+    CancelSignIn,
+    AskSignOut,
+    /// The server gave the sign-in's code.
+    SignInCode {
+        attempt: u64,
+        code: String,
+        url: String,
+    },
+    /// This computer's sign-in, read after [`Out::ReadAccount`], [`Out::SignIn`] or
+    /// [`Out::SignOut`]. `failed`: why the sign-in or sign-out didn't happen.
+    AccountRead {
+        generation: u64,
+        read: Result<api::local::AccountAnswer, String>,
+        failed: Option<String>,
+    },
+    /// Opens a web page.
+    OpenUrl(String),
 }
 
 /// The app's state.
@@ -255,6 +293,8 @@ pub struct AppModel {
     pub tray: Tray,
     pub reduce_motion: bool,
     pub start_at_login: StartAtLogin,
+    /// This computer's sign-in to the team server.
+    pub account: Account,
     /// Project files on this computer.
     pub files: Files,
     /// The last word seen per session, to notify once when one stops or goes quiet.
@@ -280,6 +320,7 @@ impl AppModel {
             tray: Tray::default(),
             reduce_motion: false,
             start_at_login: StartAtLogin::default(),
+            account: Account::default(),
             files: Files::default(),
             seen_words: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -368,6 +409,21 @@ impl AppModel {
             body,
         }));
         id
+    }
+
+    /// A generation from the one counter, for an ask that isn't a socket request.
+    fn generation(&mut self) -> u64 {
+        let g = self.next_generation;
+        self.next_generation += 1;
+        g
+    }
+
+    /// Reads this computer's sign-in again, unless a change is in flight.
+    pub fn read_account(&mut self, out: &mut Vec<Out>) {
+        let g = self.generation();
+        if self.account.read(g) {
+            out.push(Out::ReadAccount { generation: g });
+        }
     }
 
     fn read_tools(&mut self, out: &mut Vec<Out>, now: Millis) {
@@ -589,6 +645,10 @@ impl AppModel {
                 self.screen = Screen::Section(section);
                 if section == Section::Tools && !self.tools.is_waiting() {
                     self.read_tools(&mut out, now);
+                }
+                if section == Section::Tools {
+                    // A sign-in made with the command shows when Tools opens.
+                    self.read_account(&mut out);
                 }
                 if section == Section::Files {
                     // The tab shows every project; a project opened before is closed.
@@ -851,6 +911,36 @@ impl AppModel {
             }
             Msg::OpenPath(path) => out.push(Out::OpenPath(path)),
             Msg::RevealPath(path) => out.push(Out::RevealPath(path)),
+            Msg::AskSignIn => {
+                let g = self.generation();
+                if self.account.sign_in(g) {
+                    out.push(Out::SignIn { attempt: g });
+                }
+            }
+            Msg::CancelSignIn => {
+                let g = self.generation();
+                if let Some(attempt) = self.account.cancel(g) {
+                    out.push(Out::StopSignIn { attempt });
+                    out.push(Out::ReadAccount { generation: g });
+                }
+            }
+            Msg::AskSignOut => {
+                let g = self.generation();
+                if self.account.sign_out(g) {
+                    out.push(Out::SignOut { generation: g });
+                }
+            }
+            Msg::SignInCode { attempt, code, url } => {
+                if let Some(url) = self.account.code(attempt, Code { code, url }) {
+                    out.push(Out::OpenUrl(url));
+                }
+            }
+            Msg::AccountRead {
+                generation,
+                read,
+                failed,
+            } => self.account.answered(generation, read, failed),
+            Msg::OpenUrl(url) => out.push(Out::OpenUrl(url)),
         }
         out
     }
