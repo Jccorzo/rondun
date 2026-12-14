@@ -1,6 +1,83 @@
 {
   "contract": "rondun",
   "definitions": {
+    "AccountAnswer": {
+      "description": "`rondun account --json`: this machine's sign-in, read from the secret store and the saved\naddress, and what the server says about it (`GET /v0/me`).",
+      "oneOf": [
+        {
+          "description": "No machine token on this machine.",
+          "properties": {
+            "state": {
+              "const": "signed_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The server knows the token: who it belongs to and their teams.",
+          "properties": {
+            "me": {
+              "$ref": "#/$defs/MeAnswer"
+            },
+            "server": {
+              "type": "string"
+            },
+            "state": {
+              "const": "signed_in",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "server",
+            "me"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The server no longer takes the token (401): the machine was removed or signed out.",
+          "properties": {
+            "server": {
+              "type": "string"
+            },
+            "state": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "server"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A token, but the server didn't answer.",
+          "properties": {
+            "server": {
+              "type": "string"
+            },
+            "state": {
+              "const": "no_answer",
+              "type": "string"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "server",
+            "why"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Action": {
       "enum": [
         "claim",
@@ -7702,6 +7779,80 @@
         "expires_at"
       ],
       "type": "object"
+    },
+    "SignInLine": {
+      "description": "One line of `rondun sign-in --json`, printed as it happens: the desktop app runs the command\nrather than keep a copy of the sign-in. The command's exit code and its last line,\n[`AccountAnswer`], say how it ended.",
+      "oneOf": [
+        {
+          "description": "The code to approve, and the page to approve it on.",
+          "properties": {
+            "approve_url": {
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "expires_at": {
+              "$ref": "#/$defs/Time"
+            },
+            "kind": {
+              "const": "code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "code",
+            "approve_url",
+            "expires_at"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The server refused this machine's id for good; it signs in as a new machine, and a new\ncode follows.",
+          "properties": {
+            "kind": {
+              "const": "new_machine",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AccountAnswer",
+          "description": "Signed in or not: what `rondun account --json` prints, read after the sign-in ended.",
+          "properties": {
+            "kind": {
+              "const": "account",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Why the sign-in ended without a token.",
+          "properties": {
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "SignInStart": {
       "description": "`POST /v0/sign-ins`: a machine asks to be connected and shows the code.",

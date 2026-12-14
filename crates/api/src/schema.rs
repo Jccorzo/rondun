@@ -65,6 +65,8 @@ pub fn document() -> Value {
         WaitingAnswer,
         ToolsAnswer,
         RepositoriesAnswer,
+        SignInLine,
+        AccountAnswer,
         SetupPreviewRequest,
         SetupApply,
         One<SetupPreviewView>,
