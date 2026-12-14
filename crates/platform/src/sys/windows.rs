@@ -856,3 +856,28 @@ pub(crate) mod socket {
 pub(crate) fn process_info(_pid: u32) -> Option<crate::process::ProcessInfo> {
     None
 }
+
+/// Only macOS swaps two names in one call.
+pub(crate) fn exchange(_a: &Path, _b: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// The app is opened again only on macOS.
+pub(crate) fn relaunch_after_exit(
+    _bundle: &Path,
+    _pid: u32,
+    _env: &[(String, String)],
+) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "the app is opened again only on macOS",
+    ))
+}
+
+/// Stopping the core from another process isn't built on Windows.
+pub(crate) fn interrupt(_pid: u32) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "stopping the core isn't built on Windows",
+    ))
+}

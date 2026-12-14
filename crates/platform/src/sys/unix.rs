@@ -242,3 +242,15 @@ pub(crate) mod socket {
         ))
     }
 }
+
+/// Asks `pid` to stop as Ctrl-C would (`SIGINT`).
+#[allow(unsafe_code)]
+pub(crate) fn interrupt(pid: u32) -> io::Result<()> {
+    let pid = i32::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: kill(2) with a positive pid and a signal number; no memory is passed.
+    if unsafe { libc::kill(pid, libc::SIGINT) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}

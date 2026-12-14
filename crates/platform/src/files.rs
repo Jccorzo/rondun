@@ -206,14 +206,72 @@ pub struct CoreLock(FileLock);
 
 impl CoreLock {
     /// Takes the lock if no other core holds it, without waiting. `None`: a core already runs.
+    /// The holder writes its process id and start time into the lock file, so [`stop_core`]
+    /// can name it while it holds the lock, and only then.
     pub fn try_acquire(folders: &Folders) -> io::Result<Option<CoreLock>> {
         make_private_dir(folders.run())?;
-        Ok(FileLock::try_acquire(&folders.core_lock())?.map(CoreLock))
+        let Some(lock) = FileLock::try_acquire(&folders.core_lock())? else {
+            return Ok(None);
+        };
+        let me = std::process::id();
+        let started = crate::process_info(me).map_or(0, |p| p.started);
+        let mut file = &lock._file;
+        file.set_len(0)?;
+        file.write_all(format!("{me} {started}\n").as_bytes())?;
+        Ok(Some(CoreLock(lock)))
     }
 
     /// The lock file's path.
     pub fn path(&self) -> &Path {
         self.0.path()
+    }
+}
+
+/// How [`stop_core`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreStop {
+    /// No core held the lock.
+    NotRunning,
+    /// The core was asked to stop and let its lock go.
+    Stopped,
+    /// A core holds the lock and is still running: it couldn't be named or asked, or it didn't
+    /// stop within the wait.
+    StillRunning,
+}
+
+/// Asks the core that holds [`Folders::core_lock`] to stop, as Ctrl-C would, and waits at most
+/// `wait` for it to let the lock go. The process is the one the lock file names, and only when
+/// its start time matches, so a reused process id is never signalled. Not on Windows.
+pub fn stop_core(folders: &Folders, wait: Duration) -> io::Result<CoreStop> {
+    let path = folders.core_lock();
+    if !path.exists() {
+        return Ok(CoreStop::NotRunning);
+    }
+    if FileLock::try_acquire(&path)?.is_some() {
+        return Ok(CoreStop::NotRunning);
+    }
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    let mut words = text.split_whitespace().map(str::parse::<u64>);
+    let (Some(Ok(pid)), Some(Ok(started))) = (words.next(), words.next()) else {
+        return Ok(CoreStop::StillRunning);
+    };
+    let Ok(pid) = u32::try_from(pid) else {
+        return Ok(CoreStop::StillRunning);
+    };
+    match crate::process_info(pid) {
+        Some(p) if p.started == started => {}
+        _ => return Ok(CoreStop::StillRunning),
+    }
+    crate::sys::interrupt(pid)?;
+    let start = Instant::now();
+    loop {
+        if FileLock::try_acquire(&path)?.is_some() {
+            return Ok(CoreStop::Stopped);
+        }
+        if start.elapsed() >= wait {
+            return Ok(CoreStop::StillRunning);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -545,5 +603,88 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(FileLock::acquire(&lock, Duration::from_secs(5)).is_ok());
+    }
+
+    fn core_folders(dir: &Path) -> Folders {
+        Folders::resolve(
+            crate::Os::current(),
+            &crate::Vars {
+                rondun_home: Some(dir.to_owned()),
+                user_id: Some("S-1".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    /// Run only as a child of `stop_core_stops_the_core_the_lock_names`: holds the core lock
+    /// under `AS_HOLD_CORE` and waits; Ctrl-C ends it.
+    #[test]
+    #[ignore = "a helper process, started by another test"]
+    fn hold_core_until_stopped() {
+        let Some(dir) = std::env::var_os("AS_HOLD_CORE") else {
+            return;
+        };
+        let _held = CoreLock::try_acquire(&core_folders(Path::new(&dir)))
+            .unwrap()
+            .unwrap();
+        println!("holding");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_core_stops_the_core_the_lock_names() {
+        use std::io::{BufRead, BufReader};
+        let dir = TestDir::new("stopcore");
+        let folders = core_folders(dir.path());
+        assert_eq!(
+            stop_core(&folders, Duration::from_secs(1)).unwrap(),
+            CoreStop::NotRunning
+        );
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "files::tests::hold_core_until_stopped",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("AS_HOLD_CORE", dir.path())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("holding") {
+            line.clear();
+            assert!(
+                out.read_line(&mut line).unwrap() > 0,
+                "the child ended early"
+            );
+        }
+        let named = fs::read_to_string(folders.core_lock()).unwrap();
+        assert!(named.starts_with(&format!("{} ", child.id())), "{named}");
+        assert_eq!(
+            stop_core(&folders, Duration::from_secs(10)).unwrap(),
+            CoreStop::Stopped
+        );
+        child.wait().unwrap();
+        assert!(CoreLock::try_acquire(&folders).unwrap().is_some());
+    }
+
+    /// A lock file that names a process by id but with another start time (the id was reused)
+    /// signals nothing.
+    #[test]
+    fn a_reused_process_id_is_never_signalled() {
+        let dir = TestDir::new("reused");
+        let folders = core_folders(dir.path());
+        let held = CoreLock::try_acquire(&folders).unwrap().unwrap();
+        // This process holds it; the file is changed to name this process at another start.
+        fs::write(folders.core_lock(), format!("{} 1\n", std::process::id())).unwrap();
+        assert_eq!(
+            stop_core(&folders, Duration::from_millis(100)).unwrap(),
+            CoreStop::StillRunning
+        );
+        drop(held);
     }
 }

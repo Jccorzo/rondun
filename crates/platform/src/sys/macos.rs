@@ -114,3 +114,45 @@ pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
         name: String::from_utf8_lossy(name).into_owned(),
     })
 }
+
+/// Swaps the names of two folders in one call (`renamex_np` with `RENAME_SWAP`). `Ok(false)`
+/// when the disk can't (not APFS): the caller renames in two steps.
+#[allow(unsafe_code)]
+pub(crate) fn exchange(a: &std::path::Path, b: &std::path::Path) -> io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let ca = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+    let cb = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: two NUL-terminated paths that live across the call.
+    let r = unsafe { libc::renamex_np(ca.as_ptr(), cb.as_ptr(), libc::RENAME_SWAP) };
+    if r == 0 {
+        return Ok(true);
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ENOTSUP | libc::EINVAL | libc::EXDEV) => Ok(false),
+        _ => Err(e),
+    }
+}
+
+/// Waits (at most a minute) for `pid` to end, then opens the app at `bundle` as a new copy,
+/// with `env` set: a detached `sh` that outlives this process.
+pub(crate) fn relaunch_after_exit(
+    bundle: &std::path::Path,
+    pid: u32,
+    env: &[(String, String)],
+) -> io::Result<()> {
+    let script = r#"pid=$1; shift
+i=0
+while kill -0 "$pid" 2>/dev/null; do
+  i=$((i + 1)); [ $i -le 300 ] || exit 1
+  sleep 0.2
+done
+exec /usr/bin/open -n "$@""#;
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c").arg(script).arg("sh").arg(pid.to_string());
+    for (k, v) in env {
+        cmd.arg("--env").arg(format!("{k}={v}"));
+    }
+    cmd.arg(bundle);
+    crate::spawn_detached(&mut cmd).map(|_| ())
+}
