@@ -14,6 +14,7 @@ store.workspace = true
 settings-writer.workspace = true
 checkpoint.workspace = true
 platform.workspace = true
+release.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
