@@ -595,14 +595,23 @@ pub fn grok(text: &str) -> Transcript {
         // Seconds since 1970; written as the other tools write their times.
         let at = d.get("timestamp").and_then(Value::as_i64).map(|secs| {
             let m = rules::project_file::utc_minute(rules::Millis(secs * 1_000));
-            format!("{}T{}:{}:{:02}Z", &m[..10], &m[11..13], &m[13..15], secs.rem_euclid(60))
+            format!(
+                "{}T{}:{}:{:02}Z",
+                &m[..10],
+                &m[11..13],
+                &m[13..15],
+                secs.rem_euclid(60)
+            )
         });
         let u = d.pointer("/params/update").unwrap_or(&Value::Null);
         let kind = u.get("sessionUpdate").and_then(Value::as_str).unwrap_or("");
         match kind {
             "user_message_chunk" | "agent_message_chunk" => {
                 let user = kind == "user_message_chunk";
-                let piece = u.pointer("/content/text").and_then(Value::as_str).unwrap_or("");
+                let piece = u
+                    .pointer("/content/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 match &mut open {
                     Some((u2, text, _)) if *u2 == user => text.push_str(piece),
                     _ => {
@@ -613,7 +622,11 @@ pub fn grok(text: &str) -> Transcript {
             }
             "tool_call" => {
                 close(&mut t, &mut open);
-                let id = u.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_owned();
+                let id = u
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
                 let name = u
                     .pointer("/_meta/x.ai~1tool/name")
                     .or_else(|| u.get("title"))
@@ -626,11 +639,20 @@ pub fn grok(text: &str) -> Transcript {
                     t.dropped += 1;
                     continue;
                 }
-                t.entries.push(Entry::Call { id, name, input, at });
+                t.entries.push(Entry::Call {
+                    id,
+                    name,
+                    input,
+                    at,
+                });
             }
             "tool_call_update" => {
                 let status = u.get("status").and_then(Value::as_str);
-                let id = u.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_owned();
+                let id = u
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
                 if !matches!(status, Some("completed" | "failed")) || private_ids.contains(&id) {
                     t.dropped += 1;
                     continue;
@@ -780,16 +802,34 @@ mod tests {
         let up = |u: Value| json!({"timestamp": 1797208552, "method": "session/update", "params": {"sessionId": "s", "update": u}});
         let text = lines(&[
             json!({"timestamp": 1797208552, "method": "_x.ai/session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": "hook_execution", "event_name": "session_start"}}}),
-            up(json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "SHELL: show git status"}, "_meta": {"modelId": "m", "promptIndex": 0}})),
-            up(json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hidden"}})),
-            up(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "run_terminal_command", "rawInput": {"command": "git status --short", "description": "Show what changed"}, "_meta": {"x.ai/tool": {"version": 1, "name": "run_terminal_command", "kind": "execute"}}})),
-            up(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "kind": "execute", "title": "Execute `git status --short`", "content": [{"type": "content", "content": {"type": "text", "text": "Show what changed"}}]})),
-            up(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": ""}}], "rawOutput": {"type": "Bash", "output": [], "output_for_prompt": " M README.md\n", "exit_code": 1, "command": "git status --short"}})),
-            up(json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "read_file", "rawInput": {"file_path": "/Users/someone/.grok/config.toml"}})),
-            up(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "completed", "rawOutput": {"output_for_prompt": "secret settings"}})),
-            up(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done. "}})),
+            up(
+                json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "SHELL: show git status"}, "_meta": {"modelId": "m", "promptIndex": 0}}),
+            ),
+            up(
+                json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hidden"}}),
+            ),
+            up(
+                json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "run_terminal_command", "rawInput": {"command": "git status --short", "description": "Show what changed"}, "_meta": {"x.ai/tool": {"version": 1, "name": "run_terminal_command", "kind": "execute"}}}),
+            ),
+            up(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "kind": "execute", "title": "Execute `git status --short`", "content": [{"type": "content", "content": {"type": "text", "text": "Show what changed"}}]}),
+            ),
+            up(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": ""}}], "rawOutput": {"type": "Bash", "output": [], "output_for_prompt": " M README.md\n", "exit_code": 1, "command": "git status --short"}}),
+            ),
+            up(
+                json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "title": "read_file", "rawInput": {"file_path": "/Users/someone/.grok/config.toml"}}),
+            ),
+            up(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "completed", "rawOutput": {"output_for_prompt": "secret settings"}}),
+            ),
+            up(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done. "}}),
+            ),
             json!({"timestamp": 1797208552, "method": "_x.ai/session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": "hook_annotation"}}}),
-            up(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "One file changed."}})),
+            up(
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "One file changed."}}),
+            ),
             json!({"timestamp": 1797208552, "method": "_x.ai/session/update", "params": {"sessionId": "s", "update": {"sessionUpdate": "turn_completed", "stop_reason": "end_turn"}}}),
         ]);
         let file = std::env::temp_dir().join(format!("grok-updates-{}.jsonl", std::process::id()));
@@ -798,7 +838,10 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         let t = read_back.expect("Grok Build's terminal conversation is read");
         assert_eq!(t.user_messages(), ["SHELL: show git status"]);
-        assert_eq!(t.last_agent_message().as_deref(), Some("Done. One file changed."));
+        assert_eq!(
+            t.last_agent_message().as_deref(),
+            Some("Done. One file changed.")
+        );
         let cmds = t.commands();
         assert_eq!(cmds.len(), 1);
         assert_eq!(cmds[0].command, "git status --short");
@@ -810,7 +853,10 @@ mod tests {
         );
         assert!(cmds[0].output.contains("M README.md"));
         let all = format!("{:?}", t.entries);
-        assert!(!all.contains("hidden") && !all.contains("secret settings"), "{all}");
+        assert!(
+            !all.contains("hidden") && !all.contains("secret settings"),
+            "{all}"
+        );
     }
 
     /// A version that writes both kinds shows each message once.
