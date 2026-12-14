@@ -207,16 +207,35 @@ pub fn agent_named(word: &str) -> Option<Agent> {
     }
 }
 
-/// Whether a tool seems installed here: the folder of one of its files exists in the home
-/// folder. `connect` with no tool named, and the app's Tools screen, both read it.
+/// Whether a tool seems installed here: the folder of one of its files exists. `connect` with
+/// no tool named, and the app's Tools screen, both read it.
 pub fn installed(agent: Agent, m: &Machine) -> bool {
-    targets(agent, m).iter().any(|t| {
-        t.file
-            .strip_prefix(&m.home)
-            .ok()
-            .and_then(|rel| rel.components().next())
-            .is_some_and(|top| m.home.join(top).is_dir())
-    })
+    targets(agent, m).iter().any(|t| in_use(t, m))
+}
+
+/// Whether the part of a tool that reads this file seems installed: the file's first folder in
+/// the home folder exists (`~/.grok` for `~/.grok/hooks/rondun.json`), or, for a file outside
+/// it (`CODEX_HOME` elsewhere), the file's own folder.
+pub fn in_use(t: &Target, m: &Machine) -> bool {
+    match t
+        .file
+        .strip_prefix(&m.home)
+        .ok()
+        .and_then(|rel| rel.components().next())
+    {
+        Some(top) => m.home.join(top).is_dir(),
+        None => t.file.parent().is_some_and(std::path::Path::is_dir),
+    }
+}
+
+/// The files `connect` writes for one tool here: those of the parts that seem installed, so
+/// Grok Build's terminal alone gets `~/.grok/hooks/rondun.json` and no `~/.cursor/hooks.json`
+/// for a desktop app that isn't there. Every file when no part seems installed: the person
+/// named the tool, and gets all of it.
+pub fn targets_in_use(agent: Agent, m: &Machine) -> Vec<Target> {
+    let all = targets(agent, m);
+    let used: Vec<Target> = all.iter().filter(|t| in_use(t, m)).cloned().collect();
+    if used.is_empty() { all } else { used }
 }
 
 /// The files `connect` writes for one tool on this machine.

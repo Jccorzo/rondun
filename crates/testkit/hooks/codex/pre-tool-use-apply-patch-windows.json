@@ -1,28 +1,27 @@
 {
   "source": "derived",
-  "note": "Codex hooks reference (learn.chatgpt.com/docs/hooks), read 2026-12-13. Not recorded: codex-cli 0.177.4 is installed, but project hooks need trust that is saved in the person's own ~/.codex, and a temporary CODEX_HOME has no sign-in. The same event with a Windows `cwd`; apply_patch paths stay relative",
+  "note": "codex-cli 0.177.4 on macOS, recorded 2026-12-13 with `codex exec` in a throwaway repository: user hooks in a temporary CODEX_HOME, trusted there (`hooks.state`), and a local mock model server as the provider (model `gpt-5.5`), so no sign-in. The recorded event with a Windows `cwd` and the many-files patch; apply_patch paths stay relative",
   "agent_flag": "codex",
   "event_arg": "PreToolUse",
-  "env": {
-    "CODEX_SANDBOX": "seatbelt"
-  },
+  "env": {},
   "input": {
-    "session_id": "019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f",
-    "transcript_path": "/Users/someone/.codex/sessions/2026/12/13/rollout-019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f.jsonl",
+    "session_id": "01a271fd-0bf1-7db3-bb52-bfcb97d05601",
+    "turn_id": "01a271fd-0d4f-7780-a2f2-0c1245442afe",
+    "transcript_path": "C:\\Users\\someone\\.codex\\sessions\\2026\\12\\13\\rollout-2026-12-13T19-38-58-01a271fd-0bf1-7db3-bb52-bfcb97d05601.jsonl",
     "cwd": "C:\\Users\\someone\\work\\shop",
-    "model": "gpt-5.5-codex",
     "hook_event_name": "PreToolUse",
-    "turn_id": "019b1f0e-8a00-7000-8000-000000000001",
+    "model": "gpt-5.5",
+    "permission_mode": "default",
     "tool_name": "apply_patch",
-    "tool_use_id": "call_7Qx2",
     "tool_input": {
       "command": "*** Begin Patch\n*** Update File: src/login.rs\n@@\n-fn old() {}\n+fn new() {}\n*** Add File: src/session.rs\n+pub fn s() {}\n*** Delete File: src/legacy.rs\n*** Update File: src/a.rs\n*** Move to: src/b.rs\n@@\n-x\n+y\n*** End Patch\n"
     },
-    "permission_mode": "default"
+    "tool_use_id": "call_mock_patch",
+    "tool_target_is_remote": false
   },
   "expect": {
     "agent": "codex",
-    "session": "019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f",
+    "session": "01a271fd-0bf1-7db3-bb52-bfcb97d05601",
     "root": "C:\\Users\\someone\\work\\shop",
     "event": "before_edit",
     "paths": [
@@ -32,6 +31,6 @@
       "src/a.rs",
       "src/b.rs"
     ],
-    "tool_call": "call_7Qx2"
+    "tool_call": "call_mock_patch"
   }
 }

@@ -1,44 +1,43 @@
 {
-  "source": "documented",
-  "note": "Grok Build terminal hooks reference (docs.grok.com/build/features/hooks) and the docs embedded in grok 1.0.112, read 2026-12-13. Not recorded: grok runs project hooks only in a folder trusted in the person's own ~/.grok, and a temporary HOME has no sign-in. grok also runs hooks from `.cursor/hooks.json` and sends them the input Cursor sends",
+  "source": "derived",
+  "note": "Derived from the recorded `post-tool-use-via-cursor-hooks`: in that run (grok 1.0.112, `cursor_hook_entries` on) the flat `preToolUse` entry didn't run for `search_replace`, so this is the same input as `preToolUse`, as Grok's docs describe it",
   "agent_flag": "cursor",
   "event_arg": "preToolUse",
   "env": {
-    "GROK_HOOK_EVENT": "pre_tool_use",
-    "GROK_HOOK_NAME": "rondun",
-    "GROK_SESSION_ID": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "CURSOR_PROJECT_DIR": "/Users/someone/work/shop",
     "GROK_WORKSPACE_ROOT": "/Users/someone/work/shop",
-    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop"
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "GROK_HOOK_NAME": "global/hooks:pre_tool_use[0].hooks[0]",
+    "CURSOR_VERSION": "1.0.0",
+    "GROK_SESSION_ID": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "GROK_HOOK_EVENT": "pre_tool_use"
   },
   "input": {
-    "conversation_id": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "conversation_id": "01a271fc-09c2-73b1-85c2-90d222553591",
     "generation_id": "",
-    "session_id": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "model": "",
+    "session_id": "01a271fc-09c2-73b1-85c2-90d222553591",
     "hook_event_name": "preToolUse",
-    "cursor_version": "grok-1.0.112",
+    "cursor_version": "1.0.0",
     "workspace_roots": [
       "/Users/someone/work/shop"
     ],
-    "transcript_path": null,
     "user_email": null,
-    "model": "grok-code-2",
-    "tool_name": "StrReplace",
+    "transcript_path": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271fc-09c2-73b1-85c2-90d222553591/updates.jsonl",
+    "tool_use_id": "call_mock_edit",
+    "tool_name": "Write",
     "tool_input": {
-      "path": "src/app.rs",
-      "old_string": "a",
-      "new_string": "b"
-    },
-    "tool_use_id": "call_g1",
-    "cwd": "/Users/someone/work/shop"
+      "file_path": "README.md"
+    }
   },
   "expect": {
     "agent": "cursor",
-    "session": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "session": "01a271fc-09c2-73b1-85c2-90d222553591",
     "root": "/Users/someone/work/shop",
     "event": "before_edit",
     "paths": [
-      "src/app.rs"
+      "README.md"
     ],
-    "tool_call": "call_g1"
+    "tool_call": "call_mock_edit"
   }
 }

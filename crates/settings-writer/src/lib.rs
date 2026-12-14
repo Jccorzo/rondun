@@ -34,7 +34,7 @@ pub use disk::{Disk, RealDisk};
 pub use journal::{Change, Journal, MemoryJournal};
 pub use plan::Unreadable;
 pub use rules::setup::{ConnectionWord, PieceInFile, SetupState};
-pub use tools::{AGENTS, Machine, Target, agent_named, installed, targets};
+pub use tools::{AGENTS, Machine, Target, agent_named, in_use, installed, targets, targets_in_use};
 
 use rules::session::Agent;
 use rules::setup::{ConnectionFacts, SetupMove, connection_word, setup_step};
@@ -325,11 +325,12 @@ impl Writer<'_> {
         move |e| Error::io(&file, e)
     }
 
-    /// The change `connect` would make for `agent`. Nothing is written.
+    /// The change `connect` would make for `agent`, in the files of its parts that seem
+    /// installed ([`targets_in_use`]). Nothing is written.
     pub fn preview(&self, agent: Agent) -> Preview {
         Preview {
             agent,
-            files: targets(agent, &self.machine)
+            files: targets_in_use(agent, &self.machine)
                 .into_iter()
                 .map(|t| self.preview_file(t))
                 .collect(),
@@ -751,10 +752,24 @@ impl Writer<'_> {
         })
     }
 
-    /// Each file of `agent`, as it is now.
+    /// Each file of `agent` that counts here, as it is now: the files of its parts that seem
+    /// installed, and any file with a live change. A part that isn't installed doesn't make the
+    /// tool "Not connected" (Grok Build's terminal without its desktop app); every file when
+    /// none counts.
     pub fn status(&self, agent: Agent) -> Vec<FileStatus> {
         let rows = self.journal.rows().unwrap_or_default();
-        targets(agent, &self.machine)
+        let live = |t: &Target| {
+            rows.iter()
+                .any(|r| r.file == file_key(&t.file) && r.tool == t.agent.as_str() && r.is_live())
+        };
+        let all = targets(agent, &self.machine);
+        let counted: Vec<Target> = all
+            .iter()
+            .filter(|t| in_use(t, &self.machine) || live(t))
+            .cloned()
+            .collect();
+        let files = if counted.is_empty() { all } else { counted };
+        files
             .into_iter()
             .map(|t| {
                 let key = file_key(&t.file);

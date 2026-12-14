@@ -1,24 +1,22 @@
 {
-  "source": "documented",
-  "note": "Codex hooks reference (learn.chatgpt.com/docs/hooks), read 2026-12-13. Not recorded: codex-cli 0.177.4 is installed, but project hooks need trust that is saved in the person's own ~/.codex, and a temporary CODEX_HOME has no sign-in",
+  "source": "recorded",
+  "note": "codex-cli 0.177.4 on macOS, recorded 2026-12-13 with `codex exec` in a throwaway repository: user hooks in a temporary CODEX_HOME, trusted there (`hooks.state`), and a local mock model server as the provider (model `gpt-5.5`), so no sign-in",
   "agent_flag": "codex",
   "event_arg": "PreToolUse",
-  "env": {
-    "CODEX_SANDBOX": "seatbelt"
-  },
+  "env": {},
   "input": {
-    "session_id": "019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f",
-    "transcript_path": "/Users/someone/.codex/sessions/2026/12/13/rollout-019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f.jsonl",
+    "session_id": "01a271f2-ba89-7543-b1ed-8a635103a4b5",
+    "turn_id": "01a271f2-bae4-78a2-bc2d-8dd10a5d9be3",
+    "transcript_path": "/Users/someone/.codex/sessions/2026/12/13/rollout-2026-12-13T19-27-42-01a271f2-ba89-7543-b1ed-8a635103a4b5.jsonl",
     "cwd": "/Users/someone/work/shop",
-    "model": "gpt-5.5-codex",
     "hook_event_name": "PreToolUse",
-    "turn_id": "019b1f0e-8a00-7000-8000-000000000001",
+    "model": "gpt-5.5",
+    "permission_mode": "default",
     "tool_name": "Bash",
-    "tool_use_id": "call_9",
     "tool_input": {
-      "command": "cargo test"
+      "command": "git status --short"
     },
-    "permission_mode": "default"
+    "tool_use_id": "call_mock_shell"
   },
   "expect": {
     "ignored": true

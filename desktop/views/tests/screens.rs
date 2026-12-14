@@ -194,6 +194,23 @@ fn tools(scene: &Scene) -> desktop_model::props::ToolsProps {
     }
 }
 
+fn tools_all_found() {
+    check(
+        "tools-all-found",
+        scenes::tools_all_found(),
+        &[
+            "Claude Code: Not connected",
+            "Antigravity: Not connected",
+            "Codex: Not connected",
+            "Grok Build: Not connected",
+        ],
+    );
+}
+
+fn review_codex() {
+    check("review-codex", scenes::review_codex(), &["Tools"]);
+}
+
 fn review() {
     check(
         "review",
@@ -375,6 +392,8 @@ const TESTS: &[(&str, fn())] = &[
     ("tools_updating", tools_updating),
     ("tools_update_failed", tools_update_failed),
     ("tools_dev_build", tools_dev_build),
+    ("tools_all_found", tools_all_found),
+    ("review_codex", review_codex),
     ("review", review),
     ("review_denied", review_denied),
     ("review_changed", review_changed),

@@ -1,0 +1,45 @@
+{
+  "source": "recorded",
+  "note": "grok 1.0.112 on macOS, recorded 2026-12-13 with `grok -p --always-approve` in a throwaway repository: hooks in a temporary GROK_HOME (`hooks/*.json`) and a local mock model server (`[model.*] base_url`), so no sign-in, with `[features] cursor_hook_entries = true`: grok runs the flat entries of `~/.cursor/hooks.json` only then, and sends them Cursor's input (`search_replace` becomes `Write`)",
+  "agent_flag": "cursor",
+  "event_arg": "postToolUse",
+  "env": {
+    "CURSOR_PROJECT_DIR": "/Users/someone/work/shop",
+    "GROK_WORKSPACE_ROOT": "/Users/someone/work/shop",
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "GROK_HOOK_NAME": "global/hooks:post_tool_use[0].hooks[0]",
+    "CURSOR_VERSION": "1.0.0",
+    "GROK_SESSION_ID": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "GROK_HOOK_EVENT": "post_tool_use"
+  },
+  "input": {
+    "conversation_id": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "generation_id": "",
+    "model": "",
+    "session_id": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "hook_event_name": "postToolUse",
+    "cursor_version": "1.0.0",
+    "workspace_roots": [
+      "/Users/someone/work/shop"
+    ],
+    "user_email": null,
+    "transcript_path": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271fc-09c2-73b1-85c2-90d222553591/updates.jsonl",
+    "tool_use_id": "call_mock_edit",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "README.md"
+    },
+    "tool_output": "{\"type\":\"SearchReplace\",\"EditsApplied\":{\"old_string\":\"# demo\",\"new_string\":\"# demo shop\",\"tool_output_for_prompt\":\"The file README.md has been updated successfully.\",\"tool_output_for_prompt_concise\":\"The file README.md has been updated.\",\"absolute_path\":\"/Users/someone/work/shop/README.md\",\"edits\":{\"details\":[{\"old_string\":\"# demo\",\"old_line\":1,\"new_string\":\"# demo shop\",\"new_line\":1,\"context_before\":\"\",\"context_after\":\"\",\"line_prefix\":\"\"}]}}}",
+    "duration": 7
+  },
+  "expect": {
+    "agent": "cursor",
+    "session": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "root": "/Users/someone/work/shop",
+    "event": "after_tools",
+    "paths": [
+      "README.md"
+    ],
+    "tool_call": "call_mock_edit"
+  }
+}

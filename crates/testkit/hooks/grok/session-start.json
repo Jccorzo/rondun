@@ -1,32 +1,32 @@
 {
-  "source": "documented",
-  "note": "Grok Build terminal hooks reference (docs.grok.com/build/features/hooks) and the docs embedded in grok 1.0.112, read 2026-12-13. Not recorded: grok runs project hooks only in a folder trusted in the person's own ~/.grok, and a temporary HOME has no sign-in",
+  "source": "recorded",
+  "note": "grok 1.0.112 on macOS, recorded 2026-12-13 with `grok -p --always-approve` in a throwaway repository: hooks in a temporary GROK_HOME (`hooks/*.json`) and a local mock model server (`[model.*] base_url`), so no sign-in",
   "agent_flag": "cursor",
   "event_arg": "SessionStart",
   "env": {
-    "GROK_HOOK_EVENT": "session_start",
-    "GROK_HOOK_NAME": "rondun",
-    "GROK_SESSION_ID": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
     "GROK_WORKSPACE_ROOT": "/Users/someone/work/shop",
-    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop"
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "GROK_HOOK_NAME": "global/rondun:session_start[0].hooks[0]",
+    "GROK_SESSION_ID": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "GROK_HOOK_EVENT": "session_start"
   },
   "input": {
-    "sessionId": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
-    "session_id": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "hookEventName": "session_start",
+    "sessionId": "01a271fc-09c2-73b1-85c2-90d222553591",
     "cwd": "/Users/someone/work/shop",
     "workspaceRoot": "/Users/someone/work/shop",
-    "timestamp": "2026-12-13T12:00:00Z",
-    "permissionMode": "default",
-    "permission_mode": "default",
-    "transcriptPath": "/Users/someone/.grok/sessions/5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b.jsonl",
-    "transcript_path": "/Users/someone/.grok/sessions/5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b.jsonl",
-    "hookEventName": "session_start",
+    "timestamp": "2026-12-14T00:37:52.833798+00:00",
+    "transcriptPath": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271fc-09c2-73b1-85c2-90d222553591/updates.jsonl",
+    "permissionMode": "bypassPermissions",
+    "source": "new",
     "hook_event_name": "SessionStart",
-    "source": "startup"
+    "session_id": "01a271fc-09c2-73b1-85c2-90d222553591",
+    "transcript_path": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271fc-09c2-73b1-85c2-90d222553591/updates.jsonl",
+    "permission_mode": "bypassPermissions"
   },
   "expect": {
     "agent": "cursor",
-    "session": "5f0c2b7e-1d3a-4c8e-9f6b-7a8d9e0f1a2b",
+    "session": "01a271fc-09c2-73b1-85c2-90d222553591",
     "root": "/Users/someone/work/shop",
     "event": "start"
   }

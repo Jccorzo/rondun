@@ -316,6 +316,14 @@ impl FakeCore {
             .expect("the demo board")
     }
 
+    /// Sets how the core sees one tool: found on this computer or not, and its connection.
+    pub fn set_tool(&self, agent: Agent, found: bool, word: ConnectionWord) {
+        let mut s = self.state();
+        if let Some(t) = s.tools.iter_mut().find(|t| t.tool.known() == Some(agent)) {
+            *t = tool(agent, found, word);
+        }
+    }
+
     /// Makes the next apply fail this way.
     pub fn fail_next_apply(&self, how: ApplyFailure) {
         self.state().fail_next_apply = Some(how);
