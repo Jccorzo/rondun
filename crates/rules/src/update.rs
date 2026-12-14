@@ -12,8 +12,10 @@
 //! | `Verified` | the checked file under its fixed name, and a stamp keyed by its version | moved in |
 //! | `Replaced` | the new program in place | nothing to do |
 //!
-//! Only a download whose SHA-256 and ed25519 signature both match the signed list reaches
-//! `Verified`. `Replaced` means the program's file is the new one; a screen says "updated" only
+//! Only a download whose SHA-256 and ed25519 signature both match the signed list, and whose
+//! version (the app's Info.plist) is the listed one, reaches `Verified`. One run may put two
+//! programs in place from the same version, the command and the app: each step is taken for
+//! both before the run moves on. `Replaced` means the program's file is the new one; a screen says "updated" only
 //! when the new version starts and reports its version, which is a new process and not a state
 //! here. The copy of the database is taken by the store, under its write lock, when a newer
 //! program first opens it and before it migrates (`store`, "copies").
@@ -32,6 +34,9 @@ pub enum UpdateFailure {
     Hash,
     /// The download's ed25519 signature isn't ours. It was deleted.
     Signature,
+    /// The download is signed and whole, but says it is another version than the list names
+    /// (the app's Info.plist). It was deleted.
+    Version { expected: String, found: String },
     /// Putting the checked file in place failed.
     Install(String),
 }
@@ -77,10 +82,12 @@ pub enum UpdateMove {
     Listed(Option<String>),
     /// The whole download is in the part file.
     Downloaded,
-    /// The part file was checked against the signed list. Placed only when both match.
+    /// The part file was checked against the signed list, and the version it says it is against
+    /// the list's (`version`: `Err(found)` when it differs). Placed only when all three match.
     Checked {
         hash_ok: bool,
         signature_ok: bool,
+        version: Result<(), String>,
     },
     /// The new program was moved in.
     Swapped,
@@ -109,13 +116,18 @@ pub fn update_step(from: &Update, mv: UpdateMove) -> Result<Update, Refusal> {
             M::Checked {
                 hash_ok,
                 signature_ok,
+                version: says,
             },
-        ) => match (hash_ok, signature_ok) {
-            (true, true) => U::Verified {
+        ) => match (hash_ok, signature_ok, says) {
+            (true, true, Ok(())) => U::Verified {
                 version: version.clone(),
             },
-            (false, _) => U::Failed(UpdateFailure::Hash),
-            (true, false) => U::Failed(UpdateFailure::Signature),
+            (false, _, _) => U::Failed(UpdateFailure::Hash),
+            (true, false, _) => U::Failed(UpdateFailure::Signature),
+            (true, true, Err(found)) => U::Failed(UpdateFailure::Version {
+                expected: version.clone(),
+                found,
+            }),
         },
         (U::Verified { version }, M::Swapped) => U::Replaced {
             version: version.clone(),
@@ -159,6 +171,9 @@ impl Update {
                 UpdateFailure::Signature => {
                     "The download isn't signed with our key. It was deleted; nothing changed.".into()
                 }
+                UpdateFailure::Version { expected, found } => format!(
+                    "The download says it is rondun {found}, not {expected}. It was deleted; nothing changed."
+                ),
                 UpdateFailure::Install(why) => format!("Couldn't put the new version in place: {why}"),
             },
         }
@@ -192,6 +207,7 @@ mod tests {
             UpdateMove::Checked {
                 hash_ok: true,
                 signature_ok: true,
+                version: Ok(()),
             },
             UpdateMove::Swapped,
         ]);
@@ -210,6 +226,7 @@ mod tests {
             bad.push(UpdateMove::Checked {
                 hash_ok,
                 signature_ok,
+                version: Ok(()),
             });
             let end = run(bad.clone()).unwrap();
             assert_eq!(end, Update::Failed(failure));
@@ -228,6 +245,38 @@ mod tests {
         let mut unchecked = to_downloaded();
         unchecked.push(UpdateMove::Swapped);
         assert!(run(unchecked).is_err());
+    }
+
+    #[test]
+    fn a_download_that_says_another_version_is_never_put_in_place() {
+        let mut bad = to_downloaded();
+        bad.push(UpdateMove::Checked {
+            hash_ok: true,
+            signature_ok: true,
+            version: Err("0.1.9".into()),
+        });
+        let end = run(bad.clone()).unwrap();
+        assert_eq!(
+            end,
+            Update::Failed(UpdateFailure::Version {
+                expected: "0.2.0".into(),
+                found: "0.1.9".into()
+            })
+        );
+        assert_eq!(
+            end.says("0.1.0"),
+            "The download says it is rondun 0.1.9, not 0.2.0. It was deleted; nothing changed."
+        );
+        bad.push(UpdateMove::Swapped);
+        assert!(run(bad).is_err(), "a refused version is never swapped in");
+        // A bad hash is reported as the hash, whatever the version says.
+        let mut both = to_downloaded();
+        both.push(UpdateMove::Checked {
+            hash_ok: false,
+            signature_ok: true,
+            version: Err("0.1.9".into()),
+        });
+        assert_eq!(run(both).unwrap(), Update::Failed(UpdateFailure::Hash));
     }
 
     #[test]

@@ -183,6 +183,7 @@ pub async fn run_async(feed: &Feed, want: &Want, on_state: impl FnMut(&Update)) 
         run.step(UpdateMove::Checked {
             hash_ok,
             signature_ok,
+            version: Ok(()),
         });
         return run.state;
     }
@@ -194,6 +195,7 @@ pub async fn run_async(feed: &Feed, want: &Want, on_state: impl FnMut(&Update)) 
     run.step(UpdateMove::Checked {
         hash_ok,
         signature_ok,
+        version: Ok(()),
     });
 
     // Verified and placed: a crash from here ends with the new version at the next start.
