@@ -34,9 +34,7 @@ pub use disk::{Disk, RealDisk};
 pub use journal::{Change, Journal, MemoryJournal};
 pub use plan::Unreadable;
 pub use rules::setup::{ConnectionWord, PieceInFile, SetupState};
-pub use tools::{
-    AGENTS, Machine, Target, agent_named, in_use, installed, targets, targets_in_use,
-};
+pub use tools::{AGENTS, Machine, Target, agent_named, in_use, installed, targets, targets_in_use};
 
 use rules::session::Agent;
 use rules::setup::{ConnectionFacts, SetupMove, connection_word, setup_step};

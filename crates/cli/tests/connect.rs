@@ -227,10 +227,17 @@ fn grok_builds_terminal_alone_gets_only_its_own_file() {
     let o = h.run(&["connect", "grok-build", "--yes"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(read(&terminal).is_some());
-    assert!(read(&desktop).is_none(), "no file for a desktop app that isn't there");
+    assert!(
+        read(&desktop).is_none(),
+        "no file for a desktop app that isn't there"
+    );
     assert!(!h.home().join(".cursor").exists());
     let o = h.run(&["doctor"]);
-    assert!(text(&o).contains("Waiting for the first event"), "{}", text(&o));
+    assert!(
+        text(&o).contains("Waiting for the first event"),
+        "{}",
+        text(&o)
+    );
     assert!(!text(&o).contains(".cursor"), "{}", text(&o));
     let o = h.run(&["disconnect", "grok-build"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
