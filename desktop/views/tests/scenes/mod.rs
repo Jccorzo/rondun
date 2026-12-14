@@ -328,6 +328,59 @@ pub fn tools_connected() -> Scene {
     s
 }
 
+/// Tools with rondun's update in `answer`'s state: the installed app on a Mac checked at
+/// start, and the list offered `answer` (a version, none, or a failure).
+pub fn tools_update(answer: Result<Option<&str>, &str>) -> Scene {
+    use desktop_model::updates::{Reach, UpdateState};
+    let mut s = tools_connected();
+    let now = s.now;
+    s.send(Msg::UpdatesReach {
+        reach: Reach::CommandAndApp,
+        version: "0.1.2".into(),
+        now,
+    });
+    let UpdateState::Checking { generation } = s.model.update.state().clone() else {
+        panic!("it checks at start");
+    };
+    s.send(Msg::UpdateChecked {
+        generation,
+        answer: answer.map(|v| v.map(str::to_owned)).map_err(str::to_owned),
+    });
+    s
+}
+
+/// Tools in a development build: the version, and why it doesn't update.
+pub fn tools_dev_build() -> Scene {
+    use desktop_model::updates::Reach;
+    let mut s = tools_connected();
+    let now = s.now;
+    s.send(Msg::UpdatesReach {
+        reach: Reach::Nothing(
+            "This copy runs from /Users/ana/src/rondun/target/debug, not ~/Applications/rondun.app, so it doesn't update itself.".into(),
+        ),
+        version: "0.1.2".into(),
+        now,
+    });
+    s
+}
+
+/// The update running: downloading 0.1.3.
+pub fn tools_updating() -> Scene {
+    use desktop_model::updates::UpdateState;
+    let mut s = tools_update(Ok(Some("0.1.3")));
+    s.send(Msg::UpdateNow);
+    let UpdateState::Running { generation, .. } = s.model.update.state().clone() else {
+        panic!("Update runs");
+    };
+    s.send(Msg::UpdateStep {
+        generation,
+        step: rules::update::Update::Downloading {
+            version: "0.1.3".into(),
+        },
+    });
+    s
+}
+
 /// The review of connecting Claude Code.
 pub fn review() -> Scene {
     let mut s = tools_found();

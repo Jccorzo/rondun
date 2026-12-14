@@ -131,6 +131,69 @@ fn tools_connected() {
     check("tools-connected", scenes::tools_connected(), &["Tools"]);
 }
 
+fn tools_up_to_date() {
+    let scene = scenes::tools_update(Ok(None));
+    assert_eq!(tools(&scene).update.line, "rondun 0.1.2 · Up to date");
+    check_without(
+        "tools-up-to-date",
+        scene,
+        &["Check for updates"],
+        &["Update"],
+    );
+}
+
+fn tools_update_ready() {
+    let scene = scenes::tools_update(Ok(Some("0.1.3")));
+    assert_eq!(tools(&scene).update.line, "rondun 0.1.3 is ready");
+    check_without(
+        "tools-update-ready",
+        scene,
+        &["Update"],
+        &["Check for updates"],
+    );
+}
+
+fn tools_updating() {
+    let scene = scenes::tools_updating();
+    assert_eq!(tools(&scene).update.line, "Downloading rondun 0.1.3…");
+    check_without(
+        "tools-updating",
+        scene,
+        &["Tools"],
+        &["Update", "Check for updates", "Try again"],
+    );
+}
+
+fn tools_update_failed() {
+    let why =
+        "Couldn't read the list of versions: https://rondun.com/download/versions.json: timed out";
+    check(
+        "tools-update-failed",
+        scenes::tools_update(Err(why)),
+        &["Try again", why],
+    );
+}
+
+fn tools_dev_build() {
+    let scene = scenes::tools_dev_build();
+    let p = tools(&scene).update;
+    assert_eq!(p.line, "rondun 0.1.2");
+    assert!(p.note.is_some());
+    check_without(
+        "tools-dev-build",
+        scene,
+        &["Tools"],
+        &["Update", "Check for updates", "Try again"],
+    );
+}
+
+fn tools(scene: &Scene) -> desktop_model::props::ToolsProps {
+    match scene.props().1 {
+        desktop_model::props::ScreenProps::Tools(t) => t,
+        _ => panic!("Tools is shown"),
+    }
+}
+
 fn tools_all_found() {
     check(
         "tools-all-found",
@@ -356,6 +419,11 @@ const TESTS: &[(&str, fn())] = &[
     ("tools_signed_out", tools_signed_out),
     ("tools_sign_in_waiting", tools_sign_in_waiting),
     ("tools_signed_in", tools_signed_in),
+    ("tools_up_to_date", tools_up_to_date),
+    ("tools_update_ready", tools_update_ready),
+    ("tools_updating", tools_updating),
+    ("tools_update_failed", tools_update_failed),
+    ("tools_dev_build", tools_dev_build),
     ("tools_all_found", tools_all_found),
     ("review_codex", review_codex),
     ("review", review),

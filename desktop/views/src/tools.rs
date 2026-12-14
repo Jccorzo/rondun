@@ -157,6 +157,25 @@ pub fn render_tools(
                         .when_some(props.login.failed.clone(), |el, why| {
                             el.child(parts::banner("start-at-login-failed", &why, Tone::Stop, pal))
                         })
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(parts::body(props.update.line.clone(), pal))
+                                .when_some(props.update.button.clone(), |el, label| {
+                                    el.child(if props.update.update_now {
+                                        parts::primary("update", label, Action::Update, &on_action)
+                                    } else {
+                                        parts::plain("update", label, Action::CheckForUpdates, &on_action)
+                                    })
+                                }),
+                        )
+                        .when_some(props.update.failed.clone(), |el, why| {
+                            el.child(parts::banner("update-failed", &why, Tone::Stop, pal))
+                        })
+                        .when_some(props.update.note.clone(), |el, why| {
+                            el.child(parts::quiet(why, pal))
+                        })
                         .children(props.settings.iter().map(|s| parts::body(s.clone(), pal))),
                 ),
         )

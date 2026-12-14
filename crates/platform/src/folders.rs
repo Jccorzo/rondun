@@ -98,6 +98,7 @@ pub struct Folders {
     run: PathBuf,
     projects: PathBuf,
     address: CoreAddress,
+    app: Option<PathBuf>,
 }
 
 fn missing(what: &str) -> io::Error {
@@ -131,6 +132,15 @@ impl Folders {
 
     /// The folders for `os` with `vars`. Pure: nothing is read or created.
     pub fn resolve(os: Os, vars: &Vars) -> io::Result<Folders> {
+        // Where the installer puts the desktop app: in the home folder, whatever RONDUN_HOME
+        // says, as install.sh does.
+        let app = match os {
+            Os::MacOs => vars
+                .home
+                .as_deref()
+                .map(|h| h.join("Applications").join("rondun.app")),
+            Os::Linux | Os::Windows => None,
+        };
         if let Some(root) = &vars.rondun_home {
             let run = root.join("run");
             let address = match os {
@@ -151,6 +161,7 @@ impl Folders {
                 run,
                 projects: root.join("projects"),
                 address,
+                app,
             });
         }
         let home = vars.home.as_deref().ok_or_else(|| match os {
@@ -174,6 +185,7 @@ impl Folders {
                     dot,
                     run,
                     projects,
+                    app,
                 })
             }
             Os::Linux => {
@@ -192,6 +204,7 @@ impl Folders {
                     dot,
                     run,
                     projects,
+                    app,
                 })
             }
             Os::Windows => {
@@ -211,6 +224,7 @@ impl Folders {
                     address: CoreAddress::Pipe(format!(r"\\.\pipe\rondun-{user}")),
                     dot,
                     projects,
+                    app,
                 })
             }
         }
@@ -279,6 +293,12 @@ impl Folders {
         self.run.join("core.lock")
     }
 
+    /// Where the installer puts the desktop app on a Mac (`~/Applications/rondun.app`); `None`
+    /// elsewhere, where the app isn't updated by rondun.
+    pub fn installed_app(&self) -> Option<&Path> {
+        self.app.as_deref()
+    }
+
     /// Where the core listens.
     pub fn core_address(&self) -> &CoreAddress {
         &self.address
@@ -301,6 +321,27 @@ mod tests {
             home: Some(PathBuf::from(home)),
             ..Vars::default()
         }
+    }
+
+    #[test]
+    fn the_installed_app_is_in_the_home_folder_on_a_mac_only() {
+        let f = Folders::resolve(Os::MacOs, &vars("/Users/ana")).unwrap();
+        assert_eq!(
+            f.installed_app(),
+            Some(Path::new("/Users/ana/Applications/rondun.app"))
+        );
+        let moved = Vars {
+            rondun_home: Some(PathBuf::from("/tmp/x")),
+            ..vars("/Users/ana")
+        };
+        let f = Folders::resolve(Os::MacOs, &moved).unwrap();
+        assert_eq!(
+            f.installed_app(),
+            Some(Path::new("/Users/ana/Applications/rondun.app")),
+            "install.sh puts it under HOME whatever RONDUN_HOME says"
+        );
+        let f = Folders::resolve(Os::Linux, &vars("/home/ana")).unwrap();
+        assert_eq!(f.installed_app(), None);
     }
 
     #[test]

@@ -22,6 +22,10 @@ pub enum MenuAction {
     /// Opens Files: project files need the person.
     OpenFiles,
     OpenTools,
+    /// Looks for a newer version of rondun.
+    CheckForUpdates,
+    /// Updates rondun to the version that is ready.
+    Update,
     Quit,
     /// A line that only informs.
     None,
@@ -149,6 +153,17 @@ pub fn menu_with_files(
     Menu { rows: out, badge }
 }
 
+/// The menu with the update's rows ([`crate::updates::UpdateProps::menu_rows`]) above Quit.
+pub fn with_update(mut menu: Menu, rows: Vec<MenuRow>) -> Menu {
+    let at = menu
+        .rows
+        .iter()
+        .position(|r| r.action == MenuAction::Quit)
+        .unwrap_or(menu.rows.len());
+    menu.rows.splice(at..at, rows);
+    menu
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +211,19 @@ mod tests {
         assert_eq!(texts[8], "History");
         assert_eq!(m.badge, 2);
         assert_eq!(m.rows[0].action, MenuAction::OpenWork("s1".into()));
+    }
+
+    #[test]
+    fn the_update_rows_go_above_quit() {
+        let rows = vec![line(
+            "rondun 0.1.3 is ready".into(),
+            MenuAction::OpenTools,
+            true,
+        )];
+        let m = with_update(menu(&[], 0, Millis(0), Offset(0)), rows);
+        let n = m.rows.len();
+        assert_eq!(m.rows[n - 2].text, "rondun 0.1.3 is ready");
+        assert_eq!(m.rows[n - 1].action, MenuAction::Quit);
     }
 
     #[test]

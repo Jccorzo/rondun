@@ -111,3 +111,20 @@ pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
         name,
     })
 }
+
+/// Only macOS swaps two names in one call.
+pub(crate) fn exchange(_a: &std::path::Path, _b: &std::path::Path) -> io::Result<bool> {
+    Ok(false)
+}
+
+/// The app is opened again only on macOS.
+pub(crate) fn relaunch_after_exit(
+    _bundle: &std::path::Path,
+    _pid: u32,
+    _env: &[(String, String)],
+) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "the app is opened again only on macOS",
+    ))
+}

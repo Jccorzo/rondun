@@ -17,8 +17,12 @@
 //! - [`login`]: starting the desktop app at login;
 //! - [`replace_program`], [`ProgramUpdate`] and [`finish_update`]: a new version of a program
 //!   put in place while copies of it run, a running `.exe` included;
+//! - [`AppBundle`]: a new copy of the macOS app swapped in whole, never leaving its path empty;
+//!   [`relaunch_after_exit`] opens it once the old one has quit; [`stop_core`] asks the core
+//!   to stop so a newer command can start;
 //! - [`utc_offset_minutes`]: the local wall clock's offset from UTC at a moment.
 
+mod bundle;
 mod files;
 mod folders;
 pub mod login;
@@ -30,9 +34,11 @@ pub mod socket;
 mod sys;
 mod time;
 
+pub use bundle::{AppBundle, Finished, bundle_version, relaunch_after_exit};
 pub use files::{
-    CoreLock, FileLock, device_of, edit_file, is_busy, is_executable, is_private, long_path,
-    make_link, make_private_dir, make_runnable, replace_file, replace_private_file, set_executable,
+    CoreLock, CoreStop, FileLock, device_of, edit_file, is_busy, is_executable, is_private,
+    long_path, make_link, make_private_dir, make_runnable, replace_file, replace_private_file,
+    set_executable, stop_core,
 };
 pub use folders::{Folders, Os, Vars};
 pub use machine::hardware_id;

@@ -7,6 +7,7 @@
 //!   lane, the menu and the notification.
 //! - [`app`]: the whole app's state and its one `update`, which returns what to do next.
 //! - [`props`]: what each view is given, built from the state.
+//! - [`updates`]: updates of rondun: when to check, the run's progress, and what follows.
 
 pub mod account;
 pub mod app;
@@ -21,6 +22,7 @@ pub mod props;
 pub mod review;
 pub mod style;
 pub mod tray;
+pub mod updates;
 pub mod work;
 
 pub use app::{AppModel, Msg, Out, Section, Target};
