@@ -6,9 +6,11 @@
 //! them. The token goes to the system's secret store, under [`TOKEN_SECRET`]; only the core and
 //! the team commands read it.
 
-use crate::net::{Reply, Server};
+use crate::net::{NetConfig, Reply, Server, http_client};
 use api::requests::{MachineToken, SignInAnswer, SignInStart, SignInStatusAnswer, SignInUse};
 use api::{ErrorBody, MachineId};
+use platform::Folders;
+use platform::secrets::Secrets;
 use rules::people::SignInStatus;
 use std::path::Path;
 use std::time::Duration;
@@ -184,4 +186,48 @@ pub async fn sign_in_here(
             Err(e) => return Err(e),
         }
     }
+}
+
+/// The name teammates see for this machine: `given`, else the `HOSTNAME` or `COMPUTERNAME`
+/// variable, else "this machine".
+pub fn machine_name(given: Option<String>) -> String {
+    given
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "this machine".into())
+}
+
+/// The whole of a sign-in, shared by `rondun sign-in` and the desktop app's Sign in: makes the
+/// store's folder (the machine id's home), signs in to `url` ([`sign_in_here`]), then keeps the
+/// address beside the store and the token in the secret store. Nothing is kept unless the
+/// server gave a token.
+#[allow(clippy::too_many_arguments)]
+pub async fn sign_in_and_keep(
+    folders: &Folders,
+    secrets: &dyn Secrets,
+    net: &NetConfig,
+    url: &str,
+    machine_name: &str,
+    poll_every: Duration,
+    show: impl FnMut(Shown<'_>),
+) -> Result<MachineToken, SignInError> {
+    let local = |e: String| SignInError::Local(e);
+    folders.create().map_err(|e| local(e.to_string()))?;
+    let store = folders.data().join(store::FILE_NAME);
+    drop(store::Store::open(&store).map_err(|e| local(e.to_string()))?);
+    let http = http_client(net).map_err(|e| local(e.to_string()))?;
+    let server = Server::new(http, url, None);
+    let (_, token) = sign_in_here(&server, &store, machine_name, poll_every, show).await?;
+    crate::config::save_server_url(folders, url).map_err(local)?;
+    secrets
+        .set(TOKEN_SECRET, &token.token)
+        .map_err(|e| local(e.to_string()))?;
+    Ok(token)
+}
+
+/// Forgets this machine's token. `true` when there was one. The repositories and their records
+/// stay, and so does the server's address.
+pub fn sign_out(secrets: &dyn Secrets) -> Result<bool, String> {
+    secrets.delete(TOKEN_SECRET).map_err(|e| e.to_string())
 }

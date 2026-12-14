@@ -14,7 +14,7 @@ use super::hook::repo;
 use local_core::config;
 use local_core::daemon::system_now;
 use local_core::net::{NetConfig, Server, http_client};
-use local_core::signin::{POLL_EVERY, Shown, SignInError, TOKEN_SECRET, sign_in_here};
+use local_core::signin::{POLL_EVERY, Shown, SignInError, machine_name, sign_in_and_keep};
 use local_core::stored::StoreLocal;
 use local_core::sync::{Stop, Sync};
 use platform::Folders;
@@ -147,34 +147,15 @@ fn open_store(folders: &Folders) -> Result<Store, (Exit, String)> {
     Store::open(&folders.data().join(store::FILE_NAME)).map_err(unexpected)
 }
 
-fn machine_name(given: Option<String>) -> String {
-    given
-        .or_else(|| std::env::var("HOSTNAME").ok())
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| "this machine".into())
-}
-
 fn sign_in_command(env: &mut Env<'_>, server: Option<String>, name: Option<String>) -> Outcome {
-    let url = match server {
-        Some(s) => config::check_url(&s).map_err(|e| (Exit::WrongUse, e))?,
-        None => config::server_url(env.folders)
-            .map_err(|e| (Exit::WrongUse, e))?
-            .ok_or_else(|| {
-                (
-                    Exit::WrongUse,
-                    "say which team server: rondun sign-in --server https://…".to_owned(),
-                )
-            })?,
-    };
-    // Makes the store and its folder, so the machine id has a home.
-    drop(open_store(env.folders)?);
-    let http = http_client(&env.net).map_err(unexpected)?;
-    let server = Server::new(http, &url, None);
+    let url =
+        config::sign_in_url(env.folders, server.as_deref()).map_err(|e| (Exit::WrongUse, e))?;
     let out = &mut *env.out;
-    let signed = runtime()?.block_on(sign_in_here(
-        &server,
-        &env.folders.data().join(store::FILE_NAME),
+    let signed = runtime()?.block_on(sign_in_and_keep(
+        env.folders,
+        env.secrets,
+        &env.net,
+        &url,
         &machine_name(name),
         POLL_EVERY,
         |shown| match shown {
@@ -195,7 +176,7 @@ fn sign_in_command(env: &mut Env<'_>, server: Option<String>, name: Option<Strin
         },
     ));
     let token = match signed {
-        Ok((_, t)) => t,
+        Ok(t) => t,
         Err(SignInError::NoAnswer(why)) => {
             return Err((
                 Exit::ServerNotReached,
@@ -205,16 +186,12 @@ fn sign_in_command(env: &mut Env<'_>, server: Option<String>, name: Option<Strin
         Err(e @ SignInError::Local(_)) => return Err(unexpected(e)),
         Err(e) => return Err((Exit::Conflict, e.to_string())),
     };
-    config::save_server_url(env.folders, &url).map_err(unexpected)?;
-    env.secrets
-        .set(TOKEN_SECRET, &token.token)
-        .map_err(unexpected)?;
     let _ = writeln!(env.out, "Signed in as {}.", token.person.name);
     Ok(Exit::Done)
 }
 
 fn sign_out(env: &mut Env<'_>) -> Outcome {
-    let had = env.secrets.delete(TOKEN_SECRET).map_err(unexpected)?;
+    let had = local_core::signin::sign_out(env.secrets).map_err(unexpected)?;
     let _ = writeln!(
         env.out,
         "{}",

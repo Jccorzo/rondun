@@ -119,6 +119,11 @@ C5. **The surface header.** Calls made for an agent or for the app send `rondun-
     `api::surface_header_value` and `api::surface_from_header`; the core uses them.
 C6. **The team server's address.** The public repository names no server. `sign-in` takes
     `--server <url>` or `RONDUN_SERVER`, and keeps it beside the database for the core.
+    *Changed 2026-12-13 (desktop sign-in):* `release.conf` names the product's team server
+    (`TEAM_SERVER`, `release::team_server`). `local_core::config::sign_in_url` takes the given
+    address, else the saved one, else that one, so `rondun sign-in` and the desktop app's Sign
+    in need no address. Nothing reaches it before a sign-in: with nothing saved, the core still
+    works alone. Revert the line in release.conf to go back to naming no server.
 C7. **The copy is the whole board.** When the feed has events, the core reads `GET /board` again
     and saves it whole, with the feed number. Reading only the changed things is left for later.
 C8. **Cancelling a join.** `joining → machine` needs "records already sent are withdrawn", and

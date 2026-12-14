@@ -2,6 +2,7 @@
 //! repository folder made for the test.
 
 use super::*;
+use local_core::signin::TOKEN_SECRET;
 use platform::secrets::FileSecrets;
 use std::path::PathBuf;
 use testkit::server::FakeServer;

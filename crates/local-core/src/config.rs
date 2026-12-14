@@ -67,6 +67,21 @@ pub fn server_url(folders: &Folders) -> Result<Option<String>, String> {
     }
 }
 
+/// The address a sign-in goes to: `given`, else the one set ([`server_url`]), else the product's
+/// team server named in release.conf (`release::team_server`). Only a sign-in falls back to the
+/// product's server: with nothing set, the core still works alone.
+pub fn sign_in_url(folders: &Folders, given: Option<&str>) -> Result<String, String> {
+    if let Some(given) = given {
+        return check_url(given);
+    }
+    if let Some(set) = server_url(folders)? {
+        return Ok(set);
+    }
+    release::team_server()
+        .map(|s| check_url(&s))
+        .unwrap_or_else(|| Err("say which team server: rondun sign-in --server https://…".into()))
+}
+
 /// Keeps the server's address, written whole.
 pub fn save_server_url(folders: &Folders, url: &str) -> Result<(), String> {
     let url = check_url(url)?;
@@ -125,6 +140,34 @@ mod tests {
         assert!(check_url("http://localhost.example.com").is_err());
         assert!(check_url("https://").is_err());
         assert!(check_url("sync.example.com").is_err());
+    }
+
+    #[test]
+    fn a_sign_in_goes_to_the_given_then_the_saved_then_the_products_server() {
+        let dir = std::env::temp_dir().join(format!("as-config-{}", uuid::Uuid::new_v4()));
+        let vars = platform::Vars {
+            rondun_home: Some(dir.clone()),
+            home: Some(dir.clone()),
+            ..platform::Vars::default()
+        };
+        let folders = Folders::resolve(platform::Os::current(), &vars).unwrap();
+        if std::env::var_os(SERVER_VARIABLE).is_none() {
+            let product = release::team_server().expect("release.conf names the team server");
+            assert_eq!(sign_in_url(&folders, None).unwrap(), product);
+            // Nothing was saved by asking: the core still has no server.
+            assert_eq!(server_url(&folders).unwrap(), None);
+            save_server_url(&folders, "https://sync.example.com").unwrap();
+            assert_eq!(
+                sign_in_url(&folders, None).unwrap(),
+                "https://sync.example.com"
+            );
+            assert_eq!(
+                sign_in_url(&folders, Some("http://localhost:9")).unwrap(),
+                "http://localhost:9"
+            );
+            assert!(sign_in_url(&folders, Some("http://sync.example.com")).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
