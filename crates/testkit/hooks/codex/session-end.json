@@ -1,22 +1,19 @@
 {
-  "source": "documented",
-  "note": "Codex hooks reference (learn.chatgpt.com/docs/hooks), read 2026-12-13. Not recorded: codex-cli 0.177.4 is installed, but project hooks need trust that is saved in the person's own ~/.codex, and a temporary CODEX_HOME has no sign-in",
+  "source": "recorded",
+  "note": "codex-cli 0.177.4 on macOS, recorded 2026-12-13 with `codex exec` in a throwaway repository: user hooks in a temporary CODEX_HOME, trusted there (`hooks.state`), and a local mock model server as the provider (model `gpt-5.5`), so no sign-in",
   "agent_flag": "codex",
   "event_arg": "SessionEnd",
-  "env": {
-    "CODEX_SANDBOX": "seatbelt"
-  },
+  "env": {},
   "input": {
-    "session_id": "019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f",
-    "transcript_path": "/Users/someone/.codex/sessions/2026/12/13/rollout-019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f.jsonl",
+    "session_id": "01a271fd-0bf1-7db3-bb52-bfcb97d05601",
+    "transcript_path": "/Users/someone/.codex/sessions/2026/12/13/rollout-2026-12-13T19-38-58-01a271fd-0bf1-7db3-bb52-bfcb97d05601.jsonl",
     "cwd": "/Users/someone/work/shop",
-    "model": "gpt-5.5-codex",
     "hook_event_name": "SessionEnd",
     "reason": "other"
   },
   "expect": {
     "agent": "codex",
-    "session": "019b1f0e-7c1a-7d40-9a51-3e2f4c5d6e7f",
+    "session": "01a271fd-0bf1-7db3-bb52-bfcb97d05601",
     "root": "/Users/someone/work/shop",
     "event": "end"
   }

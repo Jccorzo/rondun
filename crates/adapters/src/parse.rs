@@ -205,6 +205,12 @@ fn claude_like(
             }
             Ok(HookEvent::AfterTools)
         }
+        // Grok Build's terminal also sends `Stop` when the session ends (`reason: shutdown` or
+        // `channel_closed`), beside `SessionEnd` and after a `StopFailure`: no turn ended then,
+        // and reading it as one would clear a usage-limit pause (recorded with grok 1.0.112).
+        "Stop" if matches!(text(v, &["reason"]), Some("shutdown" | "channel_closed")) => {
+            Err("a stop at the session's end, not a turn's")
+        }
         "Stop" => Ok(HookEvent::TurnDone),
         "StopFailure" => {
             let error = text(v, &["error"]).unwrap_or_default();

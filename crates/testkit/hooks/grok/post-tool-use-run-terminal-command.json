@@ -1,0 +1,80 @@
+{
+  "source": "recorded",
+  "note": "grok 1.0.112 on macOS, recorded 2026-12-13 with `grok -p --always-approve` in a throwaway repository: hooks in a temporary GROK_HOME (`hooks/*.json`) and a local mock model server (`[model.*] base_url`), so no sign-in (without `--always-approve`)",
+  "agent_flag": "cursor",
+  "event_arg": "PostToolUse",
+  "env": {
+    "GROK_WORKSPACE_ROOT": "/Users/someone/work/shop",
+    "CLAUDE_PROJECT_DIR": "/Users/someone/work/shop",
+    "GROK_HOOK_NAME": "global/rondun:post_tool_use[0].hooks[0]",
+    "GROK_SESSION_ID": "01a271f4-b3a7-7b63-a6c7-d067c5473d62",
+    "GROK_HOOK_EVENT": "post_tool_use"
+  },
+  "input": {
+    "hookEventName": "post_tool_use",
+    "sessionId": "01a271f4-b3a7-7b63-a6c7-d067c5473d62",
+    "cwd": "/Users/someone/work/shop",
+    "workspaceRoot": "/Users/someone/work/shop",
+    "timestamp": "2026-12-14T00:29:52.457318+00:00",
+    "transcriptPath": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271f4-b3a7-7b63-a6c7-d067c5473d62/updates.jsonl",
+    "permissionMode": "default",
+    "toolName": "run_terminal_command",
+    "toolUseId": "call_mock_edit",
+    "toolInput": {
+      "command": "git status --short",
+      "description": "Show what changed"
+    },
+    "toolResult": {
+      "type": "Bash",
+      "output": [],
+      "output_for_prompt": "exit: 0\n",
+      "exit_code": 0,
+      "command": "git status --short",
+      "truncated": false,
+      "signal": null,
+      "timed_out": false,
+      "description": "Show what changed",
+      "current_dir": "/Users/someone/work/shop",
+      "output_file": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271f4-b3a7-7b63-a6c7-d067c5473d62/terminal/call_mock_edit.log",
+      "total_bytes": 0
+    },
+    "toolInputTruncated": false,
+    "toolResultTruncated": false,
+    "durationMs": 30,
+    "isBackgrounded": false,
+    "hook_event_name": "PostToolUse",
+    "session_id": "01a271f4-b3a7-7b63-a6c7-d067c5473d62",
+    "transcript_path": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271f4-b3a7-7b63-a6c7-d067c5473d62/updates.jsonl",
+    "permission_mode": "default",
+    "tool_name": "run_terminal_command",
+    "tool_input": {
+      "command": "git status --short",
+      "description": "Show what changed"
+    },
+    "tool_response": {
+      "type": "Bash",
+      "output": [],
+      "output_for_prompt": "exit: 0\n",
+      "exit_code": 0,
+      "command": "git status --short",
+      "truncated": false,
+      "signal": null,
+      "timed_out": false,
+      "description": "Show what changed",
+      "current_dir": "/Users/someone/work/shop",
+      "output_file": "/Users/someone/.grok/sessions/%2FUsers%2Fsomeone%2Fwork%2Fshop/01a271f4-b3a7-7b63-a6c7-d067c5473d62/terminal/call_mock_edit.log",
+      "total_bytes": 0
+    },
+    "tool_use_id": "call_mock_edit",
+    "duration_ms": 30
+  },
+  "expect": {
+    "agent": "cursor",
+    "session": "01a271f4-b3a7-7b63-a6c7-d067c5473d62",
+    "root": "/Users/someone/work/shop",
+    "event": "after_tools",
+    "paths": [],
+    "shell": true,
+    "tool_call": "call_mock_edit"
+  }
+}
