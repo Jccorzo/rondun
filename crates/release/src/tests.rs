@@ -331,3 +331,10 @@ fn a_release_names_only_known_targets() {
     let none = build_list("1.2.3", "https://example.com", &[], &files, &s).unwrap_err();
     assert!(none.contains("names no target"), "{none}");
 }
+
+#[test]
+fn release_conf_names_the_team_server_a_sign_in_goes_to() {
+    let server = crate::team_server().expect("release.conf names TEAM_SERVER");
+    assert!(server.starts_with("https://"), "{server}");
+    assert!(!server.ends_with('/'), "{server}");
+}

@@ -30,6 +30,13 @@ fn conf_value(key: &str) -> String {
         .to_owned()
 }
 
+/// The product's team server, `https://…`: where a sign-in goes when no address was given or
+/// saved. `None` when [`RELEASE_CONF`] names none.
+pub fn team_server() -> Option<String> {
+    Some(conf_value("TEAM_SERVER"))
+        .filter(|s| s.starts_with("https://") && s.len() > "https://".len())
+}
+
 /// Where releases come from: [`RELEASE_CONF`], read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleasePlaces {
