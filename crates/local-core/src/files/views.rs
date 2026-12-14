@@ -148,6 +148,7 @@ pub fn project_view(
         },
         home: p.home.into(),
         team: p.team_id.as_deref().map(api::TeamId::new),
+        team_name: None,
         follow: p.follow.into(),
         folder: folder.to_string_lossy().into_owned(),
         folder_state: p.folder_state.into(),

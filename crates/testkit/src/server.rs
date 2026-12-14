@@ -1039,6 +1039,7 @@ fn route(
                         .cloned()
                         .unwrap_or_else(|| id.as_str().to_owned()),
                     role: (*role).into(),
+                    is_personal: false,
                     repositories: w
                         .repositories
                         .iter()

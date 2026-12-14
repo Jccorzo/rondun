@@ -53,8 +53,12 @@ impl MachineFacts for StoreLocal {
             let mut out = Vec::new();
             for r in s.repositories(now)? {
                 let seen = s.checkouts(&r.id, now)?.into_iter().next();
+                let project = s.project_of(&r.id)?.map(|p| api::ProjectId::new(p.id));
                 out.push(LocalRepository {
                     folder: seen.unwrap_or_else(|| folder_of(&r.root_key)),
+                    is_git: !r.root_key.starts_with("folder:"),
+                    team: r.team_id.map(api::TeamId::new),
+                    project,
                     repository: RepositoryRef {
                         id: RepositoryId::new(r.id),
                         name: r.name,

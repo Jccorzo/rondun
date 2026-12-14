@@ -554,6 +554,114 @@ fn item_in_header(line: &str) -> Option<String> {
     Some(plan_item_key(None, &title[..end]))
 }
 
+/// One step read back from a saved `plan.md` or Markdown checklist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedPlanStep {
+    pub text: String,
+    pub status: PlanStep,
+}
+
+/// Counts of steps in a parsed plan.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanCounts {
+    pub done: u32,
+    pub in_progress: u32,
+    pub pending: u32,
+    pub dropped: u32,
+    pub current_step: Option<String>,
+}
+
+/// Structured view of a saved `plan.md` (plan 07, 7.2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParsedPlan {
+    /// `Some(true)`: approved. `Some(false)`: refused. `None`: not shown / draft.
+    pub approved: Option<bool>,
+    pub steps: Vec<ParsedPlanStep>,
+}
+
+impl ParsedPlan {
+    /// Step counts and the active (or next pending) step text.
+    pub fn counts(&self) -> PlanCounts {
+        let mut counts = PlanCounts::default();
+        let mut first_doing: Option<String> = None;
+        let mut first_pending: Option<String> = None;
+        for step in &self.steps {
+            match step.status {
+                PlanStep::Done => counts.done += 1,
+                PlanStep::InProgress => {
+                    counts.in_progress += 1;
+                    if first_doing.is_none() {
+                        first_doing = Some(step.text.clone());
+                    }
+                }
+                PlanStep::Pending => {
+                    counts.pending += 1;
+                    if first_pending.is_none() {
+                        first_pending = Some(step.text.clone());
+                    }
+                }
+                PlanStep::Dropped => counts.dropped += 1,
+            }
+        }
+        counts.current_step = first_doing.or(first_pending);
+        counts
+    }
+}
+
+/// Parses approval status and checklist steps from a saved `plan.md` or standard Markdown plan.
+pub fn parse_plan_steps(markdown: &str) -> ParsedPlan {
+    let mut approved = None;
+    let mut steps = Vec::new();
+    let mut in_fence = false;
+    for raw in markdown.lines() {
+        let line = raw.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("## Plan (") {
+            if rest.starts_with("approved") {
+                approved = Some(true);
+            } else if rest.starts_with("not approved") {
+                approved = Some(false);
+            }
+            continue;
+        }
+        let body = line.strip_prefix("- ").or_else(|| line.strip_prefix("* "));
+        let Some(body) = body else { continue };
+        let parsed = if let Some(text) = body
+            .strip_prefix("[x] ")
+            .or_else(|| body.strip_prefix("[X] "))
+        {
+            Some((PlanStep::Done, text))
+        } else if let Some(text) = body.strip_prefix("[-] ") {
+            let text = text.strip_prefix("(dropped) ").unwrap_or(text);
+            Some((PlanStep::Dropped, text))
+        } else if let Some(text) = body.strip_prefix("[ ] ") {
+            if let Some(doing) = text.strip_prefix("(doing) ") {
+                Some((PlanStep::InProgress, doing))
+            } else {
+                Some((PlanStep::Pending, text))
+            }
+        } else {
+            None
+        };
+        if let Some((status, text)) = parsed {
+            let text = text.trim();
+            if !text.is_empty() {
+                steps.push(ParsedPlanStep {
+                    text: text.to_owned(),
+                    status,
+                });
+            }
+        }
+    }
+    ParsedPlan { approved, steps }
+}
+
 /// The shortest cleaned title that counts as a mention: shorter ones (`fix`, `docs`) are in
 /// too many names.
 pub const TITLE_MENTION_MIN: usize = 8;
@@ -1929,5 +2037,64 @@ mod tests {
             plan_item_of("personal/plans/old/2026-12-13-42-x.md", None),
             None
         );
+    }
+
+    #[test]
+    fn parse_plan_steps_reads_rendered_and_plain_markdown_checklists() {
+        let md = "\
+# Plan
+
+Session s_7f3k, Claude Code. Last changed 2026-12-13 22:01 UTC.
+
+## Plan (approved by the person)
+
+Fix checkout when cart is empty.
+
+```markdown
+- [ ] ignored inside code fence
+```
+
+## Steps
+
+- [x] Reproduce 500 error
+- [ ] (doing) Add empty-cart guard
+- [ ] Run e2e tests
+- [-] (dropped) Add Redis cache
+";
+        let parsed = parse_plan_steps(md);
+        assert_eq!(parsed.approved, Some(true));
+        assert_eq!(
+            parsed.steps,
+            vec![
+                ParsedPlanStep {
+                    text: "Reproduce 500 error".into(),
+                    status: PlanStep::Done,
+                },
+                ParsedPlanStep {
+                    text: "Add empty-cart guard".into(),
+                    status: PlanStep::InProgress,
+                },
+                ParsedPlanStep {
+                    text: "Run e2e tests".into(),
+                    status: PlanStep::Pending,
+                },
+                ParsedPlanStep {
+                    text: "Add Redis cache".into(),
+                    status: PlanStep::Dropped,
+                },
+            ]
+        );
+        let counts = parsed.counts();
+        assert_eq!(counts.done, 1);
+        assert_eq!(counts.in_progress, 1);
+        assert_eq!(counts.pending, 1);
+        assert_eq!(counts.dropped, 1);
+        assert_eq!(counts.current_step.as_deref(), Some("Add empty-cart guard"));
+
+        let refused = parse_plan_steps("## Plan (not approved)\n\n* [X] Step A\n* [ ] Step B\n");
+        assert_eq!(refused.approved, Some(false));
+        assert_eq!(refused.counts().done, 1);
+        assert_eq!(refused.counts().pending, 1);
+        assert_eq!(refused.counts().current_step.as_deref(), Some("Step B"));
     }
 }

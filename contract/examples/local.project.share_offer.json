@@ -75,5 +75,6 @@
     }
   ],
   "stopped": null,
-  "team": null
+  "team": null,
+  "team_name": "Acme"
 }

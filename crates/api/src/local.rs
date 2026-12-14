@@ -7,19 +7,34 @@
 //! `400 bad_input`; in both nothing is written.
 
 use crate::common::*;
+use crate::project::ProjectRef;
 use crate::views::RepositoryRef;
 use crate::word::{OpenWord, Word};
+use rules::project_file::PlanStep;
 use rules::session::Agent;
 use rules::setup::{DiffSide, SetupChange};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// A repository this machine watches, with its folder.
+fn default_true() -> bool {
+    true
+}
+
+/// A repository or linked folder this machine watches, with its folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocalRepository {
     pub repository: RepositoryRef,
-    /// The folder of its main checkout, as the system writes it.
+    /// The folder of its main checkout (or plain folder), as the system writes it.
     pub folder: String,
+    /// True when the folder has `.git`; false when it is a plain non-git folder.
+    #[serde(default = "default_true")]
+    pub is_git: bool,
+    /// The team it belongs to, when its home is `team` or `joining`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamId>,
+    /// The project paired with this folder, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
 }
 
 /// `GET /v0/local/repositories`.
@@ -27,6 +42,140 @@ pub struct LocalRepository {
 pub struct RepositoriesAnswer {
     pub server_time: Time,
     pub repositories: Vec<LocalRepository>,
+}
+
+/// One folder found when scanning this machine for repositories.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScannedFolder {
+    pub folder: String,
+    pub name: String,
+    pub root_key: String,
+    pub is_git: bool,
+    pub already_tracked: bool,
+}
+
+/// `POST /v0/local/repositories/scan`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScanRepositoriesAnswer {
+    pub server_time: Time,
+    pub folders: Vec<ScannedFolder>,
+}
+
+/// `POST /v0/local/repositories/add`: link a local git repository or plain folder from the UI.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalRepositoryAdd {
+    pub folder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    /// Name of a new project to create when `project` is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+}
+
+/// `POST /v0/local/repositories/{repository}/join`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalRepositoryJoin {
+    pub team: TeamId,
+    #[serde(default)]
+    pub share_project: bool,
+}
+
+/// `POST /v0/local/projects/{project}/files/create`: create a new context file in the project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFileCreate {
+    pub path: String,
+    #[serde(default)]
+    pub content: String,
+}
+
+/// One step of a session's saved plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanStepView {
+    pub text: String,
+    pub status: OpenWord<PlanStep>,
+}
+
+/// Step progress summary for a session's saved plan.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanSummary {
+    pub done: u32,
+    pub in_progress: u32,
+    pub pending: u32,
+    pub dropped: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_step: Option<String>,
+}
+
+/// `GET /v0/local/sessions/{session}/plan`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalSessionPlan {
+    pub session: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<PlanSummary>,
+    #[serde(default)]
+    pub steps: Vec<PlanStepView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+}
+
+/// A project workspace this session may read or write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionWorkspaceAccess {
+    pub project: ProjectRef,
+    pub folder: String,
+    #[serde(default)]
+    pub prefix: String,
+    /// `"write"` for the repository's own project, `"read"` for a read-only shortcut.
+    pub access: String,
+    pub via: String,
+}
+
+/// One project file read or written by a session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionFileTouch {
+    pub project: ProjectRef,
+    pub path: String,
+    /// `"write"` or `"read"`.
+    pub access: String,
+    pub source: String,
+    pub at: Time,
+}
+
+/// `GET /v0/local/sessions/{session}/workspace`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalSessionWorkspace {
+    pub session: SessionId,
+    #[serde(default)]
+    pub workspaces: Vec<SessionWorkspaceAccess>,
+    #[serde(default)]
+    pub activity: Vec<SessionFileTouch>,
+}
+
+/// Compact per-session plan and live project usage for the Sessions list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionActivitySummary {
+    pub session: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanSummary>,
+    #[serde(default)]
+    pub writing_projects: Vec<ProjectRef>,
+    #[serde(default)]
+    pub reading_projects: Vec<ProjectRef>,
+}
+
+/// `GET /v0/local/sessions/summary`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalSessionsSummary {
+    pub server_time: Time,
+    pub sessions: Vec<SessionActivitySummary>,
 }
 
 /// `POST /v0/local/tools/{tool}/preview`: what connecting or disconnecting would write.

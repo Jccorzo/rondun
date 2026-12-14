@@ -266,6 +266,9 @@ impl FakeCore {
                 repositories: vec![LocalRepository {
                     repository: repository(),
                     folder: "/Users/ana/code/shop".into(),
+                    is_git: true,
+                    team: None,
+                    project: None,
                 }],
                 boards,
                 takeovers: BTreeMap::new(),

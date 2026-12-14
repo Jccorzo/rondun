@@ -359,6 +359,9 @@ fn local_repositories() -> crate::local::RepositoriesAnswer {
                 ..repository()
             },
             folder: "/Users/ana/code/shop".into(),
+            is_git: true,
+            team: None,
+            project: None,
         }],
     }
 }
@@ -449,6 +452,7 @@ fn team() -> TeamView {
         id: TeamId::new("7ea40000-0000-4000-8000-000000000001"),
         name: "Acme".into(),
         role: Role::Owner.into(),
+        is_personal: false,
         repositories: vec![repository()],
     }
 }
@@ -835,6 +839,7 @@ fn local_project(folder: rules::project::FolderState) -> LocalProjectView {
         project: project_ref(),
         home: Home::Team.into(),
         team: Some(TeamId::new(TEAM)),
+        team_name: Some("Acme".into()),
         follow: Follow::On.into(),
         folder: "/Users/ana/rondun/projects/shop".into(),
         folder_state: folder.into(),

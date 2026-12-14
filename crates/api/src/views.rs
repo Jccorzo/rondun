@@ -303,6 +303,9 @@ pub struct TeamView {
     pub id: TeamId,
     pub name: String,
     pub role: OpenWord<Role>,
+    /// True for the private workspace created automatically on a person's first sign-in.
+    #[serde(default)]
+    pub is_personal: bool,
     pub repositories: Vec<RepositoryRef>,
 }
 

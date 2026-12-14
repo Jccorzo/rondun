@@ -1500,9 +1500,9 @@
       "x-labels": {
         "changed": "Our entry was edited",
         "connected": "Connected",
-        "needs_approval": "Needs your approval in the tool",
+        "needs_approval": "Needs your approval in the provider",
         "not_connected": "Not connected",
-        "switched_off": "Hooks are switched off in the tool",
+        "switched_off": "Hooks are switched off in the provider",
         "waiting_first_event": "Waiting for the first event"
       }
     },
@@ -3863,6 +3863,22 @@
       ],
       "type": "object"
     },
+    "LocalFileCreate": {
+      "description": "`POST /v0/local/projects/{project}/files/create`: create a new context file in the project.",
+      "properties": {
+        "content": {
+          "default": "",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
     "LocalFileRestore": {
       "description": "`POST …/files/{file}/restore` on the socket: write an old content as a new edit.",
       "properties": {
@@ -4250,6 +4266,13 @@
               "type": "null"
             }
           ]
+        },
+        "team_name": {
+          "description": "The team's display name when cached locally.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4359,6 +4382,13 @@
               "type": "null"
             }
           ]
+        },
+        "team_name": {
+          "description": "The team's display name when cached locally.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4395,19 +4425,259 @@
       "type": "object"
     },
     "LocalRepository": {
-      "description": "A repository this machine watches, with its folder.",
+      "description": "A repository or linked folder this machine watches, with its folder.",
       "properties": {
         "folder": {
-          "description": "The folder of its main checkout, as the system writes it.",
+          "description": "The folder of its main checkout (or plain folder), as the system writes it.",
           "type": "string"
+        },
+        "is_git": {
+          "default": true,
+          "description": "True when the folder has `.git`; false when it is a plain non-git folder.",
+          "type": "boolean"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project paired with this folder, if any."
         },
         "repository": {
           "$ref": "#/$defs/RepositoryRef"
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team it belongs to, when its home is `team` or `joining`."
         }
       },
       "required": [
         "repository",
         "folder"
+      ],
+      "type": "object"
+    },
+    "LocalRepositoryAdd": {
+      "description": "`POST /v0/local/repositories/add`: link a local git repository or plain folder from the UI.",
+      "properties": {
+        "folder": {
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_name": {
+          "description": "Name of a new project to create when `project` is `None`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "folder"
+      ],
+      "type": "object"
+    },
+    "LocalRepositoryAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "folder": {
+          "description": "The folder of its main checkout (or plain folder), as the system writes it.",
+          "type": "string"
+        },
+        "is_git": {
+          "default": true,
+          "description": "True when the folder has `.git`; false when it is a plain non-git folder.",
+          "type": "boolean"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project paired with this folder, if any."
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryRef"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team it belongs to, when its home is `team` or `joining`."
+        }
+      },
+      "required": [
+        "server_time",
+        "repository",
+        "folder"
+      ],
+      "type": "object"
+    },
+    "LocalRepositoryJoin": {
+      "description": "`POST /v0/local/repositories/{repository}/join`.",
+      "properties": {
+        "share_project": {
+          "default": false,
+          "type": "boolean"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "team"
+      ],
+      "type": "object"
+    },
+    "LocalSessionPlanAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "approved": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "file_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "markdown": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "steps": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanStepView"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "server_time",
+        "session"
+      ],
+      "type": "object"
+    },
+    "LocalSessionWorkspaceAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "activity": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SessionFileTouch"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "workspaces": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SessionWorkspaceAccess"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "session"
+      ],
+      "type": "object"
+    },
+    "LocalSessionsSummary": {
+      "description": "`GET /v0/local/sessions/summary`.",
+      "properties": {
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionActivitySummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "sessions"
       ],
       "type": "object"
     },
@@ -5637,6 +5907,60 @@
       "required": [
         "id",
         "name"
+      ],
+      "type": "object"
+    },
+    "PlanStepView": {
+      "description": "One step of a session's saved plan.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/SessionPlanStepOrUnknown"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "status"
+      ],
+      "type": "object"
+    },
+    "PlanSummary": {
+      "description": "Step progress summary for a session's saved plan.",
+      "properties": {
+        "current_step": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "done": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dropped": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "in_progress": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pending": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "in_progress",
+        "pending",
+        "dropped"
       ],
       "type": "object"
     },
@@ -6957,6 +7281,118 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "ScanRepositoriesAnswer": {
+      "description": "`POST /v0/local/repositories/scan`.",
+      "properties": {
+        "folders": {
+          "items": {
+            "$ref": "#/$defs/ScannedFolder"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "folders"
+      ],
+      "type": "object"
+    },
+    "ScannedFolder": {
+      "description": "One folder found when scanning this machine for repositories.",
+      "properties": {
+        "already_tracked": {
+          "type": "boolean"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "is_git": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "root_key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "folder",
+        "name",
+        "root_key",
+        "is_git",
+        "already_tracked"
+      ],
+      "type": "object"
+    },
+    "SessionActivitySummary": {
+      "description": "Compact per-session plan and live project usage for the Sessions list.",
+      "properties": {
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reading_projects": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ProjectRef"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "writing_projects": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ProjectRef"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "SessionFileTouch": {
+      "description": "One project file read or written by a session.",
+      "properties": {
+        "access": {
+          "description": "`\"write\"` or `\"read\"`.",
+          "type": "string"
+        },
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "path",
+        "access",
+        "source",
+        "at"
+      ],
+      "type": "object"
+    },
     "SessionHandle": {
       "description": "A session's short handle, such as `s_7f3k`, that the briefing gives an agent for MCP\ntools. Not a secret.",
       "type": "string"
@@ -6964,6 +7400,32 @@
     "SessionId": {
       "description": "A session's id (a UUID, made by the machine).",
       "type": "string"
+    },
+    "SessionPlanStep": {
+      "enum": [
+        "pending",
+        "in_progress",
+        "done",
+        "dropped"
+      ],
+      "type": "string",
+      "x-labels": {
+        "done": "Done",
+        "dropped": "Dropped",
+        "in_progress": "Doing",
+        "pending": "To do"
+      }
+    },
+    "SessionPlanStepOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionPlanStep"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "SessionState": {
       "enum": [
@@ -7216,6 +7678,35 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "SessionWorkspaceAccess": {
+      "description": "A project workspace this session may read or write.",
+      "properties": {
+        "access": {
+          "description": "`\"write\"` for the repository's own project, `\"read\"` for a read-only shortcut.",
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "prefix": {
+          "default": "",
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "via": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "folder",
+        "access",
+        "via"
+      ],
+      "type": "object"
     },
     "SettingsSave": {
       "description": "`PUT /settings`: an admin in the browser, with the version seen.",
@@ -8386,6 +8877,11 @@
         "id": {
           "$ref": "#/$defs/TeamId"
         },
+        "is_personal": {
+          "default": false,
+          "description": "True for the private workspace created automatically on a person's first sign-in.",
+          "type": "boolean"
+        },
         "name": {
           "type": "string"
         },
@@ -8412,6 +8908,11 @@
       "properties": {
         "id": {
           "$ref": "#/$defs/TeamId"
+        },
+        "is_personal": {
+          "default": false,
+          "description": "True for the private workspace created automatically on a person's first sign-in.",
+          "type": "boolean"
         },
         "name": {
           "type": "string"
@@ -8897,7 +9398,7 @@
           "word": "connected"
         },
         {
-          "label": "Needs your approval in the tool",
+          "label": "Needs your approval in the provider",
           "word": "needs_approval"
         },
         {
@@ -8905,7 +9406,7 @@
           "word": "changed"
         },
         {
-          "label": "Hooks are switched off in the tool",
+          "label": "Hooks are switched off in the provider",
           "word": "switched_off"
         }
       ]
@@ -10672,7 +11173,7 @@
     },
     {
       "answer": "TeamViewAnswer",
-      "caller": "browser",
+      "caller": "both",
       "method": "PUT",
       "name": "team_create",
       "path": "/v0/teams/{team}",
@@ -10764,6 +11265,70 @@
       "method": "GET",
       "name": "local_repositories",
       "path": "/v0/local/repositories",
+      "request": null
+    },
+    {
+      "answer": "ScanRepositoriesAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_repositories_scan",
+      "path": "/v0/local/repositories/scan",
+      "request": null
+    },
+    {
+      "answer": "LocalRepositoryAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_repository_add",
+      "path": "/v0/local/repositories/add",
+      "request": "LocalRepositoryAdd"
+    },
+    {
+      "answer": "LocalRepositoryAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_repository_join",
+      "path": "/v0/local/repositories/{repository}/join",
+      "request": "LocalRepositoryJoin"
+    },
+    {
+      "answer": "LocalRepositoryAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_repository_leave",
+      "path": "/v0/local/repositories/{repository}/leave",
+      "request": null
+    },
+    {
+      "answer": "TeamViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_team_create",
+      "path": "/v0/local/teams",
+      "request": "TeamCreate"
+    },
+    {
+      "answer": "LocalSessionsSummary",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_sessions_summary",
+      "path": "/v0/local/sessions/summary",
+      "request": null
+    },
+    {
+      "answer": "LocalSessionPlanAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_session_plan",
+      "path": "/v0/local/sessions/{session}/plan",
+      "request": null
+    },
+    {
+      "answer": "LocalSessionWorkspaceAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_session_workspace",
+      "path": "/v0/local/sessions/{session}/workspace",
       "request": null
     },
     {
@@ -10933,6 +11498,14 @@
       "name": "local_project_files",
       "path": "/v0/local/projects/{project}/files",
       "request": null
+    },
+    {
+      "answer": "LocalFileViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_file_create",
+      "path": "/v0/local/projects/{project}/files/create",
+      "request": "LocalFileCreate"
     },
     {
       "answer": "LocalFileVersionsAnswer",

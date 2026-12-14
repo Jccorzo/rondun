@@ -320,6 +320,9 @@ pub struct LocalProjectView {
     pub project: ProjectRef,
     pub home: OpenWord<Home>,
     pub team: Option<TeamId>,
+    /// The team's display name when cached locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_name: Option<String>,
     pub follow: OpenWord<Follow>,
     /// The folder's full path on this machine.
     pub folder: String,

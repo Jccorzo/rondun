@@ -90,9 +90,9 @@ closed_list! {
         NotConnected = "not_connected", "Not connected",
         WaitingFirstEvent = "waiting_first_event", "Waiting for the first event",
         Connected = "connected", "Connected",
-        NeedsApproval = "needs_approval", "Needs your approval in the tool",
+        NeedsApproval = "needs_approval", "Needs your approval in the provider",
         Changed = "changed", "Our entry was edited",
-        SwitchedOff = "switched_off", "Hooks are switched off in the tool",
+        SwitchedOff = "switched_off", "Hooks are switched off in the provider",
     }
 }
 
