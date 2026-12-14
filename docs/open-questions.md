@@ -373,6 +373,25 @@ D8. **The updater.** The model has its states (only a checked signature reaches 
     every check is ed25519-dalek's `verify_strict`: ring's plain verify accepted a forged
     signature under a small-order key, and a test showed the old updater installing a forged
     program. release.yml now publishes `versions.json` and `.sig` (ae4efb0).
+    Settled 2026-12-13 (branch `app-update`): the app has its update button and a schedule;
+    what is written above about a missing button, schedule and app update is out of date. It
+    checks at start, every 6 hours and on "Check for updates" (`update::check`, which downloads
+    nothing), and shows the result in Tools ("On this computer") and in the menu: "rondun
+    0.1.2 · Up to date", "rondun 0.1.3 is ready" with Update, the run's step, or why it failed
+    with Try again (`desktop_model::updates`: one state, a generation per check and run). On a
+    Mac the installed app (`~/Applications/rondun.app`) updates the command and itself from the
+    same version (`update::run_both`): a version is offered only when it has both builds; both
+    downloads pass SHA-256, ed25519 and (the app) its Info.plist version before either is
+    placed; the app is unpacked beside itself and swapped in with `renamex_np(RENAME_SWAP)`
+    (`platform::AppBundle`), so its path always holds an app, and a start finishes or cleans
+    up what a crash left. A detached `sh` waits for the old app to quit, then `open`s the new
+    one. On Linux only the command is updated. A copy run from anywhere else (a development
+    build) shows its version, updates nothing and says why. The core is restarted when it is
+    older than the installed command (`platform::stop_core`: SIGINT to the process its lock
+    file names, checked by start time), at every start and after an update. Still open: the
+    app on Windows updates nothing; `rondun update` alone doesn't restart the core (the app
+    does at its next start); the app is signed ad hoc, so macOS may ask again for permissions
+    tied to its signature after an update.
 D9. **Local time.** The app reads its UTC offset once at start with `date +%z` (Unix); on
     Windows it shows UTC until `platform` offers the offset. A change of time zone while the app
     runs shows after a restart.
