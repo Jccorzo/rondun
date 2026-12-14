@@ -256,6 +256,27 @@ impl FakeFiles {
                 }
                 (200, v)
             }
+            (api::Method::Get, [id, "files", file, "content"]) => {
+                let f = self
+                    .lists
+                    .iter()
+                    .find(|(p, _)| p == id)
+                    .and_then(|(_, l)| l.iter().find(|f| f["id"] == *file))
+                    .cloned()
+                    .unwrap_or_else(|| testkit::example("local.file_versions")["file"].clone());
+                let text = "# Rollout checklist\n\n## Staging\n- [x] Verify empty-cart guard returns 400\n- [x] Confirm Stripe webhook retries with exponential backoff\n- [ ] Monitor error rate for 30 minutes\n\n## Production\nDeploy after staging sign-off.\n";
+                (
+                    200,
+                    json!({
+                        "server_time": now,
+                        "file": f,
+                        "text": text,
+                        "size": text.len(),
+                        "truncated": false,
+                        "binary": false
+                    }),
+                )
+            }
             (api::Method::Post, [id, "folder"]) => {
                 let i = find(&mut self.projects, id)?;
                 let p = &mut self.projects[i];

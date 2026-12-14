@@ -57,6 +57,10 @@ pub enum Action {
     OpenProject(String),
     /// A project's id and a file's id.
     OpenFileHistory(String, String),
+    /// Switch between Content and Versions in the File Inspector.
+    SetInspectorTab(crate::files::InspectorTab),
+    /// Approve a provider's hooks directly (e.g. Codex trust).
+    ApproveTool(String),
     /// A project's id and the choice's word (`put_back`, `delete_them`).
     FolderDecision(String, String),
     /// A project's id; kept on this machine (`true`) or not.
@@ -182,6 +186,11 @@ impl Action {
             Action::OpenFileHistory(p, f) => Msg::OpenFileHistory {
                 project: api::ProjectId::new(p),
                 file: api::ProjectFileId::new(f),
+                now,
+            },
+            Action::SetInspectorTab(tab) => Msg::SetInspectorTab(tab),
+            Action::ApproveTool(t) => Msg::ApproveTool {
+                tool: Agent::parse(&t)?,
                 now,
             },
             Action::FolderDecision(p, choice) => Msg::FolderDecision {
@@ -606,6 +615,11 @@ pub struct ToolRowProps {
     pub reports: String,
     pub can_connect: bool,
     pub can_disconnect: bool,
+    /// True when the provider needs approval that rondun can grant directly (Codex).
+    pub can_approve: bool,
+    pub approve_busy: bool,
+    pub approve_hint: Option<String>,
+    pub approve_error: Option<String>,
 }
 
 /// Providers.
@@ -936,6 +950,7 @@ pub fn welcome_props() -> WelcomeProps {
 
 /// Every view's props at one moment: the window draws the one its screen needs.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ScreenProps {
     Welcome(WelcomeProps),
     Now(NowProps),
@@ -1339,6 +1354,8 @@ impl AppModel {
             .map(|t| {
                 let known = t.tool.known();
                 let word = t.connection.known();
+                let needs_codex_approval =
+                    known == Some(Agent::Codex) && word == Some(ConnectionWord::NeedsApproval);
                 ToolRowProps {
                     word: t.tool.as_str().to_owned(),
                     name: crate::now::agent_name(&t.tool),
@@ -1361,6 +1378,16 @@ impl AppModel {
                     can_disconnect: known.is_some()
                         && word.is_some_and(|w| w != ConnectionWord::NotConnected)
                         && self.connection.may_write(),
+                    can_approve: needs_codex_approval && self.connection.may_write(),
+                    approve_busy: known.is_some() && self.approving_tool == known,
+                    approve_hint: needs_codex_approval
+                        .then(|| "Approve automatically here, or run /hooks inside Codex.".into()),
+                    approve_error: known.and_then(|a| {
+                        self.approve_error
+                            .as_ref()
+                            .filter(|(err_a, _)| *err_a == a)
+                            .map(|(_, msg)| msg.clone())
+                    }),
                 }
             })
             .collect();

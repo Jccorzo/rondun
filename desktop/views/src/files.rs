@@ -5,8 +5,8 @@
 //!   `+ New file`), and right-hand File Inspector with local version history and Restore.
 
 use desktop_model::files::{
-    FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode, HistoryProps, NeedProps,
-    OpenProjectProps, ProjectRowProps,
+    ContentProps, FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode, HistoryProps,
+    InspectorTab, NeedProps, OpenProjectProps, ProjectRowProps,
 };
 use desktop_model::props::Action;
 use desktop_model::style::Tone;
@@ -432,7 +432,94 @@ fn tree_row(
         .into_any_element()
 }
 
-/// Right-hand File Inspector showing file metadata, linked session plan, and version history.
+/// Renders the in-app content preview for a selected project file.
+fn content_viewer(content: &ContentProps, pal: &Palette) -> AnyElement {
+    if content.loading {
+        return parts::loading_rows(4, pal);
+    }
+    if let Some(err) = &content.failed {
+        return parts::banner("content-failed", err, Tone::Stop, pal);
+    }
+    if content.binary {
+        return v_flex()
+            .p_3()
+            .gap_1()
+            .rounded(brand::RADIUS_CONTROL)
+            .border_1()
+            .border_color(c(pal.line))
+            .bg(c(pal.ground))
+            .child(parts::heading("Binary file", pal))
+            .child(parts::quiet(
+                format!("{} — press Open to view in its default app.", content.size),
+                pal,
+            ))
+            .into_any_element();
+    }
+    if content.text.is_none() {
+        return parts::quiet(
+            "This file isn't available on disk yet. Press Open folder or wait for sync.",
+            pal,
+        )
+        .into_any_element();
+    }
+    if content.lines.is_empty() {
+        return parts::quiet("Empty file.", pal).into_any_element();
+    }
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .p_3()
+                .gap(px(2.))
+                .rounded(brand::RADIUS_CONTROL)
+                .border_1()
+                .border_color(c(pal.line))
+                .bg(c(pal.ground))
+                .font_family(brand::MONO)
+                .text_size(brand::TEXT_12)
+                .children(content.lines.iter().enumerate().map(|(i, line)| {
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .items_start()
+                        .child(
+                            div()
+                                .w(px(28.))
+                                .flex_none()
+                                .text_right()
+                                .text_color(c(pal.ink_3))
+                                .child(format!("{}", i + 1)),
+                        )
+                        .child(div().flex_1().min_w_0().text_color(c(pal.ink)).child(
+                            if line.is_empty() {
+                                " ".to_owned()
+                            } else {
+                                line.clone()
+                            },
+                        ))
+                })),
+        )
+        .when(content.truncated || content.lines_truncated, |el| {
+            let note = if content.truncated {
+                "Showing first 256 KB — press Open to view the full file.".to_owned()
+            } else {
+                format!(
+                    "Showing first {} of {} lines — press Open to view the full file.",
+                    content.lines.len(),
+                    content.line_count
+                )
+            };
+            el.child(parts::quiet(note, pal))
+        })
+        .into_any_element()
+}
+
+/// Right-hand File Inspector showing file content, metadata, linked session plan, and versions.
 fn inspector(
     project: &ProjectRowProps,
     selected: Option<&FileRowProps>,
@@ -442,7 +529,7 @@ fn inspector(
 ) -> AnyElement {
     let Some(f) = selected else {
         return v_flex()
-            .w(px(292.))
+            .w(px(380.))
             .flex_none()
             .h_full()
             .bg(c(pal.surface))
@@ -455,7 +542,7 @@ fn inspector(
             .child(UiIcon::muted("file", 20.))
             .child(
                 parts::quiet(
-                    "Select any file to inspect its sync status and local version history.",
+                    "Select any file to read its contents and local version history.",
                     pal,
                 )
                 .text_center(),
@@ -464,6 +551,10 @@ fn inspector(
     };
     let s = pal.signal(f.tone);
     let full = desktop_model::files::full_path(&project.folder, &f.path);
+    let active_tab = hist.map_or(InspectorTab::Content, |h| h.tab);
+    let version_count = hist.map_or(0, |h| h.versions.len());
+    let copy_text = hist.and_then(|h| h.content.text.clone());
+
     let versions_body: AnyElement = match hist {
         Some(h) if h.loading => parts::loading_rows(2, pal),
         Some(h) if h.failed.is_some() => parts::banner(
@@ -525,15 +616,48 @@ fn inspector(
         None => parts::quiet("Loading history…", pal).into_any_element(),
     };
 
+    let tab_btn = |id: &'static str, label: String, tab: InspectorTab| {
+        let selected = active_tab == tab;
+        let cb = on_action.clone();
+        div()
+            .id(id)
+            .px_2()
+            .py(px(3.))
+            .rounded(brand::RADIUS_CONTROL)
+            .cursor_pointer()
+            .text_size(brand::TEXT_12)
+            .when(selected, |el| {
+                el.bg(c(pal.surface_2))
+                    .text_color(c(pal.ink))
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .when(!selected, |el| el.text_color(c(pal.ink_2)))
+            .on_click(move |_, window, cx| cb.emit(Action::SetInspectorTab(tab), window, cx))
+            .child(label)
+    };
+
+    let versions_label = if version_count > 0 {
+        format!("Versions ({version_count})")
+    } else {
+        "Versions".into()
+    };
+
+    let tab_body: AnyElement = match active_tab {
+        InspectorTab::Content => match hist {
+            Some(h) => content_viewer(&h.content, pal),
+            None => parts::loading_rows(4, pal),
+        },
+        InspectorTab::Versions => versions_body,
+    };
+
     v_flex()
         .id("file-inspector")
-        .w(px(292.))
+        .w(px(380.))
         .flex_none()
         .h_full()
         .bg(c(pal.surface))
         .border_l_1()
         .border_color(c(pal.line))
-        .overflow_y_scroll()
         .child(
             v_flex()
                 .p_3()
@@ -569,6 +693,8 @@ fn inspector(
                     h_flex()
                         .gap_2()
                         .pt_1()
+                        .items_center()
+                        .flex_wrap()
                         .child(parts::plain(
                             "inspect-open",
                             "Open",
@@ -580,7 +706,15 @@ fn inspector(
                             "Show in Finder",
                             Action::RevealPath(full),
                             on_action,
-                        )),
+                        ))
+                        .when_some(copy_text, |el, txt| {
+                            el.child(parts::ghost(
+                                "inspect-copy",
+                                "Copy",
+                                Action::Copy(txt),
+                                on_action,
+                            ))
+                        }),
                 )
                 .when_some(f.plan_of.clone(), |el, sid| {
                     el.child(div().pt_1().child(parts::plain(
@@ -589,14 +723,36 @@ fn inspector(
                         Action::OpenWork(sid),
                         on_action,
                     )))
-                }),
+                })
+                .child(
+                    h_flex()
+                        .pt_1()
+                        .gap(px(2.))
+                        .p(px(2.))
+                        .rounded(brand::RADIUS_CONTROL)
+                        .bg(c(pal.ground))
+                        .border_1()
+                        .border_color(c(pal.line))
+                        .child(tab_btn(
+                            "inspect-tab-content",
+                            "Content".into(),
+                            InspectorTab::Content,
+                        ))
+                        .child(tab_btn(
+                            "inspect-tab-versions",
+                            versions_label,
+                            InspectorTab::Versions,
+                        )),
+                ),
         )
         .child(
-            v_flex()
+            div()
+                .id("file-inspector-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .p_3()
-                .gap_2()
-                .child(parts::heading("Version history", pal))
-                .child(versions_body),
+                .child(tab_body),
         )
         .into_any_element()
 }

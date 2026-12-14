@@ -15,8 +15,8 @@ use api::local::{
     SetupPreviewRequest, SetupPreviewView,
 };
 use api::project::{
-    FolderDecision, FollowSet, LocalFileRestore, LocalFileVersions, LocalProjectFiles,
-    LocalProjects, ProjectShare,
+    FolderDecision, FollowSet, LocalFileContent, LocalFileRestore, LocalFileVersions,
+    LocalProjectFiles, LocalProjects, ProjectShare,
 };
 use api::requests::{Board, One, TakeoverOffer, TeamCreate, ToolsAnswer};
 use api::routes::{self, Method};
@@ -37,7 +37,9 @@ use serde::de::DeserializeOwned;
 use crate::account::{Account, Code};
 use crate::clock::Offset;
 use crate::connection::Connection;
-use crate::files::{Act, ActMove, Button, FileHistory, Files, FilesViewMode, ProjectAsk};
+use crate::files::{
+    Act, ActMove, Button, FileHistory, Files, FilesViewMode, InspectorTab, ProjectAsk,
+};
 use crate::load::{Failure, Load};
 use crate::login::StartAtLogin;
 use crate::now::{Order, ProjectNames, Row, rows};
@@ -130,6 +132,10 @@ pub enum Target {
     ProjectFiles(ProjectId),
     /// A file's local history.
     FileVersions(ProjectFileId),
+    /// A file's text preview.
+    FileContent(ProjectFileId),
+    /// Approve a provider's hooks (e.g. Codex trust).
+    ApproveTool(Agent),
     /// A project's button.
     ProjectAct(ProjectId, Button),
     /// Restoring a version of a file.
@@ -309,10 +315,17 @@ pub enum Msg {
         project: ProjectId,
         now: Millis,
     },
-    /// Opens a file's local history, or closes it when it is open.
+    /// Opens a file's inspector (content + local history), or closes it when it is open.
     OpenFileHistory {
         project: ProjectId,
         file: ProjectFileId,
+        now: Millis,
+    },
+    /// Switches between Content and Versions in the File Inspector.
+    SetInspectorTab(InspectorTab),
+    /// Approves hooks inside a provider (e.g. Codex).
+    ApproveTool {
+        tool: Agent,
         now: Millis,
     },
     /// "Put the files back" or "Yes, they are deleted".
@@ -522,6 +535,10 @@ pub struct AppModel {
     pub add_repo: AddRepoState,
     pub create_team: CreateTeamState,
     pub new_file: NewFileState,
+    /// Provider currently being approved (e.g. Codex hook trust via app-server).
+    pub approving_tool: Option<Agent>,
+    /// Last approval error for a provider.
+    pub approve_error: Option<(Agent, String)>,
     /// The last word seen per session, to notify once when one stops or goes quiet.
     seen_words: BTreeMap<SessionId, String>,
     pending: BTreeMap<u64, Target>,
@@ -563,6 +580,8 @@ impl AppModel {
             add_repo: AddRepoState::default(),
             create_team: CreateTeamState::default(),
             new_file: NewFileState::default(),
+            approving_tool: None,
+            approve_error: None,
             seen_words: BTreeMap::new(),
             pending: BTreeMap::new(),
             next_generation: 1,
@@ -714,6 +733,28 @@ impl AppModel {
         );
         if let Some(h) = self.files.history.as_mut() {
             h.versions = std::mem::take(&mut h.versions).request(g, now);
+        }
+        g
+    }
+
+    fn read_content(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
+        let Some((project, file)) = self
+            .files
+            .history
+            .as_ref()
+            .map(|h| (h.project.clone(), h.file.clone()))
+        else {
+            return 0;
+        };
+        let g = self.ask(
+            out,
+            Target::FileContent(file.clone()),
+            "local_project_file_content",
+            &[project.as_str(), file.as_str()],
+            None,
+        );
+        if let Some(h) = self.files.history.as_mut() {
+            h.content = std::mem::take(&mut h.content).request(g, now);
         }
         g
     }
@@ -1321,9 +1362,32 @@ impl AppModel {
                         project,
                         file,
                         versions: Load::Idle,
+                        content: Load::Idle,
+                        tab: InspectorTab::Content,
                         restore: Act::Idle,
                     });
                     self.read_versions(&mut out, now);
+                    self.read_content(&mut out, now);
+                }
+            }
+            Msg::SetInspectorTab(tab) => {
+                if let Some(h) = self.files.history.as_mut() {
+                    h.tab = tab;
+                }
+            }
+            Msg::ApproveTool { tool, now: _ } => {
+                if self.connection.may_write() && self.approving_tool.is_none() {
+                    self.approving_tool = Some(tool);
+                    if self.approve_error.as_ref().is_some_and(|(a, _)| *a == tool) {
+                        self.approve_error = None;
+                    }
+                    self.ask(
+                        &mut out,
+                        Target::ApproveTool(tool),
+                        "local_tool_approve",
+                        &[tool.as_str()],
+                        None,
+                    );
                 }
             }
             Msg::FolderDecision {
@@ -2002,6 +2066,30 @@ impl AppModel {
                     }
                 }
             }
+            Target::FileContent(file) => {
+                let r = parse::<One<LocalFileContent>>(result)
+                    .map(|o| o.view)
+                    .map_err(|(f, _)| f);
+                if let Some(h) = self.files.history.as_mut().filter(|h| h.file == file) {
+                    h.content = std::mem::take(&mut h.content).answer(id, r, now);
+                }
+            }
+            Target::ApproveTool(tool) => {
+                if self.approving_tool == Some(tool) {
+                    self.approving_tool = None;
+                }
+                match parse::<One<ToolView>>(result) {
+                    Ok(_) => {
+                        self.approve_error = None;
+                        if self.connection.may_write() {
+                            self.read_tools(out, now);
+                        }
+                    }
+                    Err((f, _)) => {
+                        self.approve_error = Some((tool, f.message));
+                    }
+                }
+            }
             Target::ProjectAct(project, button) => {
                 let r = result.map(|_| ()).map_err(|(f, _)| f);
                 // The core's new state is read again; the button stays busy until it is shown.
@@ -2040,6 +2128,7 @@ impl AppModel {
                     if let Some(p) = project.filter(|p| self.files.lists.contains_key(p)) {
                         self.read_files(out, p, now);
                     }
+                    self.read_content(out, now);
                     self.read_versions(out, now)
                 } else {
                     0
@@ -2138,9 +2227,12 @@ impl AppModel {
                             project,
                             file: one.view.id,
                             versions: Load::Idle,
+                            content: Load::Idle,
+                            tab: InspectorTab::Content,
                             restore: Act::Idle,
                         });
                         self.read_versions(out, now);
+                        self.read_content(out, now);
                     }
                     Err((f, _)) => {
                         self.new_file.error = Some(f.message);

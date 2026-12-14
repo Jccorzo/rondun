@@ -14,7 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use api::project::{
-    LocalFileVersions, LocalFileView, LocalProjectFiles, LocalProjectView, LocalProjects, TeamRef,
+    LocalFileContent, LocalFileVersions, LocalFileView, LocalProjectFiles, LocalProjectView,
+    LocalProjects, TeamRef,
 };
 use api::views::ActionView;
 use api::{OpenWord, ProjectFileId, ProjectId, SessionId, TeamId};
@@ -182,12 +183,22 @@ pub enum ProjectAsk {
     Share(TeamId),
 }
 
-/// A file's local history, open below its row, and its restore button.
+/// Active tab inside the right-hand File Inspector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
+pub enum InspectorTab {
+    #[default]
+    Content,
+    Versions,
+}
+
+/// A selected file's content preview, local history, and restore button.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileHistory {
     pub project: ProjectId,
     pub file: ProjectFileId,
     pub versions: Load<LocalFileVersions>,
+    pub content: Load<LocalFileContent>,
+    pub tab: InspectorTab,
     /// The version number asked back.
     pub restore: Act<i64>,
 }
@@ -700,6 +711,7 @@ impl Files {
                 .data()
                 .and_then(|d| d.versions.first())
                 .map(|v| v.n);
+            let content = content_props(&h.content);
             HistoryProps {
                 file: h.file.as_str().to_owned(),
                 path: h
@@ -713,6 +725,8 @@ impl Files {
                             .map(|f| f.path.clone())
                     })
                     .unwrap_or_default(),
+                tab: h.tab,
+                content,
                 versions: h
                     .versions
                     .data()
@@ -1116,11 +1130,71 @@ pub struct VersionRowProps {
     pub busy: bool,
 }
 
-/// A file's local history.
+/// In-app preview of a selected project file's contents.
+#[derive(Clone, Debug, PartialEq, Default, HotValue)]
+pub struct ContentProps {
+    pub loading: bool,
+    pub failed: Option<String>,
+    /// Full preview text for Copy.
+    pub text: Option<String>,
+    /// Lines rendered in the viewer (capped for smooth scrolling).
+    pub lines: Vec<String>,
+    pub line_count: usize,
+    pub lines_truncated: bool,
+    pub size: String,
+    pub binary: bool,
+    pub truncated: bool,
+}
+
+fn content_props(load: &Load<LocalFileContent>) -> ContentProps {
+    const MAX_RENDERED_LINES: usize = 500;
+    if let Some(d) = load.data() {
+        let (lines, line_count, lines_truncated) = match &d.text {
+            Some(t) if !t.is_empty() => {
+                let all: Vec<&str> = t.lines().collect();
+                let count = all.len();
+                let cut = count > MAX_RENDERED_LINES;
+                let shown = all
+                    .into_iter()
+                    .take(MAX_RENDERED_LINES)
+                    .map(str::to_owned)
+                    .collect();
+                (shown, count, cut)
+            }
+            _ => (Vec::new(), 0, false),
+        };
+        return ContentProps {
+            loading: false,
+            failed: None,
+            text: d.text.clone(),
+            lines,
+            line_count,
+            lines_truncated,
+            size: size(d.size),
+            binary: d.binary,
+            truncated: d.truncated,
+        };
+    }
+    if let Some(f) = load.failure() {
+        return ContentProps {
+            loading: false,
+            failed: Some(f.message.clone()),
+            ..ContentProps::default()
+        };
+    }
+    ContentProps {
+        loading: true,
+        ..ContentProps::default()
+    }
+}
+
+/// A file's content preview and local history.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct HistoryProps {
     pub file: String,
     pub path: String,
+    pub tab: InspectorTab,
+    pub content: ContentProps,
     pub versions: Vec<VersionRowProps>,
     pub loading: bool,
     pub failed: Option<String>,

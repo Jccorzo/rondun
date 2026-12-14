@@ -56,6 +56,23 @@ pub fn render_tools(
                     .disabled(true)
                     .into_any_element()
                 };
+                let actions = h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_none()
+                    .when(t.can_approve, |el| {
+                        el.child(
+                            parts::primary(
+                                SharedString::from(format!("approve-{}", t.word)),
+                                "Approve in Codex",
+                                Action::ApproveTool(t.word.clone()),
+                                &on_action,
+                            )
+                            .loading(t.approve_busy)
+                            .disabled(t.approve_busy),
+                        )
+                    })
+                    .child(button);
                 h_flex()
                     .id(SharedString::from(format!("tool-{}", t.word)))
                     .test_support()
@@ -104,9 +121,20 @@ pub fn render_tools(
                             })
                             .when(!t.file.is_empty(), |el| {
                                 el.child(parts::copyable(&t.word, &t.file, pal, &on_action))
+                            })
+                            .when_some(t.approve_hint.clone(), |el, hint| {
+                                el.child(parts::quiet(hint, pal))
+                            })
+                            .when_some(t.approve_error.clone(), |el, err| {
+                                el.child(parts::banner(
+                                    &format!("approve-err-{}", t.word),
+                                    &err,
+                                    Tone::Stop,
+                                    pal,
+                                ))
                             }),
                     )
-                    .child(button)
+                    .child(actions)
             }))
             .into_any_element()
     };
