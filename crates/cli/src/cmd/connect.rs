@@ -388,7 +388,19 @@ fn connect_tools(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -
     for p in &previews {
         for (f, r) in p.files.iter().flatten().zip(w.apply(p, now())) {
             match r {
-                Ok(Applied::Written { .. }) => println!("Wrote {}.", f.target.file.display()),
+                Ok(Applied::Written { .. }) => {
+                    println!("Wrote {}.", f.target.file.display());
+                    if f.target.agent == Agent::Codex {
+                        let codex_home = local_core::codex_trust::codex_home_of(&env.machine);
+                        match local_core::codex_trust::trust_codex_hooks(
+                            &codex_home,
+                            &f.target.file,
+                        ) {
+                            Ok(n) => println!("Approved {n} hooks in Codex."),
+                            Err(why) => println!("  Could not auto-approve in Codex: {why}"),
+                        }
+                    }
+                }
                 Ok(Applied::Already) => {}
                 Err(e) => {
                     println!("{e}");

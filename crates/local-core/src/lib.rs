@@ -22,6 +22,7 @@
 //! - [`memory`]: the same in memory, for tests that need no file.
 
 pub mod backoff;
+pub mod codex_trust;
 pub mod config;
 pub mod daemon;
 pub mod files;

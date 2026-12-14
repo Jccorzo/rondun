@@ -179,12 +179,13 @@ fn handle(
         return None;
     };
     drop(bytes);
-    let folder = ev.workspace.as_ref().or(ev.cwd.as_ref())?;
-    let folder_path = std::path::Path::new(&folder.text);
-    let repo = repo::find(folder_path).or_else(|| {
-        let folders = platform::Folders::from_env().ok()?;
-        repo::find_with_store(folder_path, &folders)
-    })?;
+    let folders = platform::Folders::from_env().ok();
+    if let Some(folders) = &folders
+        && let Ok(mut store) = store::Store::open(&folders.data().join(store::FILE_NAME))
+    {
+        let _ = store.note_tool_event(ev.agent, local_core::daemon::system_now());
+    }
+    let repo = resolve_repo(&ev, folders.as_ref())?;
     let root = ToolPath::new(&repo.root.to_string_lossy());
     let paths = ev.repo_paths(&root);
     // An edit outside the repository is none of its business.
@@ -212,6 +213,45 @@ fn handle(
     };
     files::at_event(&ev, &repo, &ids, carries, started, deadline, say);
     Some(())
+}
+
+/// Resolves which repository an event belongs to:
+/// 1. Any edited/touched file path (`ev.paths`) — so editing a file inside a child repo of a
+///    multi-repo parent workspace attributes cleanly to that exact repository.
+/// 2. `ev.cwd`, then `ev.workspace` (git root or linked plain folder).
+/// 3. A tracked child repository (or unique child git repo) nested under `ev.workspace`/`ev.cwd`.
+fn resolve_repo(ev: &adapters::Event, folders: Option<&platform::Folders>) -> Option<repo::Repo> {
+    let find_at = |p: &std::path::Path| {
+        repo::find(p).or_else(|| folders.and_then(|f| repo::find_with_store(p, f)))
+    };
+    for p in &ev.paths {
+        let full = match &ev.cwd {
+            Some(cwd) => cwd.join(p),
+            None => match &ev.workspace {
+                Some(ws) => ws.join(p),
+                None => p.clone(),
+            },
+        };
+        if let Some(found) = find_at(std::path::Path::new(&full.text)) {
+            return Some(found);
+        }
+    }
+    if let Some(cwd) = &ev.cwd
+        && let Some(found) = find_at(std::path::Path::new(&cwd.text))
+    {
+        return Some(found);
+    }
+    if let Some(ws) = &ev.workspace
+        && ev.cwd.as_ref().is_none_or(|c| c.text != ws.text)
+        && let Some(found) = find_at(std::path::Path::new(&ws.text))
+    {
+        return Some(found);
+    }
+    let folders = folders?;
+    if let Some(ws) = ev.workspace.as_ref().or(ev.cwd.as_ref()) {
+        return repo::find_in_parent_workspace(std::path::Path::new(&ws.text), folders);
+    }
+    None
 }
 
 #[cfg(test)]
