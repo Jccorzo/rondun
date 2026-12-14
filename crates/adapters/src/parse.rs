@@ -97,6 +97,10 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
     let Some(session) = session.map(str::to_string) else {
         return Parsed::Ignored("the event names no session");
     };
+    let clean_path = |raw: &str| {
+        let stripped = raw.strip_prefix("file://").unwrap_or(raw);
+        ToolPath::new(stripped)
+    };
     let mut ev = Event {
         agent,
         dialect,
@@ -105,7 +109,7 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
         session,
         parent: None,
         workspace: None,
-        cwd: text(&v, &["cwd"]).map(ToolPath::new),
+        cwd: text(&v, &["cwd"]).map(clean_path),
         paths: Vec::new(),
         tool_call: None,
         turn: None,
@@ -115,12 +119,12 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
         ran_shell: false,
         attended: None,
         source: text(&v, &["source"]).map(str::to_string),
-        transcript: text(&v, &["transcript_path", "transcriptPath"]).map(ToolPath::new),
+        transcript: text(&v, &["transcript_path", "transcriptPath"]).map(clean_path),
     };
     ev.workspace = text(&v, &["workspaceRoot"])
         .or_else(|| first(&v, "workspacePaths"))
         .or_else(|| first(&v, "workspace_roots"))
-        .map(ToolPath::new)
+        .map(clean_path)
         .or_else(|| ev.cwd.clone());
     if ev.cwd.is_none() {
         ev.cwd = ev.workspace.clone();

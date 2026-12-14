@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 8;
+pub const VERSION: i64 = 9;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -35,7 +35,22 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (6, version_project_files),
     (7, version_plan_items),
     (8, version_teams_and_workspace_access),
+    (9, version_tool_heartbeats),
 ];
+
+/// The SQL that makes version 9 from version 8: last seen hook event per provider, recorded even
+/// when a hook fires outside a tracked repository.
+pub fn version_tool_heartbeats() -> String {
+    let agent = check_in::<Agent>("agent");
+    format!(
+        r#"
+CREATE TABLE tool_heartbeats (
+  agent TEXT PRIMARY KEY {agent},
+  last_event_at INTEGER NOT NULL
+) STRICT;
+"#
+    )
+}
 
 /// The SQL that makes version 8 from version 7: cached team names/roles and per-session project
 /// file reads and writes.
@@ -1201,6 +1216,13 @@ INSERT INTO teams (id, name, role, is_personal, updated_at)
   VALUES ('team-1', 'Acme', 'owner', 0, 500);
 INSERT INTO session_project_access (session_id, project_id, path, access, source, at)
   VALUES ('sess-working', 'proj-team', 'notes/rollout.md', 'write', 'MCP write', 500);
+"#,
+        ),
+        (
+            9,
+            r#"
+INSERT INTO tool_heartbeats (agent, last_event_at)
+  VALUES ('antigravity', 500);
 "#,
         ),
     ];

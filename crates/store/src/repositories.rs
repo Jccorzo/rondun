@@ -169,6 +169,41 @@ impl Store {
         })
     }
 
+    /// Finds the most recently active tracked repository or folder nested inside `parent_folder`
+    /// (for multi-repo workspaces opened at a parent directory that has no `.git` of its own).
+    pub fn find_child_repository_under(
+        &mut self,
+        parent_folder: &str,
+        now: Millis,
+    ) -> Result<Option<(RepositoryRow, String)>> {
+        let normalized = parent_folder.replace('\\', "/");
+        let trimmed = normalized.trim_end_matches('/');
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        self.read(now, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "SELECT c.repository_id, c.folder FROM checkouts c
+                 ORDER BY c.last_seen_at DESC, length(c.folder) ASC",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let repo_id: String = r.get(0)?;
+                let tracked: String = r.get(1)?;
+                let tracked_norm = tracked.replace('\\', "/");
+                let tracked_trim = tracked_norm.trim_end_matches('/');
+                if tracked_trim
+                    .strip_prefix(trimmed)
+                    .is_some_and(|rest| rest.starts_with('/'))
+                {
+                    let repo = get(tx, &repo_id)?;
+                    return Ok(Some((repo, tracked)));
+                }
+            }
+            Ok(None)
+        })
+    }
+
     pub fn repositories(&mut self, now: Millis) -> Result<Vec<RepositoryRow>> {
         self.read(now, |tx| {
             let mut stmt = tx.prepare(&format!(
