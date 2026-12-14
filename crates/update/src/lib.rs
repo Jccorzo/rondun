@@ -272,7 +272,9 @@ pub async fn run_both_async(
         match update.part() {
             Ok((path, file)) => {
                 parts.push(path.clone());
-                if let Err(f) = download(&http, entry, file).await {
+                if let Err(f) =
+                    download(&http, &file_url(&feed.list, &entry.url), entry, file).await
+                {
                     discard(&parts);
                     return run.fail(f);
                 }
@@ -527,19 +529,32 @@ async fn signed_list(
     Ok(feed.key.verify(&list, &sig).then_some(list))
 }
 
+/// Where to download an entry's file: from the server the list came from. An entry's
+/// `<base>/download/...` address is read under the list's base, so a mirror or a test server
+/// (`RONDUN_DOWNLOAD_BASE`) serves the files too, as it does for install.sh. Safe: what is
+/// placed is checked against the signed SHA-256 and signature, wherever its bytes came from.
+fn file_url(list: &str, url: &str) -> String {
+    const MARK: &str = "/download/";
+    match (list.rfind(MARK), url.find(MARK)) {
+        (Some(l), Some(u)) => format!("{}{}", &list[..l], &url[u..]),
+        _ => url.to_owned(),
+    }
+}
+
 /// Writes the entry's file into `file`, whole: exactly the size the list says, on disk.
 async fn download(
     http: &reqwest::Client,
+    url: &str,
     entry: &Entry,
     mut file: std::fs::File,
 ) -> Result<(), UpdateFailure> {
     if entry.size > MAX_SIZE {
         return Err(UpdateFailure::Download(format!(
             "{} says it is {} bytes, more than an update may be",
-            entry.url, entry.size
+            url, entry.size
         )));
     }
-    let n = get_into(http, &entry.url, entry.size, |chunk| {
+    let n = get_into(http, &url, entry.size, |chunk| {
         file.write_all(chunk).map_err(|e| e.to_string())
     })
     .await
@@ -547,7 +562,7 @@ async fn download(
     if n != entry.size {
         return Err(UpdateFailure::Download(format!(
             "{}: {n} bytes, not the {} the list says",
-            entry.url, entry.size
+            url, entry.size
         )));
     }
     file.sync_all()
@@ -586,6 +601,35 @@ mod tests {
         assert!(allowed_url("http://localhost/v.json").is_ok());
         assert!(allowed_url("http://example.com/v.json").is_err());
         assert!(allowed_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn files_come_from_the_lists_server() {
+        let list = "http://127.0.0.1:8080/download/versions.json";
+        assert_eq!(
+            file_url(
+                list,
+                "https://rondun.com/download/0.1.3/rondun-aarch64-apple-darwin"
+            ),
+            "http://127.0.0.1:8080/download/0.1.3/rondun-aarch64-apple-darwin"
+        );
+        assert_eq!(
+            file_url(
+                "https://mirror.example/rondun/download/versions.json",
+                "https://rondun.com/download/0.1.3/x"
+            ),
+            "https://mirror.example/rondun/download/0.1.3/x"
+        );
+        let same = "https://rondun.com/download/0.1.3/x";
+        assert_eq!(
+            file_url("https://rondun.com/download/versions.json", same),
+            same
+        );
+        // An address outside a download folder is read as it is.
+        assert_eq!(
+            file_url(list, "https://other.example/f"),
+            "https://other.example/f"
+        );
     }
 
     #[test]

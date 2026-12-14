@@ -1020,3 +1020,34 @@ fn a_crash_between_steps_of_both_leaves_one_app_and_converges() {
         assert_eq!(h.apps_files(), ["rondun.app"], "{at}");
     }
 }
+
+/// A list read from a mirror or a test server (`RONDUN_DOWNLOAD_BASE`) names the files under
+/// the release's own address; they are downloaded from the list's server, as install.sh does.
+/// Before, the updater went to the release's address, and a test server's update failed.
+#[test]
+fn files_listed_under_the_release_address_come_from_the_lists_server() {
+    let s = StandIn::start();
+    let k = key();
+    let program = b"new program";
+    let entry = serde_json::json!({
+        "version": "0.2.0", "program": "rondun", "target": TARGET,
+        "url": "https://release.invalid/download/0.2.0/rondun-aarch64-apple-darwin",
+        "size": program.len(),
+        "sha256": hex(&Sha256::digest(program)),
+        "signature": hex(k.sign(program).as_ref()),
+    });
+    let list = serde_json::to_vec(&serde_json::json!({ "versions": [entry] })).unwrap();
+    s.put(
+        "/download/versions.json.sig",
+        hex(k.sign(&list).as_ref()).into_bytes(),
+    );
+    s.put("/download/versions.json", list);
+    s.put(
+        "/download/0.2.0/rondun-aarch64-apple-darwin",
+        program.to_vec(),
+    );
+    let home = Home::new("mirror");
+    let seen = states(&feed(&s, &k), &home.want());
+    assert_eq!(seen.last(), Some(&replaced()), "{seen:?}");
+    assert_eq!(std::fs::read(home.program()).unwrap(), b"new program");
+}
