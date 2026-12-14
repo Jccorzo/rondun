@@ -554,7 +554,7 @@ async fn download(
             url, entry.size
         )));
     }
-    let n = get_into(http, &url, entry.size, |chunk| {
+    let n = get_into(http, url, entry.size, |chunk| {
         file.write_all(chunk).map_err(|e| e.to_string())
     })
     .await
