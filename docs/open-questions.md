@@ -171,6 +171,31 @@ H1. **Hook samples that are documented, not recorded.** Claude Code 2.1.346 and 
     installed. Their samples are written from the hook references (Grok's also from the docs
     built into the `grok` binary) and say so in `source`. Record them once someone can run them
     with a throwaway account.
+    *Recorded 2026-12-13:* Codex and Grok Build's terminal now have recorded samples
+    (`source: recorded`, the version in `note`), from runs with a temporary `CODEX_HOME` and
+    `GROK_HOME`, a throwaway repository and a model server on 127.0.0.1 that answered one request
+    with a 429. No sign-in was needed: Codex takes a `model_providers` entry in its
+    `config.toml`, and grok takes a `[model.<name>]` section with `base_url` and `api_key`
+    (setting `XAI_API_KEY` sends requests to x.ai instead). Codex hooks run once trusted: the
+    trust is a `[hooks.state."<file>:<event>:0:0"] trusted_hash` in `config.toml`, keys and
+    hashes as `codex app-server`'s `hooks/list` gives them. Grok runs user hooks with `-p`.
+    What differed from the docs, and what changed here:
+    - Grok's terminal sends a second `Stop` with `reason: "shutdown"` at the session's end, also
+      after a `StopFailure`. The adapter read it as a turn's end, which cleared a usage-limit
+      pause; it is now ignored.
+    - Codex 0.177.4's conversation files have no `event_msg` `user_message`: the person's
+      messages are `item_completed` items of type `UserMessage`, and a command's result says
+      `Process exited with code N`. The reader read none of them; it reads both now.
+    - Codex sends no `Stop` after a request fails at a usage limit; the session just ends. Its
+      `PostModelRequest` also carries `kind`, `request_id`, `attempt_number` and `response_id`,
+      and every tool event `tool_target_is_remote`. There is no `CODEX_SANDBOX` variable.
+    - Grok sends no `resolvedPath`; `toolResult` is an object; its conversation file is
+      `~/.grok/sessions/<folder, URL-encoded>/<session>/updates.jsonl`.
+    - Grok runs `~/.claude/settings.json` hooks by default (H2's double delivery), but flat
+      `~/.cursor/hooks.json` entries only with `[features] cursor_hook_entries = true`; without
+      it, a `~/.cursor/hooks.json` written for the desktop app makes the terminal print "Hooks
+      loaded with N errors" and run nothing from it. It didn't run `~/.codex/hooks.json`.
+    Still documented: Grok Build's desktop app (`hooks/cursor/`), which isn't installed here.
 H2. **What the tools do with our answers (tested 2026-12-13).** Claude Code: `additionalContext`
     on `PreToolUse` with no decision reaches the model and the edit goes ahead; a hook command
     that doesn't exist (exec form) only prints a notice at the session end. agy 1.5.30: `deny`
@@ -182,9 +207,19 @@ H2. **What the tools do with our answers (tested 2026-12-13).** Claude Code: `ad
 H3. **Grok Build's desktop app blocks a `preToolUse` whose output isn't valid JSON.** So even the
     fail-open answer prints `{"permission":"allow"}` there. A hook command that doesn't exist
     exits non-zero with no output, which the docs say fails open; not tested.
+    *Checked 2026-12-13 (without the app):* the line `connect` writes prints
+    `{"permission":"allow"}` when `rondun` is missing, and `rondun hook preToolUse --agent
+    cursor` prints the same for input that isn't JSON, `{}`, and the documented sample. A
+    `rondun` that is there but fails prints nothing (the line uses `exec`); not tested in the
+    app.
 H4. **Codex's limits.** `Stop` doesn't say why. A `PostModelRequest` with `status: failed` and an
     error that reads as a usage limit or billing pauses the session; other failed requests may
     be retried and are ignored (the lease covers a dead session). Not tested on a real limit.
+    *Recorded 2026-12-13* with a server that answers 429 `usage_limit_reached`: codex 0.177.4
+    sends `PostModelRequest` with `status: "failed"` and the error "You've hit your usage limit.
+    Upgrade to Pro …", which pauses the session as a usage limit; then `SessionEnd`, and no
+    `Stop`. Grok 1.0.112 retries a 429 for about 90 s, then sends `StopFailure` with `error:
+    "rate_limit"`, which pauses it the same way.
 H5. **Worktrees share a repository.** The hook names a repository by its cleaned `origin` address
     (else `path:<top folder>`), read from `.git/config` without running git. Two worktrees of
     one repository are then one repository, and edits of one file in both warn. If separate
@@ -246,9 +281,11 @@ C5. **Offer lifetime on one machine: 24 hours** (`store::OFFER_FOR`), against qu
 C6. **The old conversation after a takeover.** All its events are refused (`session_over`, a
     `before_edit` gets `refuse`), so a stopped agent that wakes up can't go on. Only a start
     opens a new generation, with an empty hand.
-C7. **Conversations that aren't read.** Claude Code and Codex conversation files are read;
-    Antigravity's and Grok Build's are not (their formats aren't documented), so their handover
-    has the prompts the hook stored and no conversation file. Hidden: system reminders,
+C7. **Conversations that aren't read.** Claude Code's, Codex's and Grok Build's terminal's
+    conversation files are read (Grok's `updates.jsonl` since 2026-12-13, read from grok
+    1.0.112's files: its format isn't documented). Antigravity's is not, nor the Grok desktop
+    app's (its hooks name none), so their handover has the prompts the hook stored and no
+    conversation file. Hidden: system reminders,
     thinking, images, and tool calls on the tools' own settings and memory files.
 C8. **Launching the next tool.** `claude <prompt>`, `codex --cd <folder> --sandbox
     workspace-write <prompt>`, and `grok <prompt>` with its Claude-compatibility loaders off;
@@ -395,6 +432,11 @@ D13. **Screens tests need a GPU.** `desktop-views/tests/screens.rs` renders with
     installs `mesa-vulkan-drivers` (lavapipe). Where GPUI finds no renderer at all the screens
     test lists every test as ignored, so nextest skips them, and running them with `--ignored`
     prints why. Not run on Linux here.
+D14. **All four tools connect (2026-12-13).** The first version's gate (`in_this_version`, only
+    Claude Code and Antigravity) is gone: Codex and Grok Build connect, disconnect and can be
+    picked in "Continue in another tool". Grok's work handed to another tool carries its
+    terminal's conversation (C7); work from its desktop app carries only the stored prompts, and
+    the handover's conversation part says that file isn't read.
 
 ## The settings writer (settings-writer)
 
@@ -432,6 +474,12 @@ S5. **Grok Build has two files.** The desktop app's `~/.cursor/hooks.json` and t
     `~/.grok/hooks/rondun.json`, both with `--agent cursor`. The terminal also reads
     `.cursor/hooks.json` and `.claude/settings.json`, so one event can arrive two or three times;
     the store must drop repeats (plan 01, 5).
+    *2026-12-13:* recorded with grok 1.0.112, the terminal runs `.claude/settings.json` hooks
+    by default and `.cursor/hooks.json` only with `cursor_hook_entries` on (H1). `connect` now
+    writes only the files of the parts that seem installed (`settings_writer::targets_in_use`:
+    `~/.grok` for the terminal, `~/.cursor` for the app; all when neither is there), and a part
+    that isn't installed doesn't make the tool "Not connected". `~/.cursor` is also the Cursor
+    editor's folder, so a person with Cursor and only the Grok terminal still gets both files.
 S6. **Hook lines on Windows are untested.** Antigravity, Codex (`command` and `commandWindows`)
     and Grok Build's terminal get the bare `.exe` path and plain arguments; a path with a space
     is put in double quotes, which cmd and Git Bash run but PowerShell does not. Grok Build's
@@ -441,6 +489,10 @@ S6. **Hook lines on Windows are untested.** Antigravity, Codex (`command` and `c
 S7. **Codex approval can't be read.** Whether Codex trusts our hook is kept inside Codex.
     `doctor` says "Needs your approval" until an event from Codex arrives, and events come from
     the store, which `doctor` doesn't read yet: it passes "no event since added" for every tool.
+    *2026-12-13:* codex 0.177.4 keeps it in `$CODEX_HOME/config.toml` as
+    `[hooks.state."<hooks file>:<event>:0:0"] trusted_hash = "sha256:…"`; the hash is of the
+    entry, as `codex app-server` `hooks/list` reports it. Reading it would need Codex's hashing;
+    not done. The app's first steps for Codex now say to trust the hooks in `/hooks`.
 S8. **`connect` without a tool** connects the tools whose folder exists in the home folder
     (`~/.claude`, `~/.gemini`, `~/.codex`, `~/.cursor` or `~/.grok`); with none, Claude Code.
     It writes only with a yes on a terminal or `--yes`; without a terminal and without `--yes` it
