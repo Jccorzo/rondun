@@ -10,13 +10,13 @@ pub mod updater;
 pub mod wire;
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use desktop_link::{Link, LinkEvent};
 use desktop_model::app::Section;
 use desktop_model::clock::Offset;
-use desktop_model::menu::{MenuAction, menu_with_files};
+use desktop_model::menu::{MenuAction, menu_with_files, with_update};
 use desktop_model::{AppModel, Msg, Out};
 use desktop_native::StatusItem;
 use desktop_views::{Action, Root, UiCallback, brand};
@@ -101,6 +101,30 @@ fn start_core(folders: Option<&platform::Folders>) {
     }
 }
 
+/// Stops the core (it may run an older command) and starts it again from the installed one.
+/// In the background: stopping waits for the core to let its lock go.
+fn restart_core(folders: Option<platform::Folders>) {
+    if std::env::var_os(SOCKET_ENV).is_some_and(|p| !p.is_empty()) {
+        return;
+    }
+    let Some(f) = folders else { return };
+    std::thread::spawn(move || {
+        if platform::stop_core(&f, Duration::from_secs(10)).is_ok() {
+            start_core(Some(&f));
+        }
+    });
+}
+
+/// Starts work for the update in the background; its answers come back as messages.
+fn update_work(
+    folders: Option<platform::Folders>,
+    tx: Sender<Msg>,
+    work: impl FnOnce(&platform::Folders, &Sender<Msg>) + Send + 'static,
+) {
+    let Some(f) = folders else { return };
+    std::thread::spawn(move || work(&f, &tx));
+}
+
 /// Everything the loop owns.
 struct Desk {
     model: AppModel,
@@ -113,6 +137,9 @@ struct Desk {
     first_open_decided: bool,
     last_tick: Millis,
     folders: Option<platform::Folders>,
+    /// The update's answers, from its background threads.
+    updates: Receiver<Msg>,
+    update_tx: Sender<Msg>,
 }
 
 impl Global for Desk {}
@@ -120,6 +147,10 @@ impl Global for Desk {}
 /// Starts the app.
 pub fn run() {
     let folders = platform::Folders::from_env().ok();
+    // A newer app a crash left placed is put in place and opened instead of this one.
+    if updater::finish_at_start(folders.as_ref()) {
+        return;
+    }
     let address = core_address(folders.as_ref());
     start_core(folders.as_ref());
     let at_login = started_at_login();
@@ -150,6 +181,20 @@ pub fn run() {
         };
         model.update(Msg::TrayChanged(tray));
         model.update(read_start_at_login(None));
+        let (update_tx, updates) = channel();
+        // What this copy may update, and the command's version, read in the background; the
+        // first check follows.
+        update_work(folders.clone(), update_tx.clone(), |f, tx| {
+            let reach = updater::reach(Some(f));
+            let command = updater::command_version(&f.command());
+            let version = updater::shown_version(&reach, command.as_deref());
+            let _ = tx.send(Msg::CommandVersion(command));
+            let _ = tx.send(Msg::UpdatesReach {
+                reach,
+                version,
+                now: now(),
+            });
+        });
         cx.set_global(Desk {
             model,
             link,
@@ -160,6 +205,8 @@ pub fn run() {
             first_open_decided: false,
             last_tick: Millis::ZERO,
             folders,
+            updates,
+            update_tx,
         });
         // Started at login with a menu bar item or tray: no window until the person asks.
         if !(at_login && tray == desktop_native::Tray::Shown) {
@@ -205,6 +252,9 @@ fn pump(cx: &mut App) {
         }
         while let Ok(i) = desk.picks.try_recv() {
             picked.push(i);
+        }
+        while let Ok(m) = desk.updates.try_recv() {
+            msgs.push(m);
         }
         if (t - desk.last_tick).0 >= 1000 {
             msgs.push(Msg::Tick { now: t });
@@ -261,6 +311,8 @@ fn pump(cx: &mut App) {
                     now: t,
                 });
             }
+            Some(MenuAction::CheckForUpdates) => msgs.push(Msg::CheckForUpdates { now: t }),
+            Some(MenuAction::Update) => msgs.push(Msg::UpdateNow),
             Some(MenuAction::Quit) => cx.quit(),
             Some(MenuAction::None) | None => {}
         }
@@ -322,6 +374,56 @@ fn apply(cx: &mut App, msg: Msg) {
                 let read = set_start_at_login(on);
                 cx.global_mut::<Desk>().model.update(read);
             }
+            Out::CheckForUpdates { generation } => {
+                let desk = cx.global::<Desk>();
+                update_work(
+                    desk.folders.clone(),
+                    desk.update_tx.clone(),
+                    move |f, tx| {
+                        let answer = updater::check(f);
+                        let _ = tx.send(Msg::UpdateChecked { generation, answer });
+                    },
+                );
+            }
+            Out::RunUpdate { generation } => {
+                let desk = cx.global::<Desk>();
+                update_work(
+                    desk.folders.clone(),
+                    desk.update_tx.clone(),
+                    move |f, tx| {
+                        let end = updater::run_update(f, |step| {
+                            let _ = tx.send(Msg::UpdateStep {
+                                generation,
+                                step: step.clone(),
+                            });
+                        });
+                        let command = updater::command_version(&f.command());
+                        let _ = tx.send(Msg::CommandVersion(command));
+                        let _ = tx.send(Msg::UpdateEnded { generation, end });
+                    },
+                );
+            }
+            Out::Relaunch => {
+                let app = cx
+                    .global::<Desk>()
+                    .folders
+                    .as_ref()
+                    .and_then(|f| f.installed_app().map(std::path::Path::to_owned));
+                match app.map(|a| updater::relaunch(&a)) {
+                    Some(Ok(())) => cx.quit(),
+                    Some(Err(e)) => {
+                        cx.global_mut::<Desk>()
+                            .model
+                            .update(Msg::RelaunchFailed(e.to_string()));
+                    }
+                    None => {
+                        cx.global_mut::<Desk>()
+                            .model
+                            .update(Msg::RelaunchFailed("no home folder".into()));
+                    }
+                }
+            }
+            Out::RestartCore => restart_core(cx.global::<Desk>().folders.clone()),
         }
     }
 }
@@ -331,12 +433,15 @@ fn refresh(cx: &mut App) {
     let t = now();
     let (shell, screen, window, m) = {
         let desk = cx.global::<Desk>();
-        let m = menu_with_files(
-            &desk.model.rows(),
-            desk.model.needs_you(),
-            t,
-            desk.model.offset,
-            desk.model.files_need().is_some(),
+        let m = with_update(
+            menu_with_files(
+                &desk.model.rows(),
+                desk.model.needs_you(),
+                t,
+                desk.model.offset,
+                desk.model.files_need().is_some(),
+            ),
+            desk.model.update.props().menu_rows(),
         );
         (
             desk.model.shell_props(),

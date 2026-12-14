@@ -37,6 +37,7 @@ use crate::login::StartAtLogin;
 use crate::now::{Order, ProjectNames, Row, rows};
 use crate::review::{Folder, Refused, Review, ReviewMove};
 use crate::tray::Tray;
+use crate::updates::{AppUpdate, Reach, UpdateOut};
 use crate::work::{Continue, ContinueMove, WorkScreen, continue_command};
 
 /// The window's sections.
@@ -121,6 +122,19 @@ pub enum Out {
     OpenPath(String),
     /// Show a file in the system's file manager.
     RevealPath(String),
+    /// Read the signed list of versions; answer with [`Msg::UpdateChecked`].
+    CheckForUpdates {
+        generation: u64,
+    },
+    /// Run the update; report with [`Msg::UpdateStep`] and [`Msg::UpdateEnded`].
+    RunUpdate {
+        generation: u64,
+    },
+    /// Open the new app once this process has ended, then quit ([`Msg::RelaunchFailed`] if
+    /// it can't).
+    Relaunch,
+    /// Stop the core and start it again from the installed command.
+    RestartCore,
 }
 
 /// What comes in.
@@ -240,6 +254,34 @@ pub enum Msg {
     },
     OpenPath(String),
     RevealPath(String),
+    /// At start: what this copy may update, and the version it shows.
+    UpdatesReach {
+        reach: Reach,
+        version: String,
+        now: Millis,
+    },
+    /// The installed command's version, as it says (`None`: not installed, or it didn't run).
+    CommandVersion(Option<String>),
+    /// "Check for updates", or "Try again" after a failed check.
+    CheckForUpdates {
+        now: Millis,
+    },
+    /// "Update", or "Try again" after a failed update.
+    UpdateNow,
+    UpdateChecked {
+        generation: u64,
+        /// The version offered, none, or why the list couldn't be read.
+        answer: Result<Option<String>, String>,
+    },
+    UpdateStep {
+        generation: u64,
+        step: rules::update::Update,
+    },
+    UpdateEnded {
+        generation: u64,
+        end: rules::update::Update,
+    },
+    RelaunchFailed(String),
 }
 
 /// The app's state.
@@ -257,6 +299,8 @@ pub struct AppModel {
     pub start_at_login: StartAtLogin,
     /// Project files on this computer.
     pub files: Files,
+    /// Updates of rondun.
+    pub update: AppUpdate,
     /// The last word seen per session, to notify once when one stops or goes quiet.
     seen_words: BTreeMap<SessionId, String>,
     pending: BTreeMap<u64, Target>,
@@ -281,6 +325,7 @@ impl AppModel {
             reduce_motion: false,
             start_at_login: StartAtLogin::default(),
             files: Files::default(),
+            update: AppUpdate::default(),
             seen_words: BTreeMap::new(),
             pending: BTreeMap::new(),
             next_generation: 1,
@@ -478,6 +523,9 @@ impl AppModel {
                     self.connection = Connection::TooOld { core_version };
                     return out;
                 }
+                if self.update.core_is_stale(&core_version) {
+                    out.push(Out::RestartCore);
+                }
                 self.connection = Connection::Connected {
                     core_version,
                     since: now,
@@ -549,6 +597,7 @@ impl AppModel {
             }
             Msg::Tick { now } => {
                 self.now = now;
+                self.update_out(&mut out, |u| u.tick(now));
                 if self.connection.may_write()
                     && !(self.last_poll + Millis(POLL_EVERY_MS)).is_after(now)
                 {
@@ -698,6 +747,24 @@ impl AppModel {
             Msg::SetOrder(order) => self.order = order,
             Msg::TrayChanged(tray) => self.tray = tray,
             Msg::ReduceMotion(on) => self.reduce_motion = on,
+            Msg::UpdatesReach {
+                reach,
+                version,
+                now,
+            } => self.update_out(&mut out, |u| u.set_reach(reach, version, now)),
+            Msg::CommandVersion(version) => {
+                self.update.set_command(version);
+                self.restart_core_if_stale(&mut out);
+            }
+            Msg::CheckForUpdates { now } => self.update_out(&mut out, |u| u.check(now)),
+            Msg::UpdateNow => self.update_out(&mut out, AppUpdate::update),
+            Msg::UpdateChecked { generation, answer } => self.update.checked(generation, answer),
+            Msg::UpdateStep { generation, step } => self.update.step(generation, step),
+            Msg::UpdateEnded { generation, end } => {
+                self.update_out(&mut out, |u| u.ended(generation, end));
+                self.restart_core_if_stale(&mut out);
+            }
+            Msg::RelaunchFailed(why) => self.update.relaunch_failed(why),
             Msg::AskStartAtLogin(to) => {
                 let (next, write) = std::mem::take(&mut self.start_at_login).ask(to);
                 self.start_at_login = next;
@@ -880,6 +947,29 @@ impl AppModel {
         self.files
             .acts
             .insert(key, act.step(ActMove::Send { ask, generation: g }));
+    }
+
+    /// Moves the update and turns what it asks for into the app's effects.
+    fn update_out(
+        &mut self,
+        out: &mut Vec<Out>,
+        mv: impl FnOnce(&mut AppUpdate) -> Option<UpdateOut>,
+    ) {
+        out.extend(mv(&mut self.update).map(|o| match o {
+            UpdateOut::Check { generation } => Out::CheckForUpdates { generation },
+            UpdateOut::Run { generation } => Out::RunUpdate { generation },
+            UpdateOut::Relaunch => Out::Relaunch,
+        }));
+    }
+
+    /// Asks for the core to start again when the one that answers is older than the installed
+    /// command.
+    fn restart_core_if_stale(&mut self, out: &mut Vec<Out>) {
+        if let Connection::Connected { core_version, .. } = &self.connection
+            && self.update.core_is_stale(core_version)
+        {
+            out.push(Out::RestartCore);
+        }
     }
 
     fn repo_of(&self, session: &SessionId) -> Option<RepositoryId> {

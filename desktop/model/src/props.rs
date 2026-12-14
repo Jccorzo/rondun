@@ -60,6 +60,10 @@ pub enum Action {
     OpenPath(String),
     /// Shows a file in the system's file manager.
     RevealPath(String),
+    /// Looks for a newer version of rondun.
+    CheckForUpdates,
+    /// Updates rondun to the version that is ready.
+    Update,
 }
 
 impl Action {
@@ -147,6 +151,8 @@ impl Action {
             },
             Action::OpenPath(path) => Msg::OpenPath(path),
             Action::RevealPath(path) => Msg::RevealPath(path),
+            Action::CheckForUpdates => Msg::CheckForUpdates { now },
+            Action::Update => Msg::UpdateNow,
         })
     }
 }
@@ -329,6 +335,8 @@ pub struct ToolsProps {
     pub tray_line: Option<String>,
     /// Start at login: its line, and the button that changes it.
     pub login: LoginProps,
+    /// rondun's version, and its update.
+    pub update: crate::updates::UpdateProps,
     /// The few settings ("On this Mac").
     pub settings: Vec<String>,
     pub empty: Option<EmptyProps>,
@@ -718,6 +726,7 @@ impl AppModel {
                 turn_on: self.start_at_login.button().is_some_and(|(_, on)| on),
                 failed: self.start_at_login.failure().map(str::to_owned),
             },
+            update: self.update.props(),
             settings: vec![
                 "Notifications: when an agent stops or goes quiet".into(),
                 "Saved work is kept 14 days".into(),
