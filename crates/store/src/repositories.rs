@@ -120,6 +120,55 @@ impl Store {
         })
     }
 
+    /// Records a folder on disk where a repository (or linked plain folder) lives.
+    pub fn record_checkout(&mut self, repository: &str, folder: &str, now: Millis) -> Result<()> {
+        if folder.is_empty() {
+            return Ok(());
+        }
+        self.write(now, |tx| {
+            tx.execute(
+                "INSERT INTO checkouts (repository_id, folder, first_seen_at, last_seen_at)
+                 VALUES (?1, ?2, ?3, ?3)
+                 ON CONFLICT (repository_id, folder) DO UPDATE
+                   SET last_seen_at = max(checkouts.last_seen_at, excluded.last_seen_at)",
+                params![repository, folder, now.0],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Finds the tracked repository or linked plain folder that matches `folder` or is its
+    /// nearest tracked ancestor.
+    pub fn find_repository_by_folder(
+        &mut self,
+        folder: &str,
+        now: Millis,
+    ) -> Result<Option<(RepositoryRow, String)>> {
+        let normalized = folder.replace('\\', "/");
+        let trimmed = normalized.trim_end_matches('/');
+        self.read(now, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "SELECT c.repository_id, c.folder FROM checkouts c ORDER BY length(c.folder) DESC",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let repo_id: String = r.get(0)?;
+                let tracked: String = r.get(1)?;
+                let tracked_norm = tracked.replace('\\', "/");
+                let tracked_trim = tracked_norm.trim_end_matches('/');
+                if trimmed == tracked_trim
+                    || trimmed
+                        .strip_prefix(tracked_trim)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                {
+                    let repo = get(tx, &repo_id)?;
+                    return Ok(Some((repo, tracked)));
+                }
+            }
+            Ok(None)
+        })
+    }
+
     pub fn repositories(&mut self, now: Millis) -> Result<Vec<RepositoryRow>> {
         self.read(now, |tx| {
             let mut stmt = tx.prepare(&format!(

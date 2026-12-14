@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 7;
+pub const VERSION: i64 = 8;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -34,7 +34,37 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (5, version_tool_process),
     (6, version_project_files),
     (7, version_plan_items),
+    (8, version_teams_and_workspace_access),
 ];
+
+/// The SQL that makes version 8 from version 7: cached team names/roles and per-session project
+/// file reads and writes.
+pub fn version_teams_and_workspace_access() -> String {
+    let role = check_in::<rules::people::Role>("role");
+    format!(
+        r#"
+CREATE TABLE teams (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL CHECK (length(name) > 0),
+  role TEXT NOT NULL {role},
+  is_personal INTEGER NOT NULL DEFAULT 0 CHECK (is_personal IN (0, 1)),
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE session_project_access (
+  session_id TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE,
+  path TEXT NOT NULL CHECK (length(path) > 0),
+  access TEXT NOT NULL CHECK (access IN ('read', 'write')),
+  source TEXT NOT NULL CHECK (length(source) > 0),
+  at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, project_id, path, access)
+) STRICT;
+CREATE INDEX session_project_access_session
+  ON session_project_access (session_id, at DESC);
+"#
+    )
+}
 
 /// The SQL that makes version 7 from version 6: the work item each saved plan file names, read
 /// from the file itself, and the item a session was last told the files line for.
@@ -1162,6 +1192,15 @@ INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_
   VALUES ('file-plan-none', 'proj-team', 'personal/plans/2026-12-13-s-aaaaaa.md',
     'personal/plans/2026-12-13-s-aaaaaa.md', 1, 'present', 'ee', 9, 'pending', 'ee', 500);
 UPDATE sessions SET files_line_item = 'item-42' WHERE id = 'sess-working';
+"#,
+        ),
+        (
+            8,
+            r#"
+INSERT INTO teams (id, name, role, is_personal, updated_at)
+  VALUES ('team-1', 'Acme', 'owner', 0, 500);
+INSERT INTO session_project_access (session_id, project_id, path, access, source, at)
+  VALUES ('sess-working', 'proj-team', 'notes/rollout.md', 'write', 'MCP write', 500);
 "#,
         ),
     ];

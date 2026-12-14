@@ -1,0 +1,311 @@
+//! Locally cached team metadata (for display names without raw UUIDs) and per-session project
+//! workspace file reads/writes.
+
+use crate::error::word;
+use crate::{Result, Store};
+use rules::people::Role;
+use rules::{ClosedList, Millis};
+use rusqlite::{OptionalExtension, params};
+
+/// One cached team row from `GET /v0/me`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TeamCacheRow {
+    pub id: String,
+    pub name: String,
+    pub role: Role,
+    pub is_personal: bool,
+    pub updated_at: Millis,
+}
+
+/// One project file read or written by a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionAccessRow {
+    pub session_id: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub path: String,
+    /// `"read"` or `"write"`.
+    pub access: String,
+    pub source: String,
+    pub at: Millis,
+}
+
+impl Store {
+    /// Replaces the local cache of teams the signed-in person belongs to.
+    pub fn save_teams(&mut self, teams: &[TeamCacheRow], now: Millis) -> Result<()> {
+        self.write(now, |tx| {
+            tx.execute("DELETE FROM teams", [])?;
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO teams (id, name, role, is_personal, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for t in teams {
+                stmt.execute(params![
+                    t.id,
+                    t.name,
+                    t.role.as_str(),
+                    i64::from(t.is_personal),
+                    t.updated_at.0
+                ])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Upserts one team in the local cache (for example right after creating a team).
+    pub fn upsert_team(&mut self, team: &TeamCacheRow, now: Millis) -> Result<()> {
+        self.write(now, |tx| {
+            tx.execute(
+                "INSERT INTO teams (id, name, role, is_personal, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (id) DO UPDATE
+                   SET name = excluded.name,
+                       role = excluded.role,
+                       is_personal = excluded.is_personal,
+                       updated_at = excluded.updated_at",
+                params![
+                    team.id,
+                    team.name,
+                    team.role.as_str(),
+                    i64::from(team.is_personal),
+                    team.updated_at.0
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Every cached team, personal workspace first.
+    pub fn cached_teams(&mut self, now: Millis) -> Result<Vec<TeamCacheRow>> {
+        self.read(now, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, name, role, is_personal, updated_at FROM teams
+                 ORDER BY is_personal DESC, name, id",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(TeamCacheRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    role: word(&r.get::<_, String>(2)?)?,
+                    is_personal: r.get::<_, i64>(3)? == 1,
+                    updated_at: Millis(r.get(4)?),
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// Cached display name of `team_id`, if known.
+    pub fn team_name(&mut self, team_id: &str) -> Result<Option<String>> {
+        self.read(Millis(0), |tx| {
+            Ok(tx
+                .query_row("SELECT name FROM teams WHERE id = ?1", [team_id], |r| {
+                    r.get(0)
+                })
+                .optional()?)
+        })
+    }
+
+    /// Records a project file read or write performed by a session.
+    pub fn record_session_access(
+        &mut self,
+        session_id: &str,
+        project_id: &str,
+        path: &str,
+        access: &str,
+        source: &str,
+        now: Millis,
+    ) -> Result<()> {
+        if !matches!(access, "read" | "write") || path.is_empty() || source.is_empty() {
+            return Ok(());
+        }
+        self.write(now, |tx| {
+            // Silently ignore if the session or project row does not exist locally (e.g. a remote
+            // teammate's session).
+            let exists: i64 = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)
+                    AND EXISTS(SELECT 1 FROM projects WHERE id = ?2)",
+                params![session_id, project_id],
+                |r| r.get(0),
+            )?;
+            if exists == 0 {
+                return Ok(());
+            }
+            tx.execute(
+                "INSERT INTO session_project_access (session_id, project_id, path, access, source, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (session_id, project_id, path, access) DO UPDATE
+                   SET source = excluded.source,
+                       at = max(session_project_access.at, excluded.at)",
+                params![session_id, project_id, path, access, source, now.0],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Every project file read or written by one session, newest first.
+    pub fn session_access(&mut self, session_id: &str) -> Result<Vec<SessionAccessRow>> {
+        self.read(Millis(0), |tx| {
+            let mut stmt = tx.prepare_cached(
+                "SELECT a.session_id, a.project_id, p.name, a.path, a.access, a.source, a.at
+                 FROM session_project_access a
+                 JOIN projects p ON p.id = a.project_id
+                 WHERE a.session_id = ?1
+                 ORDER BY a.at DESC, a.path",
+            )?;
+            let mut rows = stmt.query([session_id])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(SessionAccessRow {
+                    session_id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    project_name: r.get(2)?,
+                    path: r.get(3)?,
+                    access: r.get(4)?,
+                    source: r.get(5)?,
+                    at: Millis(r.get(6)?),
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// Every project file access row across all sessions on this machine, newest first.
+    pub fn all_session_access(&mut self, now: Millis) -> Result<Vec<SessionAccessRow>> {
+        self.read(now, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "SELECT a.session_id, a.project_id, p.name, a.path, a.access, a.source, a.at
+                 FROM session_project_access a
+                 JOIN projects p ON p.id = a.project_id
+                 ORDER BY a.at DESC, a.path",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push(SessionAccessRow {
+                    session_id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    project_name: r.get(2)?,
+                    path: r.get(3)?,
+                    access: r.get(4)?,
+                    source: r.get(5)?,
+                    at: Millis(r.get(6)?),
+                });
+            }
+            Ok(out)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RepositorySpec;
+    use rules::session::{Agent, HookEvent};
+
+    #[test]
+    fn teams_cache_and_session_access_round_trip() {
+        let mut store = Store::open_in_memory().unwrap();
+        let t0 = Millis(1_000);
+        store
+            .save_teams(
+                &[
+                    TeamCacheRow {
+                        id: "t-acme".into(),
+                        name: "Acme".into(),
+                        role: Role::Owner,
+                        is_personal: false,
+                        updated_at: t0,
+                    },
+                    TeamCacheRow {
+                        id: "t-personal".into(),
+                        name: "Camilo's Workspace".into(),
+                        role: Role::Owner,
+                        is_personal: true,
+                        updated_at: t0,
+                    },
+                ],
+                t0,
+            )
+            .unwrap();
+        assert_eq!(store.team_name("t-acme").unwrap().as_deref(), Some("Acme"));
+        let list = store.cached_teams(t0).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].is_personal);
+
+        let repo = store
+            .ensure_repository(
+                &RepositorySpec {
+                    root_key: "folder:/Users/camilo/notes".into(),
+                    name: "notes".into(),
+                },
+                t0,
+            )
+            .unwrap();
+        store
+            .record_checkout(&repo.id, "/Users/camilo/notes", t0)
+            .unwrap();
+        let found = store
+            .find_repository_by_folder("/Users/camilo/notes/sub/dir", t0)
+            .unwrap()
+            .expect("ancestor plain folder found");
+        assert_eq!(found.0.id, repo.id);
+        assert_eq!(found.1, "/Users/camilo/notes");
+
+        let proj = store.create_project("p1", "notes", "notes").unwrap();
+        let ev = store
+            .apply_event(
+                &crate::Event {
+                    root_key: repo.root_key.clone(),
+                    repository_name: repo.name.clone(),
+                    agent: api::Word(Agent::ClaudeCode),
+                    external_id: "conv-1".into(),
+                    parent_id: None,
+                    event: api::Word(HookEvent::Start),
+                    reason: None,
+                    attended: Some(true),
+                    at: t0.0,
+                    seq: 1,
+                    paths: Vec::new(),
+                    title: Some("Fix cart".into()),
+                    repeat_key: None,
+                    ran_shell: false,
+                    carries_context: true,
+                    transcript_path: None,
+                    prompt: None,
+                    folder: Some("/Users/camilo/notes".into()),
+                },
+                t0,
+            )
+            .unwrap();
+        let sess_id = ev.session.expect("session created").id;
+        store
+            .record_session_access(
+                &sess_id,
+                &proj.id,
+                "notes/rollout.md",
+                "write",
+                "MCP write",
+                Millis(2_000),
+            )
+            .unwrap();
+        store
+            .record_session_access(
+                &sess_id,
+                &proj.id,
+                "README.md",
+                "read",
+                "Session briefing",
+                Millis(1_500),
+            )
+            .unwrap();
+        let rows = store.session_access(&sess_id).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].path, "notes/rollout.md");
+        assert_eq!(rows[0].access, "write");
+        assert_eq!(rows[1].path, "README.md");
+        assert_eq!(rows[1].access, "read");
+    }
+}

@@ -27,6 +27,7 @@ mod setup;
 pub mod spool;
 mod takeovers;
 mod team;
+mod team_cache;
 mod tool_events;
 mod tool_process;
 
@@ -45,6 +46,7 @@ pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
 pub use setup::SetupChangeRow;
 pub use takeovers::{Restated, TakeoverRow};
 pub use team::TeamCopy;
+pub use team_cache::{SessionAccessRow, TeamCacheRow};
 pub use tool_process::ToolProcess;
 
 use rules::Millis;
