@@ -104,8 +104,8 @@ fn work_row(
     } else {
         format!("{} · {} / {}", r.tool, r.project, r.repo_name)
     };
-    let continue_action =
-        (section == MenuSection::Attention).then(|| MenuAction::ContinueWork(r.session.0.clone()));
+    let continue_action = (section == MenuSection::Attention && r.can_continue())
+        .then(|| MenuAction::ContinueWork(r.session.0.clone()));
     MenuRow {
         text: r.title.clone(),
         detail: if section == MenuSection::Attention {
@@ -224,6 +224,7 @@ pub fn menu_rich(
     let waiting: Vec<&&Row> = by_time
         .iter()
         .filter(|r| r.group == Group::YourTurn)
+        .chain(by_time.iter().filter(|r| r.group == Group::Quiet))
         .collect();
     for r in waiting {
         out.push(work_row(
@@ -333,6 +334,8 @@ mod tests {
     fn a_busy_day_menu_keeps_what_needs_you_and_folds_the_rest() {
         let now = 1_797_163_200_000;
         let mut b: Board = serde_json::from_value(testkit::example("board")).unwrap();
+        let mut q_unclaimed = session("quiet", "q1", now - 11);
+        q_unclaimed.item = None;
         b.sessions = vec![
             session("stopped", "s1", now - 1),
             session("quiet", "s2", now - 2),
@@ -344,6 +347,7 @@ mod tests {
             session("waiting", "y1", now - 8),
             session("waiting", "y2", now - 9),
             session("ended", "e1", now - 10),
+            q_unclaimed,
         ];
         let all = rows([&b], Offset(0), &Default::default());
         let m = menu(&all, 2, Millis(now), Offset(0));
@@ -369,9 +373,10 @@ mod tests {
             attn[0].continue_action,
             Some(MenuAction::ContinueWork("s1".into()))
         );
-        // All 5 working sessions and both waiting sessions are shown without truncation.
+        // All 5 working sessions and waiting + quiet unclaimed sessions are shown cleanly.
         assert_eq!(active.len(), 5);
-        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting.len(), 3);
+        assert!(waiting.iter().all(|r| r.continue_action.is_none()));
         assert!(m.rows.iter().any(|r| r.text == "1 ended today"));
         assert!(m.rows.iter().any(|r| r.text == "History"));
         assert_eq!(m.badge, 2);

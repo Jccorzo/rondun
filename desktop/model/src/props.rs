@@ -512,19 +512,40 @@ pub struct NewFileModalProps {
     pub error: Option<String>,
 }
 
-/// Props for the Start a Plan / New Plan modal.
+/// One provider pill in the Start a Plan composer.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct PlanProviderChoice {
+    pub word: String,
+    pub label: String,
+    pub selected: bool,
+    pub connected: bool,
+    pub is_gui: bool,
+}
+
+/// Props for the Start a Plan / New Plan composer modal.
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct NewPlanModalProps {
     pub projects: Vec<ProjectChoiceProps>,
     pub selected_project: Option<String>,
+    /// True when the selected project is shared with a team (visibility toggle only applies then).
+    pub selected_project_is_team: bool,
     pub title: String,
     pub steps: String,
     pub shared: bool,
     pub preview_path: String,
+    /// Number of checklist steps entered by the user (`0` when blank).
+    pub parsed_step_count: u32,
+    /// True when the user wrote/pasted structured Markdown headings or checkboxes.
+    pub custom_markdown: bool,
+    /// Short folder/project basename where the provider runs (e.g. `rondun`).
+    pub launch_target_name: Option<String>,
     pub launch_folder: Option<String>,
-    /// `(word, label, selected)` for each coding provider.
-    pub providers: Vec<(String, String, bool)>,
+    /// Honest 1-line description of what clicking Start will do.
+    pub launch_hint: String,
+    pub providers: Vec<PlanProviderChoice>,
+    pub selected_provider_word: String,
     pub selected_provider_name: String,
+    pub selected_provider_is_gui: bool,
     pub can_submit: bool,
     pub busy: bool,
     pub error: Option<String>,
@@ -622,8 +643,10 @@ pub struct RowProps {
     pub plan: Option<PlanProgressProps>,
     /// Quiet muted workspace activity line, e.g. `"writing shop, reading brand"`.
     pub workspace_line: Option<String>,
-    /// True when the row needs attention and can be handed over right away.
+    /// True when the row sits in the Needs you group.
     pub needs_attention: bool,
+    /// True when the row has an active item that allows handover (`Action::TakeOver`).
+    pub can_continue: bool,
     /// Suggested target provider word for quick handover button (e.g. `"antigravity"`).
     pub suggested_target: Option<String>,
 }
@@ -688,6 +711,7 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         })
         .next();
     let needs_attention = r.group == Group::NeedsYou;
+    let can_continue = needs_attention && r.can_continue() && m.connection.may_write();
     let is_local_repo = m.repositories.data().is_some_and(|list| {
         list.repositories
             .iter()
@@ -725,6 +749,7 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         plan,
         workspace_line,
         needs_attention,
+        can_continue,
         suggested_target,
     }
 }
@@ -1424,29 +1449,69 @@ impl AppModel {
             })
             .collect();
         projects.sort_by(|a, b| a.name.cmp(&b.name));
+        let selected_view = self
+            .new_plan
+            .project
+            .as_ref()
+            .and_then(|p| self.files.project(p));
+        let selected_project_is_team =
+            selected_view.is_some_and(|v| v.home.known() != Some(rules::repository::Home::Machine));
+        let shared = selected_project_is_team && self.new_plan.shared;
         let date = if self.new_plan.date.is_empty() {
             crate::clock::iso_date(self.now, self.offset)
         } else {
             self.new_plan.date.clone()
         };
-        let preview_path =
-            crate::work::plan_file_path(&date, &self.new_plan.title, self.new_plan.shared);
+        let preview_path = crate::work::plan_file_path(&date, &self.new_plan.title, shared);
+        let parsed_step_count =
+            crate::work::count_user_plan_steps(&self.new_plan.title, &self.new_plan.steps);
+        let custom_markdown = crate::work::has_markdown_structure(&self.new_plan.steps);
         let launch_folder = self
             .new_plan
             .project
             .as_ref()
             .and_then(|p| self.launch_folder_for_project(p));
-        let mut providers: Vec<(String, String, bool)> = Agent::ALL
+        let launch_target_name = launch_folder
+            .as_deref()
+            .and_then(|f| {
+                f.trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| selected_view.map(|v| v.project.name.clone()));
+        let is_connected = |a: Agent| {
+            self.tool_views().iter().any(|t| {
+                t.tool.known() == Some(a)
+                    && matches!(
+                        t.connection.known(),
+                        Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)
+                    )
+            })
+        };
+        let mut providers: Vec<PlanProviderChoice> = Agent::ALL
             .iter()
-            .map(|a| {
-                (
-                    a.as_str().to_owned(),
-                    a.label().to_owned(),
-                    *a == self.new_plan.provider,
-                )
+            .map(|a| PlanProviderChoice {
+                word: a.as_str().to_owned(),
+                label: a.label().to_owned(),
+                selected: *a == self.new_plan.provider,
+                connected: is_connected(*a),
+                is_gui: *a == Agent::Antigravity,
             })
             .collect();
-        providers.sort_by(|a, b| a.1.cmp(&b.1));
+        providers.sort_by(|a, b| {
+            b.connected
+                .cmp(&a.connected)
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        let selected_provider_is_gui = self.new_plan.provider == Agent::Antigravity;
+        let target_label = launch_target_name.as_deref().unwrap_or("project folder");
+        let launch_hint = if selected_provider_is_gui {
+            format!("Copies prompt & opens {target_label}")
+        } else {
+            format!("Opens Terminal in {target_label}")
+        };
         NewPlanModalProps {
             projects,
             selected_project: self
@@ -1454,13 +1519,20 @@ impl AppModel {
                 .project
                 .as_ref()
                 .map(|p| p.as_str().to_owned()),
+            selected_project_is_team,
             title: self.new_plan.title.clone(),
             steps: self.new_plan.steps.clone(),
-            shared: self.new_plan.shared,
+            shared,
             preview_path,
+            parsed_step_count,
+            custom_markdown,
+            launch_target_name,
             launch_folder,
+            launch_hint,
             providers,
+            selected_provider_word: self.new_plan.provider.as_str().to_owned(),
             selected_provider_name: self.new_plan.provider.label().to_owned(),
+            selected_provider_is_gui,
             can_submit: self.new_plan.project.is_some()
                 && !self.new_plan.title.trim().is_empty()
                 && !self.new_plan.busy

@@ -182,7 +182,7 @@ pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
                         .text_color(c(pal.ink_3))
                         .child(r.short_time.clone()),
                 )
-                .child(if r.needs_attention {
+                .child(if r.can_continue {
                     h_flex()
                         .id(SharedString::from(format!("quick-continue-{}", r.id)))
                         .h(px(26.))

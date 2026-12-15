@@ -4,7 +4,7 @@
 
 use desktop_model::props::{Action, ScreenProps, ShellProps};
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
@@ -74,8 +74,9 @@ struct Inputs {
     new_file_path: Entity<InputState>,
     new_file_content: Entity<InputState>,
     new_plan_title: Entity<InputState>,
-    new_plan_steps: Entity<InputState>,
+    new_plan_steps: Entity<TextareaState>,
     last_synced: LastSynced,
+    was_new_plan_open: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -130,12 +131,13 @@ impl Root {
         let create_team_name = make("e.g. Acme Engineering", window, cx);
         let new_file_path = make("notes/architecture.md", window, cx);
         let new_file_content = make("Optional first line or heading", window, cx);
-        let new_plan_title = make("e.g. Add Stripe webhook retries", window, cx);
-        let new_plan_steps = make(
-            "Optional steps separated by ; (e.g. Verify signature; Add queue; Tests)",
-            window,
-            cx,
-        );
+        let new_plan_title = make("Plan title — what are you building?", window, cx);
+        let new_plan_steps = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Outline the goal, paste Markdown, or list steps (one per line)…")
+                .soft_wrap(true)
+                .auto_grow(6, 12)
+        });
 
         let mut subs = Vec::new();
         let bind =
@@ -225,24 +227,47 @@ impl Root {
             window,
             cx,
         );
-        bind(
-            &mut subs,
-            &new_plan_title,
-            Action::SetNewPlanTitle,
-            Some(Action::CreateNewPlan(true)),
-            self.on_action.clone(),
-            window,
-            cx,
-        );
-        bind(
-            &mut subs,
-            &new_plan_steps,
-            Action::SetNewPlanSteps,
-            Some(Action::CreateNewPlan(true)),
-            self.on_action.clone(),
-            window,
-            cx,
-        );
+        // Title Enter moves focus into the multi-line plan body instead of launching prematurely.
+        {
+            let cb = self.on_action.clone();
+            let steps_for_focus = new_plan_steps.clone();
+            subs.push(cx.subscribe_in(
+                &new_plan_title,
+                window,
+                move |_root, state, event, window, cx| match event {
+                    InputEvent::Change => {
+                        let val = state.read(cx).value().to_string();
+                        let cb = cb.clone();
+                        window.defer(cx, move |window, cx| {
+                            cb.emit(Action::SetNewPlanTitle(val), window, cx);
+                        });
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        let steps = steps_for_focus.clone();
+                        window.defer(cx, move |window, cx| {
+                            steps.update(cx, |s, cx| s.focus(window, cx));
+                        });
+                    }
+                    _ => {}
+                },
+            ));
+        }
+        {
+            let cb = self.on_action.clone();
+            subs.push(cx.subscribe_in(
+                &new_plan_steps,
+                window,
+                move |_root, state, event, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let val = state.read(cx).value().to_string();
+                        let cb = cb.clone();
+                        window.defer(cx, move |window, cx| {
+                            cb.emit(Action::SetNewPlanSteps(val), window, cx);
+                        });
+                    }
+                },
+            ));
+        }
 
         self.inputs = Some(Inputs {
             file_search,
@@ -254,6 +279,7 @@ impl Root {
             new_plan_title,
             new_plan_steps,
             last_synced: LastSynced::default(),
+            was_new_plan_open: false,
             _subs: subs,
         });
     }
@@ -346,16 +372,28 @@ impl Root {
             window,
             cx,
         );
-        sync(
-            &inputs.new_plan_steps,
-            &mut inputs.last_synced.new_plan_steps,
-            self.shell
-                .new_plan
-                .as_ref()
-                .map_or("", |m| m.steps.as_str()),
-            window,
-            cx,
-        );
+        let steps_want = self
+            .shell
+            .new_plan
+            .as_ref()
+            .map_or("", |m| m.steps.as_str());
+        if inputs.last_synced.new_plan_steps.as_str() != steps_want {
+            inputs.last_synced.new_plan_steps = steps_want.to_owned();
+            if inputs.new_plan_steps.read(cx).value().as_str() != steps_want {
+                let text = steps_want.to_owned();
+                inputs
+                    .new_plan_steps
+                    .update(cx, |s, cx| s.set_value(text, window, cx));
+            }
+        }
+        let is_new_plan_open = self.shell.new_plan.is_some();
+        if is_new_plan_open && !inputs.was_new_plan_open {
+            let title = inputs.new_plan_title.clone();
+            window.defer(cx, move |window, cx| {
+                title.update(cx, |s, cx| s.focus(window, cx));
+            });
+        }
+        inputs.was_new_plan_open = is_new_plan_open;
     }
 }
 
@@ -413,25 +451,32 @@ impl Render for Root {
                 .with(
                     "new-plan-title",
                     Input::new(&inputs.new_plan_title)
-                        .small()
+                        .appearance(false)
+                        .large()
                         .w_full()
                         .into_any_element(),
                 )
                 .with(
                     "new-plan-steps",
-                    Input::new(&inputs.new_plan_steps)
-                        .small()
+                    Textarea::new(&inputs.new_plan_steps)
+                        .appearance(false)
                         .w_full()
                         .into_any_element(),
                 );
         }
-        let esc_cb = self.on_action.clone();
+        let key_cb = self.on_action.clone();
+        let new_plan_can_submit = self.shell.new_plan.as_ref().is_some_and(|m| m.can_submit);
         div()
             .size_full()
             .track_focus(&focus)
             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
-                    esc_cb.emit(Action::DismissOverlay, window, cx);
+                    key_cb.emit(Action::DismissOverlay, window, cx);
+                } else if new_plan_can_submit
+                    && ev.keystroke.key == "enter"
+                    && (ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control)
+                {
+                    key_cb.emit(Action::CreateNewPlan(true), window, cx);
                 }
             })
             .child(render_window(

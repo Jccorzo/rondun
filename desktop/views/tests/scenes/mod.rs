@@ -830,6 +830,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("files-history", files_history()),
         ("work-with-plan", work_with_plan()),
         ("now-files-need-you", now_files_need_you()),
+        ("new-plan-modal", new_plan_modal()),
     ]
 }
 
@@ -1015,7 +1016,8 @@ pub fn new_plan_modal() -> Scene {
         now,
     });
     s.send(Msg::SetNewPlanSteps(
-        "Verify signature; Add exponential backoff; Write integration tests".into(),
+        "Verify Stripe webhook signature\nAdd exponential backoff queue for failed deliveries\nWrite integration tests for retry exhaustion"
+            .into(),
     ));
     s
 }

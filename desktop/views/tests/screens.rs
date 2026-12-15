@@ -414,11 +414,7 @@ fn files_repos_tab() {
 }
 
 fn new_plan_modal() {
-    check(
-        "new-plan-modal",
-        scenes::new_plan_modal(),
-        &["Start a plan"],
-    );
+    check("new-plan-modal", scenes::new_plan_modal(), &["New plan"]);
 }
 
 /// Regression test for the v0.1.6 crash when typing in Create Team (or any Root modal input):

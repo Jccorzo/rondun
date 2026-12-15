@@ -283,35 +283,87 @@ pub fn plan_file_path(date: &str, title: &str, shared: bool) -> String {
     }
 }
 
+/// True when the user wrote or pasted structured Markdown (headings or task checkboxes)
+/// that should be preserved verbatim rather than rewritten as flat step lines.
+pub fn has_markdown_structure(raw: &str) -> bool {
+    raw.lines().any(|line| {
+        let t = line.trim_start();
+        t.starts_with('#')
+            || t.starts_with("- [ ] ")
+            || t.starts_with("- [x] ")
+            || t.starts_with("- [X] ")
+            || t.starts_with("* [ ] ")
+            || t.starts_with("* [x] ")
+            || t.starts_with("* [X] ")
+    })
+}
+
+fn strip_list_prefix(s: &str) -> &str {
+    for prefix in [
+        "- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "* [X] ", "- ", "* ", "• ",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return rest.trim();
+        }
+    }
+    let bytes = s.as_bytes();
+    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 && digits + 1 < bytes.len() && matches!(bytes[digits], b'.' | b')') {
+        let rest = &s[digits + 1..];
+        if rest.starts_with(' ') || rest.starts_with('\t') {
+            return rest.trim();
+        }
+    }
+    s
+}
+
 /// Formats a structured Markdown plan file that `rules::project_file::parse_plan_steps` reads
-/// cleanly from the very first save.
-pub fn format_plan_markdown(title: &str, steps_raw: &str) -> String {
+/// cleanly from the very first save. Preserves pasted Markdown structure, turns plain lines
+/// (or semicolon-separated one-liners) into checklists, and emits a clean draft when blank.
+pub fn format_plan_markdown(title: &str, body_raw: &str) -> String {
     let heading = title.trim();
     let heading = if heading.is_empty() {
         "New plan"
     } else {
         heading
     };
-    let steps: Vec<String> = steps_raw
-        .split(['\n', ';'])
-        .map(|raw| {
-            let mut s = raw.trim();
-            for prefix in ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "- ", "* "] {
-                if let Some(rest) = s.strip_prefix(prefix) {
-                    s = rest.trim();
-                    break;
-                }
-            }
-            s
-        })
+    let trimmed_body = body_raw.trim();
+    if trimmed_body.is_empty() {
+        return format!(
+            "# {heading}\n\n## Plan\n- [ ] Inspect the codebase and draft concrete implementation steps\n"
+        );
+    }
+    if has_markdown_structure(trimmed_body) {
+        let first_line = trimmed_body
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .map(str::trim_start)
+            .unwrap_or("");
+        let mut md = if first_line.starts_with("# ") {
+            trimmed_body.to_owned()
+        } else {
+            format!("# {heading}\n\n{trimmed_body}")
+        };
+        if !md.ends_with('\n') {
+            md.push('\n');
+        }
+        return md;
+    }
+    let single_line = !trimmed_body.contains('\n');
+    let chunks: Vec<&str> = if single_line && trimmed_body.contains(';') {
+        trimmed_body.split(';').collect()
+    } else {
+        trimmed_body.lines().collect()
+    };
+    let steps: Vec<String> = chunks
+        .into_iter()
+        .map(|raw| strip_list_prefix(raw.trim()))
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect();
     let mut md = format!("# {heading}\n\n## Plan\n");
     if steps.is_empty() {
-        md.push_str("- [ ] Inspect the codebase and confirm scope\n");
-        md.push_str("- [ ] Implement the changes\n");
-        md.push_str("- [ ] Verify with tests\n");
+        md.push_str("- [ ] Inspect the codebase and draft concrete implementation steps\n");
     } else {
         for step in steps {
             md.push_str(&format!("- [ ] {step}\n"));
@@ -320,11 +372,31 @@ pub fn format_plan_markdown(title: &str, steps_raw: &str) -> String {
     md
 }
 
+/// Counts checklist steps written by the user (`0` when the body is blank).
+pub fn count_user_plan_steps(title: &str, body_raw: &str) -> u32 {
+    if body_raw.trim().is_empty() {
+        return 0;
+    }
+    let md = format_plan_markdown(title, body_raw);
+    rules::project_file::parse_plan_steps(&md).steps.len() as u32
+}
+
 /// The prompt sent to a provider to begin implementing a saved plan file.
 pub fn plan_start_prompt(plan_full_path: &str) -> String {
-    format!(
-        "Read and implement the plan at {plan_full_path}. Work through each unchecked step and mark steps [x] in that plan file as you finish them."
-    )
+    plan_start_prompt_for(plan_full_path, true)
+}
+
+/// Prompt tailored to whether the user already wrote steps or left a blank draft to flesh out.
+pub fn plan_start_prompt_for(plan_full_path: &str, has_steps: bool) -> String {
+    if has_steps {
+        format!(
+            "Read and implement the plan at {plan_full_path}. Work through each unchecked step and mark steps [x] in that plan file as you finish them."
+        )
+    } else {
+        format!(
+            "Read the plan draft at {plan_full_path}, inspect the codebase, write concrete checklist steps (- [ ]) into that file, and mark each step [x] as you complete it."
+        )
+    }
 }
 
 fn shell_quote(s: &str) -> String {
@@ -342,7 +414,16 @@ fn shell_quote(s: &str) -> String {
 /// Returns `None` for GUI-first providers (Antigravity) where copying the prompt and opening the
 /// project folder is the cleanest flow.
 pub fn plan_start_command(tool: Agent, folder: &str, plan_full_path: &str) -> Option<String> {
-    let prompt = plan_start_prompt(plan_full_path);
+    plan_start_command_for(tool, folder, plan_full_path, true)
+}
+
+pub fn plan_start_command_for(
+    tool: Agent,
+    folder: &str,
+    plan_full_path: &str,
+    has_steps: bool,
+) -> Option<String> {
+    let prompt = plan_start_prompt_for(plan_full_path, has_steps);
     match tool {
         Agent::ClaudeCode => Some(format!("claude {}", shell_quote(&prompt))),
         Agent::Codex => Some(format!(
@@ -484,21 +565,37 @@ mod tests {
 
         let md = format_plan_markdown(
             "Webhook retries",
-            "Verify signature; - [ ] Add backoff; Tests",
+            "1. Verify signature\n- Add backoff\nTests",
         );
         let parsed = rules::project_file::parse_plan_steps(&md);
         assert_eq!(parsed.steps.len(), 3);
         assert_eq!(parsed.steps[0].text, "Verify signature");
         assert_eq!(parsed.steps[1].text, "Add backoff");
         assert_eq!(parsed.steps[2].text, "Tests");
+        assert_eq!(
+            count_user_plan_steps("Webhook retries", "1. Verify\n2. Test"),
+            2
+        );
+        assert_eq!(count_user_plan_steps("Webhook retries", ""), 0);
+
+        let semi = format_plan_markdown("Webhook retries", "Verify; Backoff; Tests");
+        assert_eq!(rules::project_file::parse_plan_steps(&semi).steps.len(), 3);
+
+        let pasted = format_plan_markdown("Auth", "## Scope\n- [ ] Add PKCE\n- [x] Research");
+        assert!(pasted.starts_with("# Auth\n\n## Scope\n"));
+        assert_eq!(
+            rules::project_file::parse_plan_steps(&pasted).steps.len(),
+            2
+        );
 
         let default_md = format_plan_markdown("Fix bug", "");
         assert_eq!(
             rules::project_file::parse_plan_steps(&default_md)
                 .steps
                 .len(),
-            3
+            1
         );
+        assert!(plan_start_prompt_for("/p.md", false).contains("write concrete checklist steps"));
 
         let claude = plan_start_command(
             Agent::ClaudeCode,

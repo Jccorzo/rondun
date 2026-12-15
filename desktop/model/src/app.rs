@@ -48,7 +48,7 @@ use crate::tray::Tray;
 use crate::updates::{AppUpdate, Reach, UpdateOut};
 use crate::work::{
     Continue, ContinueMove, WorkScreen, WorkTab, continue_command, format_plan_markdown,
-    plan_file_path, plan_start_command, plan_start_prompt,
+    plan_file_path, plan_start_command_for, plan_start_prompt_for,
 };
 
 /// The window's sections.
@@ -173,6 +173,7 @@ pub enum Target {
     ProjectPlanCreate {
         project: ProjectId,
         launch_provider: Option<Agent>,
+        has_steps: bool,
     },
     /// Move a plan or file from one project into another.
     ProjectFileMove {
@@ -1373,6 +1374,7 @@ impl AppModel {
         project: &ProjectId,
         rel_path: &str,
         provider: Agent,
+        has_steps: bool,
     ) {
         let Some(v) = self.files.project(project) else {
             return;
@@ -1381,7 +1383,7 @@ impl AppModel {
         let work_folder = self
             .launch_folder_for_project(project)
             .unwrap_or_else(|| v.folder.clone());
-        match plan_start_command(provider, &work_folder, &plan_full) {
+        match plan_start_command_for(provider, &work_folder, &plan_full, has_steps) {
             Some(command) => {
                 out.push(Out::OpenTerminal {
                     folder: work_folder,
@@ -1389,7 +1391,7 @@ impl AppModel {
                 });
             }
             None => {
-                out.push(Out::Copy(plan_start_prompt(&plan_full)));
+                out.push(Out::Copy(plan_start_prompt_for(&plan_full, has_steps)));
                 if !work_folder.is_empty() {
                     out.push(Out::OpenPath(work_folder));
                 }
@@ -2088,7 +2090,14 @@ impl AppModel {
             }
             Msg::CloseNewPlan => self.new_plan.open = false,
             Msg::SetNewPlanProject(p) => {
+                let is_team = self
+                    .files
+                    .project(&p)
+                    .is_some_and(|v| v.home.known() != Some(rules::repository::Home::Machine));
                 self.new_plan.project = Some(p);
+                if !is_team {
+                    self.new_plan.shared = false;
+                }
                 self.new_plan.error = None;
             }
             Msg::SetNewPlanTitle(t) => {
@@ -2115,7 +2124,13 @@ impl AppModel {
                     } else {
                         self.new_plan.date.clone()
                     };
-                    let path = plan_file_path(&date, &title, self.new_plan.shared);
+                    let is_team = self
+                        .files
+                        .project(&project)
+                        .is_some_and(|v| v.home.known() != Some(rules::repository::Home::Machine));
+                    let shared = is_team && self.new_plan.shared;
+                    let path = plan_file_path(&date, &title, shared);
+                    let has_steps = !self.new_plan.steps.trim().is_empty();
                     let content = format_plan_markdown(&title, &self.new_plan.steps);
                     let launch_provider = launch.then_some(self.new_plan.provider);
                     let body = LocalFileCreate { path, content };
@@ -2124,6 +2139,7 @@ impl AppModel {
                         Target::ProjectPlanCreate {
                             project: project.clone(),
                             launch_provider,
+                            has_steps,
                         },
                         "local_project_file_create",
                         &[project.as_str()],
@@ -2136,7 +2152,7 @@ impl AppModel {
                 file_path,
                 provider,
             } => {
-                self.launch_plan_in_provider(&mut out, &project, &file_path, provider);
+                self.launch_plan_in_provider(&mut out, &project, &file_path, provider, true);
             }
             Msg::ToggleTeamMenu => self.team_menu_open = !self.team_menu_open,
             Msg::CloseTeamMenu => self.team_menu_open = false,
@@ -2924,6 +2940,7 @@ impl AppModel {
             Target::ProjectPlanCreate {
                 project,
                 launch_provider,
+                has_steps,
             } => {
                 self.new_plan.busy = false;
                 match parse::<One<api::project::LocalFileView>>(result) {
@@ -2949,7 +2966,9 @@ impl AppModel {
                         self.read_versions(out, now);
                         self.read_content(out, now);
                         if let Some(provider) = launch_provider {
-                            self.launch_plan_in_provider(out, &project, &rel_path, provider);
+                            self.launch_plan_in_provider(
+                                out, &project, &rel_path, provider, has_steps,
+                            );
                         }
                     }
                     Err((f, _)) => {

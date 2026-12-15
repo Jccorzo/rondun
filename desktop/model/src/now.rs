@@ -17,11 +17,13 @@ use crate::style::{StateFacts, StateStyle, state_style};
 /// The groups of Now, in the order they show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, HotValue)]
 pub enum Group {
-    /// Stopped or no news.
+    /// Stopped (rate limit, billing, error), or went quiet while holding work.
     NeedsYou,
     Working,
     /// The agent finished its turn and waits for the next message.
     YourTurn,
+    /// Went quiet with no active item or claim (e.g. an older chat you finished or closed).
+    Quiet,
     /// A word this version doesn't know.
     Other,
     /// Ended or continued elsewhere: History, not Now.
@@ -34,14 +36,17 @@ impl Group {
             Group::NeedsYou => "Needs you",
             Group::Working => "Working",
             Group::YourTurn => "Your turn",
+            Group::Quiet => "Quiet",
             Group::Other => "Other",
             Group::Ended => "Ended",
         }
     }
 
-    fn of(word: Option<SessionWord>) -> Group {
+    fn of(word: Option<SessionWord>, has_work: bool) -> Group {
         match word {
-            Some(SessionWord::Stopped | SessionWord::Quiet) => Group::NeedsYou,
+            Some(SessionWord::Stopped) => Group::NeedsYou,
+            Some(SessionWord::Quiet) if has_work => Group::NeedsYou,
+            Some(SessionWord::Quiet) => Group::Quiet,
             Some(SessionWord::Working) => Group::Working,
             Some(SessionWord::Waiting) => Group::YourTurn,
             Some(SessionWord::TakenOver | SessionWord::Ended) => Group::Ended,
@@ -101,6 +106,15 @@ impl Row {
     pub fn since(&self, now: Millis) -> String {
         length(now - self.last_event_at)
     }
+
+    /// True when the core allows taking over this session's item right now (`Action::TakeOver`).
+    pub fn can_continue(&self) -> bool {
+        self.item_view.as_ref().is_some_and(|i| {
+            i.actions
+                .iter()
+                .any(|a| a.action.known() == Some(rules::actions::Action::TakeOver) && a.allowed)
+        })
+    }
 }
 
 /// Fallback prefix when a session has neither an item nor a captured prompt title yet.
@@ -158,7 +172,7 @@ pub fn rows<'a>(
                     .get(&board.repository.id)
                     .unwrap_or(&board.repository.name)
                     .clone(),
-                group: Group::of(s.word.known()),
+                group: Group::of(s.word.known(), item.is_some()),
                 style,
                 last_event_at: s.last_event_at.into(),
                 ended_at: s.ended_at.map(Into::into),
@@ -247,19 +261,22 @@ mod tests {
     #[test]
     fn needs_you_comes_first_and_ended_work_goes_to_history() {
         let mut b = board();
+        let mut quiet_no_work = with_session("quiet", "f", 0);
+        quiet_no_work.item = None;
         b.sessions = vec![
             with_session("working", "a", 3),
             with_session("stopped", "b", 1),
             with_session("waiting", "c", 2),
             with_session("ended", "d", 4),
             with_session("quiet", "e", 0),
+            quiet_no_work,
         ];
         let all = rows([&b], Offset(0), &ProjectNames::new());
-        let now: Vec<_> = now_rows(all.clone(), Order::NeedsYouFirst)
-            .into_iter()
-            .map(|r| r.session.0)
-            .collect();
-        assert_eq!(now, ["b", "e", "a", "c"]);
+        let ordered = now_rows(all.clone(), Order::NeedsYouFirst);
+        let now: Vec<_> = ordered.iter().map(|r| r.session.0.as_str()).collect();
+        assert_eq!(now, ["b", "e", "a", "c", "f"]);
+        assert_eq!(ordered.last().unwrap().group, Group::Quiet);
+        assert!(!ordered.last().unwrap().can_continue());
         let hist: Vec<_> = history_rows(all).into_iter().map(|r| r.session.0).collect();
         assert_eq!(hist, ["d"]);
         assert_eq!(needs_you([&b]), b.counts.needs_you);
