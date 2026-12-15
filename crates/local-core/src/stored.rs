@@ -106,6 +106,7 @@ impl StoreLocal {
         self.with(|s, now| {
             let drained = s.drain_spool(spool, now).map(|d| d.done).unwrap_or(0);
             let swept = s.sweep_claims(now).unwrap_or(0);
+            let _ = s.sweep_stops(now);
             drained + swept > 0
         })
     }

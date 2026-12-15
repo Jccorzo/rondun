@@ -65,6 +65,7 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
     runtime.block_on(async move {
         let listener = platform::socket::CoreListener::bind(folders.core_address(), &lock)
             .map_err(|e| format!("the core's socket {}: {e}", folders.core_address()))?;
+        crate::fence::restart(local.clone(), folders, &lock).map_err(|e| e.to_string())?;
         let routes = LocalRoutes {
             setup: Setup::for_machine(folders).map_err(|e| e.to_string()),
             facts: local.clone(),

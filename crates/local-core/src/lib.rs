@@ -25,6 +25,7 @@ pub mod backoff;
 pub mod codex_trust;
 pub mod config;
 pub mod daemon;
+pub mod fence;
 pub mod files;
 pub mod local;
 pub mod local_routes;
