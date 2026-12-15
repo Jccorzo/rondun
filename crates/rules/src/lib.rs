@@ -34,8 +34,10 @@ pub mod project_file;
 pub mod refusal;
 pub mod repository;
 pub mod session;
+pub mod settings;
 pub mod setup;
 pub mod sql;
+pub mod stop;
 pub mod takeover;
 pub mod time;
 pub mod update;
@@ -171,6 +173,12 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<session::PauseReason>(),
         info::<session::SessionStatus>(),
         info::<session::SessionWord>(),
+        info::<stop::StopKind>(),
+        info::<stop::StopState>(),
+        info::<settings::ContinueWith>(),
+        info::<settings::TeamFeatures>(),
+        info::<settings::ShareCounts>(),
+        info::<settings::PilotPhase>(),
         info::<item::Source>(),
         info::<item::TrackerState>(),
         info::<item::Intake>(),

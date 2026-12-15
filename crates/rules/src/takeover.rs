@@ -207,11 +207,36 @@ pub fn edits_wait_for_confirm(mine: Option<TakeoverState>) -> bool {
     mine == Some(TakeoverState::Accepted)
 }
 
+/// A restatement alone cannot release the test gate.
+pub fn edits_wait_for_tests(mine: Option<TakeoverState>, tests_seen: bool) -> bool {
+    !tests_seen
+        && matches!(
+            mine,
+            Some(TakeoverState::Accepted | TakeoverState::Confirmed)
+        )
+}
+
+pub fn tests_required(command: &str) -> Refusal {
+    Refusal::with_message(Code::WrongState, format!("Run the tests first: {command}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ClosedList;
     use crate::people::Role;
+
+    #[test]
+    fn restating_does_not_release_the_test_gate() {
+        assert!(!edits_wait_for_tests(None, false));
+        for &state in TakeoverState::ALL {
+            assert!(!edits_wait_for_tests(Some(state), true));
+            assert_eq!(
+                edits_wait_for_tests(Some(state), false),
+                matches!(state, TakeoverState::Accepted | TakeoverState::Confirmed)
+            );
+        }
+    }
 
     fn actor(surface: Surface, role: Role, is_holders_person: bool) -> Actor {
         Actor {

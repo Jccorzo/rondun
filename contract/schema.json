@@ -1523,6 +1523,89 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "ContinueStart": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "stop": {
+              "type": "string"
+            },
+            "with": {
+              "$ref": "#/$defs/Agent"
+            }
+          },
+          "required": [
+            "stop",
+            "with"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "session": {
+              "$ref": "#/$defs/SessionId"
+            },
+            "with": {
+              "$ref": "#/$defs/Agent"
+            }
+          },
+          "required": [
+            "session",
+            "with"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ContinueStarted": {
+      "properties": {
+        "folder": {
+          "type": "string"
+        },
+        "launch": {
+          "type": "string"
+        },
+        "script": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "launch",
+        "script",
+        "folder"
+      ],
+      "type": "object"
+    },
+    "ContinueWith": {
+      "enum": [
+        "ask",
+        "claude-code",
+        "antigravity",
+        "cursor",
+        "codex"
+      ],
+      "type": "string",
+      "x-labels": {
+        "antigravity": "Antigravity",
+        "ask": "Ask each time",
+        "claude-code": "Claude Code",
+        "codex": "Codex",
+        "cursor": "Grok Build"
+      }
+    },
+    "ContinueWithOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContinueWith"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "ConversationAccess": {
       "enum": [
         "included",
@@ -1656,6 +1739,19 @@
           "properties": {
             "about": {
               "const": "note",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MachineSettings",
+          "properties": {
+            "about": {
+              "const": "machine_settings",
               "type": "string"
             }
           },
@@ -4794,6 +4890,24 @@
       ],
       "type": "object"
     },
+    "LocalStops": {
+      "properties": {
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "stops": {
+          "items": {
+            "$ref": "#/$defs/StopView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "stops"
+      ],
+      "type": "object"
+    },
     "LookupAnswer": {
       "description": "What `sync_lookup` found.",
       "properties": {
@@ -4870,6 +4984,60 @@
       "required": [
         "id",
         "name"
+      ],
+      "type": "object"
+    },
+    "MachineSettings": {
+      "properties": {
+        "continue_with": {
+          "$ref": "#/$defs/ContinueWithOrUnknown"
+        },
+        "pilot_phase": {
+          "$ref": "#/$defs/PilotPhaseOrUnknown"
+        },
+        "share_counts": {
+          "$ref": "#/$defs/ShareCountsOrUnknown"
+        },
+        "team_features": {
+          "$ref": "#/$defs/TeamFeaturesOrUnknown"
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "continue_with",
+        "team_features",
+        "share_counts",
+        "pilot_phase"
+      ],
+      "type": "object"
+    },
+    "MachineSettingsChange": {
+      "additionalProperties": false,
+      "description": "The pilot phase comes from the server.",
+      "properties": {
+        "continue_with": {
+          "$ref": "#/$defs/ContinueWith"
+        },
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "share_counts": {
+          "$ref": "#/$defs/ShareCounts"
+        },
+        "team_features": {
+          "$ref": "#/$defs/TeamFeatures"
+        }
+      },
+      "required": [
+        "seen_version",
+        "continue_with",
+        "team_features",
+        "share_counts"
       ],
       "type": "object"
     },
@@ -6022,6 +6190,30 @@
         "name"
       ],
       "type": "object"
+    },
+    "PilotPhase": {
+      "enum": [
+        "none",
+        "baseline",
+        "continue"
+      ],
+      "type": "string",
+      "x-labels": {
+        "baseline": "Baseline week",
+        "continue": "Continue",
+        "none": "No pilot"
+      }
+    },
+    "PilotPhaseOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PilotPhase"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "PlanStepView": {
       "description": "One step of a session's saved plan.",
@@ -8240,6 +8432,28 @@
       ],
       "type": "object"
     },
+    "ShareCounts": {
+      "enum": [
+        "off",
+        "on"
+      ],
+      "type": "string",
+      "x-labels": {
+        "off": "Off",
+        "on": "On"
+      }
+    },
+    "ShareCountsOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ShareCounts"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "ShareStatus": {
       "enum": [
         "only_here",
@@ -8695,6 +8909,193 @@
       ],
       "type": "object"
     },
+    "StopKind": {
+      "enum": [
+        "limit",
+        "billing",
+        "error",
+        "lease"
+      ],
+      "type": "string",
+      "x-labels": {
+        "billing": "billing",
+        "error": "error",
+        "lease": "no news",
+        "limit": "usage limit"
+      }
+    },
+    "StopKindOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StopKind"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "StopState": {
+      "enum": [
+        "open",
+        "continued",
+        "resumed",
+        "dropped"
+      ],
+      "type": "string",
+      "x-labels": {
+        "continued": "Continued elsewhere",
+        "dropped": "Dismissed",
+        "open": "Stopped",
+        "resumed": "Working again"
+      }
+    },
+    "StopStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StopState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "StopView": {
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/StopKindOrUnknown"
+        },
+        "notified_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "state": {
+          "$ref": "#/$defs/StopStateOrUnknown"
+        },
+        "stopped_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "takeover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TakeoverId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "session",
+        "repository",
+        "agent",
+        "kind",
+        "state",
+        "stopped_at"
+      ],
+      "type": "object"
+    },
+    "StopViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentOrUnknown"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/StopKindOrUnknown"
+        },
+        "notified_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "state": {
+          "$ref": "#/$defs/StopStateOrUnknown"
+        },
+        "stopped_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "takeover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TakeoverId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "session",
+        "repository",
+        "agent",
+        "kind",
+        "state",
+        "stopped_at"
+      ],
+      "type": "object"
+    },
     "SuggestNoteInput": {
       "description": "`sync_suggest_note`.",
       "properties": {
@@ -9019,6 +9420,28 @@
         "name"
       ],
       "type": "object"
+    },
+    "TeamFeatures": {
+      "enum": [
+        "off",
+        "on"
+      ],
+      "type": "string",
+      "x-labels": {
+        "off": "Off",
+        "on": "On"
+      }
+    },
+    "TeamFeaturesOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TeamFeatures"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "TeamId": {
       "description": "A team's id (a UUID). A repository whose home is this machine uses [`LOCAL_TEAM`].",
@@ -9777,6 +10200,122 @@
         {
           "label": "Ended",
           "word": "ended"
+        }
+      ]
+    },
+    {
+      "list": "stop_kind",
+      "type": "StopKind",
+      "words": [
+        {
+          "label": "usage limit",
+          "word": "limit"
+        },
+        {
+          "label": "billing",
+          "word": "billing"
+        },
+        {
+          "label": "error",
+          "word": "error"
+        },
+        {
+          "label": "no news",
+          "word": "lease"
+        }
+      ]
+    },
+    {
+      "list": "stop_state",
+      "type": "StopState",
+      "words": [
+        {
+          "label": "Stopped",
+          "word": "open"
+        },
+        {
+          "label": "Continued elsewhere",
+          "word": "continued"
+        },
+        {
+          "label": "Working again",
+          "word": "resumed"
+        },
+        {
+          "label": "Dismissed",
+          "word": "dropped"
+        }
+      ]
+    },
+    {
+      "list": "continue_with",
+      "type": "ContinueWith",
+      "words": [
+        {
+          "label": "Ask each time",
+          "word": "ask"
+        },
+        {
+          "label": "Claude Code",
+          "word": "claude-code"
+        },
+        {
+          "label": "Antigravity",
+          "word": "antigravity"
+        },
+        {
+          "label": "Grok Build",
+          "word": "cursor"
+        },
+        {
+          "label": "Codex",
+          "word": "codex"
+        }
+      ]
+    },
+    {
+      "list": "team_features",
+      "type": "TeamFeatures",
+      "words": [
+        {
+          "label": "Off",
+          "word": "off"
+        },
+        {
+          "label": "On",
+          "word": "on"
+        }
+      ]
+    },
+    {
+      "list": "share_counts",
+      "type": "ShareCounts",
+      "words": [
+        {
+          "label": "Off",
+          "word": "off"
+        },
+        {
+          "label": "On",
+          "word": "on"
+        }
+      ]
+    },
+    {
+      "list": "pilot_phase",
+      "type": "PilotPhase",
+      "words": [
+        {
+          "label": "No pilot",
+          "word": "none"
+        },
+        {
+          "label": "Baseline week",
+          "word": "baseline"
+        },
+        {
+          "label": "Continue",
+          "word": "continue"
         }
       ]
     },
@@ -11477,6 +12016,54 @@
       "request": "TeamCreate"
     },
     {
+      "answer": "LocalStops",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_stops",
+      "path": "/v0/local/stops",
+      "request": null
+    },
+    {
+      "answer": "StopViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_stop_notified",
+      "path": "/v0/local/stops/{stop}/notified",
+      "request": null
+    },
+    {
+      "answer": "StopViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_stop_drop",
+      "path": "/v0/local/stops/{stop}/drop",
+      "request": null
+    },
+    {
+      "answer": "MachineSettings",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_settings",
+      "path": "/v0/local/settings",
+      "request": null
+    },
+    {
+      "answer": "MachineSettings",
+      "caller": "local",
+      "method": "PUT",
+      "name": "local_settings_change",
+      "path": "/v0/local/settings",
+      "request": "MachineSettingsChange"
+    },
+    {
+      "answer": "ContinueStarted",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_continue_start",
+      "path": "/v0/local/continue/start",
+      "request": "ContinueStart"
+    },
+    {
       "answer": "LocalSessionsSummary",
       "caller": "local",
       "method": "GET",
@@ -11791,6 +12378,12 @@
   ],
   "screen_lists": [
     "session_word",
+    "stop_kind",
+    "stop_state",
+    "continue_with",
+    "team_features",
+    "share_counts",
+    "pilot_phase",
     "item_status",
     "claim_status",
     "share_status",
