@@ -206,6 +206,8 @@ pub enum Target {
     Ledger,
     /// Pause and save, or dismiss, on a session's loop warning.
     LoopAct(SessionId),
+    /// The person's grade of a takeover's restatement (pilot).
+    Grade(api::TakeoverId),
     /// Machine-level settings (`GET /v0/local/settings`).
     MachineSettings,
     /// Save machine-level settings (`PUT /v0/local/settings`).
@@ -388,6 +390,14 @@ pub enum Msg {
         session: SessionId,
         now: Millis,
     },
+    /// In a pilot: the person's answer to "Did the restatement list what you said?".
+    GradeRestatement {
+        takeover: api::TakeoverId,
+        grade: rules::ledger::RestatementGrade,
+        now: Millis,
+    },
+    /// "Report this to rondun's owner": a mail draft with no session content.
+    ReportToOwner,
     OpenTerminal,
     CancelContinue {
         now: Millis,
@@ -789,6 +799,9 @@ pub struct AppModel {
     /// asked after the answer. Busy until that read shows the move.
     pub loop_busy: BTreeMap<SessionId, Option<u64>>,
     pub loop_error: Option<(SessionId, String)>,
+    /// A grade sent: `None` until the core answers, then the ledger read asked after it.
+    pub grade_busy: Option<(api::TakeoverId, Option<u64>)>,
+    pub grade_error: Option<String>,
     /// Machine-level settings (`continue_with`, etc.) from `GET /v0/local/settings`.
     pub machine_settings: Load<MachineSettings>,
     pub settings_save_busy: bool,
@@ -848,6 +861,8 @@ impl AppModel {
             ledger: Load::Idle,
             loop_busy: BTreeMap::new(),
             loop_error: None,
+            grade_busy: None,
+            grade_error: None,
             machine_settings: Load::Idle,
             settings_save_busy: false,
             settings_save_error: None,
@@ -1293,6 +1308,15 @@ impl AppModel {
     fn read_machine_settings(&mut self, out: &mut Vec<Out>, now: Millis) {
         let g = self.ask(out, Target::MachineSettings, "local_settings", &[], None);
         self.machine_settings = std::mem::take(&mut self.machine_settings).request(g, now);
+    }
+
+    /// Whether the one-click Continue is offered: not in a pilot's baseline week, where stops
+    /// are still counted and notified.
+    pub fn offers_continue(&self) -> bool {
+        self.machine_settings
+            .data()
+            .and_then(|s| s.pilot_phase.known())
+            .is_none_or(|p| p.offers_continue())
     }
 
     /// The machine's configured default handover provider (`Ask` until loaded).
@@ -2029,6 +2053,9 @@ impl AppModel {
             }
             Msg::PickTool(tool) => self.move_continue(ContinueMove::Pick(tool)),
             Msg::Continue { takeover, now: _ } => self.start_continue(&mut out, takeover),
+            // The baseline week offers no one-click Continue, even from an old button.
+            Msg::StartLocalContinue { .. } | Msg::QuickContinue { .. }
+                if !self.offers_continue() => {}
             Msg::StartLocalContinue { now } => {
                 self.now = now;
                 self.start_local_continue(&mut out, None, now);
@@ -2110,6 +2137,25 @@ impl AppModel {
                 self.now = now;
                 self.loop_act(&mut out, session, "local_loop_dismiss");
             }
+            Msg::GradeRestatement {
+                takeover,
+                grade,
+                now,
+            } => {
+                self.now = now;
+                if self.connection.may_write() && self.grade_busy.is_none() {
+                    self.grade_error = None;
+                    self.grade_busy = Some((takeover.clone(), None));
+                    self.ask(
+                        &mut out,
+                        Target::Grade(takeover.clone()),
+                        "local_takeover_grade",
+                        &[takeover.as_str()],
+                        Some(serde_json::json!({ "grade": grade.as_str() })),
+                    );
+                }
+            }
+            Msg::ReportToOwner => out.push(Out::OpenUrl(crate::saved::REPORT_MAIL.into())),
             Msg::OpenTerminal => {
                 if let Screen::Work(w) = &self.screen {
                     match &w.cont {
@@ -3698,7 +3744,28 @@ impl AppModel {
                 // A move is shown once a read asked after its answer arrives.
                 self.loop_busy
                     .retain(|_, after| after.is_none_or(|g| g > id));
+                if self
+                    .grade_busy
+                    .as_ref()
+                    .is_some_and(|(_, after)| after.is_some_and(|g| g <= id))
+                {
+                    self.grade_busy = None;
+                }
             }
+            Target::Grade(takeover) => match parse::<serde_json::Value>(result) {
+                Ok(_) if self.connection.may_write() => {
+                    let g = self.read_ledger(out, now);
+                    self.grade_busy = Some((takeover, Some(g)));
+                }
+                Ok(_) => self.grade_busy = None,
+                Err((f, _)) => {
+                    self.grade_busy = None;
+                    self.grade_error = Some(f.message);
+                    if self.connection.may_write() {
+                        self.read_ledger(out, now);
+                    }
+                }
+            },
             Target::LoopAct(session) => match parse::<serde_json::Value>(result) {
                 Ok(_) if self.connection.may_write() => {
                     let g = self.read_ledger(out, now);
@@ -3848,6 +3915,7 @@ impl AppModel {
                 ),
             };
             let action = match pref.agent() {
+                _ if !self.offers_continue() => None,
                 Some(target) if Some(target) != stop.agent.known() => Some((
                     format!("continue:{}", target.as_str()),
                     format!("Continue in {}", target.label()),

@@ -74,6 +74,51 @@ pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
 
 /// "<tool> may be going in circles: …" with Pause and save and Dismiss. Busy until the core
 /// answers and the read after shows the move.
+/// The pilot's one-time question after a confirmed takeover, with one button per answer.
+pub fn grade_question(
+    g: &desktop_model::saved::GradeProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    h_flex()
+        .id(SharedString::from(format!("grade-{}", g.takeover)))
+        .test_support()
+        .role(Role::Group)
+        .aria_label(SharedString::from(g.question.clone()))
+        .px_3()
+        .py_2()
+        .gap_2()
+        .items_center()
+        .rounded(brand::RADIUS_ROW)
+        .bg(c(pal.surface))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(brand::TEXT_12)
+                .text_color(c(pal.ink))
+                .child(g.question.clone()),
+        )
+        .children(g.answers.iter().map(|(word, label)| {
+            let cb = on_action.clone();
+            let action = Action::GradeRestatement(g.takeover.clone(), word.clone());
+            Button::new(SharedString::from(format!("grade-{word}")))
+                .xsmall()
+                .label(label.clone())
+                .disabled(g.busy)
+                .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
+        }))
+        .when_some(g.error.clone(), |el, e| {
+            el.child(
+                div()
+                    .text_size(brand::TEXT_12)
+                    .text_color(c(pal.signal(Tone::Stop).text))
+                    .child(e),
+            )
+        })
+        .into_any_element()
+}
+
 pub fn loop_warning(
     w: &desktop_model::saved::LoopWarningProps,
     session: &str,
@@ -412,6 +457,9 @@ pub fn render_now(
                         &on_action,
                     )),
             )
+        })
+        .when_some(props.grade.as_ref(), |el, g| {
+            el.child(div().px_5().pt_3().child(grade_question(g, pal, &on_action)))
         })
         .children(parts::look_line(&props.look, pal).map(|l| div().px_5().pt_2().child(l)))
         .child(

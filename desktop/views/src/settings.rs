@@ -155,25 +155,45 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
             el.child(section_card(
                 "Pilot",
                 pal,
-                h_flex()
-                    .items_center()
-                    .justify_between()
+                v_flex()
                     .gap_3()
                     .child(
-                        v_flex()
-                            .gap(px(2.))
-                            .child(parts::body("Share counts with rondun's owner", pal))
-                            .child(parts::quiet(
-                                "Once a day: the weekly numbers only, with a random pilot id. No code, no conversation, no names.",
-                                pal,
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                v_flex()
+                                    .gap(px(2.))
+                                    .child(parts::body("Share counts with rondun's owner", pal))
+                                    .child(parts::quiet(
+                                        "When they change: the weekly numbers only, with a random pilot id. No code, no conversation, no names.",
+                                        pal,
+                                    )),
+                            )
+                            .child(parts::plain(
+                                "share-counts",
+                                if on { "Turn off" } else { "Turn on" }.to_owned(),
+                                Action::SetShareCounts(!on),
+                                on_action,
                             )),
                     )
-                    .child(parts::plain(
-                        "share-counts",
-                        if on { "Turn off" } else { "Turn on" }.to_owned(),
-                        Action::SetShareCounts(!on),
-                        on_action,
-                    ))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(parts::quiet(
+                                "Saw something of yours shared that shouldn't be? Tell rondun's owner.",
+                                pal,
+                            ))
+                            .child(parts::plain(
+                                "report-to-owner",
+                                "Report this to rondun's owner".to_owned(),
+                                Action::ReportToOwner,
+                                on_action,
+                            )),
+                    )
                     .into_any_element(),
             ))
         })

@@ -67,6 +67,10 @@ pub enum Action {
     SetContinueWith(String),
     /// Turn "Share counts with rondun's owner" on or off (pilot only).
     SetShareCounts(bool),
+    /// The answer to the restatement question: the takeover and the grade's word.
+    GradeRestatement(String, String),
+    /// "Report this to rondun's owner" (pilot only).
+    ReportToOwner,
     OpenTerminal,
     CancelContinue,
     SetOrder(Order),
@@ -263,6 +267,12 @@ impl Action {
                 now,
             },
             Action::SetShareCounts(on) => Msg::SetShareCounts { on, now },
+            Action::GradeRestatement(takeover, grade) => Msg::GradeRestatement {
+                takeover: api::TakeoverId::new(takeover),
+                grade: grade.parse().ok()?,
+                now,
+            },
+            Action::ReportToOwner => Msg::ReportToOwner,
             Action::SetContinueWith(w) => Msg::SetContinueWith {
                 choice: rules::settings::ContinueWith::parse(&w)?,
                 now,
@@ -796,7 +806,8 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         .agent()
         .is_some_and(|pref| Some(pref) == default_target);
     let needs_attention = r.group == Group::NeedsYou;
-    let can_continue = needs_attention && r.can_continue() && m.connection.may_write();
+    let can_continue =
+        needs_attention && r.can_continue() && m.connection.may_write() && m.offers_continue();
     let is_local_repo = m.repositories.data().is_some_and(|list| {
         list.repositories
             .iter()
@@ -880,6 +891,8 @@ pub struct NowProps {
     pub history_count: u32,
     /// True when at least one project exists so the user can start a plan directly from Sessions.
     pub has_projects: bool,
+    /// In a pilot, after a confirmed takeover: the one-time restatement question.
+    pub grade: Option<crate::saved::GradeProps>,
 }
 
 /// Sessions (History): one line per piece of work that ended.
@@ -1836,6 +1849,11 @@ impl AppModel {
             live_count,
             history_count,
             has_projects: !self.files.views().is_empty(),
+            grade: crate::saved::grade_question(
+                self.ledger.data().map_or(&[][..], |l| &l.ungraded[..]),
+                self.grade_busy.as_ref().map(|(t, _)| t),
+                self.grade_error.as_deref(),
+            ),
         }
     }
 
@@ -2642,7 +2660,7 @@ impl AppModel {
                 | ContinuePhase::Waiting
                 | ContinuePhase::Cancelling
         );
-        let can_continue = allowed && self.connection.may_write();
+        let can_continue = allowed && self.connection.may_write() && self.offers_continue();
         let back_label = if work.return_to == Section::History {
             "← History".into()
         } else {

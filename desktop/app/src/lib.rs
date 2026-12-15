@@ -546,6 +546,11 @@ fn refresh(cx: &mut App) {
             ),
             desk.model.update.props().menu_rows(),
         );
+        let m = if desk.model.offers_continue() {
+            m
+        } else {
+            desktop_model::menu::without_continue(m)
+        };
         (
             desk.model.shell_props(),
             desk.model.screen_props(t),

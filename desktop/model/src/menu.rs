@@ -142,6 +142,14 @@ fn line(text: String, section: MenuSection, action: MenuAction, separated: bool)
 /// The busy-day rule: everything that needs you; at most three that work, then "N more
 /// working…"; one line for those that wait for the next message; "N ended today"; History.
 /// `rows` are every row (Now and History); `badge` is the core's count.
+/// The menu without its Continue buttons (a pilot's baseline week).
+pub fn without_continue(mut m: Menu) -> Menu {
+    for r in &mut m.rows {
+        r.continue_action = None;
+    }
+    m
+}
+
 pub fn menu(rows: &[Row], badge: u32, now: Millis, offset: Offset) -> Menu {
     menu_with_files(rows, badge, now, offset, false)
 }

@@ -7,6 +7,42 @@ use rules::ledger::{
     LoopSignal, LoopState, NO_CHANGE_FOR, SAME_COMMAND, SAME_TEST_FAILS, TOOLS_WITHOUT_CHANGE,
 };
 
+/// "Report this to rondun's owner": a mail draft with a subject and questions, and nothing
+/// from a session. The tester adds the owner's address (it is not in this public repository).
+pub const REPORT_MAIL: &str = "mailto:?subject=rondun%20pilot%3A%20something%20was%20shared%20by%20mistake&body=What%20was%20shared%2C%20and%20where%20did%20you%20see%20it%3F%20Please%20don%27t%20paste%20the%20content%20itself.";
+
+/// In a pilot, after a confirmed takeover: "Did the restatement list what you said?", once.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct GradeProps {
+    pub takeover: String,
+    pub question: String,
+    /// `(word, label)` per answer, from `rules`.
+    pub answers: Vec<(String, String)>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+/// The question for the newest takeover still to grade.
+pub fn grade_question(
+    ungraded: &[api::TakeoverId],
+    busy: Option<&api::TakeoverId>,
+    error: Option<&str>,
+) -> Option<GradeProps> {
+    use rules::ClosedList;
+    use rules::ledger::RestatementGrade;
+    let t = busy.or(ungraded.first())?;
+    Some(GradeProps {
+        takeover: t.as_str().to_owned(),
+        question: "Did the restatement list what you said?".into(),
+        answers: RestatementGrade::ALL
+            .iter()
+            .map(|g| (g.as_str().to_owned(), g.label().to_owned()))
+            .collect(),
+        busy: busy.is_some(),
+        error: error.map(str::to_owned),
+    })
+}
+
 /// The one line under a session the core warned about, with its two buttons.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct LoopWarningProps {

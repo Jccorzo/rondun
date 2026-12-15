@@ -1551,3 +1551,131 @@ fn the_app_asks_for_notifications_once_and_a_denial_keeps_the_stop_in_view() {
     m.update(Msg::NotificationAccess(NotificationAnswer::Allowed));
     assert!(m.settings_props(T0).notifications_off);
 }
+
+fn settings_with_phase(phase: &str) -> serde_json::Value {
+    serde_json::json!({
+        "version": 3,
+        "continue_with": "codex",
+        "team_features": "off",
+        "share_counts": "on",
+        "pilot_phase": phase
+    })
+}
+
+#[test]
+fn baseline_phase_hides_the_continue_action_but_counts_stops() {
+    // A stop in the baseline week: notified and shown as needing the person, with no Continue.
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.12".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/settings"),
+        settings_with_phase("baseline"),
+    );
+    let stop = serde_json::json!({
+        "server_time": T0.0,
+        "stops": [{
+            "id": "stop-1",
+            "session": "sess-a",
+            "repository": "r1",
+            "agent": "claude-code",
+            "kind": "limit",
+            "state": "open",
+            "stopped_at": T0.0,
+            "notified_at": null,
+            "ended_at": null,
+            "takeover": null
+        }]
+    });
+    let notified = answer(&mut m, &ask_for(&out, "/local/stops"), stop);
+    assert!(
+        notified.iter().any(|o| matches!(
+            o,
+            Out::Notify { tag, action: None, .. } if tag == "sess-a"
+        )),
+        "a notification without a Continue action, got {notified:?}"
+    );
+    assert!(!m.offers_continue());
+    // An old Continue press does nothing.
+    let pressed = m.update(Msg::QuickContinue {
+        session: SessionId::new("sess-a"),
+        tool: None,
+        now: T0,
+    });
+    assert!(asks(&pressed).is_empty());
+
+    // The row of a stopped session: no Continue in the baseline week, Continue after it.
+    let mut m = connected(&[("stopped", "a")]);
+    let out = m.update(Msg::SetContinueWith {
+        choice: ContinueWith::Codex,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/settings"),
+        settings_with_phase("baseline"),
+    );
+    assert!(!row_of(&m, "a").can_continue);
+    let menu = crate::menu::without_continue(crate::menu::menu(&m.rows(), 1, T0, Offset(0)));
+    assert!(menu.rows.iter().all(|r| r.continue_action.is_none()));
+    let out = m.update(Msg::SetContinueWith {
+        choice: ContinueWith::Codex,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/settings"),
+        settings_with_phase("continue"),
+    );
+    assert!(row_of(&m, "a").can_continue);
+}
+
+#[test]
+fn the_restatement_question_is_asked_once_and_waits_for_the_core() {
+    let ledger = |ungraded: &[&str]| serde_json::json!({"server_time": T0.0, "weeks": [], "loops": [], "ungraded": ungraded});
+    let mut m = connected_with_ledger(&[("working", "a")], ledger(&["take-1"]));
+    let g = m.now_props(T0).grade.expect("the question");
+    assert_eq!(g.question, "Did the restatement list what you said?");
+    assert_eq!(
+        g.answers
+            .iter()
+            .map(|(w, _)| w.as_str())
+            .collect::<Vec<_>>(),
+        ["right", "partly", "wrong"]
+    );
+    let out = m.update(Msg::GradeRestatement {
+        takeover: api::TakeoverId::new("take-1"),
+        grade: rules::ledger::RestatementGrade::Partly,
+        now: T0,
+    });
+    let grade = ask_for(&out, "/local/takeovers/take-1/grade");
+    assert_eq!(grade.body.as_ref().unwrap()["grade"], "partly");
+    assert!(m.now_props(T0).grade.unwrap().busy);
+    // Pressed twice: sent once.
+    let again = m.update(Msg::GradeRestatement {
+        takeover: api::TakeoverId::new("take-1"),
+        grade: rules::ledger::RestatementGrade::Right,
+        now: T0,
+    });
+    assert!(asks(&again).is_empty());
+    let out = answer(&mut m, &grade, ledger(&[]));
+    let read = ask_for(&out, "/local/ledger");
+    assert!(m.now_props(T0).grade.unwrap().busy);
+    answer(&mut m, &read, ledger(&[]));
+    assert_eq!(m.now_props(T0).grade, None);
+}
+
+#[test]
+fn report_to_owner_opens_a_mail_with_no_session_content() {
+    let mut m = connected(&[("working", "a")]);
+    let out = m.update(Msg::ReportToOwner);
+    let Some(Out::OpenUrl(url)) = out.first() else {
+        panic!("{out:?}")
+    };
+    assert!(url.starts_with("mailto:?subject="));
+    assert!(!url.contains("sess-") && !url.contains("/work"));
+}
