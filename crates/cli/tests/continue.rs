@@ -1067,3 +1067,190 @@ fn the_command_and_the_route_produce_the_same_handover() {
         );
     });
 }
+
+#[tokio::test]
+async fn stopped_session_continues_in_place_replaces_fenced_launch_and_inherits_plan_and_title() {
+    let mut w = World::new("seamless");
+    w.sync_home = short_home();
+    let folders = platform::Folders::resolve(
+        platform::Os::current(),
+        &platform::Vars {
+            home: Some(w.home.clone()),
+            rondun_home: Some(w.sync_home.clone()),
+            user_id: Some("test".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    folders.create().unwrap();
+
+    let key = format!("path:{}", w.work.display());
+    let old = FakeAgent::new(&w.home.join(".codex/sessions/work"), "codex-stopped");
+    let mut s = w.store();
+    let mut start_ev = event(&old, HookEvent::Start, 1, &key);
+    start_ev.agent = api::Word(Agent::Codex);
+    start_ev.folder = Some(w.work.to_string_lossy().into_owned());
+    let old_id = s.apply_event(&start_ev, now()).unwrap().session.unwrap().id;
+    let repo_id = s.session(&old_id, now()).unwrap().repository_id;
+
+    // Create a linked project plan file and reference it in the stopped session's prompt.
+    let project =
+        local_core::files::project_of_repository(&mut s, &folders, &repo_id, now()).unwrap();
+    let plan_rel = "personal/plans/ship-seamless.md";
+    local_core::files::write_text(
+        &mut s,
+        &folders,
+        &project.id,
+        plan_rel,
+        "# Ship seamless handover\n\n- [x] Drop Seatbelt\n- [ ] Continue in place\n",
+        None,
+        rules::project_file::VersionSource::Folder,
+        None,
+        now(),
+    )
+    .unwrap();
+    let mut prompt_ev = event(&old, HookEvent::Prompt, 2, &key);
+    prompt_ev.agent = api::Word(Agent::Codex);
+    prompt_ev.prompt = Some(format!(
+        "Read and implement the plan at .rondun/files/{}/{plan_rel}",
+        project.folder
+    ));
+    prompt_ev.title = Some("Read and implement the plan at…".into());
+    prompt_ev.folder = Some(w.work.to_string_lossy().into_owned());
+    s.apply_event(&prompt_ev, now()).unwrap();
+
+    // Stop Codex at a usage limit and save a checkpoint.
+    let mut stop_ev = event(&old, HookEvent::TurnFailed, 3, &key);
+    stop_ev.agent = api::Word(Agent::Codex);
+    stop_ev.reason = Some(api::Word(rules::session::PauseReason::RateLimit));
+    stop_ev.folder = Some(w.work.to_string_lossy().into_owned());
+    let stop_ans = s.apply_event(&stop_ev, now()).unwrap();
+    let item_id = stop_ans.item.unwrap();
+    let save = w.rondun(
+        &w.work,
+        &[
+            "checkpoint",
+            "save",
+            "--session",
+            &old_id,
+            "--agent",
+            "codex",
+            "--item",
+            &item_id,
+        ],
+        &[],
+    );
+    assert!(save.status.success(), "{}", text(&save));
+
+    // Seed a legacy `fenced = 1` launch with a stale sandbox-exec start.sh (like pre-v0.1.13).
+    let stale_offer = s
+        .offer_takeover(
+            &item_id,
+            &old_id,
+            rules::takeover::TakeoverReason::Limit,
+            now(),
+        )
+        .unwrap();
+    let stale_launch_id = store::new_id();
+    let stale_dir = w.root.join("stale-worktree");
+    std::fs::create_dir_all(stale_dir.join(".rondun/handoff")).unwrap();
+    std::fs::write(
+        stale_dir.join(".rondun/handoff/start.sh"),
+        "#!/bin/sh\nexec /usr/bin/sandbox-exec -f /tmp/old.sb agy\n",
+    )
+    .unwrap();
+    s.prepare_launch(
+        &stale_launch_id,
+        &stale_offer.id,
+        Agent::Antigravity,
+        &stale_dir.to_string_lossy(),
+        "/tmp/old.sock",
+        now(),
+    )
+    .unwrap();
+    s.move_launch(&stale_launch_id, rules::launch::LaunchMove::Start, now())
+        .unwrap();
+
+    // Provide a fake `agy` executable on PATH.
+    let bin_dir = w.home.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let fake_agy = bin_dir.join("agy");
+    std::fs::write(&fake_agy, "#!/bin/sh\necho agy\n").unwrap();
+    platform::set_executable(&fake_agy, true).unwrap();
+
+    let local = std::sync::Arc::new(local_core::stored::StoreLocal::new(s, now));
+    local.keep_files_in(folders.clone());
+    let req = api::local::ContinueStart::Session {
+        session: api::SessionId::new(&old_id),
+        with: api::Word(Agent::Antigravity),
+    };
+    let prev_home = std::env::var_os("HOME");
+    let prev_path = std::env::var_os("PATH");
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("HOME", &w.home);
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()));
+    }
+    let started = local_core::continue_work::start_local(local.clone(), &folders, &req, now())
+        .expect("seamless continue succeeds");
+    #[allow(unsafe_code)]
+    unsafe {
+        if let Some(h) = prev_home {
+            std::env::set_var("HOME", h);
+        }
+        if let Some(p) = prev_path {
+            std::env::set_var("PATH", p);
+        }
+    }
+
+    // 1. Legacy fenced launch was retired and NOT reused.
+    assert_ne!(started.launch.as_str(), stale_launch_id);
+    assert_eq!(
+        local.with(|db, t| db.launch(&stale_launch_id, t).unwrap().state),
+        rules::launch::LaunchState::Ended
+    );
+    // 2. Stopped session continued in-place in `w.work` (no sibling worktree).
+    assert_eq!(PathBuf::from(&started.folder), w.work);
+    // 3. Direct start.sh & seamless prompt point to live mirrored plan file without sandbox-exec or restated.md.
+    let script = std::fs::read_to_string(&started.script).unwrap();
+    assert!(!script.contains("sandbox-exec"), "{script}");
+    assert!(script.contains("export RONDUN_TAKEOVER="), "{script}");
+    let prompt_txt = std::fs::read_to_string(w.work.join(".rondun/handoff/prompt.txt")).unwrap();
+    assert!(
+        prompt_txt.contains(&format!(".rondun/files/{}/{plan_rel}", project.folder)),
+        "{prompt_txt}"
+    );
+    assert!(!prompt_txt.contains("restated.md"), "{prompt_txt}");
+    assert!(
+        w.work
+            .join(format!(".rondun/files/{}/{plan_rel}", project.folder))
+            .is_file()
+    );
+
+    // 4. Continued Antigravity session inherits the plan and real title (not handover boilerplate).
+    local.with(|db, t| {
+        let active = db.launch(started.launch.as_str(), t).unwrap();
+        let new_agent = FakeAgent::new(&w.home.join(".gemini/sessions"), "agy-next");
+        let mut s_ev = event(&new_agent, HookEvent::Start, 4, &key);
+        s_ev.agent = api::Word(Agent::Antigravity);
+        s_ev.title = Some("Continue this work from Codex. You are continuing…".into());
+        s_ev.folder = Some(w.work.to_string_lossy().into_owned());
+        let new_id = db.apply_event(&s_ev, t).unwrap().session.unwrap().id;
+        db.accept_takeover(&active.takeover, &new_id, Some(1), t)
+            .unwrap();
+        let sp = local_core::files::views::session_plan(db, &folders, &new_id, t).unwrap();
+        assert_eq!(sp.file_path.as_deref(), Some(plan_rel));
+        assert_eq!(sp.steps.len(), 2);
+        let mut board = db.board(&repo_id, rules::actions::Surface::App, t).unwrap();
+        local_core::files::views::enrich_board_plan_titles(db, &folders, &mut board, t);
+        let agy_sv = board
+            .sessions
+            .iter()
+            .find(|sv| sv.id.as_str() == new_id)
+            .expect("new session on board");
+        assert_eq!(agy_sv.title.as_deref(), Some("Ship seamless handover"));
+    });
+
+    let _ = std::fs::remove_dir_all(&w.sync_home);
+    let _ = std::fs::remove_dir_all(&w.root);
+}

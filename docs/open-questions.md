@@ -233,6 +233,13 @@ H4. **Codex's limits.** `Stop` doesn't say why. A `PostModelRequest` with `statu
     endpoint. Six more tests replayed its hooks, including a derived quota error.
     The bench isolates each child and uses headless commands. It cannot check
     sign-in or real notifications. Run `scripts/limit-check.sh` for those checks.
+    *Checked again 2026-12-15* after Continue moved in place (the next tool starts in
+    the same folder): `scripts/limit-bench.sh` passed all 12 pairs with Claude Code
+    2.1.347, Codex 0.177.4 and Grok 1.0.112. Each test now also checks that `start.sh`
+    keeps the tool's own home and settings, and records the minutes from the stop to
+    the next tool's first tool call (under a minute here, because the bench starts the
+    next tool at once). `scripts/limit-nightly.sh` runs the same suite for a scheduled
+    job; docs/owner-steps.md says how to install it.
 H5. **Worktrees share a repository.** The hook names a repository by its cleaned `origin` address
     (else `path:<main checkout>`), read from `.git/config` without running git. Two worktrees of
     one repository are then one repository, and edits of one file in both warn. If separate

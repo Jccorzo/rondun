@@ -15,9 +15,11 @@ pub struct Launch {
     pub takeover: String,
     pub agent: Agent,
     pub folder: String,
+    pub fenced: bool,
     pub socket: String,
     pub session: Option<String>,
     pub state: LaunchState,
+    pub started_at: Millis,
     pub first_tool_at: Option<Millis>,
 }
 
@@ -35,9 +37,9 @@ fn get_any(tx: &Transaction<'_>, id: &str) -> Result<Launch> {
 
 fn get_filtered(tx: &Transaction<'_>, id: &str, fenced_only: bool) -> Result<Launch> {
     let sql = if fenced_only {
-        "SELECT takeover_id,agent,folder,socket,session_id,state,first_tool_at FROM launches WHERE id=?1 AND fenced=1"
+        "SELECT takeover_id,agent,folder,fenced,socket,session_id,state,started_at,first_tool_at FROM launches WHERE id=?1 AND fenced=1"
     } else {
-        "SELECT takeover_id,agent,folder,socket,session_id,state,first_tool_at FROM launches WHERE id=?1"
+        "SELECT takeover_id,agent,folder,fenced,socket,session_id,state,started_at,first_tool_at FROM launches WHERE id=?1"
     };
     let mut q = tx.prepare(sql)?;
     let mut rows = q.query([id])?;
@@ -47,10 +49,12 @@ fn get_filtered(tx: &Transaction<'_>, id: &str, fenced_only: bool) -> Result<Lau
         takeover: row.get(0)?,
         agent: row.get::<_, String>(1)?.parse()?,
         folder: row.get(2)?,
-        socket: row.get(3)?,
-        session: row.get(4)?,
-        state: row.get::<_, String>(5)?.parse()?,
-        first_tool_at: row.get::<_, Option<i64>>(6)?.map(Millis),
+        fenced: row.get::<_, i64>(3)? != 0,
+        socket: row.get(4)?,
+        session: row.get(5)?,
+        state: row.get::<_, String>(6)?.parse()?,
+        started_at: Millis(row.get(7)?),
+        first_tool_at: row.get::<_, Option<i64>>(8)?.map(Millis),
     })
 }
 
@@ -159,6 +163,18 @@ impl Store {
 
     pub fn launch(&mut self, id: &str, now: Millis) -> Result<Launch> {
         self.read(now, |tx| get_any(tx, id))
+    }
+
+    /// Marks any legacy `fenced=1` launches still open from earlier versions as ended so
+    /// upgraded cores never reuse stale `sandbox-exec` launch scripts or sockets.
+    pub fn end_stale_fenced_launches(&mut self, now: Millis) -> Result<usize> {
+        self.write(now, |tx| {
+            let n = tx.execute(
+                "UPDATE launches SET state='ended', ended_at=?1 WHERE fenced=1 AND state!='ended'",
+                params![now.0],
+            )?;
+            Ok(n)
+        })
     }
 
     pub fn running_launches(&mut self, now: Millis) -> Result<Vec<Launch>> {

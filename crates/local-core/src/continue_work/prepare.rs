@@ -102,12 +102,24 @@ fn local_work(
             }
         })
         .map_err(store_refusal)?;
-    let restore = click
-        || req.worktree.is_some()
+    let folder_live = Path::new(&f.folder).is_dir();
+    let other_working = folder_live
+        && row.is_some_and(|r| {
+            local.with(|s, t| {
+                s.open_sessions(&r.repository_id, t)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .any(|other| other.id != r.id && other.word == SessionWord::Working)
+            })
+        });
+    // Continue in-place in the live folder whenever the stopped/idle session has no active editor
+    // competing for it. Only spin up a sibling worktree when another session is actively Working,
+    // a worktree path was explicitly requested, or the original folder is missing.
+    let restore = req.worktree.is_some()
         || (!req.here
-            && (row
-                .is_some_and(|r| matches!(r.word, SessionWord::Working | SessionWord::Waiting))
-                || !Path::new(&f.folder).exists()));
+            && (row.is_some_and(|r| r.word == SessionWord::Working)
+                || other_working
+                || !folder_live));
     let conversation = match (&f.transcript, Agent::parse(&f.agent)) {
         (Some(path), Some(agent)) => transcript::read(agent, Path::new(path)),
         _ => Err(f
@@ -250,18 +262,36 @@ pub fn prepare(
             (path.canonicalize().map_err(failed)?, None)
         }
     } else {
-        let path = PathBuf::from(&f.folder);
+        let raw = PathBuf::from(&f.folder);
+        let path = raw.canonicalize().unwrap_or(raw);
         let scratch = shelf.root().join(format!(".continue-{}", store::new_id()));
         let drift = restore::drift(&path, &scratch, &work.bundle).map_err(failed)?;
         (path, Some(drift))
     };
-    let plan = work.plan.or_else(|| {
+    // Mirror the project's shared docs & plans into `<folder>/.rondun/files/<project>/` first so
+    // the handover summary and prompt can point directly to the live repo-local plan file.
+    let mirror = work.repository.as_deref().and_then(|repository| {
         local.with(|s, t| {
-            crate::files::views::session_plan(s, folders, &f.session, t)
-                .ok()?
-                .markdown
+            crate::files::mirror::sync_checkout_for_repository(s, folders, repository, &folder, t)
         })
     });
+    let session_plan =
+        local.with(|s, t| crate::files::views::session_plan(s, folders, &f.session, t).ok());
+    let live_plan_path = session_plan
+        .as_ref()
+        .and_then(|sp| sp.file_path.as_deref())
+        .and_then(|rel| {
+            let wm = mirror.as_ref()?;
+            let proj_folder = wm.project_dir.file_name()?.to_str()?;
+            Some(format!(
+                "{}/{proj_folder}/{}",
+                crate::files::cloud::FILES_DIR,
+                rel.trim_start_matches('/')
+            ))
+        });
+    let plan = work
+        .plan
+        .or_else(|| session_plan.and_then(|sp| sp.markdown));
     let h = handover::build(
         &handover::Context {
             facts: f,
@@ -269,21 +299,11 @@ pub fn prepare(
             drift,
             folder: &folder,
             plan: plan.as_deref(),
+            live_plan_path: live_plan_path.as_deref(),
         },
         &Redactor::for_checkout(&folder),
     );
     handover::write(&folder, &h).map_err(failed)?;
-    if let Some(repository) = work.repository {
-        local.with(|s, t| {
-            let _ = crate::files::mirror::sync_checkout_for_repository(
-                s,
-                folders,
-                &repository,
-                &folder,
-                t,
-            );
-        });
-    }
     let mut launch = None;
     let mut command = None;
     if let Some(agent) = req.start {

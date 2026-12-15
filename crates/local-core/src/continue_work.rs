@@ -471,14 +471,23 @@ pub(crate) fn start_with_server(
     {
         let folder = PathBuf::from(&existing.folder);
         let script = folder.join(handover::DIR).join("start.sh");
-        if existing.agent == agent && script.is_file() {
+        let recent = now.0.saturating_sub(existing.started_at.0) <= 30_000;
+        let is_clean_direct = !existing.fenced
+            && existing.agent == agent
+            && existing.session.is_none()
+            && recent
+            && script.is_file()
+            && !fs::read_to_string(&script)
+                .unwrap_or_default()
+                .contains("sandbox-exec");
+        if is_clean_direct {
             return Ok(ContinueStarted {
                 launch: LaunchId::new(existing.id),
                 folder: existing.folder,
                 script: script.to_string_lossy().into_owned(),
             });
         }
-        if existing.session.is_none() {
+        if existing.session.is_none() || existing.fenced {
             local
                 .with(|s, t| s.move_launch(&existing.id, LaunchMove::End, t))
                 .map_err(store_refusal)?;

@@ -48,6 +48,8 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
     store
         .check_machine(&hardware, system_now())
         .map_err(|e| e.to_string())?;
+    // Retire any legacy Seatbelt-fenced launches left open from older versions.
+    let _ = store.end_stale_fenced_launches(system_now());
     let local = Arc::new(StoreLocal::new(store, system_now));
     local.keep_files_in(folders.clone());
     // Project files get their own connection: a pass holds it while it waits on the network.

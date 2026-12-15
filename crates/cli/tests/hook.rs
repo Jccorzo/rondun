@@ -361,8 +361,20 @@ fn an_edit_after_restating_but_before_running_tests_is_refused() {
     );
     let hint = checkpoint::handover::confirm_hint();
 
-    // Its edits wait.
-    let out = w.send("codex/pre-tool-use-apply-patch", "new");
+    // By default (seamless handover), the new session can edit immediately while the old session
+    // is refused.
+    let seamless_out = w.send("codex/pre-tool-use-apply-patch", "new");
+    assert!(
+        !seamless_out.contains("\"deny\""),
+        "seamless handover should allow edits immediately: {seamless_out}"
+    );
+
+    // With opt-in RONDUN_REQUIRE_RESTATED=1, its edits wait for restated.md + fresh test run.
+    let out = w.send_with(
+        "codex/pre-tool-use-apply-patch",
+        "new",
+        &[("RONDUN_REQUIRE_RESTATED", "1")],
+    );
     let v: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
     assert_eq!(told(&out), hint);
@@ -375,7 +387,7 @@ fn an_edit_after_restating_but_before_running_tests_is_refused() {
         "{out}"
     );
 
-    // A complete restatement cannot stand in for a fresh test run.
+    // A complete restatement cannot stand in for a fresh test run when RONDUN_REQUIRE_RESTATED=1.
     let dir = w.repo.join(checkpoint::handover::DIR);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -385,7 +397,8 @@ fn an_edit_after_restating_but_before_running_tests_is_refused() {
     .unwrap();
     // The agent tries the edit again: a new tool call.
     let s = sample("codex/pre-tool-use-apply-patch");
-    let (mut input, env) = w.moved(&s, "new");
+    let (mut input, mut env) = w.moved(&s, "new");
+    env.push(("RONDUN_REQUIRE_RESTATED".into(), "1".into()));
     input["transcript_path"] = json!(transcript);
     let attempt = |id: &str| {
         let mut event = input.clone();
@@ -695,7 +708,11 @@ fn only_the_two_tools_without_readable_transcripts_use_just_the_restatement() {
         let handoff = w.repo.join(checkpoint::handover::DIR);
         std::fs::create_dir_all(&handoff).unwrap();
         std::fs::write(handoff.join("restated.md"),"## Goal\nShip it.\n## Done\nHalf.\n## Failed\nnothing\n## Next\nThe rest.\n## Tests\nPassed.\n").unwrap();
-        let out = w.send(&format!("{agent}/{edit}"), "next");
+        let out = w.send_with(
+            &format!("{agent}/{edit}"),
+            "next",
+            &[("RONDUN_REQUIRE_RESTATED", "1")],
+        );
         let t = db
             .takeover(&offer.id, local_core::daemon::system_now())
             .unwrap();

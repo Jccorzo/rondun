@@ -924,7 +924,7 @@ fn find_plan_in_prompts(
     Ok(None)
 }
 
-fn find_plan_for_session(
+fn find_plan_for_single_session(
     store: &mut Store,
     folders: &platform::Folders,
     session: &store::SessionRow,
@@ -962,9 +962,63 @@ fn find_plan_for_session(
     find_plan_in_prompts(store, folders, session, now)
 }
 
-fn is_plan_launch_boilerplate(title: &str) -> bool {
+fn find_plan_for_session(
+    store: &mut Store,
+    folders: &platform::Folders,
+    session: &store::SessionRow,
+    now: Millis,
+) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
+    if let Some(found) = find_plan_for_single_session(store, folders, session, now)? {
+        return Ok(Some(found));
+    }
+    // Follow the handover chain (`to_session -> from_session`) so a continued session inherits the
+    // original session's linked plan automatically.
+    let mut cur_id = session.id.clone();
+    for _ in 0..8 {
+        let Some(t) = store.takeover_of_session(&cur_id, now)? else {
+            break;
+        };
+        if t.from_session == cur_id {
+            break;
+        }
+        let Ok(prev) = store.session(&t.from_session, now) else {
+            break;
+        };
+        if let Some(found) = find_plan_for_single_session(store, folders, &prev, now)? {
+            return Ok(Some(found));
+        }
+        cur_id = prev.id;
+    }
+    Ok(None)
+}
+
+fn is_launch_boilerplate(title: &str) -> bool {
     let t = title.trim();
-    t.starts_with("Read and implement the plan at") || t.starts_with("Read the plan draft at")
+    t.starts_with("Read and implement the plan at")
+        || t.starts_with("Read the plan draft at")
+        || t.starts_with("Another coding agent (")
+        || t.starts_with("Continue this work from ")
+}
+
+fn inherited_handover_title(store: &mut Store, session_id: &str, now: Millis) -> Option<String> {
+    let mut cur_id = session_id.to_owned();
+    for _ in 0..8 {
+        let t = store.takeover_of_session(&cur_id, now).ok()??;
+        if t.from_session == cur_id {
+            return None;
+        }
+        let prev = store.session(&t.from_session, now).ok()?;
+        if let Some(title) = prev
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !is_launch_boilerplate(s))
+        {
+            return Some(title.to_owned());
+        }
+        cur_id = prev.id;
+    }
+    None
 }
 
 fn extract_plan_heading(markdown: &str, file_path: &str) -> Option<String> {
@@ -989,8 +1043,9 @@ fn extract_plan_heading(markdown: &str, file_path: &str) -> Option<String> {
     Some(out)
 }
 
-/// Replaces generic plan-launch prompt titles (or empty titles) on a board with the linked
-/// plan file's `# Heading` so sessions implementing a plan show a meaningful title everywhere.
+/// Replaces generic plan-launch or handover prompt titles (or empty titles) on a board with the
+/// linked plan file's `# Heading` (or the previous session's title across a handover) so sessions
+/// always show a meaningful title.
 pub fn enrich_board_plan_titles(
     store: &mut Store,
     folders: &platform::Folders,
@@ -1001,21 +1056,22 @@ pub fn enrich_board_plan_titles(
         let should_enrich = sv
             .title
             .as_deref()
-            .is_none_or(|t| t.trim().is_empty() || is_plan_launch_boilerplate(t));
+            .is_none_or(|t| t.trim().is_empty() || is_launch_boilerplate(t));
         if !should_enrich {
             continue;
         }
         let Ok(session) = store.session(sv.id.as_str(), now) else {
             continue;
         };
-        let Ok(Some((proj, file))) = find_plan_for_session(store, folders, &session, now) else {
-            continue;
-        };
-        let Some(md) = read_plan_markdown(folders, &proj, &file) else {
-            continue;
-        };
-        if let Some(heading) = extract_plan_heading(&md, &file.path) {
+        if let Ok(Some((proj, file))) = find_plan_for_session(store, folders, &session, now)
+            && let Some(md) = read_plan_markdown(folders, &proj, &file)
+            && let Some(heading) = extract_plan_heading(&md, &file.path)
+        {
             sv.title = Some(heading);
+            continue;
+        }
+        if let Some(inherited) = inherited_handover_title(store, &session.id, now) {
+            sv.title = Some(inherited);
         }
     }
 }

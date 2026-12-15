@@ -9,10 +9,12 @@ for tool in 'Claude Code' Codex 'Grok Build terminal' Antigravity; do
   printf '\n%s\n' "$tool"
   cat <<'CHECK'
 [ ] One notification arrived within a minute of the stop.
-[ ] Continue opened the chosen tool in a new worktree in one click.
+[ ] One click started the chosen tool in the same folder (a new worktree only
+    when another agent was working there).
 [ ] The tool kept its sign-in, settings and normal hooks.
 [ ] The old session showed Continued elsewhere after the new one started.
-[ ] restated.md listed every instruction and the expected test results.
-[ ] Record any reads outside the worktree, or mark unknown if unobserved.
+[ ] The handover (summary.md and the prompt) listed every instruction you gave
+    and the expected test results.
+[ ] Note any file read outside the repository, or mark it not observed.
 CHECK
 done

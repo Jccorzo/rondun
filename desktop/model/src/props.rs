@@ -2503,8 +2503,8 @@ impl AppModel {
             ),
             Continue::StartingLocal { .. } => (
                 ContinuePhase::Launching,
-                format!("Preparing a clean worktree and handoff for {tool_name}…"),
-                "Preparing worktree…".into(),
+                format!("Preparing handoff for {tool_name}…"),
+                "Preparing handoff…".into(),
             ),
             Continue::Launched { opened: false, .. } => (
                 ContinuePhase::Launching,
