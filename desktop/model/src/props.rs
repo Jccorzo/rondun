@@ -2495,13 +2495,13 @@ impl AppModel {
             Continue::Picking { .. } => (ContinuePhase::Picking, String::new(), String::new()),
             Continue::Offering { .. } => (
                 ContinuePhase::Offering,
-                "Asking rondun to hand this work over…".into(),
-                "Preparing handover…".into(),
+                "Preparing to continue…".into(),
+                "Preparing…".into(),
             ),
             Continue::StartingLocal { .. } => (
                 ContinuePhase::Launching,
-                format!("Preparing a clean fenced worktree and handoff for {tool_name}…"),
-                "Preparing fenced worktree…".into(),
+                format!("Preparing a clean worktree and handoff for {tool_name}…"),
+                "Preparing worktree…".into(),
             ),
             Continue::Launched { opened: false, .. } => (
                 ContinuePhase::Launching,
@@ -2541,7 +2541,7 @@ impl AppModel {
             ),
             Continue::Cancelled { .. } => (
                 ContinuePhase::Cancelled,
-                "The handover was cancelled. Nothing moved.".into(),
+                "Cancelled. Nothing moved.".into(),
                 String::new(),
             ),
             Continue::Failed {

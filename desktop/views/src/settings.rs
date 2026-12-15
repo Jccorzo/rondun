@@ -78,7 +78,7 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                 .into_any_element(),
         ))
         .child(section_card(
-            "Handover",
+            "Continue",
             pal,
             v_flex()
                 .gap_3()
@@ -87,7 +87,7 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                         .gap(px(2.))
                         .child(parts::body("Continue in", pal))
                         .child(parts::quiet(
-                            "Default provider for one-click handover notifications and Continue buttons.",
+                            "Default provider for one-click Continue buttons and notifications.",
                             pal,
                         )),
                 )

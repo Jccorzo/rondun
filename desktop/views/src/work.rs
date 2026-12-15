@@ -1,7 +1,5 @@
-//! Session Detail: compact header + timeline lane + single tabbed body:
-//! - `Plan`: structured checklist of completed, in-progress, and remaining plan steps
-//! - `Project files`: clickable project workspace permissions and calm Wrote/Read file ledger
-//! - `Handover`: clean Continue panel with provider icons and working Cancel button
+//! Session Detail: compact header + timeline lane + reading tabs (`Plan` | `Project files`)
+//! paired with a promoted `Continue →` action button in the top bar.
 
 use desktop_model::props::{
     Action, ContinuePhase, ContinueProps, SessionPlanProps, SessionWorkspaceProps, WorkProps,
@@ -439,7 +437,7 @@ fn stop_hero_card(props: &WorkProps, pal: &Palette, on_action: &UiCallback<Actio
                     div()
                         .text_size(brand::TEXT_12)
                         .text_color(c(pal.ink_2))
-                        .child("Resume from the latest saved checkpoint in a fenced worktree."),
+                        .child("Resume from the latest saved checkpoint in a clean worktree."),
                 ),
         )
         .child(cta)
@@ -568,7 +566,7 @@ fn continue_panel(
                         .gap_1()
                         .child(parts::title("Continue in another provider", pal))
                         .child(parts::quiet(
-                            "Hand off from the latest saved checkpoint into a clean fenced worktree.",
+                            "Continue from the latest saved checkpoint in a clean worktree.",
                             pal,
                         )),
                 )
@@ -810,7 +808,7 @@ fn continue_panel(
                         .label(if p.phase == ContinuePhase::Picking {
                             "Cancel"
                         } else {
-                            "Cancel handover"
+                            "Cancel continue"
                         })
                         .on_click(move |_, window, cx| {
                             cancel_cb.emit(Action::CancelContinue, window, cx)
@@ -836,10 +834,7 @@ fn continue_panel(
     let fallback = (p.fence_refused && !p.fallback_command.is_empty()).then(|| {
         v_flex()
             .gap_1()
-            .child(parts::quiet(
-                "Start manually (unfenced — review before running):",
-                pal,
-            ))
+            .child(parts::quiet("Start manually:", pal))
             .child(parts::copyable(
                 "continue-fallback",
                 &p.fallback_command,
@@ -858,7 +853,7 @@ fn continue_panel(
                 .justify_between()
                 .gap_3()
                 .child(parts::title("Continue in another provider", pal))
-                .child(parts::quiet("Fenced worktree · checkpoint preserved", pal)),
+                .child(parts::quiet("Clean worktree · checkpoint preserved", pal)),
         )
         .children(message)
         .when(can_pick, |el| el.child(pair_rows))
@@ -899,18 +894,7 @@ pub fn render_work(
                             .child(parts::title(r.title.clone(), pal).min_w_0().truncate())
                             .child(parts::quiet(format!("{} · {}", r.tool, r.project), pal)),
                     )
-                    .child(StateChip::new(r.style.clone(), r.lane.pulse))
-                    .when(
-                        props.can_continue && !props.is_stopped && props.tab != WorkTab::Handover,
-                        |el| {
-                            el.child(parts::plain(
-                                "work-header-handover",
-                                "Handover →",
-                                Action::OpenContinue,
-                                &on_action,
-                            ))
-                        },
-                    ),
+                    .child(StateChip::new(r.style.clone(), r.lane.pulse)),
             )
             .child(Lane::new("work-lane", r.lane.clone(), true, 0.))
             .child(
@@ -954,45 +938,90 @@ pub fn render_work(
         "Project files".into()
     };
 
-    let handover_dot = if props.is_stopped {
-        Some(pal.signal(Tone::Stop).mark)
-    } else if props.handover_active {
-        Some(pal.signal(Tone::Wait).mark)
+    let continue_btn: Option<AnyElement> = if props.tab == WorkTab::Handover {
+        let dot = if props.is_stopped {
+            Some(pal.signal(Tone::Stop).mark)
+        } else if props.handover_active {
+            Some(pal.signal(Tone::Wait).mark)
+        } else {
+            None
+        };
+        let cb = on_action.clone();
+        Some(
+            h_flex()
+                .id("work-tab-handover")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Continue session")
+                .h(px(30.))
+                .px(px(12.))
+                .gap(px(6.))
+                .items_center()
+                .rounded(brand::RADIUS_ROW)
+                .border_1()
+                .border_color(c(pal.ink))
+                .bg(c(pal.surface_2))
+                .text_color(c(pal.ink))
+                .text_size(brand::TEXT_12)
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    cb.emit(Action::SetWorkTab(WorkTab::Handover), window, cx)
+                })
+                .when_some(dot, |el, dot| {
+                    el.child(div().size(px(6.)).rounded_full().bg(c(dot)))
+                })
+                .child("Continue")
+                .into_any_element(),
+        )
+    } else if props.can_continue {
+        let cb = on_action.clone();
+        let suggested_word = props.suggested_tool.as_ref().map(|(w, _)| w.clone());
+        let label = if props.handover_active {
+            "Continuing…"
+        } else {
+            "Continue"
+        };
+        Some(
+            h_flex()
+                .id("work-tab-handover")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Continue session")
+                .h(px(30.))
+                .px(px(12.))
+                .gap(px(7.))
+                .items_center()
+                .rounded(brand::RADIUS_ROW)
+                .bg(c(pal.ink))
+                .text_color(c(pal.on_ink))
+                .text_size(brand::TEXT_12)
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|st| st.opacity(0.9))
+                .on_click(move |_, window, cx| {
+                    cb.emit(Action::SetWorkTab(WorkTab::Handover), window, cx)
+                })
+                .when(props.handover_active, |el| {
+                    el.child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(c(pal.signal(Tone::Wait).mark)),
+                    )
+                })
+                .when(!props.handover_active, |el| {
+                    el.when_some(suggested_word, |el, word| {
+                        el.child(ProviderIcon::on_ink(word, 14.))
+                    })
+                })
+                .child(label)
+                .when(!props.handover_active, |el| el.child("→"))
+                .into_any_element(),
+        )
     } else {
         None
     };
-    let handover_tab_cb = on_action.clone();
-    let handover_tab = h_flex()
-        .id("work-tab-handover")
-        .test_support()
-        .role(Role::Tab)
-        .aria_label("Handover")
-        .h(px(24.))
-        .px(px(8.))
-        .gap(px(5.))
-        .items_center()
-        .rounded(brand::RADIUS_CONTROL)
-        .cursor_pointer()
-        .when(props.tab == WorkTab::Handover, |el| el.bg(c(pal.surface_2)))
-        .text_size(brand::TEXT_12)
-        .font_weight(if props.tab == WorkTab::Handover {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(c(if props.tab == WorkTab::Handover {
-            pal.ink
-        } else {
-            pal.ink_2
-        }))
-        .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
-        .on_click(move |_, window, cx| {
-            handover_tab_cb.emit(Action::SetWorkTab(WorkTab::Handover), window, cx)
-        })
-        .when_some(handover_dot, |el, dot| {
-            el.child(div().size(px(6.)).rounded_full().bg(c(dot)))
-        })
-        .child("Handover");
 
     let tab_body: AnyElement = match props.tab {
         WorkTab::Plan => plan_tab(&props.plan_detail, &props.facts, pal, &on_action),
@@ -1025,9 +1054,9 @@ pub fn render_work(
                         .rounded(brand::RADIUS_ROW)
                         .bg(c(pal.surface))
                         .child(tab_btn("work-tab-plan", plan_label, WorkTab::Plan))
-                        .child(tab_btn("work-tab-files", files_label, WorkTab::Files))
-                        .child(handover_tab),
-                ),
+                        .child(tab_btn("work-tab-files", files_label, WorkTab::Files)),
+                )
+                .children(continue_btn),
         )
         .child(
             div()

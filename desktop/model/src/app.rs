@@ -1536,10 +1536,32 @@ impl AppModel {
         let Some(v) = self.files.project(project) else {
             return;
         };
-        let plan_full = crate::files::full_path(&v.folder, rel_path);
         let work_folder = self
             .launch_folder_for_project(project)
             .unwrap_or_else(|| v.folder.clone());
+        let is_git_launch = work_folder != v.folder
+            && (v
+                .repository_details
+                .iter()
+                .any(|r| r.is_git && r.checkouts.iter().any(|c| c == &work_folder))
+                || self.repositories.data().is_some_and(|list| {
+                    list.repositories
+                        .iter()
+                        .any(|r| r.is_git && r.folder == work_folder)
+                }));
+        let project_leaf = v
+            .folder
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty());
+        let plan_full = match (is_git_launch, project_leaf) {
+            (true, Some(leaf)) => crate::files::full_path(
+                &work_folder,
+                &format!(".rondun/files/{leaf}/{}", rel_path.trim_start_matches('/')),
+            ),
+            _ => crate::files::full_path(&v.folder, rel_path),
+        };
         match plan_start_command_for(provider, &work_folder, &plan_full, has_steps) {
             Some(command) => {
                 out.push(Out::OpenTerminal {

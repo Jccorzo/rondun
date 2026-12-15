@@ -1036,7 +1036,7 @@ fn start_new_plan_creates_file_and_launches_provider() {
     assert!(out.iter().any(|o| matches!(
         o,
         Out::OpenTerminal { folder, command }
-        if folder == "/Users/ana/Code/shop" && command.starts_with("claude 'Read and implement the plan at /Users/ana/.rondun/projects/shop/")
+        if folder == "/Users/ana/Code/shop" && command.starts_with("claude 'Read and implement the plan at /Users/ana/Code/shop/.rondun/files/shop/")
     )));
 
     // Antigravity launches by copying the prompt, opening the folder, and notifying.
