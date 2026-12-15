@@ -276,6 +276,16 @@ fn each_local_files_route_answers() {
     assert_eq!(body["status"], "removed");
     answered.push("local_shortcut_remove");
 
+    let (status, body) = s.ask("local_repository_project_remove", &[&s.repository], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["project"]["name"], "shop-notes");
+    assert!(
+        s.local
+            .with(|st, _| st.project_of(&s.repository).unwrap())
+            .is_none()
+    );
+    answered.push("local_repository_project_remove");
+
     let mut all: Vec<&str> = api::routes::LOCAL_PROJECT_ROUTES.to_vec();
     all.sort_unstable();
     answered.sort_unstable();
@@ -459,4 +469,68 @@ fn new_local_routes_add_folder_create_file_and_summarize_plan_and_workspace() {
         .expect("session summary present");
     assert_eq!(sum["plan"]["done"], 1);
     assert_eq!(sum["writing_projects"][0]["name"], "shop");
+}
+
+#[test]
+fn move_plan_between_projects_and_delete_project() {
+    let s = Setup::new();
+    let src = s.project.as_str();
+    let dst = s
+        .local
+        .with(|st, _| st.create_project(&new_id(), "backend", "backend").unwrap());
+
+    let (status, created) = s.ask(
+        "local_project_file_create",
+        &[src],
+        Some(json!({
+            "path": "personal/plans/2026-12-15-retries.md",
+            "content": "# Retries\n\n## Plan\n- [ ] Add backoff\n"
+        })),
+    );
+    assert_eq!(status, 200, "{created}");
+    let file_id = created["id"].as_str().unwrap().to_owned();
+
+    // Move the plan into `backend`.
+    let (status, moved) = s.ask(
+        "local_project_file_move",
+        &[src, &file_id],
+        Some(json!({"target_project": dst.id})),
+    );
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!(moved["path"], "personal/plans/2026-12-15-retries.md");
+    let moved_id = moved["id"].as_str().unwrap().to_owned();
+
+    // Content exists in destination and is gone from source.
+    let (status, dst_content) = s.ask("local_project_file_content", &[&dst.id, &moved_id], None);
+    assert_eq!(status, 200, "{dst_content}");
+    assert!(
+        dst_content["text"]
+            .as_str()
+            .unwrap()
+            .contains("Add backoff")
+    );
+
+    let (status, src_files) = s.ask("local_project_files", &[src], None);
+    assert_eq!(status, 200, "{src_files}");
+    assert!(
+        !src_files["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "personal/plans/2026-12-15-retries.md")
+    );
+
+    // Delete destination project and verify it is removed cleanly.
+    let (status, deleted) = s.ask("local_project_delete", &[&dst.id], None);
+    assert_eq!(status, 200, "{deleted}");
+    assert_eq!(deleted["project"]["name"], "backend");
+    let (status, all) = s.ask("local_projects", &[], None);
+    assert_eq!(status, 200, "{all}");
+    assert!(
+        !all["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["project"]["id"] == dst.id)
+    );
 }

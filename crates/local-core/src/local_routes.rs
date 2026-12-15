@@ -534,7 +534,19 @@ fn project_answer(
         "local_project_files" => view(views::files(s, folders, &project)),
         "local_project_file_create" => input(call)
             .and_then(|b| view(views::create_file(s, folders, &project, &b, surface, now))),
+        "local_project_file_move" => input(call).and_then(|b| {
+            view(views::move_file(
+                s,
+                folders,
+                &project,
+                &param("file"),
+                &b,
+                surface,
+                now,
+            ))
+        }),
         "local_project_file_content" => view(views::content(s, folders, &project, &param("file"))),
+        "local_project_delete" => view(views::delete_project(s, folders, &project, surface)),
         "local_project_file_versions" => {
             view(views::versions(s, folders, &project, &param("file")))
         }
@@ -804,11 +816,12 @@ impl LocalRoutes {
                 };
                 self.with_setup(|s| self.approve(s, agent))
             }
-            "local_project_file_create" | "local_project_file_content" => {
-                self.facts.project_route(call).unwrap_or_else(|| {
-                    refuse(Code::Unavailable, "This core keeps no project files.", None)
-                })
-            }
+            "local_project_file_create"
+            | "local_project_file_move"
+            | "local_project_file_content"
+            | "local_project_delete" => self.facts.project_route(call).unwrap_or_else(|| {
+                refuse(Code::Unavailable, "This core keeps no project files.", None)
+            }),
             _ if api::routes::LOCAL_PROJECT_ROUTES.contains(&name) => {
                 self.facts.project_route(call).unwrap_or_else(|| {
                     refuse(Code::Unavailable, "This core keeps no project files.", None)

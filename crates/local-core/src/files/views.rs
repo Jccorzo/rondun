@@ -5,8 +5,8 @@
 use super::blobs::Blobs;
 use super::{FilesError, folder_of, lock_project, make_folder, put_back};
 use api::local::{
-    LocalFileCreate, LocalSessionPlan, LocalSessionWorkspace, LocalSessionsSummary, PlanStepView,
-    PlanSummary, SessionActivitySummary, SessionFileTouch, SessionWorkspaceAccess,
+    LocalFileCreate, LocalFileMove, LocalSessionPlan, LocalSessionWorkspace, LocalSessionsSummary,
+    PlanStepView, PlanSummary, SessionActivitySummary, SessionFileTouch, SessionWorkspaceAccess,
 };
 use api::project::{
     FileCounts, FolderDecision, FollowSet, LocalFileContent, LocalFileRestore, LocalFileVersion,
@@ -229,10 +229,9 @@ pub fn files(
     let rows = store.files(&p.id)?;
     let mut files = Vec::new();
     let mut more = false;
-    for f in rows
-        .iter()
-        .filter(|f| f.on_disk || f.sync != FileSync::Synced)
-    {
+    for f in rows.iter().filter(|f| {
+        f.on_disk || (p.home != rules::repository::Home::Machine && f.sync != FileSync::Synced)
+    }) {
         if files.len() >= pf::LIST_LIMIT {
             more = true;
             break;
@@ -651,6 +650,149 @@ pub fn create_file(
         now,
     )?;
     Ok(file_view(store, &Blobs::new(folders), &row))
+}
+
+fn free_dest_path(
+    store: &mut Store,
+    project: &str,
+    path: &str,
+    folder: &std::path::Path,
+) -> Result<String, FilesError> {
+    if store.file_at(project, path)?.is_none() && !folder.join(path).exists() {
+        return Ok(path.to_owned());
+    }
+    let (dir, name) = match path.rsplit_once('/') {
+        Some((d, n)) => (Some(d), n),
+        None => (None, path),
+    };
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    for n in 2u32.. {
+        let candidate = match dir {
+            Some(d) => format!("{d}/{stem}-{n}{ext}"),
+            None => format!("{stem}-{n}{ext}"),
+        };
+        if store.file_at(project, &candidate)?.is_none() && !folder.join(&candidate).exists() {
+            return Ok(candidate);
+        }
+    }
+    unreachable!("a free path is always found")
+}
+
+/// `local_project_file_move`: move a plan or context file from one project into another.
+pub fn move_file(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    file: &str,
+    body: &LocalFileMove,
+    surface: Surface,
+    now: Millis,
+) -> Result<LocalFileView, FilesError> {
+    if !surface.is_person() {
+        return Err(refused(
+            Code::NotAllowed,
+            "Only a person moves project files between projects.",
+        ));
+    }
+    let target = body.target_project.as_str();
+    if target == project {
+        return Err(refused(
+            Code::BadInput,
+            "This file is already in that project.",
+        ));
+    }
+    let src_proj = store.project(project)?;
+    let dst_proj = store.project(target)?;
+    if dst_proj.read_only {
+        return Err(refused(
+            Code::NotAllowed,
+            "Can't move files into a read-only shortcut project.",
+        ));
+    }
+    let row = store.file(file)?;
+    if row.project_id != project {
+        return Err(refused(Code::NotFound, "No such file in this project."));
+    }
+    let src_folder = folder_of(folders, &src_proj);
+    let src_disk = src_folder.join(&row.path);
+    let src_long = platform::long_path(&src_disk);
+    let blobs = Blobs::new(folders);
+    let bytes = match std::fs::read(&src_long) {
+        Ok(b) => b,
+        Err(_) => {
+            let Some(sha) = row.disk_sha256.as_deref() else {
+                return Err(refused(
+                    Code::NotFound,
+                    "This file isn't available on this computer yet.",
+                ));
+            };
+            blobs.get(sha)?
+        }
+    };
+    let dst_folder = folder_of(folders, &dst_proj);
+    let dest_path = free_dest_path(store, target, &row.path, &dst_folder)?;
+    let moved = super::local::write_bytes(
+        store,
+        folders,
+        target,
+        &dest_path,
+        &bytes,
+        None,
+        VersionSource::Folder,
+        None,
+        now,
+    )?;
+    if let Some(sid) = row.plan_of_session.as_deref() {
+        let _ = store.set_session_plan_file(sid, &moved.id);
+    }
+    // Remove from source project (disk + store delete record so team sync propagates cleanly).
+    let _src_lock = lock_project(folders, project)?;
+    match std::fs::remove_file(&src_long) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    store.record_change(
+        &store::DiskChange {
+            project: src_proj.id.clone(),
+            path: row.path.clone(),
+            new_id: super::new_id(),
+            content: None,
+            seen: row.disk_sha256.clone(),
+            made_by: VersionSource::Folder,
+            session: None,
+        },
+        now,
+    )?;
+    Ok(file_view(store, &blobs, &moved))
+}
+
+/// `local_project_delete`: remove a project from this computer, keeping linked git repositories
+/// untouched.
+pub fn delete_project(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    surface: Surface,
+) -> Result<LocalProjectView, FilesError> {
+    if !surface.is_person() {
+        return Err(refused(
+            Code::NotAllowed,
+            "Only a person removes a project.",
+        ));
+    }
+    let existing = store.project(project)?;
+    let view = project_view(store, folders, &existing, surface)?;
+    let folder = folder_of(folders, &existing);
+    store.delete_project(project)?;
+    let root = folders.projects();
+    if folder.starts_with(root) && folder != root {
+        let _ = std::fs::remove_dir_all(platform::long_path(&folder));
+    }
+    Ok(view)
 }
 
 fn read_plan_markdown(
