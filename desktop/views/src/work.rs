@@ -910,6 +910,9 @@ pub fn render_work(
                     .child("2 hours ago")
                     .child("now"),
             )
+            .when_some(r.loop_warning.as_ref(), |el, w| {
+                el.child(crate::now::loop_warning(w, &r.id, pal, &on_action))
+            })
             .when(
                 props.is_stopped && props.can_continue && props.tab != WorkTab::Handover,
                 |el| el.child(stop_hero_card(props, pal, &on_action)),

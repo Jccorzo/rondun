@@ -318,6 +318,36 @@ fn history() {
     check("history", scenes::history(), &[]);
 }
 
+fn now_loop_warning() {
+    let scene = scenes::now_loop_warning();
+    let line = scene
+        .model
+        .now_props(scene.now)
+        .groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .find_map(|r| r.loop_warning.as_ref().map(|w| w.line.clone()))
+        .expect("a row with a loop warning");
+    assert!(line.ends_with("may be going in circles: the same test failed 3 times."));
+    check("now-loop-warning", scene, &[line.as_str()]);
+}
+
+fn saved_week() {
+    check(
+        "saved-week",
+        scenes::saved_week(),
+        &["This week: 4 stops caught."],
+    );
+}
+
+fn saved_empty() {
+    check(
+        "saved-empty",
+        scenes::saved_empty(),
+        &["This week: No stops this week."],
+    );
+}
+
 fn files_empty() {
     check("files-empty", scenes::files_empty(), &[]);
 }
@@ -627,6 +657,9 @@ const TESTS: &[(&str, fn())] = &[
     ("continue_waiting", continue_waiting),
     ("continued", continued),
     ("history", history),
+    ("now_loop_warning", now_loop_warning),
+    ("saved_week", saved_week),
+    ("saved_empty", saved_empty),
     ("files_empty", files_empty),
     ("files_up_to_date", files_up_to_date),
     ("files_waiting", files_waiting),

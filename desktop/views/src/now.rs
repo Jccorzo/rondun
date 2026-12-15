@@ -5,7 +5,7 @@ use desktop_model::now::Order;
 use desktop_model::props::{Action, NowProps, RowProps};
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
@@ -63,6 +63,80 @@ pub fn sessions_tabs(
 /// 2. Title (+ exception tag only when stopped/quiet/handed-over) + calm repo / workspace text + single PlanBar
 /// 3. Compact time + quick `[TargetIcon] Continue` button when attention is needed (or subtle chevron)
 pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    match &r.loop_warning {
+        None => row_line(r, pal, on_action),
+        Some(w) => v_flex()
+            .child(row_line(r, pal, on_action))
+            .child(div().mx_3().child(loop_warning(w, &r.id, pal, on_action)))
+            .into_any_element(),
+    }
+}
+
+/// "<tool> may be going in circles: …" with Pause and save and Dismiss. Busy until the core
+/// answers and the read after shows the move.
+pub fn loop_warning(
+    w: &desktop_model::saved::LoopWarningProps,
+    session: &str,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let warn = pal.signal(Tone::Warn);
+    let pause_cb = on_action.clone();
+    let dismiss_cb = on_action.clone();
+    let (pause_id, dismiss_id) = (session.to_owned(), session.to_owned());
+    v_flex()
+        .id(SharedString::from(format!("loop-{session}")))
+        .test_support()
+        .role(Role::Status)
+        .aria_label(SharedString::from(w.line.clone()))
+        .px_3()
+        .py_2()
+        .gap_1()
+        .rounded(brand::RADIUS_ROW)
+        .bg(c(warn.wash))
+        .child(
+            h_flex()
+                .gap_3()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(brand::TEXT_12)
+                        .text_color(c(warn.text))
+                        .child(w.line.clone()),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("loop-pause-{session}")))
+                        .xsmall()
+                        .label(if w.busy {
+                            "Pausing…"
+                        } else {
+                            "Pause and save"
+                        })
+                        .disabled(w.busy)
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            pause_cb.emit(Action::PauseAndSave(pause_id.clone()), window, cx)
+                        }),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("loop-dismiss-{session}")))
+                        .ghost()
+                        .xsmall()
+                        .label("Dismiss")
+                        .disabled(w.busy)
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            dismiss_cb.emit(Action::DismissLoop(dismiss_id.clone()), window, cx)
+                        }),
+                ),
+        )
+        .when_some(w.error.clone(), |el, e| el.child(parts::quiet(e, pal)))
+        .into_any_element()
+}
+
+fn row_line(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let cb = on_action.clone();
     let id = r.id.clone();
     let show_state_tag = matches!(r.style.tone, Tone::Stop | Tone::Warn)
