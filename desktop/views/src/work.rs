@@ -437,7 +437,9 @@ fn stop_hero_card(props: &WorkProps, pal: &Palette, on_action: &UiCallback<Actio
                     div()
                         .text_size(brand::TEXT_12)
                         .text_color(c(pal.ink_2))
-                        .child("Resume from the latest saved checkpoint in a clean worktree."),
+                        .child(
+                            "Pick up right where it left off with your files and plan preserved.",
+                        ),
                 ),
         )
         .child(cta)
@@ -566,7 +568,7 @@ fn continue_panel(
                         .gap_1()
                         .child(parts::title("Continue in another provider", pal))
                         .child(parts::quiet(
-                            "Continue from the latest saved checkpoint in a clean worktree.",
+                            "Pick up right where it left off with your files, plan, and latest checkpoint.",
                             pal,
                         )),
                 )
@@ -768,7 +770,7 @@ fn continue_panel(
             el.when_some(p.worktree_folder.clone(), |el, folder| {
                 el.child(parts::plain(
                     "open-worktree",
-                    "Open worktree",
+                    "Open folder",
                     Action::OpenPath(folder),
                     on_action,
                 ))
@@ -853,7 +855,10 @@ fn continue_panel(
                 .justify_between()
                 .gap_3()
                 .child(parts::title("Continue in another provider", pal))
-                .child(parts::quiet("Clean worktree · checkpoint preserved", pal)),
+                .child(parts::quiet(
+                    "Instant handoff · plan & checkpoint preserved",
+                    pal,
+                )),
         )
         .children(message)
         .when(can_pick, |el| el.child(pair_rows))
