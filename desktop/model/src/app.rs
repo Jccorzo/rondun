@@ -237,6 +237,9 @@ pub enum Out {
         tag: String,
         action: Option<(String, String)>,
     },
+    /// Ask the system whether the app may show notifications (it prompts the first time),
+    /// then send [`Msg::NotificationAccess`].
+    AskNotifications,
     /// Put text on the clipboard.
     Copy(String),
     /// Turn start at login on or off, then read the entry again
@@ -374,6 +377,8 @@ pub enum Msg {
     SetOrder(Order),
     TrayChanged(Tray),
     ReduceMotion(bool),
+    /// The system's answer to [`Out::AskNotifications`].
+    NotificationAccess(crate::notifications::NotificationAnswer),
     /// The person asks to start at login, or not.
     AskStartAtLogin(bool),
     /// The login entry was read: at start, and after each change. `write_error`: why the
@@ -716,6 +721,8 @@ pub struct AppModel {
     pub order: Order,
     pub tray: Tray,
     pub reduce_motion: bool,
+    /// Whether the system lets the app notify; asked once per run ([`AppModel::ask_notifications`]).
+    pub notification_access: crate::notifications::NotificationAccess,
     pub start_at_login: StartAtLogin,
     /// This computer's sign-in to the team server.
     pub account: Account,
@@ -784,6 +791,7 @@ impl AppModel {
             order: Order::default(),
             tray: Tray::default(),
             reduce_motion: false,
+            notification_access: Default::default(),
             start_at_login: StartAtLogin::default(),
             account: Account::default(),
             files: Files::default(),
@@ -2066,6 +2074,7 @@ impl AppModel {
             Msg::SetOrder(order) => self.order = order,
             Msg::TrayChanged(tray) => self.tray = tray,
             Msg::ReduceMotion(on) => self.reduce_motion = on,
+            Msg::NotificationAccess(answer) => self.notification_access.answer(answer),
             Msg::UpdatesReach {
                 reach,
                 version,
@@ -3829,6 +3838,13 @@ impl AppModel {
                 .iter()
                 .all(|t| t.connection.known() == Some(ConnectionWord::NotConnected))
         }) && self.rows().is_empty()
+    }
+
+    /// Ask for notification permission once per run; the app calls this at start.
+    pub fn ask_notifications(&mut self, out: &mut Vec<Out>) {
+        if self.notification_access.ask() {
+            out.push(Out::AskNotifications);
+        }
     }
 
     /// Go to the first-open screen if it applies; the app calls this once the first answers

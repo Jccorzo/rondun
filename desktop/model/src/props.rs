@@ -963,6 +963,10 @@ pub struct SettingsProps {
     pub continue_with: String,
     pub continue_with_busy: bool,
     pub continue_with_error: Option<String>,
+    /// What notifications do here, or why there are none.
+    pub notifications: String,
+    /// The person won't get notifications: the line shows as a warning.
+    pub notifications_off: bool,
 }
 
 /// The start at login line.
@@ -1961,7 +1965,11 @@ impl AppModel {
             },
             update: self.update.props(),
             settings: vec![
-                "Notifications: when an agent stops or goes quiet".into(),
+                if self.notification_access.off() {
+                    "Notifications: off. Stops still show in Now and on the menu bar icon".into()
+                } else {
+                    "Notifications: when an agent stops or goes quiet".into()
+                },
                 "Saved work is kept 14 days".into(),
             ],
             account: self.account.props(),
@@ -2144,6 +2152,8 @@ impl AppModel {
             continue_with: self.continue_with_setting().as_str().to_owned(),
             continue_with_busy: self.settings_save_busy,
             continue_with_error: self.settings_save_error.clone(),
+            notifications: self.notification_access.line().into(),
+            notifications_off: self.notification_access.off(),
         }
     }
 

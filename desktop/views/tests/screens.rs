@@ -174,6 +174,21 @@ fn tools_update_failed() {
     );
 }
 
+fn settings_notifications_off() {
+    let scene = scenes::settings_notifications_off();
+    let p = settings(&scene);
+    assert!(p.notifications_off);
+    assert!(
+        scene.model.needs_you() > 0,
+        "the stop still counts on the menu bar icon"
+    );
+    check(
+        "settings-notifications-off",
+        scene,
+        &[p.notifications.as_str()],
+    );
+}
+
 fn tools_dev_build() {
     let scene = scenes::settings_dev_build();
     let p = settings(&scene).update;
@@ -634,6 +649,7 @@ const TESTS: &[(&str, fn())] = &[
     ("projects_multi", projects_multi),
     ("new_project_modal", new_project_modal),
     ("settings_repositories", settings_repositories),
+    ("settings_notifications_off", settings_notifications_off),
     (
         "create_team_input_does_not_reenter_root",
         create_team_input_does_not_reenter_root,
