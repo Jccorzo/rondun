@@ -6,7 +6,7 @@
 use desktop_model::app::Section;
 use desktop_model::props::{
     Action, AddRepoModalProps, CreateTeamModalProps, NewFileModalProps, NewPlanModalProps,
-    ShellProps,
+    NewProjectModalProps, ShellProps,
 };
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -19,7 +19,7 @@ use gpui_kit::{
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
-use crate::widgets::{Logo, ProviderIcon, UiIcon};
+use crate::widgets::{Logo, ProjectBadge, ProviderIcon, UiIcon};
 
 /// Reusable folder-input fallback when a live GPUI input slot is not supplied (e.g. headless
 /// preview renders).
@@ -783,8 +783,9 @@ fn new_plan_modal(
                                         let selected = p.selected;
                                         h_flex()
                                             .id(("new-plan-proj", i))
-                                            .h(px(24.))
-                                            .px(px(8.))
+                                            .h(px(26.))
+                                            .px(px(7.))
+                                            .gap(px(6.))
                                             .items_center()
                                             .rounded(brand::RADIUS_CONTROL)
                                             .text_size(brand::TEXT_12)
@@ -808,6 +809,7 @@ fn new_plan_modal(
                                                     cx,
                                                 )
                                             })
+                                            .child(ProjectBadge::new(p.name.clone(), 16.))
                                             .child(p.name.clone())
                                     }),
                                 ))
@@ -1135,6 +1137,313 @@ fn new_plan_modal(
         .into_any_element()
 }
 
+fn new_project_modal(
+    m: &NewProjectModalProps,
+    pal: &Palette,
+    slots: &mut UiSlots,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let close_cb = on_action.clone();
+    let x_cb = on_action.clone();
+    let submit_cb = on_action.clone();
+    let local_cb = on_action.clone();
+    let track_cb = on_action.clone();
+    let ok = pal.signal(Tone::Ok);
+    let name_input = input_box(
+        slots.try_take("new-project-name"),
+        &m.name,
+        "e.g. Rondun, Mobile App, Q1 Launch",
+        pal,
+    );
+    div()
+        .id("new-project-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(brand::backdrop(pal.dark))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(move |_, window, cx| close_cb.emit(Action::CloseNewProject, window, cx))
+        .child(
+            v_flex()
+                .id("new-project-modal")
+                .test_support()
+                .role(Role::Dialog)
+                .aria_label("New project")
+                .w(px(500.))
+                .rounded(brand::RADIUS_OVERLAY)
+                .bg(brand::floating_bg(pal.dark))
+                .border_1()
+                .border_color(brand::floating_rim(pal.dark))
+                .shadow_lg()
+                .overflow_hidden()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .px_5()
+                        .py_3()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(c(pal.line))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .when(!m.name.trim().is_empty(), |el| {
+                                    el.child(ProjectBadge::new(m.name.clone(), 20.))
+                                })
+                                .child(parts::title("New project", pal)),
+                        )
+                        .child(
+                            div()
+                                .id("close-new-project")
+                                .w(px(26.))
+                                .h(px(26.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .cursor_pointer()
+                                .hover(|st| st.bg(c(pal.surface_2)))
+                                .on_click(move |_, window, cx| {
+                                    x_cb.emit(Action::CloseNewProject, window, cx)
+                                })
+                                .child(UiIcon::muted("close", 13.)),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .px_5()
+                        .py_4()
+                        .gap_4()
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(parts::heading("Project name", pal))
+                                .child(name_input),
+                        )
+                        .when(!m.teams.is_empty(), |el| {
+                            el.child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(parts::heading("Workspace", pal))
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .flex_wrap()
+                                            .child(
+                                                Button::new("new-proj-team-local")
+                                                    .xsmall()
+                                                    .label("Local only")
+                                                    .when(m.selected_team.is_none(), |b| b.primary())
+                                                    .on_click(move |_, window, cx| {
+                                                        local_cb.emit(
+                                                            Action::SetNewProjectTeam(None),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    }),
+                                            )
+                                            .children(m.teams.iter().enumerate().map(|(i, t)| {
+                                                let cb = on_action.clone();
+                                                let tid = t.id.clone();
+                                                let selected = m.selected_team.as_deref()
+                                                    == Some(t.id.as_str());
+                                                Button::new(("new-proj-team", i))
+                                                    .xsmall()
+                                                    .label(t.name.clone())
+                                                    .when(selected, |b| b.primary())
+                                                    .on_click(move |_, window, cx| {
+                                                        cb.emit(
+                                                            Action::SetNewProjectTeam(Some(
+                                                                tid.clone(),
+                                                            )),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    })
+                                            })),
+                                    ),
+                            )
+                        })
+                        .child(
+                            v_flex()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(parts::heading("Repositories", pal))
+                                        .child(parts::quiet(
+                                            "Group one or more repos to share plans & docs",
+                                            pal,
+                                        )),
+                                )
+                                .when(m.repos.is_empty(), |b| {
+                                    b.child(parts::quiet(
+                                        "No repositories tracked on this computer yet. Track a folder below or start a session with a connected provider.",
+                                        pal,
+                                    ))
+                                })
+                                .when(!m.repos.is_empty(), |b| {
+                                    b.child(
+                                        v_flex()
+                                            .id("new-project-repos")
+                                            .max_h(px(210.))
+                                            .overflow_y_scroll()
+                                            .gap_1()
+                                            .children(m.repos.iter().enumerate().map(|(i, r)| {
+                                                let cb = on_action.clone();
+                                                let rid = r.id.clone();
+                                                let selected = r.selected;
+                                                h_flex()
+                                                    .id(("new-proj-repo", i))
+                                                    .px_3()
+                                                    .py_2()
+                                                    .gap_2()
+                                                    .items_center()
+                                                    .rounded(brand::RADIUS_ROW)
+                                                    .border_1()
+                                                    .cursor_pointer()
+                                                    .when(selected, |row| {
+                                                        row.bg(c(pal.surface_2))
+                                                            .border_color(c(pal.line_strong))
+                                                    })
+                                                    .when(!selected, |row| {
+                                                        row.bg(c(pal.surface))
+                                                            .border_color(c(pal.line))
+                                                            .hover(|st| st.bg(c(pal.surface_2)))
+                                                    })
+                                                    .on_click(move |_, window, cx| {
+                                                        cb.emit(
+                                                            Action::ToggleNewProjectRepo(
+                                                                rid.clone(),
+                                                            ),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .size(px(16.))
+                                                            .flex_none()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .rounded(px(4.))
+                                                            .border_1()
+                                                            .border_color(c(if selected {
+                                                                ok.mark
+                                                            } else {
+                                                                pal.line_strong
+                                                            }))
+                                                            .when(selected, |box_el| {
+                                                                box_el
+                                                                    .bg(c(ok.wash))
+                                                                    .child(UiIcon::new("check", 11.))
+                                                            }),
+                                                    )
+                                                    .child(UiIcon::muted(
+                                                        if r.is_git { "repo" } else { "folder" },
+                                                        13.,
+                                                    ))
+                                                    .child(
+                                                        v_flex()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .child(
+                                                                h_flex()
+                                                                    .gap_2()
+                                                                    .items_center()
+                                                                    .child(
+                                                                        div()
+                                                                            .font_weight(
+                                                                                FontWeight::MEDIUM,
+                                                                            )
+                                                                            .text_color(c(pal.ink))
+                                                                            .child(r.name.clone()),
+                                                                    )
+                                                                    .when_some(
+                                                                        r.current_project.clone(),
+                                                                        |row, cur| {
+                                                                            row.child(
+                                                                                div()
+                                                                                    .px(px(5.))
+                                                                                    .py(px(1.))
+                                                                                    .rounded(brand::RADIUS_CONTROL)
+                                                                                    .bg(c(pal.ground))
+                                                                                    .text_size(px(10.5))
+                                                                                    .text_color(c(pal.ink_3))
+                                                                                    .child(format!(
+                                                                                        "in {cur}"
+                                                                                    )),
+                                                                            )
+                                                                        },
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                parts::mono(
+                                                                    r.source_label.clone(),
+                                                                    pal,
+                                                                )
+                                                                .truncate(),
+                                                            ),
+                                                    )
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    h_flex().pt_1().child(
+                                        Button::new("new-proj-track-folder")
+                                            .ghost()
+                                            .xsmall()
+                                            .label("Folder not listed? Track from disk…")
+                                            .on_click(move |_, window, cx| {
+                                                track_cb.emit(
+                                                    Action::TrackFolderForNewProject,
+                                                    window,
+                                                    cx,
+                                                )
+                                            }),
+                                    ),
+                                ),
+                        )
+                        .when_some(m.error.clone(), |el, err| {
+                            el.child(parts::banner("new-project-error", &err, Tone::Stop, pal))
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .px_5()
+                        .py_3()
+                        .gap_2()
+                        .justify_end()
+                        .bg(c(pal.surface))
+                        .border_t_1()
+                        .border_color(c(pal.line))
+                        .child(parts::ghost(
+                            "cancel-new-project",
+                            "Cancel",
+                            Action::CloseNewProject,
+                            on_action,
+                        ))
+                        .child(
+                            Button::new("submit-new-project")
+                                .primary()
+                                .small()
+                                .label("Create project")
+                                .loading(m.busy)
+                                .disabled(!m.can_submit)
+                                .on_click(move |_, window, cx| {
+                                    submit_cb.emit(Action::SubmitNewProject, window, cx)
+                                }),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
 fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let close_cb = on_action.clone();
     let all_cb = on_action.clone();
@@ -1439,7 +1748,6 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
     ];
     let team_cb = on_action.clone();
     let add_plus_cb = on_action.clone();
-    let add_footer_cb = on_action.clone();
     v_flex()
         .w(px(228.))
         .flex_none()
@@ -1582,7 +1890,7 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                         .cursor_pointer()
                         .hover(|s| s.bg(c(pal.surface_2)))
                         .on_click(move |_, window, cx| {
-                            add_plus_cb.emit(Action::OpenAddRepo, window, cx)
+                            add_plus_cb.emit(Action::OpenNewProject, window, cx)
                         })
                         .child(UiIcon::muted("plus", 12.)),
                 ),
@@ -1637,11 +1945,7 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                                 .on_click(move |_, window, cx| {
                                     cb.emit(Action::OpenProject(pid.clone()), window, cx)
                                 })
-                                .child(if p.open {
-                                    UiIcon::new("project", 14.)
-                                } else {
-                                    UiIcon::muted("project", 14.)
-                                })
+                                .child(ProjectBadge::new(p.name.clone(), 18.))
                                 .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
                                 .when(!repo_label.is_empty(), |el| {
                                     el.child(
@@ -1659,38 +1963,6 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                                     el.child(div().size(px(6.)).rounded_full().bg(c(ok.mark)))
                                 })
                         })),
-                ),
-        )
-        // Bottom soft tonal + Link repository CTA (borderless pill feel)
-        .child(
-            div()
-                .p(px(10.))
-                .border_t_1()
-                .border_color(c(pal.line))
-                .child(
-                    h_flex()
-                        .id("sidebar-add-repo")
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Link repo or folder")
-                        .h(px(31.))
-                        .w_full()
-                        .px(px(10.))
-                        .gap(px(6.))
-                        .items_center()
-                        .justify_center()
-                        .rounded(brand::RADIUS_ROW)
-                        .bg(c(pal.surface_2))
-                        .text_size(brand::TEXT_12)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(pal.ink_2))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(c(pal.ink)))
-                        .on_click(move |_, window, cx| {
-                            add_footer_cb.emit(Action::OpenAddRepo, window, cx)
-                        })
-                        .child(UiIcon::muted("plus", 13.))
-                        .child("Link repo or folder"),
                 ),
         )
         .into_any_element()
@@ -1868,6 +2140,9 @@ pub fn render_shell(
         })
         .when_some(props.new_plan.as_ref(), |el, m| {
             el.child(new_plan_modal(m, pal, slots, &on_action))
+        })
+        .when_some(props.new_project.as_ref(), |el, m| {
+            el.child(new_project_modal(m, pal, slots, &on_action))
         })
         .into_any_element()
 }

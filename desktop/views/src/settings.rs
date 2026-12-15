@@ -1,6 +1,7 @@
-//! Settings: dedicated 2-column settings view with 4 clear tabs:
+//! Settings: dedicated 2-column settings view with 5 clear tabs:
 //! - General (appearance, start at login, notifications, core & updates)
 //! - Account & Teams (GitHub sign-in, personal workspace, team list, native + Create team)
+//! - Repositories (tracked Git repos & folders, project links, team sync, track from disk)
 //! - Repository Policies (live read-only team policies + local-only summary + Edit in Web)
 //! - Cloud Keys (scoped cloud keys overview + Manage in Web)
 
@@ -8,7 +9,7 @@ use desktop_model::app::{SettingsTab, ThemeChoice};
 use desktop_model::props::{Action, SettingsProps};
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
@@ -16,7 +17,7 @@ use gpui_kit::{
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
-use crate::widgets::UiIcon;
+use crate::widgets::{ProjectBadge, UiIcon};
 use crate::{account, parts};
 
 fn section_card(title: &str, pal: &Palette, body: AnyElement) -> AnyElement {
@@ -466,6 +467,210 @@ fn cloud_keys_tab(
         .into_any_element()
 }
 
+fn repositories_tab(
+    props: &SettingsProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let ok = pal.signal(Tone::Ok);
+    v_flex()
+        .gap_4()
+        .max_w(px(680.))
+        .child(section_card(
+            "Repositories on this computer",
+            pal,
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(div().flex_1().min_w_0().child(parts::quiet(
+                    "Coding providers automatically discover repositories when a session runs. Track additional folders, assign repos to projects, or sync them to a team here.",
+                    pal,
+                )))
+                .child(
+                    div().flex_none().child(parts::primary(
+                        "settings-track-folder",
+                        "+ Track folder…",
+                        Action::OpenAddRepo,
+                        on_action,
+                    )),
+                )
+                .into_any_element(),
+        ))
+        .when_some(props.repo_manage_error.clone(), |el, err| {
+            el.child(parts::banner("settings-repo-error", &err, Tone::Stop, pal))
+        })
+        .when(props.repos.is_empty(), |el| {
+            el.child(section_card(
+                "No repositories tracked yet",
+                pal,
+                parts::quiet(
+                    "Start a session in any connected provider or click + Track folder… above.",
+                    pal,
+                )
+                .into_any_element(),
+            ))
+        })
+        .when(!props.repos.is_empty(), |el| {
+            el.child(v_flex().gap_2().children(props.repos.iter().map(|r| {
+                let source_tag = r
+                    .remote
+                    .clone()
+                    .unwrap_or_else(|| "Local folder".to_owned());
+                v_flex()
+                    .p(px(14.))
+                    .gap_2()
+                    .rounded(brand::RADIUS_PANEL)
+                    .bg(c(pal.surface))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(UiIcon::muted(if r.is_git { "repo" } else { "folder" }, 14.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(pal.ink))
+                                    .child(r.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(brand::RADIUS_CONTROL)
+                                    .bg(c(pal.surface_2))
+                                    .text_size(px(11.))
+                                    .text_color(c(pal.ink_2))
+                                    .child(source_tag),
+                            )
+                            .when(r.checkout_count > 1, |row| {
+                                row.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(brand::RADIUS_CONTROL)
+                                        .bg(c(pal.surface_2))
+                                        .text_size(px(11.))
+                                        .text_color(c(pal.ink_3))
+                                        .child(format!("{} worktrees", r.checkout_count)),
+                                )
+                            })
+                            .child(div().flex_1())
+                            .child(parts::ghost(
+                                SharedString::from(format!("settings-open-repo-{}", r.id)),
+                                "Open folder",
+                                Action::OpenPath(r.folder.clone()),
+                                on_action,
+                            )),
+                    )
+                    .child(parts::mono(r.folder.clone(), pal).truncate())
+                    .child(
+                        h_flex()
+                            .pt_1()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .when_some(r.project_name.clone(), |row, pname| {
+                                row.child(
+                                    h_flex()
+                                        .h(px(24.))
+                                        .px(px(7.))
+                                        .gap(px(6.))
+                                        .items_center()
+                                        .rounded(brand::RADIUS_CONTROL)
+                                        .bg(c(pal.surface_2))
+                                        .child(ProjectBadge::new(pname.clone(), 15.))
+                                        .child(
+                                            div()
+                                                .text_size(brand::TEXT_12)
+                                                .text_color(c(pal.ink))
+                                                .child(pname),
+                                        ),
+                                )
+                                .when(r.can_unlink, |row| {
+                                    row.child(
+                                        parts::ghost(
+                                            SharedString::from(format!(
+                                                "settings-unlink-{}",
+                                                r.id
+                                            )),
+                                            "Unlink",
+                                            Action::UnlinkRepoProject(r.id.clone()),
+                                            on_action,
+                                        )
+                                        .disabled(!props.may_write),
+                                    )
+                                })
+                            })
+                            .when(r.project_name.is_none(), |row| {
+                                row.child(parts::quiet("No project", pal)).children(
+                                    props.projects.iter().take(4).map(|(pid, pname)| {
+                                        parts::plain(
+                                            SharedString::from(format!(
+                                                "settings-link-{}-to-{pid}",
+                                                r.id
+                                            )),
+                                            format!("+ {pname}"),
+                                            Action::LinkExistingRepo {
+                                                repo: r.id.clone(),
+                                                from_project: None,
+                                                to_project: pid.clone(),
+                                            },
+                                            on_action,
+                                        )
+                                        .disabled(!props.may_write)
+                                    }),
+                                )
+                            })
+                            .child(div().flex_1())
+                            .when_some(r.team_name.clone(), |row, tname| {
+                                row.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(brand::RADIUS_CONTROL)
+                                        .bg(c(ok.wash))
+                                        .text_color(c(ok.text))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(tname),
+                                )
+                                .child(
+                                    parts::ghost(
+                                        SharedString::from(format!("settings-leave-{}", r.id)),
+                                        "Keep local only",
+                                        Action::LeaveRepoTeam(r.id.clone()),
+                                        on_action,
+                                    )
+                                    .disabled(!props.may_write),
+                                )
+                            })
+                            .when(r.is_local_only, |row| {
+                                row.child(parts::quiet("Local only", pal)).children(
+                                    props.available_teams.iter().take(2).map(|(tid, tname)| {
+                                        parts::ghost(
+                                            SharedString::from(format!(
+                                                "settings-join-{}-{tid}",
+                                                r.id
+                                            )),
+                                            format!("Share with {tname}"),
+                                            Action::JoinRepoTeam {
+                                                repo: r.id.clone(),
+                                                team: tid.clone(),
+                                            },
+                                            on_action,
+                                        )
+                                        .disabled(!props.may_write)
+                                    }),
+                                )
+                            }),
+                    )
+            })))
+        })
+        .into_any_element()
+}
+
 #[hot_ui::hot_ui]
 pub fn render_settings(
     props: &SettingsProps,
@@ -478,12 +683,14 @@ pub fn render_settings(
     let tabs = [
         (SettingsTab::General, "General"),
         (SettingsTab::Account, "Account & Teams"),
-        (SettingsTab::Policies, "Repository Policies"),
+        (SettingsTab::Repositories, "Repositories"),
+        (SettingsTab::Policies, "Policies"),
         (SettingsTab::CloudKeys, "Cloud Keys"),
     ];
     let body: AnyElement = match props.tab {
         SettingsTab::General => general_tab(props, pal, &on_action),
         SettingsTab::Account => account_tab(props, pal, &on_action),
+        SettingsTab::Repositories => repositories_tab(props, pal, &on_action),
         SettingsTab::Policies => policies_tab(props, pal, &on_action),
         SettingsTab::CloudKeys => cloud_keys_tab(props, pal, &on_action),
     };

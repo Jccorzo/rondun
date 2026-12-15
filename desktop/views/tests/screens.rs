@@ -417,6 +417,30 @@ fn new_plan_modal() {
     check("new-plan-modal", scenes::new_plan_modal(), &["New plan"]);
 }
 
+fn projects_multi() {
+    check(
+        "projects-multi",
+        scenes::projects_multi(),
+        &["Projects", "+ New project"],
+    );
+}
+
+fn new_project_modal() {
+    check(
+        "new-project-modal",
+        scenes::new_project_modal(),
+        &["New project"],
+    );
+}
+
+fn settings_repositories() {
+    check(
+        "settings-repositories",
+        scenes::settings_repositories(),
+        &["Settings", "Repositories"],
+    );
+}
+
 /// Regression test for the v0.1.6 crash when typing in Create Team (or any Root modal input):
 /// `InputEvent::Change` fires inside `Root`'s `subscribe_in` while `Root` is mutably leased.
 /// If `on_action` synchronously calls `root.update(...)`, `Root` must defer the callback so it
@@ -580,6 +604,9 @@ const TESTS: &[(&str, fn())] = &[
     ("team_popover", team_popover),
     ("files_repos_tab", files_repos_tab),
     ("new_plan_modal", new_plan_modal),
+    ("projects_multi", projects_multi),
+    ("new_project_modal", new_project_modal),
+    ("settings_repositories", settings_repositories),
     (
         "create_team_input_does_not_reenter_root",
         create_team_input_does_not_reenter_root,

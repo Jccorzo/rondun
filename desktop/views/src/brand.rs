@@ -305,6 +305,38 @@ pub fn set_mode(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     apply(cx);
 }
 
+/// Restrained per-project identity badge colours (`(background, foreground)`), chosen
+/// deterministically from the project name so sibling projects are instantly distinguishable.
+pub fn project_badge_colors(name: &str, dark: bool) -> (u32, u32) {
+    const DARK: [(u32, u32); 8] = [
+        (0x142b24, 0x6ee7b7), // emerald
+        (0x172438, 0x93c5fd), // sky
+        (0x261d38, 0xc4b5fd), // violet
+        (0x2f2314, 0xfcd34d), // amber
+        (0x142a33, 0x67e8f9), // cyan
+        (0x311c28, 0xf9a8d4), // rose
+        (0x222a16, 0xbef264), // lime
+        (0x2b201b, 0xfdba74), // warm terracotta
+    ];
+    const LIGHT: [(u32, u32); 8] = [
+        (0xdcfce7, 0x047857), // emerald
+        (0xdbeafe, 0x1d4ed8), // sky
+        (0xede9fe, 0x6d28d9), // violet
+        (0xfef3c7, 0xb45309), // amber
+        (0xcffafe, 0x0e7490), // cyan
+        (0xfce7f3, 0xbe185d), // rose
+        (0xecfccb, 0x4d7c0f), // lime
+        (0xffedd5, 0xc2410c), // warm terracotta
+    ];
+    let mut hash: u32 = 2_166_136_261;
+    for b in name.trim().to_ascii_lowercase().bytes() {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    let idx = (hash as usize) % DARK.len();
+    if dark { DARK[idx] } else { LIGHT[idx] }
+}
+
 /// Follows the system's light or dark.
 pub fn follow_system(window: &mut Window, cx: &mut App) {
     Theme::sync_system_appearance(Some(window), cx);

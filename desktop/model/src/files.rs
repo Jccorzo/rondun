@@ -600,6 +600,7 @@ impl Files {
         enabled: bool,
         active_writing: u32,
         active_reading: u32,
+        active_sessions: u32,
         web_origin: Option<&str>,
     ) -> ProjectRowProps {
         let (sentence, tone) = project_sentence(v);
@@ -725,6 +726,7 @@ impl Files {
             file_count: v.counts.files,
             active_writing,
             active_reading,
+            active_sessions,
         }
     }
 
@@ -765,7 +767,7 @@ impl Files {
         offset: Offset,
         enabled: bool,
         look: LookProps,
-        activity: &BTreeMap<ProjectId, (u32, u32)>,
+        activity: &BTreeMap<ProjectId, (u32, u32, u32)>,
         sessions: Vec<crate::props::RowProps>,
         web_origin: Option<&str>,
         available_teams: Vec<(String, String)>,
@@ -886,7 +888,7 @@ impl Files {
             }
         });
         let list_loaded = self.lists.get(id).is_some_and(|l| l.data().is_some());
-        let (writing, reading) = activity.get(id).copied().unwrap_or((0, 0));
+        let (writing, reading, active_sessions) = activity.get(id).copied().unwrap_or((0, 0, 0));
         let mut other_projects: Vec<(String, String)> = self
             .views()
             .iter()
@@ -908,7 +910,7 @@ impl Files {
             _ => None,
         };
         Some(OpenProjectProps {
-            project: self.project_row(v, enabled, writing, reading, web_origin),
+            project: self.project_row(v, enabled, writing, reading, active_sessions, web_origin),
             tab: self.tab,
             sessions,
             other_projects,
@@ -1018,7 +1020,7 @@ impl Files {
         enabled: bool,
         look: LookProps,
         filter: &crate::app::WorkspaceFilter,
-        activity: &BTreeMap<ProjectId, (u32, u32)>,
+        activity: &BTreeMap<ProjectId, (u32, u32, u32)>,
         local_only_repos: Vec<UnlinkedRepoProps>,
         open_sessions: Vec<crate::props::RowProps>,
         web_origin: Option<&str>,
@@ -1052,8 +1054,8 @@ impl Files {
             projects: views
                 .into_iter()
                 .map(|v| {
-                    let (w, r) = activity.get(&v.project.id).copied().unwrap_or((0, 0));
-                    self.project_row(v, enabled, w, r, web_origin)
+                    let (w, r, s) = activity.get(&v.project.id).copied().unwrap_or((0, 0, 0));
+                    self.project_row(v, enabled, w, r, s, web_origin)
                 })
                 .collect(),
             local_only_repos,
@@ -1077,8 +1079,8 @@ impl Files {
             empty: (self.projects.data().is_some_and(|p| p.projects.is_empty())).then(|| {
                 EmptyProps {
                     title: "No projects yet".into(),
-                    text: "Link a git repository or folder to create a project workspace for plans, notes, and docs.".into(),
-                    button: Some("+ Add repo".into()),
+                    text: "Group one or more repositories into a project workspace to share plans, specs, and notes across sessions.".into(),
+                    button: Some("+ New project".into()),
                 }
             }),
             look,
@@ -1184,6 +1186,8 @@ pub struct ProjectRowProps {
     pub active_writing: u32,
     /// Number of active sessions reading this project.
     pub active_reading: u32,
+    /// Number of currently Working / Needs-you sessions running in this project's repos.
+    pub active_sessions: u32,
 }
 
 /// A local-only repository not yet linked to a team project.
