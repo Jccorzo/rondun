@@ -771,6 +771,11 @@ impl Files {
         available_teams: Vec<(String, String)>,
         repo_manage_error: Option<String>,
         start_providers: Vec<(String, String)>,
+        linkable_repos: Vec<LinkableRepoProps>,
+        file_move_error: Option<String>,
+        confirm_delete: bool,
+        delete_busy: bool,
+        delete_error: Option<String>,
     ) -> Option<OpenProjectProps> {
         let id = self.open.as_ref()?;
         let v = self.project(id)?;
@@ -885,9 +890,7 @@ impl Files {
         let mut other_projects: Vec<(String, String)> = self
             .views()
             .iter()
-            .filter(|other| {
-                other.project.id != v.project.id && other.home == v.home && other.team == v.team
-            })
+            .filter(|other| other.project.id != v.project.id)
             .map(|other| {
                 (
                     other.project.id.as_str().to_owned(),
@@ -896,6 +899,14 @@ impl Files {
             })
             .collect();
         other_projects.sort_by(|a, b| a.1.cmp(&b.1));
+        let project_web_url = match (web_origin, v.team.as_ref()) {
+            (Some(base), Some(tid)) => Some(format!(
+                "{base}/t/{}/projects/{}",
+                tid.as_str(),
+                v.project.id.as_str()
+            )),
+            _ => None,
+        };
         Some(OpenProjectProps {
             project: self.project_row(v, enabled, writing, reading, web_origin),
             tab: self.tab,
@@ -904,6 +915,12 @@ impl Files {
             available_teams,
             repo_manage_error,
             start_providers,
+            linkable_repos,
+            file_move_error,
+            confirm_delete,
+            delete_busy,
+            delete_error,
+            project_web_url,
             attention: attention
                 .into_iter()
                 .map(|f| self.file_row(f, now, offset))
@@ -983,6 +1000,11 @@ impl Files {
             Vec::new(),
             None,
             Vec::new(),
+            Vec::new(),
+            None,
+            false,
+            false,
+            None,
         )
     }
 
@@ -1003,6 +1025,11 @@ impl Files {
         available_teams: Vec<(String, String)>,
         repo_manage_error: Option<String>,
         start_providers: Vec<(String, String)>,
+        linkable_repos: Vec<LinkableRepoProps>,
+        file_move_error: Option<String>,
+        confirm_delete: bool,
+        delete_busy: bool,
+        delete_error: Option<String>,
     ) -> FilesProps {
         let mut views: Vec<&LocalProjectView> = self
             .views()
@@ -1041,6 +1068,11 @@ impl Files {
                 available_teams,
                 repo_manage_error,
                 start_providers,
+                linkable_repos,
+                file_move_error,
+                confirm_delete,
+                delete_busy,
+                delete_error,
             ),
             empty: (self.projects.data().is_some_and(|p| p.projects.is_empty())).then(|| {
                 EmptyProps {
@@ -1161,6 +1193,17 @@ pub struct UnlinkedRepoProps {
     pub name: String,
     pub folder: String,
     pub is_git: bool,
+}
+
+/// A repository tracked on this computer that can be linked into an opened project in one click.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct LinkableRepoProps {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub is_git: bool,
+    pub current_project_id: Option<String>,
+    pub current_project_name: Option<String>,
 }
 
 /// One file of an opened project.
@@ -1412,6 +1455,16 @@ pub struct OpenProjectProps {
     pub repo_manage_error: Option<String>,
     /// Coding providers offered to start a plan from the file inspector (`(word, label)`).
     pub start_providers: Vec<(String, String)>,
+    /// Repositories already tracked on this computer that aren't in this project yet.
+    pub linkable_repos: Vec<LinkableRepoProps>,
+    /// Last error moving a plan/doc to another project.
+    pub file_move_error: Option<String>,
+    /// Two-step inline confirmation for removing this project.
+    pub confirm_delete: bool,
+    pub delete_busy: bool,
+    pub delete_error: Option<String>,
+    /// Web dashboard URL for deleting a team project across the whole team.
+    pub project_web_url: Option<String>,
     /// Files that aren't up to date, first.
     pub attention: Vec<FileRowProps>,
     /// Then the 20 most recently changed.

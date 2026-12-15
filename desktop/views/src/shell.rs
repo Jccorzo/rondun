@@ -181,71 +181,61 @@ pub fn add_repo_body(
                     ))
                 }),
         )
-        .child(
-            v_flex()
-                .gap_1()
-                .child(parts::heading("Workspace", pal))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child({
-                            let selected = m.selected_team.is_none();
-                            let cb = on_action.clone();
-                            Button::new("add-repo-team-local")
-                                .small()
-                                .outline()
-                                .label("Local only")
-                                .when(selected, |b| b.primary())
-                                .on_click(move |_, window, cx| {
-                                    cb.emit(Action::SetAddRepoTeam(None), window, cx)
+        .when_some(m.locked_project_name.clone(), |el, pname| {
+            el.child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded(brand::RADIUS_CONTROL)
+                    .bg(c(pal.surface))
+                    .child(UiIcon::new("project", 14.))
+                    .child(parts::quiet("Linking into project", pal))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(pal.ink))
+                            .child(pname),
+                    )
+                    .child(div().flex_1())
+                    .child(parts::ghost(
+                        "unlock-add-repo-project",
+                        "Change",
+                        Action::UnlockAddRepoProject,
+                        on_action,
+                    )),
+            )
+        })
+        .when(m.locked_project_name.is_none(), |el| {
+            el.child(
+                v_flex()
+                    .gap_1()
+                    .child(parts::heading("Project", pal))
+                    .when(!m.projects.is_empty(), |box_el| {
+                        box_el.child(
+                            h_flex()
+                                .gap_2()
+                                .flex_wrap()
+                                .child({
+                                    let selected = m.selected_project.is_none();
+                                    let cb = on_action.clone();
+                                    Button::new("add-repo-proj-new")
+                                        .xsmall()
+                                        .outline()
+                                        .label("+ New project")
+                                        .when(selected, |b| b.primary())
+                                        .on_click(move |_, window, cx| {
+                                            cb.emit(Action::SetAddRepoProject(None), window, cx)
+                                        })
                                 })
-                        })
-                        .children(m.teams.iter().map(|t| {
-                            let selected = m.selected_team.as_deref() == Some(t.id.as_str());
-                            let cb = on_action.clone();
-                            let id = t.id.clone();
-                            let label = if t.is_personal {
-                                format!("{} (Personal)", t.name)
-                            } else {
-                                t.name.clone()
-                            };
-                            Button::new(SharedString::from(format!("add-repo-team-{}", t.id)))
-                                .small()
-                                .outline()
-                                .label(label)
-                                .when(selected, |b| b.primary())
-                                .on_click(move |_, window, cx| {
-                                    cb.emit(Action::SetAddRepoTeam(Some(id.clone())), window, cx)
-                                })
-                        })),
-                ),
-        )
-        .child(
-            v_flex()
-                .gap_1()
-                .child(parts::heading("Project workspace (shared plans & files)", pal))
-                .when(!m.projects.is_empty(), |el| {
-                    el.child(
-                        h_flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .child({
-                                let selected = m.selected_project.is_none();
-                                let cb = on_action.clone();
-                                Button::new("add-repo-proj-new")
-                                    .xsmall()
-                                    .outline()
-                                    .label("+ New project")
-                                    .when(selected, |b| b.primary())
-                                    .on_click(move |_, window, cx| {
-                                        cb.emit(Action::SetAddRepoProject(None), window, cx)
-                                    })
-                            })
-                            .children(m.projects.iter().map(|p| {
-                                let cb = on_action.clone();
-                                let id = p.id.clone();
-                                Button::new(SharedString::from(format!("add-repo-proj-{}", p.id)))
+                                .children(m.projects.iter().map(|p| {
+                                    let cb = on_action.clone();
+                                    let id = p.id.clone();
+                                    Button::new(SharedString::from(format!(
+                                        "add-repo-proj-{}",
+                                        p.id
+                                    )))
                                     .xsmall()
                                     .outline()
                                     .label(p.name.clone())
@@ -257,11 +247,65 @@ pub fn add_repo_body(
                                             cx,
                                         )
                                     })
-                            })),
-                    )
-                })
-                .when(m.selected_project.is_none(), |el| el.child(project_input)),
-        )
+                                })),
+                        )
+                    })
+                    .when(m.selected_project.is_none(), |box_el| {
+                        box_el.child(project_input)
+                    }),
+            )
+            // Workspace/team only matters when creating a new project; existing projects already
+            // belong to a workspace.
+            .when(m.selected_project.is_none(), |box_el| {
+                box_el.child(
+                    v_flex()
+                        .gap_1()
+                        .child(parts::heading("Workspace", pal))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .flex_wrap()
+                                .child({
+                                    let selected = m.selected_team.is_none();
+                                    let cb = on_action.clone();
+                                    Button::new("add-repo-team-local")
+                                        .small()
+                                        .outline()
+                                        .label("Local only")
+                                        .when(selected, |b| b.primary())
+                                        .on_click(move |_, window, cx| {
+                                            cb.emit(Action::SetAddRepoTeam(None), window, cx)
+                                        })
+                                })
+                                .children(m.teams.iter().map(|t| {
+                                    let selected = m.selected_team.as_deref() == Some(t.id.as_str());
+                                    let cb = on_action.clone();
+                                    let id = t.id.clone();
+                                    let label = if t.is_personal {
+                                        format!("{} (Personal)", t.name)
+                                    } else {
+                                        t.name.clone()
+                                    };
+                                    Button::new(SharedString::from(format!(
+                                        "add-repo-team-{}",
+                                        t.id
+                                    )))
+                                    .small()
+                                    .outline()
+                                    .label(label)
+                                    .when(selected, |b| b.primary())
+                                    .on_click(move |_, window, cx| {
+                                        cb.emit(
+                                            Action::SetAddRepoTeam(Some(id.clone())),
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                })),
+                        ),
+                )
+            })
+        })
         .child(
             h_flex()
                 .px_3()
@@ -346,7 +390,13 @@ fn add_repo_modal(
                         .justify_between()
                         .border_b_1()
                         .border_color(c(pal.line))
-                        .child(parts::title("Add repository or folder", pal))
+                        .child(parts::title(
+                            match &m.locked_project_name {
+                                Some(name) => format!("Link repository to {name}"),
+                                None => "Link repository or folder".into(),
+                            },
+                            pal,
+                        ))
                         .child(parts::ghost(
                             "close-add-repo",
                             "Close",
@@ -382,7 +432,10 @@ fn add_repo_modal(
                             Button::new("submit-add-repo")
                                 .primary()
                                 .small()
-                                .label("Link folder")
+                                .label(match &m.locked_project_name {
+                                    Some(name) => format!("Link to {name}"),
+                                    None => "Link folder".into(),
+                                })
                                 .loading(m.busy)
                                 .disabled(!m.can_submit)
                                 .on_click(move |_, window, cx| {

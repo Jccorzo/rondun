@@ -126,18 +126,33 @@ pub enum Action {
         from_project: String,
         to_project: String,
     },
+    LinkExistingRepo {
+        repo: String,
+        from_project: Option<String>,
+        to_project: String,
+    },
     UnlinkRepoProject(String),
     JoinRepoTeam {
         repo: String,
         team: String,
     },
     LeaveRepoTeam(String),
+    MoveProjectFile {
+        from_project: String,
+        file: String,
+        to_project: String,
+    },
+    AskDeleteProject(String),
+    CancelDeleteProject,
+    ConfirmDeleteProject(String),
     OpenCreateTeam,
     CloseCreateTeam,
     SetCreateTeamName(String),
     CreateTeam,
     /// Add repo / folder picker modal.
     OpenAddRepo,
+    OpenAddRepoForProject(String),
+    UnlockAddRepoProject,
     CloseAddRepo,
     PickFolder,
     SetAddRepoFolder(String),
@@ -306,6 +321,16 @@ impl Action {
                 to_project: api::ProjectId::new(to_project),
                 now,
             },
+            Action::LinkExistingRepo {
+                repo,
+                from_project,
+                to_project,
+            } => Msg::LinkExistingRepo {
+                repo: api::RepositoryId::new(repo),
+                from_project: from_project.map(api::ProjectId::new),
+                to_project: api::ProjectId::new(to_project),
+                now,
+            },
             Action::UnlinkRepoProject(repo) => Msg::UnlinkRepoProject {
                 repo: api::RepositoryId::new(repo),
                 now,
@@ -319,11 +344,32 @@ impl Action {
                 repo: api::RepositoryId::new(repo),
                 now,
             },
+            Action::MoveProjectFile {
+                from_project,
+                file,
+                to_project,
+            } => Msg::MoveProjectFile {
+                from_project: api::ProjectId::new(from_project),
+                file: api::ProjectFileId::new(file),
+                to_project: api::ProjectId::new(to_project),
+                now,
+            },
+            Action::AskDeleteProject(p) => Msg::AskDeleteProject(api::ProjectId::new(p)),
+            Action::CancelDeleteProject => Msg::CancelDeleteProject,
+            Action::ConfirmDeleteProject(p) => Msg::ConfirmDeleteProject {
+                project: api::ProjectId::new(p),
+                now,
+            },
             Action::OpenCreateTeam => Msg::OpenCreateTeam,
             Action::CloseCreateTeam => Msg::CloseCreateTeam,
             Action::SetCreateTeamName(name) => Msg::SetCreateTeamName(name),
             Action::CreateTeam => Msg::CreateTeam { now },
             Action::OpenAddRepo => Msg::OpenAddRepo { now },
+            Action::OpenAddRepoForProject(p) => Msg::OpenAddRepoForProject {
+                project: api::ProjectId::new(p),
+                now,
+            },
+            Action::UnlockAddRepoProject => Msg::UnlockAddRepoProject,
             Action::CloseAddRepo => Msg::CloseAddRepo,
             Action::PickFolder => Msg::PickFolder,
             Action::SetAddRepoFolder(f) => Msg::SetAddRepoFolder(f),
@@ -436,6 +482,9 @@ pub struct AddRepoModalProps {
     pub selected_team: Option<String>,
     pub projects: Vec<ProjectChoiceProps>,
     pub selected_project: Option<String>,
+    /// When opened directly from inside a project, pre-locks the modal to that project's name so
+    /// the user only needs to pick a folder.
+    pub locked_project_name: Option<String>,
     pub project_name: String,
     pub show_cli: bool,
     pub cli_command: String,
@@ -1168,6 +1217,17 @@ impl AppModel {
                 format!("cd \"{f}\" && rondun files new \"{pname}\"")
             }
         };
+        let locked_project_name = self
+            .add_repo
+            .locked_project
+            .then(|| {
+                self.add_repo
+                    .project
+                    .as_ref()
+                    .and_then(|pid| self.files.project(pid))
+                    .map(|v| v.project.name.clone())
+            })
+            .flatten();
         AddRepoModalProps {
             scanned,
             scanning: self.add_repo.scanned.is_waiting(),
@@ -1184,6 +1244,7 @@ impl AppModel {
                 .project
                 .as_ref()
                 .map(|p| p.as_str().to_owned()),
+            locked_project_name,
             project_name: self.add_repo.project_name.clone(),
             show_cli: self.add_repo.show_cli,
             cli_command,
@@ -1538,6 +1599,17 @@ impl AppModel {
             .iter()
             .map(|t| (t.id.clone(), t.name.clone()))
             .collect();
+        let linkable_repos = self
+            .files
+            .open
+            .as_ref()
+            .map(|pid| self.linkable_repositories_for(pid))
+            .unwrap_or_default();
+        let confirm_delete = self
+            .files
+            .open
+            .as_ref()
+            .is_some_and(|pid| self.confirm_delete_project.as_ref() == Some(pid));
         self.files.props_with_context(
             now,
             self.offset,
@@ -1551,6 +1623,11 @@ impl AppModel {
             available_teams,
             self.repo_manage_error.clone(),
             self.plan_start_providers(),
+            linkable_repos,
+            self.file_move_error.clone(),
+            confirm_delete,
+            self.delete_project_busy,
+            self.delete_project_error.clone(),
         )
     }
 

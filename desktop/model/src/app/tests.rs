@@ -722,3 +722,131 @@ fn start_new_plan_creates_file_and_launches_provider() {
             .any(|o| matches!(o, Out::Notify { title, .. } if title.contains("Antigravity")))
     );
 }
+
+#[test]
+fn move_file_delete_project_and_quick_link_repo_flow() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.7".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/repositories"),
+        serde_json::json!({
+            "server_time": T0.0,
+            "repositories": [
+                {"folder": "/Users/ana/Code/shop", "is_git": true, "repository": {"id": "r1", "name": "shop", "home": "machine"}},
+                {"folder": "/Users/ana/Code/web", "is_git": true, "repository": {"id": "r2", "name": "web", "home": "machine"}}
+            ]
+        }),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/projects"),
+        serde_json::json!({
+            "server_time": T0.0,
+            "projects": [
+                {
+                    "project": {"id": "p1", "name": "shop"},
+                    "home": "machine",
+                    "follow": "on",
+                    "folder": "/Users/ana/.rondun/projects/shop",
+                    "folder_state": "ok",
+                    "counts": {"files": 1, "pending": 0, "incoming": 0, "held_back": 0, "refused": 0, "conflicts": 0},
+                    "repositories": [{"id": "r1", "name": "shop", "home": "machine"}],
+                    "shortcuts": [],
+                    "actions": []
+                },
+                {
+                    "project": {"id": "p2", "name": "backend"},
+                    "home": "machine",
+                    "follow": "on",
+                    "folder": "/Users/ana/.rondun/projects/backend",
+                    "folder_state": "ok",
+                    "counts": {"files": 0, "pending": 0, "incoming": 0, "held_back": 0, "refused": 0, "conflicts": 0},
+                    "repositories": [],
+                    "shortcuts": [],
+                    "actions": []
+                }
+            ]
+        }),
+    );
+
+    m.update(Msg::OpenProject {
+        project: ProjectId::new("p1"),
+        now: T0,
+    });
+    let open = m.files_props(T0).open.expect("p1 open");
+    assert_eq!(open.linkable_repos.len(), 1);
+    assert_eq!(open.linkable_repos[0].name, "web");
+    assert_eq!(open.other_projects, vec![("p2".into(), "backend".into())]);
+
+    // 1-click link existing repo r2 into p1.
+    let out = m.update(Msg::LinkExistingRepo {
+        repo: RepositoryId::new("r2"),
+        from_project: None,
+        to_project: ProjectId::new("p1"),
+        now: T0,
+    });
+    assert!(
+        asks(&out)
+            .iter()
+            .any(|a| a.path.ends_with("/local/repositories/r2/project"))
+    );
+
+    // Move plan file from p1 to p2.
+    let out = m.update(Msg::MoveProjectFile {
+        from_project: ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f1"),
+        to_project: ProjectId::new("p2"),
+        now: T0,
+    });
+    let move_ask = ask_for(&out, "/local/projects/p1/files/f1/move");
+    answer(
+        &mut m,
+        &move_ask,
+        serde_json::json!({
+            "server_time": T0.0,
+            "id": "f2",
+            "path": "personal/plans/2026-12-15-retries.md",
+            "visibility": "personal",
+            "word": "only_here",
+            "held": null,
+            "refused": null,
+            "size": 40,
+            "changed_at": T0.0,
+            "conflict_of": null,
+            "seen": "abc",
+            "plan_of": null
+        }),
+    );
+    assert_eq!(m.files.open.as_ref().map(|p| p.as_str()), Some("p2"));
+
+    // OpenAddRepoForProject pre-locks the modal to p2.
+    m.update(Msg::OpenAddRepoForProject {
+        project: ProjectId::new("p2"),
+        now: T0,
+    });
+    assert_eq!(
+        m.shell_props()
+            .add_repo
+            .as_ref()
+            .and_then(|a| a.locked_project_name.as_deref()),
+        Some("backend")
+    );
+    m.update(Msg::CloseAddRepo);
+
+    // Two-step remove project.
+    m.update(Msg::AskDeleteProject(ProjectId::new("p2")));
+    assert!(m.files_props(T0).open.unwrap().confirm_delete);
+    let out = m.update(Msg::ConfirmDeleteProject {
+        project: ProjectId::new("p2"),
+        now: T0,
+    });
+    let del_ask = ask_for(&out, "/local/projects/p2/delete");
+    answer(&mut m, &del_ask, serde_json::json!({"server_time": T0.0}));
+    assert!(m.files.open.is_none());
+    assert!(m.confirm_delete_project.is_none());
+}

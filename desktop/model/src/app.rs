@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use api::error::{Current, ErrorBody};
 use api::feed::{FeedKind, POLL_EVERY_MS};
 use api::local::{
-    LocalFileCreate, LocalRepository, LocalRepositoryAdd, LocalRepositoryJoin, LocalSessionPlan,
-    LocalSessionWorkspace, LocalSessionsSummary, RepositoriesAnswer, ScanRepositoriesAnswer,
-    SetupApply, SetupPreviewRequest, SetupPreviewView,
+    LocalFileCreate, LocalFileMove, LocalRepository, LocalRepositoryAdd, LocalRepositoryJoin,
+    LocalSessionPlan, LocalSessionWorkspace, LocalSessionsSummary, RepositoriesAnswer,
+    ScanRepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView,
 };
 use api::project::{
     FolderDecision, FollowSet, LocalFileContent, LocalFileRestore, LocalFileVersions,
@@ -174,6 +174,13 @@ pub enum Target {
         project: ProjectId,
         launch_provider: Option<Agent>,
     },
+    /// Move a plan or file from one project into another.
+    ProjectFileMove {
+        from_project: ProjectId,
+        target_project: ProjectId,
+    },
+    /// Remove a project from this computer.
+    ProjectDelete(ProjectId),
     /// Read-only live repository settings for Settings → Policies.
     RepoSettings(RepositoryId),
     /// Move, unlink, join, or leave a repository from the Project → Repositories tab.
@@ -485,6 +492,13 @@ pub enum Msg {
         to_project: ProjectId,
         now: Millis,
     },
+    /// Link an already-tracked repository on this computer directly into a project (1-click).
+    LinkExistingRepo {
+        repo: RepositoryId,
+        from_project: Option<ProjectId>,
+        to_project: ProjectId,
+        now: Millis,
+    },
     UnlinkRepoProject {
         repo: RepositoryId,
         now: Millis,
@@ -498,6 +512,20 @@ pub enum Msg {
         repo: RepositoryId,
         now: Millis,
     },
+    /// Move a plan or doc file from one project to another.
+    MoveProjectFile {
+        from_project: ProjectId,
+        file: ProjectFileId,
+        to_project: ProjectId,
+        now: Millis,
+    },
+    /// Two-step project removal.
+    AskDeleteProject(ProjectId),
+    CancelDeleteProject,
+    ConfirmDeleteProject {
+        project: ProjectId,
+        now: Millis,
+    },
     OpenCreateTeam,
     CloseCreateTeam,
     SetCreateTeamName(String),
@@ -508,6 +536,11 @@ pub enum Msg {
     OpenAddRepo {
         now: Millis,
     },
+    OpenAddRepoForProject {
+        project: ProjectId,
+        now: Millis,
+    },
+    UnlockAddRepoProject,
     CloseAddRepo,
     PickFolder,
     FolderPicked(Option<String>),
@@ -539,6 +572,7 @@ pub struct AddRepoState {
     pub folder: String,
     pub team: Option<TeamId>,
     pub project: Option<ProjectId>,
+    pub locked_project: bool,
     pub project_name: String,
     pub show_cli: bool,
     pub busy: bool,
@@ -625,6 +659,12 @@ pub struct AppModel {
     pub team_menu_open: bool,
     /// Last error from a repository management action (Move / Unlink / Join / Leave).
     pub repo_manage_error: Option<String>,
+    /// Last error moving a plan/doc between projects.
+    pub file_move_error: Option<String>,
+    /// Two-step inline confirmation for removing a project.
+    pub confirm_delete_project: Option<ProjectId>,
+    pub delete_project_busy: bool,
+    pub delete_project_error: Option<String>,
     /// Settings state.
     pub settings_tab: SettingsTab,
     pub settings_repo: Option<RepositoryId>,
@@ -674,6 +714,10 @@ impl AppModel {
             workspace_filter: WorkspaceFilter::All,
             team_menu_open: false,
             repo_manage_error: None,
+            file_move_error: None,
+            confirm_delete_project: None,
+            delete_project_busy: false,
+            delete_project_error: None,
             settings_tab: SettingsTab::General,
             settings_repo: None,
             repo_settings: BTreeMap::new(),
@@ -1139,6 +1183,51 @@ impl AppModel {
             }
         }
         counts
+    }
+
+    /// Repositories on this machine not yet linked into `project`, for 1-click linking from the
+    /// Project → Repositories tab.
+    pub fn linkable_repositories_for(
+        &self,
+        project: &ProjectId,
+    ) -> Vec<crate::files::LinkableRepoProps> {
+        let mut by_repo: BTreeMap<&RepositoryId, (&ProjectId, &str)> = BTreeMap::new();
+        for v in self.files.views() {
+            for r in &v.repositories {
+                by_repo.insert(&r.id, (&v.project.id, v.project.name.as_str()));
+            }
+        }
+        let mut out: Vec<crate::files::LinkableRepoProps> = self
+            .repositories
+            .data()
+            .map(|list| {
+                list.repositories
+                    .iter()
+                    .filter(|lr| {
+                        by_repo
+                            .get(&lr.repository.id)
+                            .is_none_or(|(pid, _)| *pid != project)
+                    })
+                    .map(|lr| {
+                        let current = by_repo.get(&lr.repository.id).copied();
+                        crate::files::LinkableRepoProps {
+                            id: lr.repository.id.as_str().to_owned(),
+                            name: lr.repository.name.clone(),
+                            folder: lr.folder.clone(),
+                            is_git: lr.is_git,
+                            current_project_id: current.map(|(pid, _)| pid.as_str().to_owned()),
+                            current_project_name: current.map(|(_, name)| name.to_owned()),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Unlinked repos first, then alphabetical by name.
+        out.sort_by(|a, b| {
+            (a.current_project_id.is_some(), a.name.as_str())
+                .cmp(&(b.current_project_id.is_some(), b.name.as_str()))
+        });
+        out
     }
 
     /// Repositories on this machine not yet paired with any project.
@@ -1697,6 +1786,9 @@ impl AppModel {
                 self.screen = Screen::Section(Section::Files);
                 self.files.history = None;
                 self.files.open = Some(project.clone());
+                self.file_move_error = None;
+                self.confirm_delete_project = None;
+                self.delete_project_error = None;
                 self.read_files(&mut out, project, now);
             }
             Msg::OpenFileHistory { project, file, now } => {
@@ -2053,6 +2145,8 @@ impl AppModel {
                     self.create_team.open = false;
                 } else if self.add_repo.open {
                     self.add_repo.open = false;
+                } else if self.confirm_delete_project.is_some() {
+                    self.confirm_delete_project = None;
                 }
             }
             Msg::SelectTeam(team) => {
@@ -2085,6 +2179,72 @@ impl AppModel {
                         "local_repository_project",
                         &[repo.as_str()],
                         Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::LinkExistingRepo {
+                repo,
+                from_project,
+                to_project,
+                now: _,
+            } => {
+                if self.connection.may_write() {
+                    self.repo_manage_error = None;
+                    let body = RepositoryProjectSet {
+                        project: to_project,
+                        name: None,
+                        seen: from_project,
+                    };
+                    self.ask(
+                        &mut out,
+                        Target::RepoManage,
+                        "local_repository_project",
+                        &[repo.as_str()],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::MoveProjectFile {
+                from_project,
+                file,
+                to_project,
+                now: _,
+            } => {
+                if self.connection.may_write() {
+                    self.file_move_error = None;
+                    let body = LocalFileMove {
+                        target_project: to_project.clone(),
+                    };
+                    self.ask(
+                        &mut out,
+                        Target::ProjectFileMove {
+                            from_project: from_project.clone(),
+                            target_project: to_project,
+                        },
+                        "local_project_file_move",
+                        &[from_project.as_str(), file.as_str()],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::AskDeleteProject(project) => {
+                self.confirm_delete_project = Some(project);
+                self.delete_project_error = None;
+            }
+            Msg::CancelDeleteProject => {
+                self.confirm_delete_project = None;
+                self.delete_project_error = None;
+            }
+            Msg::ConfirmDeleteProject { project, now: _ } => {
+                if self.connection.may_write() && !self.delete_project_busy {
+                    self.delete_project_busy = true;
+                    self.delete_project_error = None;
+                    self.ask(
+                        &mut out,
+                        Target::ProjectDelete(project.clone()),
+                        "local_project_delete",
+                        &[project.as_str()],
+                        None,
                     );
                 }
             }
@@ -2161,11 +2321,31 @@ impl AppModel {
                 let default_team = self.active_team_id().cloned();
                 self.add_repo.open = true;
                 self.add_repo.team = default_team;
+                self.add_repo.project = None;
+                self.add_repo.locked_project = false;
                 self.add_repo.error = None;
                 self.add_repo.busy = false;
                 self.scan_repositories(&mut out, now);
             }
-            Msg::CloseAddRepo => self.add_repo.open = false,
+            Msg::OpenAddRepoForProject { project, now } => {
+                self.team_menu_open = false;
+                let team = self.files.project(&project).and_then(|v| v.team.clone());
+                self.add_repo.open = true;
+                self.add_repo.team = team;
+                self.add_repo.project = Some(project);
+                self.add_repo.locked_project = true;
+                self.add_repo.project_name.clear();
+                self.add_repo.error = None;
+                self.add_repo.busy = false;
+                self.scan_repositories(&mut out, now);
+            }
+            Msg::UnlockAddRepoProject => {
+                self.add_repo.locked_project = false;
+            }
+            Msg::CloseAddRepo => {
+                self.add_repo.open = false;
+                self.add_repo.locked_project = false;
+            }
             Msg::PickFolder => out.push(Out::PickFolder),
             Msg::FolderPicked(Some(folder)) => {
                 let base = folder
@@ -2196,10 +2376,11 @@ impl AppModel {
             }
             Msg::SetAddRepoTeam(team) => self.add_repo.team = team,
             Msg::SetAddRepoProject(project) => {
-                self.add_repo.project = project;
-                if self.add_repo.project.is_some() {
+                if let Some(ref pid) = project {
+                    self.add_repo.team = self.files.project(pid).and_then(|v| v.team.clone());
                     self.add_repo.project_name.clear();
                 }
+                self.add_repo.project = project;
             }
             Msg::SetAddRepoProjectName(name) => {
                 self.add_repo.project = None;
@@ -2677,6 +2858,7 @@ impl AppModel {
                         self.add_repo.folder.clear();
                         self.add_repo.project_name.clear();
                         self.add_repo.project = None;
+                        self.add_repo.locked_project = false;
                         self.add_repo.error = None;
                         self.read_repositories(out, now);
                         self.read_projects(out, now);
@@ -2765,6 +2947,52 @@ impl AppModel {
                     }
                     Err((f, _)) => {
                         self.new_plan.error = Some(f.message);
+                    }
+                }
+            }
+            Target::ProjectFileMove {
+                from_project,
+                target_project,
+            } => match parse::<One<api::project::LocalFileView>>(result) {
+                Ok(one) => {
+                    self.file_move_error = None;
+                    self.files.open = Some(target_project.clone());
+                    self.files.tab = crate::files::ProjectTab::Docs;
+                    self.read_projects(out, now);
+                    self.read_files(out, from_project, now);
+                    self.read_files(out, target_project.clone(), now);
+                    self.files.history = Some(FileHistory {
+                        project: target_project,
+                        file: one.view.id,
+                        versions: Load::Idle,
+                        content: Load::Idle,
+                        tab: InspectorTab::Content,
+                        restore: Act::Idle,
+                    });
+                    self.read_versions(out, now);
+                    self.read_content(out, now);
+                }
+                Err((f, _)) => {
+                    self.file_move_error = Some(f.message);
+                }
+            },
+            Target::ProjectDelete(project) => {
+                self.delete_project_busy = false;
+                match parse::<serde_json::Value>(result) {
+                    Ok(_) => {
+                        self.confirm_delete_project = None;
+                        self.delete_project_error = None;
+                        if self.files.open.as_ref() == Some(&project) {
+                            self.files.open = None;
+                            self.files.history = None;
+                            self.files.search.clear();
+                        }
+                        self.read_projects(out, now);
+                        self.read_repositories(out, now);
+                        self.read_sessions_summary(out, now);
+                    }
+                    Err((f, _)) => {
+                        self.delete_project_error = Some(f.message);
                     }
                 }
             }

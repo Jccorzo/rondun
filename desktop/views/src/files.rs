@@ -5,8 +5,8 @@
 //!   `+ New file`), and right-hand File Inspector with local version history and Restore.
 
 use desktop_model::files::{
-    ContentProps, FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode, HistoryProps,
-    InspectorTab, NeedProps, OpenProjectProps, ProjectRepoProps, ProjectRowProps, ProjectTab,
+    ContentProps, FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode, InspectorTab,
+    NeedProps, OpenProjectProps, ProjectRepoProps, ProjectRowProps, ProjectTab,
 };
 use desktop_model::props::Action;
 use desktop_model::style::Tone;
@@ -542,14 +542,13 @@ fn content_viewer(content: &ContentProps, pal: &Palette) -> AnyElement {
 }
 
 /// Right-hand File Inspector showing file content, metadata, linked session plan, and versions.
-fn inspector(
-    project: &ProjectRowProps,
-    selected: Option<&FileRowProps>,
-    hist: Option<&HistoryProps>,
-    start_providers: &[(String, String)],
-    pal: &Palette,
-    on_action: &UiCallback<Action>,
-) -> AnyElement {
+fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let project = &o.project;
+    let selected = o.selected_file.as_ref();
+    let hist = o.history.as_ref();
+    let start_providers = &o.start_providers;
+    let other_projects = &o.other_projects;
+    let file_move_error = o.file_move_error.as_deref();
     let Some(f) = selected else {
         return v_flex()
             .w(px(380.))
@@ -816,6 +815,57 @@ fn inspector(
                         )
                     },
                 )
+                .when(!other_projects.is_empty() && project.enabled, |el| {
+                    el.child(
+                        v_flex()
+                            .mt_1()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(parts::quiet("Move to:", pal))
+                                    .children(other_projects.iter().enumerate().map(
+                                        |(i, (pid, pname))| {
+                                            let cb = on_action.clone();
+                                            let from_p = project.id.clone();
+                                            let fid = f.id.clone();
+                                            let to_p = pid.clone();
+                                            h_flex()
+                                                .id(("move-file-to-proj", i))
+                                                .h(px(23.))
+                                                .px(px(7.))
+                                                .gap(px(4.))
+                                                .items_center()
+                                                .rounded(brand::RADIUS_CONTROL)
+                                                .bg(c(pal.ground))
+                                                .cursor_pointer()
+                                                .hover(|st| st.bg(c(pal.surface_2)))
+                                                .text_size(px(11.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(c(pal.ink))
+                                                .on_click(move |_, window, cx| {
+                                                    cb.emit(
+                                                        Action::MoveProjectFile {
+                                                            from_project: from_p.clone(),
+                                                            file: fid.clone(),
+                                                            to_project: to_p.clone(),
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
+                                                .child(UiIcon::muted("project", 11.))
+                                                .child(pname.clone())
+                                        },
+                                    )),
+                            )
+                            .when_some(file_move_error, |box_el, err| {
+                                box_el.child(parts::banner("file-move-error", err, Tone::Stop, pal))
+                            }),
+                    )
+                })
                 .child(
                     h_flex()
                         .pt_1()
@@ -1237,14 +1287,7 @@ fn opened(
                             .child(list_body),
                     ),
             )
-            .child(inspector(
-                p,
-                o.selected_file.as_ref(),
-                o.history.as_ref(),
-                &o.start_providers,
-                pal,
-                on_action,
-            ))
+            .child(inspector(o, pal, on_action))
             .into_any_element(),
         ProjectTab::Sessions => div()
             .id("project-sessions-scroll")
@@ -1301,8 +1344,8 @@ fn opened(
                             )
                             .child(parts::primary(
                                 "repos-tab-link",
-                                "+ Link repo",
-                                Action::OpenAddRepo,
+                                "+ Add from disk…",
+                                Action::OpenAddRepoForProject(p.id.clone()),
                                 on_action,
                             )),
                     )
@@ -1329,6 +1372,87 @@ fn opened(
                                 )
                             }))
                             .into_any_element()
+                    })
+                    .when(!o.linkable_repos.is_empty(), |el| {
+                        el.child(
+                            v_flex()
+                                .pt_2()
+                                .gap_2()
+                                .child(parts::heading("Available on this computer", pal))
+                                .child(parts::quiet(
+                                    format!(
+                                        "Link an existing repository directly into {} in one click.",
+                                        p.name
+                                    ),
+                                    pal,
+                                ))
+                                .child(v_flex().gap_2().children(
+                                    o.linkable_repos.iter().enumerate().map(|(idx, lr)| {
+                                        let badge = match &lr.current_project_name {
+                                            Some(name) => format!("In {name}"),
+                                            None => "Not in a project".into(),
+                                        };
+                                        h_flex()
+                                            .id(("linkable-repo", idx))
+                                            .p(px(12.))
+                                            .gap_3()
+                                            .items_center()
+                                            .rounded(brand::RADIUS_PANEL)
+                                            .bg(c(pal.surface))
+                                            .child(UiIcon::muted(
+                                                if lr.is_git { "repo" } else { "folder" },
+                                                15.,
+                                            ))
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap(px(2.))
+                                                    .child(
+                                                        h_flex()
+                                                            .gap_2()
+                                                            .items_center()
+                                                            .child(
+                                                                div()
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(c(pal.ink))
+                                                                    .child(lr.name.clone()),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .px(px(6.))
+                                                                    .py(px(1.))
+                                                                    .rounded(brand::RADIUS_CONTROL)
+                                                                    .bg(c(pal.surface_2))
+                                                                    .text_size(px(11.))
+                                                                    .text_color(c(pal.ink_2))
+                                                                    .child(badge),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        parts::mono(lr.folder.clone(), pal)
+                                                            .truncate(),
+                                                    ),
+                                            )
+                                            .child(
+                                                parts::plain(
+                                                    SharedString::from(format!(
+                                                        "quick-link-repo-{}",
+                                                        lr.id
+                                                    )),
+                                                    format!("+ Link to {}", p.name),
+                                                    Action::LinkExistingRepo {
+                                                        repo: lr.id.clone(),
+                                                        from_project: lr.current_project_id.clone(),
+                                                        to_project: p.id.clone(),
+                                                    },
+                                                    on_action,
+                                                )
+                                                .disabled(!p.enabled),
+                                            )
+                                    }),
+                                )),
+                        )
                     })
                     .child(
                         v_flex()
@@ -1361,7 +1485,134 @@ fn opened(
                                         on_action,
                                     )),
                             ),
-                    ),
+                    )
+                    .child({
+                        let stop = pal.signal(Tone::Stop);
+                        v_flex()
+                            .pt_2()
+                            .gap_2()
+                            .child(parts::heading("Remove project", pal))
+                            .when(!o.confirm_delete, |el| {
+                                el.child(
+                                    h_flex()
+                                        .p(px(12.))
+                                        .gap_3()
+                                        .items_center()
+                                        .rounded(brand::RADIUS_PANEL)
+                                        .bg(c(pal.surface))
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(px(2.))
+                                                .child(parts::body(
+                                                    format!("Remove {} from this computer", p.name),
+                                                    pal,
+                                                ))
+                                                .child(parts::quiet(
+                                                    "Unlinks repositories and removes this project's shared docs folder. Your git repositories and sessions stay untouched.",
+                                                    pal,
+                                                )),
+                                        )
+                                        .child(
+                                            parts::plain(
+                                                "ask-delete-project",
+                                                "Remove project…",
+                                                Action::AskDeleteProject(p.id.clone()),
+                                                on_action,
+                                            )
+                                            .disabled(!p.enabled),
+                                        ),
+                                )
+                            })
+                            .when(o.confirm_delete, |el| {
+                                let cancel_cb = on_action.clone();
+                                let confirm_cb = on_action.clone();
+                                let pid = p.id.clone();
+                                el.child(
+                                    v_flex()
+                                        .p(px(14.))
+                                        .gap_3()
+                                        .rounded(brand::RADIUS_PANEL)
+                                        .bg(c(stop.wash))
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(c(stop.text))
+                                                .child(format!("Remove project {}?", p.name)),
+                                        )
+                                        .child(parts::quiet(
+                                            if p.is_local_only {
+                                                format!(
+                                                    "This removes {} and its shared files folder ({}). Your linked git repositories and sessions stay untouched.",
+                                                    p.name, p.folder
+                                                )
+                                            } else {
+                                                format!(
+                                                    "This removes {} from this computer (your git repositories stay untouched). To delete it for the whole team, open it in the web dashboard.",
+                                                    p.name
+                                                )
+                                            },
+                                            pal,
+                                        ))
+                                        .when_some(o.delete_error.clone(), |b, err| {
+                                            b.child(parts::banner(
+                                                "delete-project-error",
+                                                &err,
+                                                Tone::Stop,
+                                                pal,
+                                            ))
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .items_center()
+                                                .flex_wrap()
+                                                .child(
+                                                    Button::new("confirm-delete-project")
+                                                        .primary()
+                                                        .small()
+                                                        .label(format!("Yes, remove {}", p.name))
+                                                        .loading(o.delete_busy)
+                                                        .disabled(o.delete_busy || !p.enabled)
+                                                        .on_click(move |_, window, cx| {
+                                                            confirm_cb.emit(
+                                                                Action::ConfirmDeleteProject(
+                                                                    pid.clone(),
+                                                                ),
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    Button::new("cancel-delete-project")
+                                                        .ghost()
+                                                        .small()
+                                                        .label("Cancel")
+                                                        .on_click(move |_, window, cx| {
+                                                            cancel_cb.emit(
+                                                                Action::CancelDeleteProject,
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        }),
+                                                )
+                                                .when_some(
+                                                    o.project_web_url.clone(),
+                                                    |row, url| {
+                                                        row.child(parts::ghost(
+                                                            "delete-project-web",
+                                                            "Delete for team ↗",
+                                                            Action::OpenUrl(url),
+                                                            on_action,
+                                                        ))
+                                                    },
+                                                ),
+                                        ),
+                                )
+                            })
+                    }),
             )
             .into_any_element(),
     };
@@ -1534,7 +1785,11 @@ fn opened(
                                 .text_color(c(pal.ink_2))
                                 .hover(|st| st.bg(c(pal.surface_2)).text_color(c(pal.ink)))
                                 .on_click(move |_, window, cx| {
-                                    link_strip_cb.emit(Action::OpenAddRepo, window, cx)
+                                    link_strip_cb.emit(
+                                        Action::OpenAddRepoForProject(id.clone()),
+                                        window,
+                                        cx,
+                                    )
                                 })
                                 .child(UiIcon::muted("plus", 12.))
                                 .child("Link repo"),
@@ -1667,17 +1922,19 @@ pub fn render_files(
                     v_flex()
                         .pt_2()
                         .gap_2()
-                        .child(parts::heading("Tracked folders without a project", pal))
+                        .child(parts::heading(
+                            "Tracked repositories without a project",
+                            pal,
+                        ))
                         .children(props.local_only_repos.iter().map(|r| {
                             h_flex()
                                 .px_3()
                                 .py_2()
                                 .gap_3()
                                 .items_center()
-                                .rounded(brand::RADIUS_CONTROL)
-                                .border_1()
-                                .border_color(c(pal.line))
-                                .child(UiIcon::muted("folder", 14.))
+                                .rounded(brand::RADIUS_PANEL)
+                                .bg(c(pal.surface))
+                                .child(UiIcon::muted(if r.is_git { "repo" } else { "folder" }, 14.))
                                 .child(
                                     v_flex()
                                         .flex_1()
@@ -1689,12 +1946,33 @@ pub fn render_files(
                                         )
                                         .child(parts::mono(r.folder.clone(), pal).truncate()),
                                 )
-                                .child(parts::plain(
-                                    SharedString::from(format!("link-unlinked-{}", r.id)),
-                                    "Link to project",
-                                    Action::OpenAddRepo,
-                                    &on_action,
-                                ))
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .children(props.projects.iter().take(3).map(|p| {
+                                            parts::plain(
+                                                SharedString::from(format!(
+                                                    "hub-link-{}-to-{}",
+                                                    r.id, p.id
+                                                )),
+                                                format!("+ {}", p.name),
+                                                Action::LinkExistingRepo {
+                                                    repo: r.id.clone(),
+                                                    from_project: None,
+                                                    to_project: p.id.clone(),
+                                                },
+                                                &on_action,
+                                            )
+                                        }))
+                                        .child(parts::ghost(
+                                            SharedString::from(format!("link-unlinked-{}", r.id)),
+                                            "New project…",
+                                            Action::OpenAddRepo,
+                                            &on_action,
+                                        )),
+                                )
                         })),
                 )
             })
