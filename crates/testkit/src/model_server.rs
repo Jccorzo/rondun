@@ -145,13 +145,28 @@ async fn respond(
             }
             _ => json!({"error":{"code":"rate_limit","message":"Rate limit reached"}}),
         };
-        return Ok(reply(
+        let mut response = reply(
             StatusCode::TOO_MANY_REQUESTS,
             "application/json",
             error.to_string(),
-        ));
+        );
+        if path == "/v1/messages" {
+            response.headers_mut().insert(
+                "x-should-retry",
+                hyper::header::HeaderValue::from_static("false"),
+            );
+            response
+                .headers_mut()
+                .insert("retry-after", hyper::header::HeaderValue::from_static("1"));
+        }
+        return Ok(response);
     }
-    let cmd = format!("echo turn-{n} >> limit-test.txt");
+    // Grok can approve one exact script in headless mode. It rejects redirection.
+    let cmd = if path == "/v1/chat/completions" {
+        format!("sh limit-test.sh turn-{n}")
+    } else {
+        format!("echo turn-{n} >> limit-test.txt")
+    };
     let id = format!("call_{n}");
     let stream = match path.as_str() {
         "/v1/messages" => messages(&id, &cmd),
@@ -230,7 +245,7 @@ mod tests {
     async fn the_next_tool_finishes_normally() {
         for path in ["messages", "responses", "chat/completions"] {
             let server = ModelServer::completing().await;
-            assert!(post(&server, path, "{}").await.contains("limit-test.txt"));
+            assert!(post(&server, path, "{}").await.contains("limit-test."));
             assert!(post(&server, path, "{}").await.contains("Done"));
         }
     }
@@ -255,7 +270,7 @@ mod tests {
             for n in 0..2 {
                 let answer = post(&server, path, "{}").await;
                 assert!(answer.starts_with("HTTP/1.1 200") && answer.contains(tool));
-                assert!(answer.contains(&format!("turn-{n} >> limit-test.txt")));
+                assert!(answer.contains(&format!("turn-{n}")));
             }
             for _ in 0..2 {
                 let answer = post(&server, path, "{}").await;
