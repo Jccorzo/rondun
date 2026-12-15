@@ -7,6 +7,7 @@
 pub mod core;
 pub mod fake_agent;
 pub mod hooks;
+pub mod model_server;
 pub mod server;
 
 use std::sync::atomic::{AtomicI64, Ordering};
