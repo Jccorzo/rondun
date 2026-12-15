@@ -8,11 +8,13 @@
 //! tool has its answer, except at a session's start, where the answer carries the line that
 //! says where the files are. That step has its own deadline, inside the time the tool gives.
 //!
-//! It fails open: whatever goes wrong (no input, an input it can't read, no repository, a busy or
+//! A fenced edit fails closed when the private socket is unavailable.
+//! Other events fail open: whatever goes wrong (no input, an input it can't read, no repository, a busy or
 //! broken store, a panic, or no answer in time), it prints the tool's "nothing to say" answer
 //! and exits 0, so the tool works as if rondun weren't there. It never exits with a code a
 //! tool reads as "block"; a refused edit is said in JSON.
 
+pub(crate) mod fence;
 pub(crate) mod files;
 mod git;
 mod input;
@@ -54,6 +56,9 @@ const READ_WAIT: Duration = Duration::from_millis(500);
 pub fn run(cmd: Command) -> Exit {
     let Command::Hook { event, agent, args } = cmd;
     if agent == "git" {
+        if fence::socket().is_some() {
+            return Exit::Done;
+        }
         return match event.as_str() {
             "prepare-commit-msg" => git::prepare_commit_msg(&args),
             _ => Exit::Done,
@@ -65,7 +70,11 @@ pub fn run(cmd: Command) -> Exit {
         return Exit::Done;
     };
     let dialect = Dialect::of(flag, &event);
-    let quiet = adapters::quiet(dialect, &event);
+    let quiet = if fence::socket().is_some() {
+        adapters::answer(flag, dialect, &event, &fence::refused())
+    } else {
+        adapters::quiet(dialect, &event)
+    };
     let budget = if is_end(&event) { END_BUDGET } else { BUDGET };
     let answer = Answer::new();
     let deadline = Deadline::new(started + budget);
@@ -175,10 +184,34 @@ fn handle(
     let vars: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
         .collect();
-    let Parsed::Event(ev) = adapters::parse(flag, event, &bytes, Env(&vars)) else {
-        return None;
+    let ev = match adapters::parse(flag, event, &bytes, Env(&vars)) {
+        Parsed::Event(ev) => ev,
+        Parsed::Ignored(_) => {
+            answer.give(&adapters::quiet(Dialect::of(flag, event), event));
+            return None;
+        }
     };
     drop(bytes);
+    if let Some(socket) = fence::socket() {
+        let (reply, save) = fence::record(&socket, &ev).unwrap_or_else(|| {
+            let reply = if ev.event == HookEvent::BeforeEdit {
+                fence::refused()
+            } else {
+                adapters::Reply::default()
+            };
+            (reply, false)
+        });
+        answer.give(&adapters::answer(
+            ev.agent,
+            ev.dialect,
+            &ev.tool_event,
+            &reply,
+        ));
+        if save {
+            fence::save(&socket);
+        }
+        return Some(());
+    }
     let folders = platform::Folders::from_env().ok();
     if let Some(folders) = &folders
         && let Ok(mut store) = store::Store::open(&folders.data().join(store::FILE_NAME))

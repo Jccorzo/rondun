@@ -378,3 +378,252 @@ fn a_takeover_waits_for_the_restatement() {
         "{t:?}"
     );
 }
+
+#[test]
+fn a_hook_with_rondun_fence_socket_writes_nothing_to_local_db() {
+    let w = World::new("private");
+    w.send_with(
+        "claude-code/session-start",
+        "next",
+        &[("RONDUN_FENCE_SOCKET", "no-socket")],
+    );
+    assert!(!w.home.join("data/local.db").exists());
+    assert!(!w.home.join("data/spool").exists());
+}
+
+#[test]
+fn a_fenced_before_edit_refuses_when_the_core_does_not_answer_and_a_takeover_waits() {
+    let w = World::new("blocked");
+    let out = w.send_with(
+        "claude-code/pre-tool-use-edit",
+        "next",
+        &[
+            ("RONDUN_FENCE_SOCKET", "no-socket"),
+            ("RONDUN_TAKEOVER", "test"),
+        ],
+    );
+    assert!(out.contains("\"permissionDecision\":\"deny\""), "{out}");
+    assert!(!w.home.join("data/local.db").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fenced_hook_never_opens_the_store() {
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let w = World::new("s");
+    let vars = platform::Vars {
+        rondun_home: Some(w.home.clone()),
+        home: Some(w.dir.clone()),
+        ..Default::default()
+    };
+    let folders = platform::Folders::resolve(platform::Os::current(), &vars).unwrap();
+    folders.create().unwrap();
+    let lock = platform::CoreLock::try_acquire(&folders).unwrap().unwrap();
+    let socket = w.dir.join("f");
+    let mut listener =
+        platform::socket::CoreListener::bind(&platform::CoreAddress::Socket(socket.clone()), &lock)
+            .unwrap();
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let mut stream = listener.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        let req: api::socket::SocketRequest = serde_json::from_str(&line).unwrap();
+        assert_eq!(req.path, "/v0/local/fence/hook");
+        assert_eq!(req.body.unwrap()["external_id"], "next");
+        let response = json!({"id":req.id,"status":200,"body":{"verdict":"allow","context":"from the private socket","checkpoint_due":false}});
+        stream
+            .write_all(format!("{response}\n").as_bytes())
+            .await
+            .unwrap();
+    });
+    let out = w.send_with(
+        "claude-code/session-start",
+        "next",
+        &[("RONDUN_FENCE_SOCKET", socket.to_str().unwrap())],
+    );
+    assert!(out.contains("from the private socket"), "{out}");
+    server.await.unwrap();
+    assert!(!w.home.join("data/local.db").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fenced_tool_changes_its_session_and_saves_through_the_private_socket() {
+    use local_core::{daemon::system_now, stored::StoreLocal};
+    use rules::{
+        launch::LaunchMove,
+        session::{Agent, SessionWord},
+        takeover::TakeoverReason,
+    };
+    use std::{fs, sync::Arc};
+    if platform::Os::current() != platform::Os::MacOs {
+        return;
+    }
+    // Keep the socket name under the Unix path limit even with a full UUID.
+    let dir = Path::new("/tmp")
+        .canonicalize()
+        .unwrap()
+        .join(format!("rn-{}", &store::new_id()[..12]));
+    fs::create_dir(&dir).unwrap();
+    let w = World {
+        repo: dir.join("shop"),
+        home: dir.join("h"),
+        dir,
+    };
+    fs::create_dir_all(w.repo.join("src")).unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&w.repo)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "first",
+        "--allow-empty",
+    ]);
+    fs::write(w.repo.join("src/edit"), "unsaved").unwrap();
+    let folders = platform::Folders::resolve(
+        platform::Os::current(),
+        &platform::Vars {
+            home: Some(w.dir.clone()),
+            rondun_home: Some(w.home.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    folders.create().unwrap();
+    for n in [
+        "session-start",
+        "user-prompt-submit",
+        "pre-tool-use-edit",
+        "post-tool-use-edit",
+    ] {
+        w.send(&format!("claude-code/{n}"), "before");
+    }
+    let (mut db, repo, now) = w.store();
+    let old = db.open_sessions(&repo, now).unwrap()[0].id.clone();
+    let item = db.held_claim(&old, now).unwrap().unwrap().item_id;
+    let offer = db
+        .offer_takeover(&item, &old, TakeoverReason::Person, now)
+        .unwrap();
+    let id = store::new_id();
+    let socket = local_core::fence::address(&folders, &id);
+    db.prepare_launch(
+        &id,
+        &offer.id,
+        Agent::Codex,
+        w.repo.to_str().unwrap(),
+        socket.to_str().unwrap(),
+        now,
+    )
+    .unwrap();
+    let launch = db.move_launch(&id, LaunchMove::Start, now).unwrap();
+    let local = Arc::new(StoreLocal::new(db, system_now));
+    let lock = platform::CoreLock::try_acquire(&folders).unwrap().unwrap();
+    local_core::fence::listen(local.clone(), &folders, &lock, &launch).unwrap();
+    let tmpdir = w.dir.join("tmp");
+    fs::create_dir(&tmpdir).unwrap();
+    let mut spec = platform::fence::FenceSpec {
+        home: w.dir.clone(),
+        worktree: w.repo.clone(),
+        git_common_dir: w.repo.join(".git"),
+        tmpdir,
+        allow_rw: vec![],
+        allow_ro: vec![BIN.into()],
+        deny: vec![],
+        socket: socket.clone(),
+    };
+    spec.protect(Agent::Codex, &folders);
+    let call = |name: &str| {
+        let sample = sample(&format!("codex/{name}"));
+        let (input, env) = w.moved(&sample, "next");
+        let mut tool = Command::new("/bin/sh");
+        tool.args([
+            "-c",
+            r#"if cat "$RONDUN_HOME/data/local.db" >/dev/null 2>&1; then exit 42; fi
+exec "$@""#,
+            "fake-tool",
+            BIN,
+            "hook",
+            &sample.event_arg,
+            "--agent",
+            &sample.agent_flag,
+        ])
+        .envs(env)
+        .env("RONDUN_HOME", &w.home)
+        .env("RONDUN_FENCE_SOCKET", &socket);
+        let mut child = platform::fence::wrap(&spec, tool)
+            .unwrap()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{:?}", out.status);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    call("session-start");
+    let session = local.with(|s, t| s.launch(&id, t).unwrap().session.unwrap());
+    let word = || local.with(|s, t| s.session(&session, t).unwrap().word);
+    assert_eq!(word(), SessionWord::Working);
+    assert_eq!(
+        told(&call("pre-tool-use-apply-patch")),
+        checkpoint::handover::confirm_hint()
+    );
+    let handoff = w.repo.join(checkpoint::handover::DIR);
+    fs::create_dir_all(&handoff).unwrap();
+    fs::write(
+        handoff.join(checkpoint::handover::RESTATED),
+        "## Goal\nFix it.\n## Done\nHalf.\n## Failed\nNone.\n## Next\nFinish.\n## Tests\nPass.\n",
+    )
+    .unwrap();
+    let mut confirm = Command::new(BIN);
+    confirm
+        .args(["checkpoint", "confirm"])
+        .env("RONDUN_HOME", &w.home)
+        .env("RONDUN_FENCE_SOCKET", &socket);
+    let out = platform::fence::wrap(&spec, confirm)
+        .unwrap()
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let state = local.with(|s, t| s.takeover(&offer.id, t).unwrap().state);
+    assert!(!rules::takeover::edits_wait_for_confirm(Some(state)));
+    call("stop");
+    assert_eq!(word(), SessionWord::Waiting);
+    assert!(
+        checkpoint::Shelf::new(folders.checkpoints())
+            .newest(&session, system_now())
+            .is_some()
+    );
+    call("session-end");
+    assert_eq!(
+        local.with(|s, t| s.launch(&id, t).unwrap().state),
+        rules::launch::LaunchState::Ended
+    );
+}

@@ -160,7 +160,11 @@ pub fn store_event(
 
 /// The tool's answer from the store's: before an edit, the verdict with its reason; at any other
 /// event, the text that waited for one that carries it.
-fn reply_of(event: HookEvent, verdict: Option<EditVerdict>, context: Option<String>) -> Reply {
+pub(super) fn reply_of(
+    event: HookEvent,
+    verdict: Option<EditVerdict>,
+    context: Option<String>,
+) -> Reply {
     match (event, verdict) {
         (HookEvent::BeforeEdit, Some(v @ (EditVerdict::Warn | EditVerdict::Refuse))) => Reply {
             verdict: v,
