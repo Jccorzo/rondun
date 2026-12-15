@@ -87,21 +87,62 @@ pub trait MachineFacts: Send + Sync {
     fn cache_teams(&self, _teams: &[TeamView]) {}
 }
 
+pub fn remote_of(root_key: &str) -> Option<String> {
+    if root_key.is_empty() || root_key.starts_with("path:") || root_key.starts_with("folder:") {
+        return None;
+    }
+    Some(root_key.to_owned())
+}
+
+pub fn cloud_agents_in(checkouts: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    for dir in checkouts {
+        let root = Path::new(dir);
+        if !root.join(settings_writer::cloud::INSTALL_PATH).exists() {
+            continue;
+        }
+        let read = |rel: &str| std::fs::read_to_string(root.join(rel)).ok();
+        for agent in settings_writer::AGENTS {
+            if settings_writer::cloud::connected(agent, &read) {
+                let word = agent.as_str().to_owned();
+                if !found.contains(&word) {
+                    found.push(word);
+                }
+            }
+        }
+    }
+    found
+}
+
 fn local_repo_view(
     s: &mut store::Store,
     r: store::RepositoryRow,
     now: Millis,
 ) -> Result<LocalRepository, store::StoreError> {
-    let seen = s.checkouts(&r.id, now)?.into_iter().next();
+    let mut checkouts = s.checkouts(&r.id, now)?;
+    let folder = checkouts
+        .first()
+        .cloned()
+        .unwrap_or_else(|| folder_of(&r.root_key));
+    if checkouts.is_empty() && !folder.is_empty() {
+        checkouts.push(folder.clone());
+    }
     let project = s.project_of(&r.id)?.map(|p| api::ProjectId::new(p.id));
+    let is_git = !r.root_key.starts_with("folder:");
+    let remote = remote_of(&r.root_key);
+    let cloud_agents = if is_git {
+        cloud_agents_in(&checkouts)
+    } else {
+        Vec::new()
+    };
     Ok(LocalRepository {
-        folder: seen.unwrap_or_else(|| folder_of(&r.root_key)),
-        is_git: !r.root_key.starts_with("folder:"),
+        folder,
+        is_git,
         team: r.team_id.map(api::TeamId::new),
         project,
-        checkouts: Vec::new(),
-        remote: None,
-        cloud_agents: Vec::new(),
+        checkouts,
+        remote,
+        cloud_agents,
         repository: RepositoryRef {
             id: RepositoryId::new(r.id),
             name: r.name,

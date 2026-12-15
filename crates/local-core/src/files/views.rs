@@ -116,10 +116,25 @@ pub fn project_view(
         }
     });
     let mut repositories = Vec::new();
+    let mut repository_details = Vec::new();
     let mut shortcuts = Vec::new();
     let mut share_to = None;
     for repository in store.project_repositories(&p.id)? {
         let r = store.repository(&repository, Millis::ZERO)?;
+        let mut checkouts = store.checkouts(&r.id, Millis::ZERO)?;
+        if checkouts.is_empty() {
+            let fallback = crate::local_routes::folder_of(&r.root_key);
+            if !fallback.is_empty() {
+                checkouts.push(fallback);
+            }
+        }
+        let is_git = !r.root_key.starts_with("folder:");
+        let remote = crate::local_routes::remote_of(&r.root_key);
+        let cloud_agents = if is_git {
+            crate::local_routes::cloud_agents_in(&checkouts)
+        } else {
+            Vec::new()
+        };
         for s in store.shortcuts(&repository)? {
             shortcuts.push(shortcut_view(&s, surface));
         }
@@ -137,6 +152,15 @@ pub fn project_view(
                 name,
             });
         }
+        repository_details.push(api::project::ProjectRepositoryDetail {
+            id: api::RepositoryId::new(&r.id),
+            name: r.name.clone(),
+            home: r.home.into(),
+            is_git,
+            remote,
+            checkouts,
+            cloud_agents,
+        });
         repositories.push(RepositoryRef {
             id: api::RepositoryId::new(r.id),
             name: r.name,
@@ -166,7 +190,7 @@ pub fn project_view(
         folder_state: p.folder_state.into(),
         missing,
         repositories,
-        repository_details: Vec::new(),
+        repository_details,
         shortcuts,
         counts,
         last_sync_at: p.last_sync_at.map(|m| Time(m.0)),

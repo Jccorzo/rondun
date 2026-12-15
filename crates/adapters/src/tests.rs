@@ -413,3 +413,20 @@ fn context_goes_only_where_it_reaches_the_model() {
         10_000
     );
 }
+
+#[test]
+fn antigravity_captures_title_on_later_invocations_too() {
+    let body = serde_json::to_vec(&json!({
+        "conversationId": "conv-later",
+        "workspaceRoot": "/r",
+        "hookEventName": "PreInvocation",
+        "invocationNum": 3,
+        "lastUserInput": "Fix the popover layering bug\nmore details"
+    }))
+    .unwrap();
+    let Parsed::Event(ev) = parse(Agent::Antigravity, "PreInvocation", &body, Env(&[])) else {
+        panic!("expected parsed event");
+    };
+    assert_eq!(ev.event, HookEvent::AfterTools);
+    assert_eq!(ev.title.as_deref(), Some("Fix the popover layering bug"));
+}

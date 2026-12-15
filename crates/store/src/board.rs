@@ -16,6 +16,10 @@ use rules::session::{SessionState, SessionWord};
 use rules::{ClosedList, Millis};
 use rusqlite::params;
 
+/// Closed sessions kept on a local board so History shows recent finished work (14 days).
+const HISTORY_WINDOW: Millis = Millis(14 * 24 * 60 * 60 * 1000);
+const HISTORY_LIMIT: i64 = 200;
+
 /// The one person of a repository whose home is this machine is its owner (`rules::actions`).
 fn local_actor(surface: Surface) -> Actor {
     Actor {
@@ -47,7 +51,7 @@ fn session_view(
             .flatten()
             .map(Into::into),
         item: item.map(ItemId::new),
-        title: None,
+        title: s.title.clone(),
         last_event_at: s.last_event_at.into(),
         ended_at: s.ended_at.map(Into::into),
         share: s.share.into(),
@@ -100,9 +104,30 @@ impl Store {
         {
             let mut board = copy.board;
             board.as_of = Some(copy.as_of.into());
+            // Fill missing titles from local SQLite so sessions show their prompt immediately
+            // even before the server round-trip settles.
+            let local_titles: std::collections::HashMap<String, String> = self
+                .read(now, |tx| {
+                    let mut stmt = tx.prepare_cached(
+                        "SELECT id, title FROM sessions WHERE repository_id = ?1 AND title IS NOT NULL",
+                    )?;
+                    let rows = stmt.query_map([repository], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })?;
+                    Ok(rows.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?)
+                })
+                .unwrap_or_default();
+            for s in &mut board.sessions {
+                if s.title.is_none()
+                    && let Some(t) = local_titles.get(s.id.as_str())
+                {
+                    s.title = Some(t.clone());
+                }
+            }
             return Ok(board);
         }
         let actor = local_actor(surface);
+        let since = Millis(now.0.saturating_sub(HISTORY_WINDOW.0));
         self.read(now, |tx| {
             let repo = repositories::get(tx, repository)?;
             let machine_name: String = tx
@@ -114,12 +139,15 @@ impl Store {
                 .map(|s| format!("'{}'", s.as_str()))
                 .collect();
             let mut stmt = tx.prepare(&format!(
-                "SELECT {} FROM temp.session_now WHERE repository_id = ?1 AND state IN ({})
-                 ORDER BY last_event_at DESC, id",
+                "SELECT {} FROM temp.session_now
+                 WHERE repository_id = ?1
+                   AND (state IN ({}) OR (ended_at IS NOT NULL AND ended_at >= ?2))
+                 ORDER BY last_event_at DESC, id
+                 LIMIT ?3",
                 sessions::COLUMNS,
                 open.join(",")
             ))?;
-            let mut rows = stmt.query(params![repository])?;
+            let mut rows = stmt.query(params![repository, since.0, HISTORY_LIMIT])?;
             let mut session_rows = Vec::new();
             while let Some(r) = rows.next()? {
                 session_rows.push(sessions::from_row(r)?);
@@ -288,5 +316,38 @@ mod tests {
         assert_eq!(err.code(), Some(rules::Code::BadInput));
         assert!(err.to_string().contains("s_abcdef1"), "{err}");
         assert_eq!(s.session("s_abcdef3", T0).unwrap().id, "abcdef34-0000");
+    }
+
+    #[test]
+    fn board_exposes_prompt_title_and_keeps_14_day_history() {
+        let mut s = store();
+        let mut p = event(HookEvent::Prompt, 1);
+        p.title = Some("Inspect login refresh flow".into());
+        let sess = s.apply_event(&p, T0).unwrap().session.unwrap();
+        let board = s.board(&sess.repository_id, Surface::Command, T0).unwrap();
+        assert_eq!(
+            board.sessions[0].title.as_deref(),
+            Some("Inspect login refresh flow")
+        );
+        // End the session; it remains visible in board History within 14 days.
+        let mut end = event(HookEvent::End, 2);
+        end.at = T0.0 + 1_000;
+        s.apply_event(&end, Millis(T0.0 + 1_000)).unwrap();
+        let day_7 = Millis(T0.0 + 7 * 24 * 60 * 60 * 1000);
+        let b7 = s
+            .board(&sess.repository_id, Surface::Command, day_7)
+            .unwrap();
+        assert_eq!(b7.sessions.len(), 1);
+        assert_eq!(b7.sessions[0].word.as_str(), "ended");
+        assert_eq!(
+            b7.sessions[0].title.as_deref(),
+            Some("Inspect login refresh flow")
+        );
+        // Past 14 days, it ages out of the board.
+        let day_15 = Millis(T0.0 + 15 * 24 * 60 * 60 * 1000);
+        let b15 = s
+            .board(&sess.repository_id, Surface::Command, day_15)
+            .unwrap();
+        assert!(b15.sessions.is_empty());
     }
 }
