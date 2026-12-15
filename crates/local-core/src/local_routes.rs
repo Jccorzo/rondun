@@ -573,6 +573,12 @@ fn project_answer(
                 surface,
             ))
         }),
+        "local_repository_project_remove" => view(views::detach_repository_project(
+            s,
+            folders,
+            &param("repository"),
+            surface,
+        )),
         "local_shortcut" => input(call).and_then(|b| {
             view(views::put_shortcut(
                 s,

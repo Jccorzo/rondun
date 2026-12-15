@@ -543,6 +543,24 @@ pub fn repository_project(
     project_view(store, folders, &p, surface)
 }
 
+/// `local_repository_project_remove`: unlinks a local repository from its project without deleting
+/// any files.
+pub fn detach_repository_project(
+    store: &mut Store,
+    folders: &platform::Folders,
+    repository: &str,
+    surface: Surface,
+) -> Result<LocalProjectView, FilesError> {
+    if !surface.is_person() {
+        return Err(refused(
+            Code::NotAllowed,
+            "Only a person unlinks a repository from a project. Ask your person to run this.",
+        ));
+    }
+    let p = store.detach_repository_project(repository)?;
+    project_view(store, folders, &p, surface)
+}
+
 /// A shortcut as the app shows it. The store keeps neither its maker nor its time: those are
 /// the server's, for a team repository.
 pub fn shortcut_view(s: &store::ShortcutRow, surface: Surface) -> ShortcutView {
