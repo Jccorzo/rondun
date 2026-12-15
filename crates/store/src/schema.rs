@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 13;
+pub const VERSION: i64 = 14;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -40,7 +40,56 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (11, version_tests),
     (12, version_loops),
     (13, version_loop_folder),
+    (14, version_pilot),
 ];
+
+/// The pilot: a random id made on this machine when it joins, the sends to the product's server
+/// waiting or done, and the person's grade of each takeover's restatement. No session text.
+fn version_pilot() -> String {
+    use rules::ledger::RestatementGrade;
+    format!(
+        r#"
+-- No pilot id existed before: nothing can have been shared.
+UPDATE machine_settings SET share_counts = 'off', pilot_phase = 'none';
+ALTER TABLE machine_settings ADD COLUMN pilot_id TEXT
+  CHECK (pilot_id IS NULL OR length(pilot_id) = 36)
+  CHECK (pilot_id IS NOT NULL OR (share_counts = 'off' AND pilot_phase = 'none'));
+
+-- What goes to the product's server: one week's counts (made again only when a number changed),
+-- or the request to forget a pilot id that left. A row is sent until the server answers.
+CREATE TABLE pilot_sends (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pilot_id TEXT NOT NULL CHECK (length(pilot_id) = 36),
+  kind TEXT NOT NULL CHECK (kind IN ('counts', 'forget')),
+  week TEXT,
+  -- The numbers, as JSON; an empty object for a forget.
+  counts TEXT NOT NULL,
+  made_at INTEGER NOT NULL,
+  sent_at INTEGER,
+  CHECK ((kind = 'counts') = (week IS NOT NULL))
+) STRICT;
+CREATE UNIQUE INDEX pilot_sends_week ON pilot_sends (pilot_id, week) WHERE kind = 'counts';
+CREATE UNIQUE INDEX pilot_sends_forget ON pilot_sends (pilot_id) WHERE kind = 'forget';
+
+-- The counts last queued for a team repository's week (`team_week_counts_put` in the outbox):
+-- a week is queued again only when a number changed.
+CREATE TABLE week_sends (
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  week TEXT NOT NULL,
+  counts TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (repository_id, week)
+) STRICT;
+
+CREATE TABLE restatement_grades (
+  takeover_id TEXT PRIMARY KEY REFERENCES takeovers ON DELETE CASCADE,
+  grade TEXT NOT NULL {grade},
+  at INTEGER NOT NULL
+) STRICT;
+"#,
+        grade = check_in::<RestatementGrade>("grade")
+    )
+}
 
 /// The checkout folder a watched session works in, from its hook events: "Pause and save"
 /// takes its checkpoint there.
@@ -1394,6 +1443,13 @@ INSERT INTO fence_probes VALUES ('codex','1','test','refused','probe_failed',500
         (
             13,
             "UPDATE loop_watch SET folder='/work/app' WHERE session_id='sess-working';",
+        ),
+        (
+            14,
+            "UPDATE machine_settings SET pilot_id='00000000-0000-4000-8000-000000000001', share_counts='on', pilot_phase='baseline';
+INSERT INTO pilot_sends (pilot_id, kind, week, counts, made_at)
+  VALUES ('00000000-0000-4000-8000-000000000001', 'counts', '2026-W53', '{}', 500);
+INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
         ),
     ];
 

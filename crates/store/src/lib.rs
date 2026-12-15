@@ -20,6 +20,7 @@ mod launches;
 pub mod loops;
 mod machine;
 mod outbox;
+pub mod pilot;
 pub mod probes;
 mod project_files;
 mod projects;

@@ -28,9 +28,11 @@ impl Store {
         now: Millis,
     ) -> Result<std::result::Result<MachineSettings, Box<api::ErrorBody>>> {
         self.write(now, |tx| {
+            // Sharing needs a pilot id (`rondun pilot join`); without one it stays off.
             let n = tx.execute(
                 "UPDATE machine_settings SET continue_with=?1,team_features=?2,
-                share_counts=?3,version=version+1 WHERE id=1 AND version=?4",
+                share_counts=CASE WHEN pilot_id IS NULL THEN 'off' ELSE ?3 END,
+                version=version+1 WHERE id=1 AND version=?4",
                 params![
                     change.continue_with.0.as_str(),
                     change.team_features.0.as_str(),
@@ -38,6 +40,8 @@ impl Store {
                     change.seen_version
                 ],
             )?;
+            // Turned off: counts made while it was on are not sent.
+            crate::pilot::drop_unsent_counts(tx)?;
             let current = read(tx)?;
             if n == 1 {
                 Ok(Ok(current))

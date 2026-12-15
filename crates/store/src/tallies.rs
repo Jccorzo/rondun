@@ -76,6 +76,7 @@ impl Store {
         &mut self,
         since: Millis,
         first_week: &str,
+        repository: Option<&str>,
         now: Millis,
     ) -> Result<LedgerFacts> {
         self.read(now, |tx| {
@@ -94,9 +95,10 @@ impl Store {
                    LEFT JOIN takeovers t ON t.id = st.takeover_id
                    LEFT JOIN sessions ts ON ts.id = t.to_session
                  WHERE st.stopped_at >= ?1
+                   AND (?2 IS NULL OR st.session_id IN (SELECT id FROM sessions WHERE repository_id = ?2))
                  ORDER BY st.stopped_at",
             )?;
-            let rows = q.query_map([since.0], |r| {
+            let rows = q.query_map(rusqlite::params![since.0, repository], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -117,9 +119,10 @@ impl Store {
                 });
             }
             let mut q = tx.prepare(
-                "SELECT week, kind, sum(n) FROM tallies WHERE week >= ?1 GROUP BY week, kind",
+                "SELECT week, kind, sum(n) FROM tallies
+                 WHERE week >= ?1 AND (?2 IS NULL OR repository_id = ?2) GROUP BY week, kind",
             )?;
-            let rows = q.query_map([first_week], |r| {
+            let rows = q.query_map(rusqlite::params![first_week, repository], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
