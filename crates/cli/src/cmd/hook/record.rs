@@ -37,6 +37,36 @@ pub struct Recorded {
     pub ids: super::files::Ids,
 }
 
+/// Read only the tail of this conversation under the configured Claude projects folder.
+fn missed_failure(ev: &Event) -> Option<(String, rules::session::PauseReason)> {
+    use std::io::{Read, Seek, SeekFrom};
+    if ev.agent != Agent::ClaudeCode || ev.event != HookEvent::End {
+        return None;
+    }
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(platform::Vars::from_process().ok()?.home?.join(".claude")))?;
+    let projects = config.join("projects").canonicalize().ok()?;
+    let root = adapters::ToolPath::new(&projects.to_string_lossy());
+    let relative = ev.transcript.as_ref()?.in_repo(&root)?;
+    let path = projects.join(relative).canonicalize().ok()?;
+    if !path.starts_with(&projects)
+        || path.file_name()?.to_str()? != format!("{}.jsonl", ev.session)
+        || !path.is_file()
+    {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    const MAX: u64 = 256 * 1024;
+    let start = file.metadata().ok()?.len().saturating_sub(MAX);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    adapters::claude_shutdown(&ev.session, &text)
+}
+
 /// Records `ev` for `repo`, with its files as repository paths. `carries`: text given at this
 /// event reaches the agent. `None`: nothing to say, nothing to do (no store folder, a broken
 /// store).
@@ -44,6 +74,15 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
     let folders = Folders::from_env().ok()?;
     let (now, seq) = clock();
     let event = store_event(ev, repo, paths, carries, now, seq);
+    let missed = missed_failure(ev);
+    if let Some((uuid, reason)) = &missed {
+        let mut failure = event.clone();
+        failure.event = Word(HookEvent::TurnFailed);
+        failure.reason = Some(Word(*reason));
+        failure.seq = seq - 1;
+        failure.repeat_key = Some(format!("claude-shutdown:{}:{uuid}", ev.session));
+        store::spool::record(folders.data(), &failure, now).ok()?;
+    }
     let answer = match store::spool::record(folders.data(), &event, now).ok()? {
         store::spool::Recorded::Applied(answer) => answer,
         // Busy: the event waits in the spool; nothing to say this time.
@@ -108,13 +147,14 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
         }
         _ => {}
     }
-    let then = checkpoints::due_at(&folders, ev.event, &session.id, now).then(|| SaveCheckpoint {
-        session: session.id.clone(),
-        agent: ev.agent,
-        item: answer.item.clone(),
-        transcript: ev.transcript.as_ref().map(|t| t.text.clone()),
-        folder: repo.root.clone(),
-    });
+    let then = (missed.is_some() || checkpoints::due_at(&folders, ev.event, &session.id, now))
+        .then(|| SaveCheckpoint {
+            session: session.id.clone(),
+            agent: ev.agent,
+            item: answer.item.clone(),
+            transcript: ev.transcript.as_ref().map(|t| t.text.clone()),
+            folder: repo.root.clone(),
+        });
     Some(Recorded { reply, then, ids })
 }
 

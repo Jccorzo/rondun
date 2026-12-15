@@ -23,12 +23,23 @@ pub fn find(start: &Path) -> Option<Repo> {
         .ancestors()
         .find(|dir| dir.join(".git").exists())?
         .to_path_buf();
-    let remote = git_dir_config(&root.join(".git")).and_then(|config| origin_url(&config));
+    let common = git_common_dir(&root.join(".git"));
+    let remote = common
+        .as_ref()
+        .and_then(|dir| std::fs::read_to_string(dir.join("config")).ok())
+        .and_then(|config| origin_url(&config));
     let key = remote.as_deref().and_then(clean_remote);
-    let root_text = root.to_string_lossy().replace('\\', "/");
+    // Linked worktrees share a repository even without an origin. Keep the actual
+    // checkout as root for file paths, and use the common checkout for identity.
+    let identity = common
+        .as_deref()
+        .filter(|dir| dir.ends_with(".git"))
+        .and_then(Path::parent)
+        .unwrap_or(&root);
+    let root_text = identity.to_string_lossy().replace('\\', "/");
     let name = match &key {
         Some(k) => k.rsplit('/').next().unwrap_or(k).to_string(),
-        None => root
+        None => identity
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| root_text.clone()),
@@ -92,9 +103,9 @@ pub fn find_in_parent_workspace(parent: &Path, folders: &platform::Folders) -> O
     found
 }
 
-/// The text of the repository's `config`: in `.git/`, or for a worktree in the common folder its
+/// The repository's common directory, found from the checkout or the worktree's
 /// `.git` file leads to.
-fn git_dir_config(dot_git: &Path) -> Option<String> {
+fn git_common_dir(dot_git: &Path) -> Option<PathBuf> {
     let dir = if dot_git.is_dir() {
         dot_git.to_path_buf()
     } else {
@@ -102,11 +113,11 @@ fn git_dir_config(dot_git: &Path) -> Option<String> {
         let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
         let gitdir = dot_git.parent()?.join(gitdir);
         match std::fs::read_to_string(gitdir.join("commondir")) {
-            Ok(common) => gitdir.join(common.trim()),
+            Ok(common) => gitdir.join(common.trim()).canonicalize().ok()?,
             Err(_) => gitdir,
         }
     };
-    std::fs::read_to_string(dir.join("config")).ok()
+    Some(dir)
 }
 
 /// The `url` of `[remote "origin"]` in a git config.
@@ -222,6 +233,15 @@ mod tests {
         .unwrap();
         let wt = find(&dir.join("wt")).unwrap();
         assert_eq!(wt.root_key, "github.com/o/shop");
+        std::fs::remove_file(dir.join("shop/.git/config")).unwrap();
+        let linked = find(&dir.join("wt")).unwrap();
+        assert_eq!(linked.root, dir.join("wt"));
+        assert_eq!(
+            linked.root_key,
+            find(&dir.join("shop").canonicalize().unwrap())
+                .unwrap()
+                .root_key
+        );
         // No origin: the folder names it.
         std::fs::create_dir_all(dir.join("plain/.git")).unwrap();
         let plain = find(&dir.join("plain")).unwrap();
