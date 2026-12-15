@@ -29,6 +29,12 @@ pub fn screen_words() -> Vec<ListInfo> {
     }
     vec![
         info::<SessionWord>(),
+        info::<crate::stop::StopKind>(),
+        info::<crate::stop::StopState>(),
+        info::<crate::settings::ContinueWith>(),
+        info::<crate::settings::TeamFeatures>(),
+        info::<crate::settings::ShareCounts>(),
+        info::<crate::settings::PilotPhase>(),
         info::<ItemStatus>(),
         info::<ClaimStatus>(),
         info::<ShareStatus>(),
@@ -77,6 +83,6 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 14);
+        assert_eq!(screen_words().len(), 20);
     }
 }

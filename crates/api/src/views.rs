@@ -438,3 +438,17 @@ pub struct Counts {
     pub in_progress: u32,
     pub open_questions: u32,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StopView {
+    pub id: StopId,
+    pub session: SessionId,
+    pub repository: RepositoryId,
+    pub agent: OpenWord<Agent>,
+    pub kind: OpenWord<rules::stop::StopKind>,
+    pub state: OpenWord<rules::stop::StopState>,
+    pub stopped_at: Time,
+    pub notified_at: Option<Time>,
+    pub ended_at: Option<Time>,
+    pub takeover: Option<TakeoverId>,
+}

@@ -44,6 +44,8 @@ ids! {
     ClaimId,
     /// A takeover's id (a UUID).
     TakeoverId,
+    StopId,
+    LaunchId,
     /// A message's id (a UUID).
     MessageId,
     /// A note's id (a UUID).

@@ -12,6 +12,7 @@ use crate::views::RepositoryRef;
 use crate::word::{OpenWord, Word};
 use rules::project_file::PlanStep;
 use rules::session::Agent;
+use rules::settings::{ContinueWith, PilotPhase, ShareCounts, TeamFeatures};
 use rules::setup::{DiffSide, SetupChange};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -298,4 +299,71 @@ pub enum AccountAnswer {
     Refused { server: String },
     /// A token, but the server didn't answer.
     NoAnswer { server: String, why: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalStops {
+    pub server_time: Time,
+    pub stops: Vec<crate::views::StopView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MachineSettings {
+    pub version: i64,
+    pub continue_with: OpenWord<ContinueWith>,
+    pub team_features: OpenWord<TeamFeatures>,
+    pub share_counts: OpenWord<ShareCounts>,
+    pub pilot_phase: OpenWord<PilotPhase>,
+}
+
+/// The pilot phase comes from the server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MachineSettingsChange {
+    pub seen_version: i64,
+    pub continue_with: Word<ContinueWith>,
+    pub team_features: Word<TeamFeatures>,
+    pub share_counts: Word<ShareCounts>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum ContinueStart {
+    Stop {
+        stop: StopId,
+        with: Word<Agent>,
+    },
+    Session {
+        session: SessionId,
+        with: Word<Agent>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContinueStarted {
+    pub launch: LaunchId,
+    pub script: String,
+    pub folder: String,
+}
+
+#[cfg(test)]
+mod continue_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn continue_requires_exactly_one_source_and_a_known_tool() {
+        for (input, valid) in [
+            (json!({"stop":"s","with":"codex"}), true),
+            (json!({"session":"s","with":"cursor"}), true),
+            (json!({"stop":"s","session":"s","with":"codex"}), false),
+            (json!({"with":"codex"}), false),
+            (json!({"stop":"s","with":"ask"}), false),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<ContinueStart>(input).is_ok(),
+                valid
+            );
+        }
+    }
 }
