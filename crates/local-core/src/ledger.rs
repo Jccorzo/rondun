@@ -1,10 +1,12 @@
 //! The weekly counts ("Saved"): numbers only, made on read from the store's stops and tallies.
 
 use crate::stored::StoreLocal;
-use api::requests::MinuteCount;
+use api::requests::{MinuteCount, WeekCountsPut};
 use api::views::{ContinueCounts, LedgerWeek};
-use rules::ledger::{TallyKind, week_of};
+use rules::ledger::{RestatementGrade, TallyKind, week_of};
+use rules::repository::Home;
 use rules::session::Agent;
+use rules::settings::ShareCounts;
 use rules::stop::{StopKind, StopState};
 use rules::{Code, Millis, Refusal};
 use store::{LedgerFacts, StopFact};
@@ -13,6 +15,8 @@ use store::{LedgerFacts, StopFact};
 pub const WEEKS_DEFAULT: usize = 5;
 /// The most weeks one read answers.
 pub const WEEKS_MAX: usize = 53;
+/// The weeks sent: this one, and the one before (its last stops can still go back to work).
+pub const WEEKS_SENT: usize = 2;
 
 /// The ISO weeks of `now` and the `n - 1` before, newest first.
 pub fn weeks(now: Millis, n: usize) -> Vec<String> {
@@ -104,13 +108,88 @@ fn continued(c: &mut ContinueCounts, agent: Agent) -> &mut u32 {
     }
 }
 
-/// The facts the weeks need: stops since the oldest week's Monday (a day early, for clocks).
-pub fn facts(local: &StoreLocal, weeks: &[String]) -> Result<LedgerFacts, Refusal> {
+/// The pilot's restatement grades of a week: counts of each answer.
+pub fn restated(facts: &LedgerFacts, week: &str) -> serde_json::Value {
+    let n = |g: RestatementGrade| -> u32 {
+        facts
+            .tallies
+            .iter()
+            .filter(|(w, k, _)| w == week && *k == g.tally())
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+    serde_json::json!({
+        "right": n(RestatementGrade::Right),
+        "partly": n(RestatementGrade::Partly),
+        "wrong": n(RestatementGrade::Wrong),
+    })
+}
+
+/// Queues the weeks whose numbers changed since they were last queued: each team repository's
+/// for its team (`team_week_counts_put`, through the outbox), and this machine's for the pilot,
+/// only while sharing is on (`pilot_sends`). Run with every tidy pass; nothing about a session
+/// but numbers is in either. Whether anything was queued.
+pub fn queue_counts(local: &StoreLocal) -> bool {
+    let now = local.with(|_, t| t);
+    let names = weeks(now, WEEKS_SENT);
+    let mut queued = false;
+    let repos = local
+        .with(|s, t| s.team_repositories(t))
+        .unwrap_or_default();
+    for r in repos.iter().filter(|r| r.home == Home::Team) {
+        let Ok(f) = facts(local, &names, Some(&r.id)) else {
+            continue;
+        };
+        for w in &names {
+            let counts = week(&f, w);
+            let minutes = minute_counts(&f, w);
+            let key = serde_json::json!({ "counts": counts, "minutes": minutes }).to_string();
+            let made = local.with(|s, t| {
+                let body = |machine: &str| {
+                    serde_json::to_value(WeekCountsPut {
+                        machine: api::MachineId::new(machine),
+                        sent_at: t.into(),
+                        counts: counts.clone(),
+                        minutes: minutes.clone(),
+                    })
+                    .unwrap_or_default()
+                };
+                s.queue_week_counts(&r.id, w, &key, body, t)
+            });
+            queued |= made.unwrap_or(false);
+        }
+    }
+    let sharing = local
+        .with(|s, t| s.settings(t))
+        .is_ok_and(|m| m.share_counts.known() == Some(ShareCounts::On));
+    if sharing && let Ok(f) = facts(local, &names, None) {
+        for w in &names {
+            let key = serde_json::json!({
+                "counts": week(&f, w),
+                "minutes": minute_counts(&f, w),
+                "restated": restated(&f, w),
+            })
+            .to_string();
+            queued |= local
+                .with(|s, t| s.pilot_queue_counts(w, &key, t))
+                .unwrap_or(false);
+        }
+    }
+    queued
+}
+
+/// The facts the weeks need: stops since the oldest week's Monday (a day early, for clocks), of
+/// one repository or all.
+pub fn facts(
+    local: &StoreLocal,
+    weeks: &[String],
+    repository: Option<&str>,
+) -> Result<LedgerFacts, Refusal> {
     let oldest = weeks.last().cloned().unwrap_or_default();
     local
         .with(|s, now| {
             let since = now - Millis::days(7 * weeks.len() as i64 + 1);
-            s.ledger_facts(since, &oldest, now)
+            s.ledger_facts(since, &oldest, repository, now)
         })
         .map_err(|e| Refusal::with_message(Code::LocalStore, e.to_string()))
 }
@@ -120,7 +199,7 @@ pub fn local_ledger(local: &StoreLocal, n: usize) -> Result<api::local::LocalLed
     let n = n.clamp(1, WEEKS_MAX);
     let now = local.with(|_, t| t);
     let names = weeks(now, n);
-    let facts = facts(local, &names)?;
+    let facts = facts(local, &names, None)?;
     let loops = local
         .with(|s, t| s.watched_sessions(t))
         .map_err(|e| Refusal::with_message(Code::LocalStore, e.to_string()))?
@@ -132,6 +211,12 @@ pub fn local_ledger(local: &StoreLocal, n: usize) -> Result<api::local::LocalLed
         server_time: now.into(),
         weeks: names.iter().map(|w| week(&facts, w)).collect(),
         loops,
+        ungraded: local
+            .with(|s, t| s.ungraded_takeovers(t))
+            .map_err(|e| Refusal::with_message(Code::LocalStore, e.to_string()))?
+            .into_iter()
+            .map(api::TakeoverId::new)
+            .collect(),
     })
 }
 

@@ -102,7 +102,8 @@ impl StoreLocal {
     }
 
     /// Reads back what hooks spooled while the store was busy, ends claims whose lease ran
-    /// out, sweeps stops, and stops old agent processes after a takeover. Whether anything moved.
+    /// out, sweeps stops, stops old agent processes after a takeover, watches for loops, and
+    /// queues the weeks' counts that changed. Whether anything moved.
     pub fn tidy(&self, spool: &std::path::Path) -> bool {
         let store_moved = self.with(|s, now| {
             let drained = s.drain_spool(spool, now).map(|d| d.done).unwrap_or(0);
@@ -112,7 +113,8 @@ impl StoreLocal {
         });
         let stopped = crate::continue_work::sweep_old_processes(self);
         let looped = crate::loops::pass(self);
-        store_moved || stopped || looped
+        let counted = crate::ledger::queue_counts(self);
+        store_moved || stopped || looped || counted
     }
 
     /// Runs `f` on the store with the core's clock.

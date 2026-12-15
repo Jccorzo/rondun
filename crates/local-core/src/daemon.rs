@@ -89,12 +89,17 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         let tidy_local = local.clone();
         let poke = core.poke.clone();
         let mut tidy_stop = stop_rx.clone();
+        // The pilot's counts go to the product's server, not the team's: no sign-in.
+        let pilot = crate::pilot::server(&net);
         let tidy = tokio::spawn(async move {
             loop {
                 // What hooks spooled while the store was busy, and claims whose lease ran out.
                 let moved = tidy_local.tidy(&spool);
                 if moved {
                     poke.notify_one();
+                }
+                if let Some(p) = &pilot {
+                    crate::pilot::send(&tidy_local, p).await;
                 }
                 tokio::select! {
                     _ = tidy_stop.wait_for(|s| *s) => return,

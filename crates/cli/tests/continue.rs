@@ -212,7 +212,7 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
     assert!(out.status.success(), "{}", text(&out));
     // A turn with uncommitted changes, kept: counted for the weekly view.
     let kept: u32 = s
-        .ledger_facts(rules::Millis(0), "", now())
+        .ledger_facts(rules::Millis(0), "", None, now())
         .unwrap()
         .tallies
         .iter()

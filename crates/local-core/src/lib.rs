@@ -35,6 +35,7 @@ pub mod loops;
 pub mod mcp;
 pub mod memory;
 pub mod net;
+pub mod pilot;
 pub mod repo_scan;
 pub mod run;
 pub mod setup_journal;

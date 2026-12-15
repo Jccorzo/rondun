@@ -341,7 +341,7 @@ mod tests {
 
     fn tally(local: &StoreLocal, kind: rules::ledger::TallyKind) -> u32 {
         local
-            .with(|s, now| s.ledger_facts(Millis(0), "", now))
+            .with(|s, now| s.ledger_facts(Millis(0), "", None, now))
             .unwrap()
             .tallies
             .iter()

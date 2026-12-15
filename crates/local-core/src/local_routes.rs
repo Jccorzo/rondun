@@ -549,6 +549,34 @@ impl MachineFacts for StoreLocal {
                     }
                 }
             }
+            "local_takeover_grade" => {
+                if !call.surface.is_person() {
+                    return Some(refuse(
+                        Code::NotAllowed,
+                        "Only a person grades a restatement.",
+                        None,
+                    ));
+                }
+                let Some(req) = body::<api::local::TakeoverGrade>(call) else {
+                    return Some(refuse(Code::BadInput, "Not a grade.", None));
+                };
+                let id = param("takeover");
+                // Asked once: a second answer is kept out, and either way the ledger comes back.
+                let graded = self
+                    .with(|s, now| s.grade_takeover(&id, req.grade.0, now))
+                    .map_err(|e| match e {
+                        store::StoreError::Refused(r) => r,
+                        other => Refusal::with_message(Code::LocalStore, other.to_string()),
+                    })
+                    .and_then(|_| crate::ledger::local_ledger(self, crate::ledger::WEEKS_DEFAULT));
+                match graded {
+                    Ok(l) => ok(&l),
+                    Err(r) => {
+                        let body = ErrorBody::from_refusal(&r, None);
+                        json(body.http_status(), &body)
+                    }
+                }
+            }
             "local_settings" => self.with(|s, now| match s.settings(now) {
                 Ok(v) => ok(&v),
                 Err(e) => broken(&e.to_string()),
@@ -971,6 +999,7 @@ impl LocalRoutes {
             | "local_stop_notified"
             | "local_stop_drop"
             | "local_ledger"
+            | "local_takeover_grade"
             | "local_loop_dismiss"
             | "local_session_pause_and_save"
             | "local_settings"
