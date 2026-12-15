@@ -160,9 +160,10 @@ pub struct SessionRow {
     pub status: SessionStatus,
     pub word: SessionWord,
     pub share: ShareStatus,
+    pub title: Option<String>,
 }
 
-pub(crate) const COLUMNS: &str = "id, repository_id, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share";
+pub(crate) const COLUMNS: &str = "id, repository_id, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share, title";
 
 pub(crate) fn from_row(r: &Row<'_>) -> Result<SessionRow> {
     let id: String = r.get(0)?;
@@ -188,6 +189,7 @@ pub(crate) fn from_row(r: &Row<'_>) -> Result<SessionRow> {
         status: word(&r.get::<_, String>(13)?)?,
         word: word(&r.get::<_, String>(14)?)?,
         share: word(&r.get::<_, String>(15)?)?,
+        title: r.get(16)?,
     })
 }
 
@@ -393,10 +395,10 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
     };
     let ended_at = (!to.is_open()).then_some(now.0);
     let length = lease_length(to, e.attended(), repo.lease, repo.idle_lease);
-    let title = match (e.event.0, &e.title) {
-        (HookEvent::Prompt, Some(t)) if rules::item::check_title(t).is_ok() => Some(t.as_str()),
-        _ => None,
-    };
+    let title = e
+        .title
+        .as_deref()
+        .filter(|t| rules::item::check_title(t).is_ok());
     let changed = tx.execute(
         "UPDATE sessions SET state = ?1, pause_reason = ?2, ended_at = ?3,
            last_event_at = max(last_event_at, ?4), last_event_seq = ?5, fresh_until = ?6,
@@ -487,7 +489,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             attended: e.attended(),
             event: e.event,
             reason: e.reason,
-            title: None,
+            title: title.map(str::to_owned),
         };
         outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
     }
