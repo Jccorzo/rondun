@@ -346,6 +346,38 @@ pub struct ContinueStarted {
     pub folder: String,
 }
 
+/// A private socket identifies the launch. Its caller never chooses a repository,
+/// store session, takeover, transcript path or checkpoint folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FenceHook {
+    pub agent: Word<Agent>,
+    pub external_id: String,
+    pub event: Word<rules::session::HookEvent>,
+    pub reason: Option<Word<rules::session::PauseReason>>,
+    pub attended: Option<bool>,
+    pub paths: Vec<String>,
+    pub title: Option<String>,
+    pub repeat_key: Option<String>,
+    pub ran_shell: bool,
+    pub carries_context: bool,
+    pub prompt: Option<String>,
+}
+
+/// The fenced client reads its file under the same restrictions as its tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FenceConfirm {
+    pub restated: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FenceReply {
+    pub verdict: OpenWord<rules::claim::EditVerdict>,
+    pub context: Option<String>,
+    pub checkpoint_due: bool,
+}
+
 #[cfg(test)]
 mod continue_tests {
     use super::*;

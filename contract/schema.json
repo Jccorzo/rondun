@@ -1926,6 +1926,30 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "EditVerdict": {
+      "enum": [
+        "allow",
+        "warn",
+        "refuse"
+      ],
+      "type": "string",
+      "x-labels": {
+        "allow": "Allowed",
+        "refuse": "Refused",
+        "warn": "Allowed, with a warning"
+      }
+    },
+    "EditVerdictOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EditVerdict"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "ErrorBody": {
       "description": "`{\"error\": {\"code\": …, \"message\": …}, \"current\": {…}}`.",
       "properties": {
@@ -2059,6 +2083,89 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "FenceConfirm": {
+      "additionalProperties": false,
+      "description": "The fenced client reads its file under the same restrictions as its tool.",
+      "properties": {
+        "restated": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "restated"
+      ],
+      "type": "object"
+    },
+    "FenceHook": {
+      "additionalProperties": false,
+      "description": "A private socket identifies the launch. Its caller never chooses a repository,\nstore session, takeover, transcript path or checkpoint folder.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/Agent"
+        },
+        "attended": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "carries_context": {
+          "type": "boolean"
+        },
+        "event": {
+          "$ref": "#/$defs/HookEvent"
+        },
+        "external_id": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ran_shell": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PauseReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repeat_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "external_id",
+        "event",
+        "paths",
+        "ran_shell",
+        "carries_context"
+      ],
+      "type": "object"
+    },
     "FenceRefusal": {
       "enum": [
         "no_sandbox_tool",
@@ -2086,6 +2193,27 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "FenceReply": {
+      "properties": {
+        "checkpoint_due": {
+          "type": "boolean"
+        },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verdict": {
+          "$ref": "#/$defs/EditVerdictOrUnknown"
+        }
+      },
+      "required": [
+        "verdict",
+        "checkpoint_due"
+      ],
+      "type": "object"
     },
     "FenceSupport": {
       "enum": [
@@ -12223,6 +12351,30 @@
       "name": "local_team_create",
       "path": "/v0/local/teams",
       "request": "TeamCreate"
+    },
+    {
+      "answer": "FenceReply",
+      "caller": "local",
+      "method": "POST",
+      "name": "fence_hook_event",
+      "path": "/v0/local/fence/hook",
+      "request": "FenceHook"
+    },
+    {
+      "answer": "FenceReply",
+      "caller": "local",
+      "method": "POST",
+      "name": "fence_checkpoint_save",
+      "path": "/v0/local/fence/checkpoint",
+      "request": null
+    },
+    {
+      "answer": "FenceReply",
+      "caller": "local",
+      "method": "POST",
+      "name": "fence_confirm",
+      "path": "/v0/local/fence/confirm",
+      "request": "FenceConfirm"
     },
     {
       "answer": "LocalStops",
