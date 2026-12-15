@@ -92,91 +92,96 @@ pub(crate) fn write_bytes(
         )));
     }
     let folder = folder_of(folders, &p);
-    let _lock = lock_project(folders, project)?;
-    ready_folder(store, &p, &folder)?;
-    let row = store.file_at(project, path)?;
-    // On a disk that ignores case, the file keeps the name it has.
-    let path = match &row {
-        Some(r) if r.on_disk && pf::path_key(&r.path) == pf::path_key(path) => r.path.clone(),
-        _ => path.to_owned(),
-    };
-    let disk = folder.join(&path);
-    let long = platform::long_path(&disk);
-    let blobs = Blobs::new(folders);
-    let on_disk = match std::fs::symlink_metadata(&long) {
-        Ok(m) if m.is_file() => Some((std::fs::read(&long)?, m)),
-        Ok(_) => return Err(bad(format!("{path} isn't a plain file."))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    let now_sha = on_disk.as_ref().map(|(b, _)| sha256_hex(b));
-    if now_sha.as_deref() != seen {
-        return Err(FilesError::Refused(Refusal::with_message(
-            Code::Stale,
-            STALE_WRITE,
-        )));
-    }
-    let executable = row.as_ref().is_some_and(|r| r.executable);
-    // What is on disk now, if the scan hasn't seen it yet: recorded first, so it is in the
-    // history and the blob folder before it is replaced (I1).
-    let mut recorded = row.as_ref().and_then(|r| r.disk_sha256.clone());
-    if let Some((bytes, meta)) = &on_disk
-        && recorded != now_sha
-        && bytes.len() <= pf::MAX_FILE_BYTES
-    {
-        blobs.put(bytes)?;
-        store.record_change(
+    let row = {
+        let _lock = lock_project(folders, project)?;
+        ready_folder(store, &p, &folder)?;
+        let row = store.file_at(project, path)?;
+        // On a disk that ignores case, the file keeps the name it has.
+        let path = match &row {
+            Some(r) if r.on_disk && pf::path_key(&r.path) == pf::path_key(path) => r.path.clone(),
+            _ => path.to_owned(),
+        };
+        let disk = folder.join(&path);
+        let long = platform::long_path(&disk);
+        let blobs = Blobs::new(folders);
+        let on_disk = match std::fs::symlink_metadata(&long) {
+            Ok(m) if m.is_file() => Some((std::fs::read(&long)?, m)),
+            Ok(_) => return Err(bad(format!("{path} isn't a plain file."))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        let now_sha = on_disk.as_ref().map(|(b, _)| sha256_hex(b));
+        if now_sha.as_deref() != seen {
+            return Err(FilesError::Refused(Refusal::with_message(
+                Code::Stale,
+                STALE_WRITE,
+            )));
+        }
+        let executable = row.as_ref().is_some_and(|r| r.executable);
+        // What is on disk now, if the scan hasn't seen it yet: recorded first, so it is in the
+        // history and the blob folder before it is replaced (I1).
+        let mut recorded = row.as_ref().and_then(|r| r.disk_sha256.clone());
+        if let Some((bytes, meta)) = &on_disk
+            && recorded != now_sha
+            && bytes.len() <= pf::MAX_FILE_BYTES
+        {
+            blobs.put(bytes)?;
+            store.record_change(
+                &DiskChange {
+                    project: project.to_owned(),
+                    path: path.clone(),
+                    new_id: uuid::Uuid::new_v4().to_string(),
+                    content: Some(DiskStat {
+                        sha256: now_sha.clone(),
+                        size: bytes.len() as i64,
+                        mtime_ns: super::scan::mtime_ns(meta),
+                        executable: platform::is_executable(meta).unwrap_or(executable),
+                    }),
+                    seen: recorded.clone(),
+                    made_by: VersionSource::Folder,
+                    session: None,
+                },
+                now,
+            )?;
+            recorded = now_sha.clone();
+        }
+        let sha = blobs.put(bytes)?;
+        if let Some(parent) = long.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        platform::replace_file(&long, bytes)?;
+        let meta = std::fs::symlink_metadata(&long)?;
+        let written = store.record_change(
             &DiskChange {
                 project: project.to_owned(),
                 path: path.clone(),
                 new_id: uuid::Uuid::new_v4().to_string(),
                 content: Some(DiskStat {
-                    sha256: now_sha.clone(),
+                    sha256: Some(sha),
                     size: bytes.len() as i64,
-                    mtime_ns: super::scan::mtime_ns(meta),
-                    executable: platform::is_executable(meta).unwrap_or(executable),
+                    mtime_ns: super::scan::mtime_ns(&meta),
+                    executable,
                 }),
-                seen: recorded.clone(),
-                made_by: VersionSource::Folder,
-                session: None,
+                seen: recorded,
+                made_by,
+                session: session.map(str::to_owned),
             },
             now,
         )?;
-        recorded = now_sha.clone();
-    }
-    let sha = blobs.put(bytes)?;
-    if let Some(parent) = long.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    platform::replace_file(&long, bytes)?;
-    let meta = std::fs::symlink_metadata(&long)?;
-    let written = store.record_change(
-        &DiskChange {
-            project: project.to_owned(),
-            path: path.clone(),
-            new_id: uuid::Uuid::new_v4().to_string(),
-            content: Some(DiskStat {
-                sha256: Some(sha),
-                size: bytes.len() as i64,
-                mtime_ns: super::scan::mtime_ns(&meta),
-                executable,
-            }),
-            seen: recorded,
-            made_by,
-            session: session.map(str::to_owned),
-        },
-        now,
-    )?;
-    let row = hold_secret(store, written, &path, bytes)?;
-    if let Some(session_id) = session {
-        let source = match made_by {
-            VersionSource::Plan => "Saved plan",
-            VersionSource::Tool => "MCP write",
-            VersionSource::Folder => "File write",
-            VersionSource::Team => "Team sync",
-        };
-        let _ = store.record_session_access(session_id, project, &row.path, "write", source, now);
-    }
+        let row = hold_secret(store, written, &path, bytes)?;
+        if let Some(session_id) = session {
+            let source = match made_by {
+                VersionSource::Plan => "Saved plan",
+                VersionSource::Tool => "MCP write",
+                VersionSource::Folder => "File write",
+                VersionSource::Team => "Team sync",
+            };
+            let _ =
+                store.record_session_access(session_id, project, &row.path, "write", source, now);
+        }
+        row
+    };
+    let _ = super::mirror::sync_project_mirrors(store, folders, project);
     Ok(row)
 }
 

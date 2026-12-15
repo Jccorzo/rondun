@@ -614,6 +614,18 @@ pub fn start_local(
         )
     })?;
 
+    // Mirror the project's shared docs & plans into `<worktree>/.rondun/files/<project>/` so the
+    // continued session sees them inside its workspace right away.
+    local.with(|s, t| {
+        let _ = crate::files::mirror::sync_checkout_for_repository(
+            s,
+            folders,
+            &session.repository_id,
+            &folder,
+            t,
+        );
+    });
+
     // Verify the target provider is installed, then write a direct start.sh using the tool's own
     // sandbox and flags (no outer Seatbelt/bwrap fence, so existing logins stay intact).
     let exe = find_executable(agent).ok_or_else(|| {

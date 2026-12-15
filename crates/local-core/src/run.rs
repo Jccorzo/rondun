@@ -220,9 +220,14 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             .into_iter()
             .filter(|p| p.follow == rules::project::Follow::On)
         {
+            let pre_mirror =
+                crate::files::mirror::sync_project_mirrors(&mut store, &ctx.folders, &p.id).ok();
             let options = crate::files::PassOptions::core(FILES_PASS_BUDGET);
             let r = crate::files::pass(&mut store, &ctx.folders, &p.id, server.as_ref(), &options)
                 .await;
+            if r.fetched + r.conflicts > 0 || pre_mirror.is_some_and(|m| m.canonical_changed > 0) {
+                let _ = crate::files::mirror::sync_project_mirrors(&mut store, &ctx.folders, &p.id);
+            }
             // Said once when a project stops on an error, and once when it runs again; not at
             // every pass while it stays stopped.
             let after = store.project(&p.id).ok().and_then(|now| now.stopped);

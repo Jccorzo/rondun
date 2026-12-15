@@ -221,12 +221,18 @@ fn handle(
     let repo = resolve_repo(&ev, folders.as_ref())?;
     let root = ToolPath::new(&repo.root.to_string_lossy());
     let paths = ev.repo_paths(&root);
-    // An edit outside the repository is none of its business.
-    if ev.event == HookEvent::BeforeEdit && paths.is_empty() {
+    // Project files mirrored under `.rondun/files/` are docs/plans, never code claims.
+    let code_paths: Vec<String> = paths
+        .iter()
+        .filter(|p| !p.starts_with(".rondun/files/"))
+        .cloned()
+        .collect();
+    // An edit outside the repository (or only inside `.rondun/files/`) is not a code claim.
+    if ev.event == HookEvent::BeforeEdit && code_paths.is_empty() {
         return None;
     }
     let carries = adapters::carries_context(ev.agent, ev.dialect, &ev.tool_event);
-    let done = record::record(&ev, &repo, &paths, carries).unwrap_or_default();
+    let done = record::record(&ev, &repo, &code_paths, carries).unwrap_or_default();
     let record::Recorded { reply, then, ids } = done;
     // The answer, with the project files' line when there is one, then the checkpoint. The
     // files step says when: as early as it can.

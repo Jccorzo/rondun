@@ -539,6 +539,7 @@ pub fn repository_project(
         store.create_project(to, name, &folder)?;
     }
     let p = store.set_repository_project(repository, to, body.seen.as_ref().map(|s| s.as_str()))?;
+    let _ = super::mirror::sync_project_mirrors(store, folders, &p.id);
     project_view(store, folders, &p, surface)
 }
 
@@ -749,24 +750,27 @@ pub fn move_file(
         let _ = store.set_session_plan_file(sid, &moved.id);
     }
     // Remove from source project (disk + store delete record so team sync propagates cleanly).
-    let _src_lock = lock_project(folders, project)?;
-    match std::fs::remove_file(&src_long) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+    {
+        let _src_lock = lock_project(folders, project)?;
+        match std::fs::remove_file(&src_long) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        store.record_change(
+            &store::DiskChange {
+                project: src_proj.id.clone(),
+                path: row.path.clone(),
+                new_id: super::new_id(),
+                content: None,
+                seen: row.disk_sha256.clone(),
+                made_by: VersionSource::Folder,
+                session: None,
+            },
+            now,
+        )?;
     }
-    store.record_change(
-        &store::DiskChange {
-            project: src_proj.id.clone(),
-            path: row.path.clone(),
-            new_id: super::new_id(),
-            content: None,
-            seen: row.disk_sha256.clone(),
-            made_by: VersionSource::Folder,
-            session: None,
-        },
-        now,
-    )?;
+    let _ = super::mirror::sync_project_mirrors(store, folders, project);
     Ok(file_view(store, &blobs, &moved))
 }
 
@@ -903,13 +907,15 @@ fn find_plan_in_prompts(
             for f in files {
                 let rel = normalize_slashes(&f.path);
                 let full = format!("{proj_dir}/{rel}");
+                let mirror_rel = format!(".rondun/files/{}/{rel}", proj.folder);
                 let matched_full = prompt_mentions_path(&prompt, &full);
+                let matched_mirror = prompt_mentions_path(&prompt, &mirror_rel);
                 let matched_tilde = tilde_dir
                     .as_deref()
                     .is_some_and(|td| prompt_mentions_path(&prompt, &format!("{td}/{rel}")));
                 let matched_rel =
                     is_own && is_plan_path(&rel) && prompt_mentions_path(&prompt, &rel);
-                if matched_full || matched_tilde || matched_rel {
+                if matched_full || matched_mirror || matched_tilde || matched_rel {
                     return Ok(Some((proj.clone(), f)));
                 }
             }

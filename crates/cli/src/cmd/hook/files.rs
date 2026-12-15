@@ -10,8 +10,9 @@
 
 use super::Deadline;
 use super::repo::Repo;
-use adapters::{Event, Reply};
+use adapters::{Event, Reply, ToolPath};
 use local_core::files::cloud::{self, CloudStep, RealSandbox};
+use local_core::files::mirror;
 use platform::Folders;
 use rules::Millis;
 use rules::project::Found;
@@ -93,14 +94,16 @@ fn find_wait(deadline: &Deadline) -> Duration {
         .min(local_core::files::find::FIND_WAIT)
 }
 
-/// The line on a laptop (plan 07, 4.5): the repository's project folder and each active
-/// shortcut's folder this machine keeps, then what `find` gives for the project (the plan of the
-/// session's work item, files that mention it, files changed lately; it never waits long). No
-/// request of any kind.
+/// The line on a laptop (plan 07, 4.5): mirrors project files into `<repo>/.rondun/files/<project>/`
+/// (hidden via `.git/info/exclude`, never touching `.gitignore`) when inside a git repository so
+/// desktop IDEs can open and edit plans inside the session's workspace, falling back to
+/// `~/rondun/projects/<project>/` otherwise. Then appends what `find` gives for the project. No
+/// network request of any kind.
 fn laptop_line(
     store: &mut Store,
     folders: &Folders,
     repository: &str,
+    checkout: Option<&Path>,
     session: Option<&str>,
     find: impl FnOnce(&str) -> Found,
 ) -> Option<String> {
@@ -118,19 +121,27 @@ fn laptop_line(
                 store.record_session_access(sid, &project.id, path, "read", "Session briefing", t);
         }
     }
-    let folder = local_core::files::folder_of(folders, &project);
-    let scope = store.scope_of(repository).ok()?;
-    let read_only: Vec<String> = scope
-        .shortcuts
-        .iter()
-        .filter_map(|(source, prefix)| {
-            let p = store.project(source).ok()?;
-            Some(format!(
-                "{}{prefix}",
-                shown(&local_core::files::folder_of(folders, &p))
-            ))
-        })
-        .collect();
+    let (folder, read_only) = if let Some(wm) = checkout.and_then(|root| {
+        mirror::sync_checkout_for_repository(store, folders, repository, root, now())
+    }) {
+        let ro: Vec<String> = wm.read_only.iter().map(|p| shown(p)).collect();
+        (wm.project_dir, ro)
+    } else {
+        let folder = local_core::files::folder_of(folders, &project);
+        let scope = store.scope_of(repository).ok()?;
+        let ro: Vec<String> = scope
+            .shortcuts
+            .iter()
+            .filter_map(|(source, prefix)| {
+                let p = store.project(source).ok()?;
+                Some(format!(
+                    "{}{prefix}",
+                    shown(&local_core::files::folder_of(folders, &p))
+                ))
+            })
+            .collect();
+        (folder, ro)
+    };
     Some(rules::project::briefing(
         &shown(&folder),
         &project.name,
@@ -139,6 +150,43 @@ fn laptop_line(
         false,
         &found,
     ))
+}
+
+/// Records live session file access when an agent writes inside `<repo>/.rondun/files/<project>/`.
+fn record_workspace_file_touches(store: &mut Store, ev: &Event, repo: &Repo, session: &str) {
+    let root = ToolPath::new(&repo.root.to_string_lossy());
+    let paths = ev.repo_paths(&root);
+    let prefix = format!("{}/", cloud::FILES_DIR);
+    let touched: Vec<(&str, &str)> = paths
+        .iter()
+        .filter_map(|p| {
+            let rest = p.strip_prefix(&prefix)?;
+            let (proj_folder, rel) = rest.split_once('/')?;
+            if proj_folder.starts_with('.') || rel.is_empty() {
+                return None;
+            }
+            Some((proj_folder, rel))
+        })
+        .collect();
+    if touched.is_empty() {
+        return;
+    }
+    let Ok(projects) = store.projects() else {
+        return;
+    };
+    let t = now();
+    for (proj_folder, rel) in touched {
+        if let Some(proj) = projects.iter().find(|p| p.folder == proj_folder) {
+            let _ = store.record_session_access(
+                session,
+                &proj.id,
+                rel,
+                "write",
+                "Workspace file write",
+                t,
+            );
+        }
+    }
 }
 
 /// The files' part of one event. Calls `say` exactly once, as early as it can, with the line
@@ -191,6 +239,7 @@ pub fn at_event(
                     &mut store,
                     &folders,
                     &repository,
+                    Some(&repo.root),
                     ids.session.as_deref(),
                     |project| {
                         local_core::files::find::found_in_time(
@@ -204,7 +253,27 @@ pub fn at_event(
                 )
             })
             .flatten();
-        return say(line);
+        say(line);
+        // After the tool has its answer: record workspace doc writes and mirror changes back to
+        // ~/rondun/projects/<project>/ so Desktop and team sync see them right away.
+        if ev.event == HookEvent::AfterTools
+            && let Some(sid) = ids.session.as_deref()
+        {
+            record_workspace_file_touches(&mut store, ev, repo, sid);
+        }
+        if matches!(
+            ev.event,
+            HookEvent::AfterTools | HookEvent::TurnDone | HookEvent::TurnFailed | HookEvent::End
+        ) {
+            let _ = mirror::sync_checkout_for_repository(
+                &mut store,
+                &folders,
+                &repository,
+                &repo.root,
+                now(),
+            );
+        }
+        return;
     }
     let has_state = cloud::state_path(&folders, &repo.root).is_file();
     let Some(step) = CloudStep::of(ev.event, has_state) else {
@@ -414,7 +483,7 @@ mod tests {
     fn a_slow_store_gives_the_line_in_time_without_what_it_would_find() {
         let (root, folders, mut store, repo) = home("slow");
         let started = Instant::now();
-        let line = laptop_line(&mut store, &folders, &repo, None, |_| {
+        let line = laptop_line(&mut store, &folders, &repo, None, None, |_| {
             local_core::files::find::found_within(
                 || {
                     std::thread::sleep(Duration::from_secs(5));
@@ -436,7 +505,7 @@ mod tests {
         assert!(line.starts_with("Project files (not in git): "), "{line}");
         assert!(!line.contains("A plan for"), "{line}");
         // In time, the same call names the plan.
-        let line = laptop_line(&mut store, &folders, &repo, None, |_| Found {
+        let line = laptop_line(&mut store, &folders, &repo, None, None, |_| Found {
             item: Some("#42".into()),
             plan: Some("personal/plans/p.md".into()),
             ..Found::default()
@@ -467,5 +536,36 @@ mod tests {
         assert_eq!(r.context.as_deref(), Some("held\n\nfiles"));
         let r = with_line(Reply::default(), None);
         assert_eq!(r.context, None);
+    }
+
+    #[test]
+    fn a_git_checkout_briefs_the_repo_local_mirror_path() {
+        let (root, folders, mut store, repo) = home("git-mirror");
+        let checkout = root.join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let out = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&checkout)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let line = laptop_line(&mut store, &folders, &repo, Some(&checkout), None, |_| {
+            Found::default()
+        })
+        .unwrap();
+        let expected = format!(
+            "Project files (not in git): {}",
+            shown(&checkout.join(".rondun/files/shop"))
+        );
+        assert!(line.starts_with(&expected), "got: {line}");
+        assert!(checkout.join(".rondun/files/shop").is_dir());
+        let status = std::process::Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&checkout)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&status.stdout).trim(), "");
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

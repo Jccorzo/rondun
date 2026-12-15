@@ -225,7 +225,17 @@ async fn on_a_laptop_the_hook_makes_no_request_for_files() {
     for route in FILE_ROUTES {
         assert_eq!(t.fake.count(route), 0, "{route}");
     }
-    assert!(!w.files().exists());
+    // On a laptop, project files are mirrored locally under `.rondun/files/<project>/` (hidden
+    // from git) with no cloud manifest and no network calls.
+    assert!(w.files().join("shop").is_dir());
+    assert!(!w.files().join("README.md").exists());
+    assert_eq!(
+        git(
+            &w.repo(),
+            &["status", "--porcelain", "--untracked-files=all"]
+        ),
+        ""
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -13,12 +13,14 @@
 //! - [`find`]: what the line at a session's start names, and the search tool;
 //! - [`views`]: the local socket's project routes, for the desktop app;
 //! - [`cloud`]: the files of a cloud sandbox, beside its checkout.
+//! - [`mirror`]: two-way repo-local mirror (`.rondun/files/<project>/`) hidden via git exclude.
 
 pub mod blobs;
 pub mod cloud;
 pub mod find;
 pub mod local;
 pub mod marker;
+pub mod mirror;
 pub mod push;
 pub mod scan;
 pub mod sync;
