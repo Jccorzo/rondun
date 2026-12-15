@@ -24,6 +24,15 @@ impl ModelServer {
     /// Set the provider's API base to the returned URL plus /v1, or just the URL
     /// for Claude Code. Start one instance for each run.
     pub async fn start(turns: usize) -> Self {
+        Self::serve(turns, true).await
+    }
+
+    /// The next tool gets one command and then a normal end of turn.
+    pub async fn completing() -> Self {
+        Self::serve(1, false).await
+    }
+
+    async fn serve(turns: usize, limit: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
@@ -31,8 +40,9 @@ impl ModelServer {
             while let Ok((stream, _)) = listener.accept().await {
                 let calls = calls.clone();
                 tokio::spawn(async move {
-                    let service =
-                        hyper::service::service_fn(move |req| respond(req, calls.clone(), turns));
+                    let service = hyper::service::service_fn(move |req| {
+                        respond(req, calls.clone(), turns, limit)
+                    });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .keep_alive(false)
                         .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
@@ -56,6 +66,7 @@ async fn respond(
     req: Request<Incoming>,
     calls: Arc<AtomicUsize>,
     turns: usize,
+    limit: bool,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let path = req.uri().path().to_owned();
     if req.method() != hyper::Method::POST
@@ -102,6 +113,28 @@ async fn respond(
         ));
     }
     let n = calls.fetch_add(1, Ordering::Relaxed);
+    if n >= turns && !limit {
+        let stream = match path.as_str() {
+            "/v1/messages" => events(&[
+                json!({"type":"message_start","message":{"id":"msg_done","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}),
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Done"}}),
+                json!({"type":"content_block_stop","index":0}),
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
+                json!({"type":"message_stop"}),
+            ]),
+            "/v1/responses" => {
+                let item = json!({"id":"msg_done","type":"message","role":"assistant","content":[{"type":"output_text","text":"Done","annotations":[]}]});
+                events(&[
+                    json!({"type":"response.created","response":{"id":"resp_done"}}),
+                    json!({"type":"response.output_item.done","output_index":0,"item":item}),
+                    json!({"type":"response.completed","response":{"id":"resp_done","status":"completed","output":[item]}}),
+                ])
+            }
+            _ => chat(json!({"role":"assistant","content":"Done"}), "stop"),
+        };
+        return Ok(reply(StatusCode::OK, "text/event-stream", stream));
+    }
     if n >= turns {
         let error = match path.as_str() {
             "/v1/messages" => {
@@ -191,6 +224,15 @@ mod tests {
         let mut response = String::new();
         socket.read_to_string(&mut response).await.unwrap();
         response
+    }
+
+    #[tokio::test]
+    async fn the_next_tool_finishes_normally() {
+        for path in ["messages", "responses", "chat/completions"] {
+            let server = ModelServer::completing().await;
+            assert!(post(&server, path, "{}").await.contains("limit-test.txt"));
+            assert!(post(&server, path, "{}").await.contains("Done"));
+        }
     }
 
     #[tokio::test]
