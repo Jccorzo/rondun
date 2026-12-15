@@ -35,7 +35,31 @@ const CODEX_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 /// Official Grok Build (`cursor`) slash-orbit SVG.
 const GROK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M18.9 3.6L5.1 20.4l2.1 1.4L21 5l-2.1-1.4zM12 4.5a7.5 7.5 0 1 0 7.1 9.9l-2.2-.8A5.2 5.2 0 1 1 12 6.8c1.1 0 2.1.3 3 .9l1.6-1.9A7.4 7.4 0 0 0 12 4.5z"/></svg>"##;
 
-/// Lock icon for `personal/` folders.
+/// Bespoke unified 1.5px-stroke SVG UI icons matching rondun's clean geometric brand craft.
+const SESSIONS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h4.2l1.6-2.5 2 6 1.5-3.5H14"/><path d="M2 11.5h3.5l1.3 1.5 1.7-3.5 1.4 2H14" opacity="0.45"/></svg>"##;
+const PROJECT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 13.8 5.4 8 8.6 2.2 5.4 8 2.2Z"/><path d="M2.2 8.4 8 11.6l5.8-3.2"/><path d="M2.2 11.2 8 14.4l5.8-3.2" opacity="0.55"/></svg>"##;
+const REPO_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="6" r="1.5"/><path d="M4.5 5v6"/><path d="M11.5 7.5c0 2.5-1.5 3.5-7 3.5"/></svg>"##;
+const FOLDER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4.5a1.5 1.5 0 0 1 1.5-1.5h2.6l1.3 1.5h4.7a1.5 1.5 0 0 1 1.5 1.5v5.8a1.5 1.5 0 0 1-1.5 1.5H3.7a1.5 1.5 0 0 1-1.5-1.5V4.5Z"/></svg>"##;
+const FOLDER_OPEN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4.5a1.4 1.4 0 0 1 1.4-1.4h2.5l1.3 1.4h4.2a1.4 1.4 0 0 1 1.4 1.4V7H3.6l-1.4 4.8V4.5Z"/><path d="M2.2 11.8 3.6 7h10.2l-1.3 4.8a1.2 1.2 0 0 1-1.2.9H3.4a1.2 1.2 0 0 1-1.2-.9Z"/></svg>"##;
+const PROVIDERS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="4.5" r="1.6"/><circle cx="12" cy="4.5" r="1.6"/><circle cx="8" cy="12" r="1.6"/><path d="M5.3 5.6 7 10.6M10.7 5.6 9 10.6M5.6 4.5h4.8"/></svg>"##;
+const SETTINGS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h1.5M7 4.5h6.5M2.5 8H9M12 8h1.5M2.5 11.5H5M8 11.5h5.5"/><circle cx="5.5" cy="4.5" r="1.4"/><circle cx="10.5" cy="8" r="1.4"/><circle cx="6.5" cy="11.5" r="1.4"/></svg>"##;
+const DOCS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.2h5.2L12.8 5.8v8a1.2 1.2 0 0 1-1.2 1.2H4A1.2 1.2 0 0 1 2.8 13.8V3.4A1.2 1.2 0 0 1 4 2.2Z"/><path d="M9 2.4V6h3.6"/><path d="M5.5 8.6h5M5.5 11.2h3.4"/></svg>"##;
+const SHORTCUT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5 12.5 3.5"/><path d="M8.5 3.5h4v4"/><path d="M12 9.2v2.6a1.4 1.4 0 0 1-1.4 1.4H4.2a1.4 1.4 0 0 1-1.4-1.4V5.4A1.4 1.4 0 0 1 4.2 4h2.6"/></svg>"##;
+const WORKSPACES_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"/><path d="M2.6 8h10.8"/><path d="M8 2.4c1.6 1.7 2.4 3.6 2.4 5.6S9.6 11.9 8 13.6C6.4 11.9 5.6 10 5.6 8S6.4 4.1 8 2.4Z"/></svg>"##;
+const TEAM_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.2" cy="5.5" r="2.1"/><path d="M2.4 12.8c.5-2.1 2-3.2 3.8-3.2s3.3 1.1 3.8 3.2"/><circle cx="11.2" cy="6.2" r="1.5"/><path d="M11.4 9.7c1.2.2 2.1 1.1 2.4 2.6"/></svg>"##;
+const USER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5.4" r="2.3"/><path d="M3.2 13.2c.7-2.4 2.5-3.6 4.8-3.6s4.1 1.2 4.8 3.6"/></svg>"##;
+const MAC_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.8" y="3.2" width="10.4" height="7.4" rx="1.4"/><path d="M1.6 12.8h12.8"/></svg>"##;
+const CLOUD_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 12.2h7.1a2.5 2.5 0 0 0 .4-4.96A3.7 3.7 0 0 0 5.1 6.1a2.7 2.7 0 0 0-.5 6.1Z"/></svg>"##;
+const PLUS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>"##;
+const CHECK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4 6.4 11.5 12.8 4.8"/></svg>"##;
+const SEARCH_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.2" cy="7.2" r="4.4"/><path d="m10.5 10.5 3 3"/></svg>"##;
+const CHEV_RIGHT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.8 10.2 8 6 12.2"/></svg>"##;
+const CHEV_DOWN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 6 8 10.2 12.2 6"/></svg>"##;
+const CHEV_UD_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 6 8 3.5 10.5 6M5.5 10 8 12.5 10.5 10"/></svg>"##;
+const ARROW_LEFT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8H3.8M7.5 4.2 3.8 8l3.7 3.8"/></svg>"##;
+const ARROW_RIGHT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h8.7M8.5 4.2 12.2 8l-3.7 3.8"/></svg>"##;
+const CLOSE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8"/></svg>"##;
+const REFRESH_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 5.8"/><path d="M3 3v2.8h2.8"/></svg>"##;
 const LOCK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>"##;
 
 fn antigravity_image() -> Arc<Image> {
@@ -153,7 +177,7 @@ impl ProviderAvatar {
     pub fn card(word: impl Into<String>, muted: bool) -> Self {
         ProviderAvatar {
             word: word.into(),
-            size: 34.,
+            size: 38.,
             tone: None,
             pulse: false,
             muted,
@@ -197,9 +221,7 @@ impl RenderOnce for ProviderAvatar {
             .justify_center()
             .size(px(self.size))
             .rounded(brand::RADIUS_PANEL)
-            .bg(c(pal.surface))
-            .border_1()
-            .border_color(c(pal.line))
+            .bg(brand::avatar_well(pal.dark))
             .child(ProviderIcon::muted(self.word, icon_size, self.muted))
             .children(dot_el)
     }
@@ -237,36 +259,45 @@ impl RenderOnce for UiIcon {
         let pal = brand::palette(cx);
         let tint = c(if self.muted { pal.ink_3 } else { pal.ink_2 });
         let n = px(self.size);
-        if self.name == "lock" {
+        let custom: Option<&'static [u8]> = match self.name.as_str() {
+            "sessions" => Some(SESSIONS_SVG),
+            "projects" | "project" => Some(PROJECT_SVG),
+            "repo" => Some(REPO_SVG),
+            "folder" => Some(FOLDER_SVG),
+            "folder-open" => Some(FOLDER_OPEN_SVG),
+            "providers" => Some(PROVIDERS_SVG),
+            "settings" => Some(SETTINGS_SVG),
+            "file" | "docs" => Some(DOCS_SVG),
+            "shortcut" | "external" => Some(SHORTCUT_SVG),
+            "workspaces" | "building" => Some(WORKSPACES_SVG),
+            "team" => Some(TEAM_SVG),
+            "user" => Some(USER_SVG),
+            "mac" => Some(MAC_SVG),
+            "cloud" => Some(CLOUD_SVG),
+            "lock" => Some(LOCK_SVG),
+            "plus" => Some(PLUS_SVG),
+            "check" => Some(CHECK_SVG),
+            "search" => Some(SEARCH_SVG),
+            "chevron-right" => Some(CHEV_RIGHT_SVG),
+            "chevron-down" => Some(CHEV_DOWN_SVG),
+            "chevrons-up-down" => Some(CHEV_UD_SVG),
+            "arrow-left" => Some(ARROW_LEFT_SVG),
+            "arrow-right" => Some(ARROW_RIGHT_SVG),
+            "close" => Some(CLOSE_SVG),
+            "refresh" => Some(REFRESH_SVG),
+            _ => None,
+        };
+        if let Some(bytes) = custom {
             return svg()
-                .data(LOCK_SVG)
+                .data(bytes)
                 .flex_none()
                 .size(n)
                 .text_color(tint)
                 .into_any_element();
         }
         let icon = match self.name.as_str() {
-            "settings" => IconName::Settings,
-            "sessions" => IconName::LayoutDashboard,
-            "projects" | "folder" => IconName::Folder,
-            "folder-open" => IconName::FolderOpen,
-            "providers" => IconName::Cpu,
-            "file" => IconName::FileText,
             "github" => IconName::Github,
-            "plus" => IconName::Plus,
-            "search" => IconName::Search,
-            "chevron-right" => IconName::ChevronRight,
-            "chevron-down" => IconName::ChevronDown,
-            "chevrons-up-down" => IconName::ChevronsUpDown,
-            "arrow-left" => IconName::ArrowLeft,
-            "arrow-right" => IconName::ArrowRight,
-            "external" => IconName::ExternalLink,
-            "close" => IconName::Close,
-            "check" => IconName::Check,
-            "refresh" => IconName::RefreshCw,
             "terminal" => IconName::SquareTerminal,
-            "building" => IconName::Building2,
-            "user" => IconName::User,
             _ => IconName::Info,
         };
         Icon::new(icon)

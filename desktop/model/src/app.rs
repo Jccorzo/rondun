@@ -416,6 +416,8 @@ pub enum Msg {
         session: SessionId,
     },
     SetWorkTab(WorkTab),
+    /// Switch Option C Project sub-tab (`Docs` | `Sessions` | `Repositories`).
+    SetProjectTab(crate::files::ProjectTab),
     /// Project file tree & search & file creation.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
@@ -599,6 +601,34 @@ impl AppModel {
         )
     }
 
+    /// The team id of a repository, whether tracked locally or discovered from a signed-in team.
+    pub fn repo_team(&self, repository: &RepositoryId) -> Option<TeamId> {
+        if let Some(local) = self.repositories.data().and_then(|r| {
+            r.repositories
+                .iter()
+                .find(|x| &x.repository.id == repository)
+        }) {
+            return local.team.clone();
+        }
+        self.account.signed_in().and_then(|me| {
+            me.teams
+                .iter()
+                .find(|t| t.repositories.iter().any(|r| &r.id == repository))
+                .map(|t| t.id.clone())
+        })
+    }
+
+    /// Rows scoped to the active workspace filter (`None` = All workspaces shows every session).
+    pub fn filtered_rows(&self) -> Vec<Row> {
+        let all = self.rows();
+        let Some(team) = &self.active_team else {
+            return all;
+        };
+        all.into_iter()
+            .filter(|r| self.repo_team(&r.repository).as_ref() == Some(team))
+            .collect()
+    }
+
     /// The name of each repository's project, from the core's list of projects.
     pub fn project_names(&self) -> ProjectNames {
         self.files.names()
@@ -780,12 +810,73 @@ impl AppModel {
         }
     }
 
+    fn board_team(&self, repository: &RepositoryId) -> String {
+        let is_local = self.repositories.data().is_some_and(|r| {
+            r.repositories
+                .iter()
+                .any(|x| &x.repository.id == repository)
+        });
+        if is_local {
+            return LOCAL_TEAM.to_owned();
+        }
+        self.repo_team(repository)
+            .map_or_else(|| LOCAL_TEAM.to_owned(), |t| t.as_str().to_owned())
+    }
+
+    /// Every repository whose board should be polled: local repos plus remote team/cloud repos
+    /// not yet cloned on this machine.
+    fn all_board_repositories(&self) -> Vec<RepositoryId> {
+        let mut ids: Vec<RepositoryId> = self
+            .repositories
+            .data()
+            .map(|r| {
+                r.repositories
+                    .iter()
+                    .map(|l| l.repository.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let local_pairs: std::collections::BTreeSet<(Option<TeamId>, String)> = self
+            .repositories
+            .data()
+            .map(|r| {
+                r.repositories
+                    .iter()
+                    .map(|l| (l.team.clone(), l.repository.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(me) = self.account.signed_in() {
+            for t in &me.teams {
+                for r in &t.repositories {
+                    if !ids.contains(&r.id)
+                        && !local_pairs.contains(&(Some(t.id.clone()), r.name.clone()))
+                    {
+                        ids.push(r.id.clone());
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    fn sync_boards(&mut self, out: &mut Vec<Out>, now: Millis) {
+        let ids = self.all_board_repositories();
+        self.boards.retain(|k, _| ids.contains(k));
+        for r in ids {
+            if !self.boards.get(&r).is_some_and(Load::is_waiting) {
+                self.read_board(out, r, now);
+            }
+        }
+    }
+
     fn read_board(&mut self, out: &mut Vec<Out>, repository: RepositoryId, now: Millis) {
+        let team = self.board_team(&repository);
         let g = self.ask(
             out,
             Target::Board(repository.clone()),
             "board",
-            &[LOCAL_TEAM, repository.as_str()],
+            &[team.as_str(), repository.as_str()],
             None,
         );
         let load = self.boards.remove(&repository).unwrap_or_default();
@@ -1525,14 +1616,10 @@ impl AppModel {
             } => {
                 let was_signed_in = self.account.signed_in().is_some();
                 self.account.answered(generation, read, failed);
-                if let Some(me) = self.account.signed_in() {
-                    if self.active_team.is_none() {
-                        self.active_team = me
-                            .teams
-                            .iter()
-                            .find(|t| t.is_personal)
-                            .or_else(|| me.teams.first())
-                            .map(|t| t.id.clone());
+                if self.account.signed_in().is_some() {
+                    if self.connection.may_write() {
+                        let now = self.now;
+                        self.sync_boards(&mut out, now);
                     }
                     if !was_signed_in
                         && self.screen == Screen::Welcome
@@ -1571,6 +1658,7 @@ impl AppModel {
             }
             Msg::SetDemoPhase(phase) => self.ob_demo_phase = phase,
             Msg::ToggleOnboardingCli => self.ob_show_cli = !self.ob_show_cli,
+            Msg::SetProjectTab(tab) => self.files.tab = tab,
             Msg::SetFilesViewMode(mode) => self.files.view_mode = mode,
             Msg::ToggleDir(dir) => {
                 if !self.files.collapsed_dirs.remove(&dir) {
@@ -1925,23 +2013,7 @@ impl AppModel {
                 let ok = r.is_ok();
                 self.repositories = std::mem::take(&mut self.repositories).answer(id, r, now);
                 if ok && self.repositories.generation() == id {
-                    let ids: Vec<RepositoryId> = self
-                        .repositories
-                        .data()
-                        .map(|r| {
-                            r.repositories
-                                .iter()
-                                .map(|l| l.repository.id.clone())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    // Boards of repositories that are gone are dropped; new ones are read.
-                    self.boards.retain(|k, _| ids.contains(k));
-                    for r in ids {
-                        if !self.boards.get(&r).is_some_and(Load::is_waiting) {
-                            self.read_board(out, r, now);
-                        }
-                    }
+                    self.sync_boards(out, now);
                 }
             }
             Target::Board(repo) => {

@@ -49,6 +49,15 @@ pub fn project(state: &str) -> Value {
     p["folder"] = FOLDER.into();
     p["counts"] = json!({"files": 14, "pending": 0, "held_back": 0, "conflicts": 0, "refused": 0, "incoming": 0});
     p["repositories"] = json!([{"id": REPO, "name": "shop", "home": "team"}]);
+    p["repository_details"] = json!([{
+        "id": REPO,
+        "name": "shop",
+        "home": "team",
+        "is_git": true,
+        "remote": "github.com/acme/shop",
+        "checkouts": ["/Users/ana/Code/shop", "/Users/ana/Code/shop/wt/checkout"],
+        "cloud_agents": ["claude-code", "codex"]
+    }]);
     p
 }
 
@@ -972,5 +981,26 @@ pub fn welcome_try_it() -> Scene {
         step: desktop_model::app::OnboardingStep::TryIt,
         now,
     });
+    s
+}
+
+/// Floating Workspace Popover open over Sessions (signed in with Personal + Team workspaces).
+pub fn team_popover() -> Scene {
+    let mut s = tools_signed_in();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Now,
+        now,
+    });
+    s.send(Msg::ToggleTeamMenu);
+    s
+}
+
+/// Project Detail opened on the Repositories sub-tab (Option C).
+pub fn files_repos_tab() -> Scene {
+    let mut s = files_waiting();
+    s.send(Msg::SetProjectTab(
+        desktop_model::files::ProjectTab::Repositories,
+    ));
     s
 }

@@ -303,6 +303,12 @@ fn pump(cx: &mut App) {
                     session: api::SessionId::new(id),
                 });
             }
+            Some(MenuAction::ContinueWork(id)) => {
+                show_window(cx);
+                msgs.push(Msg::OpenWorkHandover {
+                    session: api::SessionId::new(id),
+                });
+            }
             Some(MenuAction::OpenNow) => {
                 show_window(cx);
                 msgs.push(Msg::Show {

@@ -65,8 +65,12 @@ pub struct Row {
     pub repository: RepositoryId,
     pub item: Option<ItemId>,
     pub title: String,
+    /// True when neither an item nor a captured prompt title exists yet.
+    pub is_fallback_title: bool,
     /// The tool's name, from `rules`.
     pub tool: String,
+    /// The repository's own name (distinct from `project` when multiple repos share one project).
+    pub repo_name: String,
     /// The name of the repository's project; the repository's own name until the core says
     /// which project it is in.
     pub project: String,
@@ -99,8 +103,8 @@ impl Row {
     }
 }
 
-/// The title when a session holds no item yet.
-pub const NO_TITLE: &str = "Work without a title yet";
+/// Fallback prefix when a session has neither an item nor a captured prompt title yet.
+pub const NO_TITLE: &str = "New session";
 
 /// The project of each repository, by name, as the core's list of projects says.
 pub type ProjectNames = BTreeMap<RepositoryId, String>;
@@ -134,12 +138,22 @@ pub fn rows<'a>(
                 last_event_at: s.last_event_at.into(),
                 offset,
             });
+            let tool = agent_name(&s.agent);
+            let (title, is_fallback_title) = if let Some(i) = item {
+                (i.title.clone(), false)
+            } else if let Some(t) = s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                (t.to_owned(), false)
+            } else {
+                (format!("New {tool} session"), true)
+            };
             out.push(Row {
                 session: s.id.clone(),
                 repository: board.repository.id.clone(),
                 item: s.item.clone(),
-                title: item.map_or_else(|| NO_TITLE.to_owned(), |i| i.title.clone()),
-                tool: agent_name(&s.agent),
+                title,
+                is_fallback_title,
+                tool,
+                repo_name: board.repository.name.clone(),
                 project: projects
                     .get(&board.repository.id)
                     .unwrap_or(&board.repository.name)

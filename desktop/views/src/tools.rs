@@ -83,8 +83,8 @@ pub fn render_tools(
                     .py_3()
                     .items_start()
                     .rounded(brand::RADIUS_PANEL)
-                    .border_1()
-                    .border_color(c(pal.line))
+                    .bg(c(pal.surface))
+                    .hover(|st| st.bg(c(pal.surface_2)))
                     .child(ProviderAvatar::card(t.word.clone(), !t.found))
                     .child(
                         v_flex()

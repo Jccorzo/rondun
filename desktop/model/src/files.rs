@@ -203,6 +203,15 @@ pub struct FileHistory {
     pub restore: Act<i64>,
 }
 
+/// Active sub-tab inside an opened Project (Option C: Docs & Plans, Sessions, Repositories).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
+pub enum ProjectTab {
+    #[default]
+    Docs,
+    Sessions,
+    Repositories,
+}
+
 /// How an opened project's file list is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
 pub enum FilesViewMode {
@@ -220,6 +229,8 @@ pub struct Files {
     /// the person (to name it).
     pub lists: BTreeMap<ProjectId, Load<LocalProjectFiles>>,
     pub open: Option<ProjectId>,
+    /// Active Option C sub-tab inside the opened project.
+    pub tab: ProjectTab,
     pub history: Option<FileHistory>,
     pub acts: BTreeMap<(ProjectId, Button), Act<ProjectAsk>>,
     /// The core said a project changed after the projects read now out was sent: its answer
@@ -598,6 +609,69 @@ impl Files {
             v.shortcuts.iter().map(|s| s.source.name.clone()).collect();
         shortcuts.sort();
         shortcuts.dedup();
+        let repo_details: Vec<ProjectRepoProps> = if !v.repository_details.is_empty() {
+            v.repository_details
+                .iter()
+                .map(|r| {
+                    let is_team = r.home.known() != Some(Home::Machine);
+                    let has_local = !r.checkouts.is_empty();
+                    let has_cloud = !r.cloud_agents.is_empty() || (is_team && !has_local);
+                    let mode_tag = if !r.is_git {
+                        "local folder".to_owned()
+                    } else if has_local && has_cloud {
+                        "local + cloud".to_owned()
+                    } else if has_local && is_team {
+                        "local · team".to_owned()
+                    } else if !has_local && is_team {
+                        "cloud".to_owned()
+                    } else {
+                        "local".to_owned()
+                    };
+                    ProjectRepoProps {
+                        id: r.id.as_str().to_owned(),
+                        name: r.name.clone(),
+                        is_git: r.is_git,
+                        home_label: if is_team {
+                            "Team".into()
+                        } else {
+                            "Local".into()
+                        },
+                        mode_tag,
+                        remote: r.remote.clone(),
+                        checkouts: r.checkouts.clone(),
+                        cloud_agents: r.cloud_agents.clone(),
+                        has_local_checkout: has_local,
+                    }
+                })
+                .collect()
+        } else {
+            v.repositories
+                .iter()
+                .map(|r| {
+                    let is_team = r.home.known() != Some(Home::Machine);
+                    ProjectRepoProps {
+                        id: r.id.as_str().to_owned(),
+                        name: r.name.clone(),
+                        is_git: true,
+                        home_label: if is_team {
+                            "Team".into()
+                        } else {
+                            "Local".into()
+                        },
+                        mode_tag: if is_team {
+                            "team".into()
+                        } else {
+                            "local".into()
+                        },
+                        remote: None,
+                        checkouts: Vec::new(),
+                        cloud_agents: Vec::new(),
+                        has_local_checkout: false,
+                    }
+                })
+                .collect()
+        };
+        let repo_count = repo_details.len();
         ProjectRowProps {
             id: v.project.id.as_str().to_owned(),
             name: v.project.name.clone(),
@@ -625,6 +699,8 @@ impl Files {
             team_name: v.team_name.clone(),
             is_local_only,
             repositories: v.repositories.iter().map(|r| r.name.clone()).collect(),
+            repo_details,
+            repo_count,
             shortcuts,
             file_count: v.counts.files,
             active_writing,
@@ -669,6 +745,7 @@ impl Files {
         enabled: bool,
         look: LookProps,
         activity: &BTreeMap<ProjectId, (u32, u32)>,
+        sessions: Vec<crate::props::RowProps>,
     ) -> Option<OpenProjectProps> {
         let id = self.open.as_ref()?;
         let v = self.project(id)?;
@@ -761,6 +838,8 @@ impl Files {
         let (writing, reading) = activity.get(id).copied().unwrap_or((0, 0));
         Some(OpenProjectProps {
             project: self.project_row(v, enabled, writing, reading),
+            tab: self.tab,
+            sessions,
             attention: attention
                 .into_iter()
                 .map(|f| self.file_row(f, now, offset))
@@ -835,10 +914,11 @@ impl Files {
             None,
             &BTreeMap::new(),
             Vec::new(),
+            Vec::new(),
         )
     }
 
-    /// Files with active team filter, live per-project session counts, and unlinked local repos.
+    /// Files with active team filter, live per-project session counts, unlinked repos, and open project sessions.
     #[allow(clippy::too_many_arguments)]
     pub fn props_with_context(
         &self,
@@ -849,6 +929,7 @@ impl Files {
         active_team: Option<&TeamId>,
         activity: &BTreeMap<ProjectId, (u32, u32)>,
         local_only_repos: Vec<UnlinkedRepoProps>,
+        open_sessions: Vec<crate::props::RowProps>,
     ) -> FilesProps {
         let mut views: Vec<&LocalProjectView> = self
             .views()
@@ -875,7 +956,14 @@ impl Files {
                 })
                 .collect(),
             local_only_repos,
-            open: self.open_props(now, offset, enabled, list_look.unwrap_or_default(), activity),
+            open: self.open_props(
+                now,
+                offset,
+                enabled,
+                list_look.unwrap_or_default(),
+                activity,
+                open_sessions,
+            ),
             empty: (self.projects.data().is_some_and(|p| p.projects.is_empty())).then(|| {
                 EmptyProps {
                     title: "No projects yet".into(),
@@ -926,6 +1014,21 @@ pub struct NeedProps {
     pub enabled: bool,
 }
 
+/// Repository-level detail inside a Project (Option C visual strip + Repositories tab).
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct ProjectRepoProps {
+    pub id: String,
+    pub name: String,
+    pub is_git: bool,
+    pub home_label: String,
+    /// `"local + cloud"`, `"cloud"`, `"local · team"`, `"local"`, or `"local folder"`.
+    pub mode_tag: String,
+    pub remote: Option<String>,
+    pub checkouts: Vec<String>,
+    pub cloud_agents: Vec<String>,
+    pub has_local_checkout: bool,
+}
+
 /// One project of this machine.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ProjectRowProps {
@@ -955,6 +1058,9 @@ pub struct ProjectRowProps {
     pub is_local_only: bool,
     /// Repository/folder names linked to this project.
     pub repositories: Vec<String>,
+    /// Repository-level details (local checkouts, cloud hooks, git vs plain folder).
+    pub repo_details: Vec<ProjectRepoProps>,
+    pub repo_count: usize,
     /// Read-only shortcut project names attached to this project's repos.
     pub shortcuts: Vec<String>,
     pub file_count: i64,
@@ -1206,6 +1312,10 @@ pub struct HistoryProps {
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct OpenProjectProps {
     pub project: ProjectRowProps,
+    /// Active Option C sub-tab: Docs & Plans, Sessions, or Repositories.
+    pub tab: ProjectTab,
+    /// Live and recent sessions running inside any repo linked to this project.
+    pub sessions: Vec<crate::props::RowProps>,
     /// Files that aren't up to date, first.
     pub attention: Vec<FileRowProps>,
     /// Then the 20 most recently changed.

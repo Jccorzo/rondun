@@ -27,12 +27,10 @@ pub fn sessions_tabs(
     let live_cb = on_action.clone();
     let hist_cb = on_action.clone();
     h_flex()
-        .p(px(2.))
+        .p(px(3.))
         .gap(px(2.))
-        .rounded(brand::RADIUS_CONTROL)
+        .rounded(brand::RADIUS_ROW)
         .bg(c(pal.surface))
-        .border_1()
-        .border_color(c(pal.line))
         .child(
             Button::new("sessions-tab-live")
                 .ghost()
@@ -70,9 +68,14 @@ pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
     let show_state_tag = matches!(r.style.tone, Tone::Stop | Tone::Warn)
         || r.style.mark == desktop_model::style::Mark::Joint;
     let s = pal.signal(r.style.tone);
+    let repo_crumb = if r.project == r.repo_name || r.repo_name.is_empty() {
+        r.project.clone()
+    } else {
+        format!("{} / {}", r.project, r.repo_name)
+    };
     let meta = match &r.workspace_line {
-        Some(ws) => format!("{} · {ws}", r.project),
-        None => r.project.clone(),
+        Some(ws) => format!("{repo_crumb} · {ws}"),
+        None => repo_crumb,
     };
     let handover_cb = on_action.clone();
     let handover_id = r.id.clone();
@@ -81,20 +84,20 @@ pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
         .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(r.spoken.clone()))
-        .min_h(px(58.))
-        .px_5()
+        .min_h(px(56.))
+        .mx_3()
+        .px_3()
         .py_2()
         .gap_3()
         .items_center()
-        .border_b_1()
-        .border_color(c(pal.line))
+        .rounded(brand::RADIUS_PANEL)
         .cursor_pointer()
         .hover(|st| st.bg(c(pal.surface)))
         .on_click(move |_, window, cx| cb.emit(Action::OpenWork(id.clone()), window, cx))
         // Column 1: Provider icon avatar + status dot
         .child(ProviderAvatar::new(
             r.agent_word.clone(),
-            30.,
+            34.,
             Some(r.style.tone),
             r.lane.pulse,
         ))
@@ -111,8 +114,16 @@ pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
                         .min_w_0()
                         .child(
                             div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c(pal.ink))
+                                .font_weight(if r.is_fallback_title {
+                                    FontWeight::NORMAL
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(c(if r.is_fallback_title {
+                                    pal.ink_2
+                                } else {
+                                    pal.ink
+                                }))
                                 .min_w_0()
                                 .truncate()
                                 .child(r.title.clone()),
@@ -130,13 +141,29 @@ pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(r.style.word.clone()),
                             )
+                        })
+                        .when_some(r.provenance.clone(), |el, prov| {
+                            let wait = pal.signal(Tone::Wait);
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(brand::RADIUS_CONTROL)
+                                    .bg(c(wait.wash))
+                                    .text_color(c(wait.text))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(prov),
+                            )
                         }),
                 )
                 .child(
                     h_flex()
-                        .gap_3()
+                        .gap_2()
                         .items_center()
                         .min_w_0()
+                        .child(UiIcon::muted("repo", 12.))
                         .child(parts::quiet(meta, pal).min_w_0().truncate())
                         .when_some(r.plan.as_ref(), |el, p| {
                             el.child(PlanBar::new(p.done, p.total, 52., true))
@@ -158,14 +185,14 @@ pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
                 .child(if r.needs_attention {
                     h_flex()
                         .id(SharedString::from(format!("quick-continue-{}", r.id)))
-                        .h(px(24.))
-                        .px_2()
-                        .gap(px(5.))
+                        .h(px(26.))
+                        .px(px(10.))
+                        .gap(px(6.))
                         .items_center()
                         .rounded(brand::RADIUS_CONTROL)
                         .bg(c(pal.ink))
                         .text_color(c(pal.on_ink))
-                        .text_size(px(11.))
+                        .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .hover(|st| st.opacity(0.88))
@@ -269,8 +296,15 @@ pub fn render_now(
                     &on_action,
                 ))
                 .child(div().flex_1())
-                .child(order("Needs you first", Order::NeedsYouFirst))
-                .child(order("By project", Order::ByProject)),
+                .child(
+                    h_flex()
+                        .p(px(3.))
+                        .gap(px(2.))
+                        .rounded(brand::RADIUS_ROW)
+                        .bg(c(pal.surface))
+                        .child(order("Needs you first", Order::NeedsYouFirst))
+                        .child(order("By project", Order::ByProject)),
+                ),
         )
         .when_some(props.files_need.clone(), |el, text| {
             el.child(

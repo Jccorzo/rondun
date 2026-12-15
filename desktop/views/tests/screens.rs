@@ -405,6 +405,14 @@ fn welcome_try_it() {
     check("welcome-try-it", scenes::welcome_try_it(), &[]);
 }
 
+fn team_popover() {
+    check("team-popover", scenes::team_popover(), &[]);
+}
+
+fn files_repos_tab() {
+    check("files-repos-tab", scenes::files_repos_tab(), &[]);
+}
+
 fn now_files_need_you() {
     check(
         "now-files-need-you",
@@ -485,6 +493,8 @@ const TESTS: &[(&str, fn())] = &[
     ("work_project_files", work_project_files),
     ("add_repo_modal", add_repo_modal),
     ("welcome_try_it", welcome_try_it),
+    ("team_popover", team_popover),
+    ("files_repos_tab", files_repos_tab),
     ("now_files_need_you", now_files_need_you),
 ];
 

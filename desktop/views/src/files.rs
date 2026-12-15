@@ -6,7 +6,7 @@
 
 use desktop_model::files::{
     ContentProps, FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode, HistoryProps,
-    InspectorTab, NeedProps, OpenProjectProps, ProjectRowProps,
+    InspectorTab, NeedProps, OpenProjectProps, ProjectRepoProps, ProjectRowProps, ProjectTab,
 };
 use desktop_model::props::Action;
 use desktop_model::style::Tone;
@@ -117,7 +117,7 @@ fn follow(p: &ProjectRowProps, on_action: &UiCallback<Action>) -> Button {
         .on_click(move |_, window, cx| cb.emit(Action::SetFollow(id.clone(), to), window, cx))
 }
 
-/// Clean 2-row project card on the Projects Hub.
+/// Clean tonal project row on the Projects Hub (Option C: visual repo chain -> shared docs).
 fn project_card(p: &ProjectRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let s = pal.signal(p.tone);
     let cb = on_action.clone();
@@ -126,20 +126,11 @@ fn project_card(p: &ProjectRowProps, pal: &Palette, on_action: &UiCallback<Actio
         p.team_name
             .as_deref()
             .unwrap_or(if p.is_local_only { "Local" } else { "Team" });
-    let mut relations = Vec::new();
-    if !p.repositories.is_empty() {
-        relations.push(format!("Repos: {}", p.repositories.join(", ")));
-    }
-    if !p.shortcuts.is_empty() {
-        relations.push(format!("Reads: {}", p.shortcuts.join(", ")));
-    }
     let files_str = if p.file_count == 1 {
-        "1 file".to_owned()
+        "1 shared doc".to_owned()
     } else {
-        format!("{} files", p.file_count)
+        format!("{} shared docs & plans", p.file_count)
     };
-    relations.push(files_str);
-    let relation_line = relations.join(" · ");
     let live = activity_suffix(p.active_writing, p.active_reading);
 
     v_flex()
@@ -149,10 +140,9 @@ fn project_card(p: &ProjectRowProps, pal: &Palette, on_action: &UiCallback<Actio
         .px_4()
         .py_3()
         .rounded(brand::RADIUS_PANEL)
-        .border_1()
-        .border_color(c(pal.line))
-        .hover(|st| st.border_color(c(pal.line_strong)))
-        // Row 1: Name, workspace badge, status badge, quiet live session count, follow switch
+        .bg(c(pal.surface))
+        .hover(|st| st.bg(c(pal.surface_2)))
+        // Row 1: Name, workspace badge, status badge, live count, follow switch
         .child(
             h_flex()
                 .gap_2()
@@ -166,11 +156,11 @@ fn project_card(p: &ProjectRowProps, pal: &Palette, on_action: &UiCallback<Actio
                         .gap_2()
                         .items_center()
                         .cursor_pointer()
-                        .hover(|st| st.opacity(0.8))
+                        .hover(|st| st.opacity(0.85))
                         .on_click(move |_, window, cx| {
                             cb.emit(Action::OpenProject(id.clone()), window, cx)
                         })
-                        .child(UiIcon::new("folder", 15.))
+                        .child(UiIcon::new("project", 15.))
                         .child(
                             div()
                                 .text_size(brand::TEXT_15)
@@ -202,20 +192,52 @@ fn project_card(p: &ProjectRowProps, pal: &Palette, on_action: &UiCallback<Actio
                 )
                 .when_some(live, |el, txt| el.child(parts::quiet(format!("· {txt}"), pal)))
                 .child(div().flex_1())
-                .when(p.has_follow, |el| el.child(follow(p, on_action))),
-        )
-        // Row 2: Linked repos + shortcuts + file count + Open folder action
-        .child(
-            h_flex()
-                .gap_3()
-                .items_center()
-                .child(parts::quiet(relation_line, pal).flex_1().min_w_0().truncate())
+                .when(p.has_follow, |el| el.child(follow(p, on_action)))
                 .child(parts::ghost(
                     SharedString::from(format!("open-folder-{}", p.id)),
                     "Open folder",
                     Action::OpenPath(p.folder.clone()),
                     on_action,
                 )),
+        )
+        // Row 2: Visual repo chain -> shared docs & shortcuts
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .flex_wrap()
+                .children(p.repo_details.iter().map(|r| {
+                    h_flex()
+                        .px(px(7.))
+                        .h(px(23.))
+                        .gap(px(5.))
+                        .items_center()
+                        .rounded(brand::RADIUS_CONTROL)
+                        .bg(c(pal.surface_2))
+                        .text_size(px(11.5))
+                        .text_color(c(pal.ink))
+                        .child(UiIcon::muted(
+                            if r.is_git { "repo" } else { "folder" },
+                            12.,
+                        ))
+                        .child(r.name.clone())
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(c(pal.ink_3))
+                                .child(r.mode_tag.clone()),
+                        )
+                }))
+                .when(!p.repo_details.is_empty(), |el| {
+                    el.child(UiIcon::muted("arrow-right", 12.))
+                })
+                .child(parts::quiet(files_str, pal))
+                .when(!p.shortcuts.is_empty(), |el| {
+                    el.child(parts::quiet(
+                        format!("· reads {}", p.shortcuts.join(", ")),
+                        pal,
+                    ))
+                }),
         )
         .when_some(p.follow_said.clone(), |el, said| {
             el.child(parts::banner(
@@ -757,6 +779,138 @@ fn inspector(
         .into_any_element()
 }
 
+fn repo_detail_row(
+    r: &ProjectRepoProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let ok = pal.signal(Tone::Ok);
+    let wait = pal.signal(Tone::Wait);
+    let is_cloud_only = !r.has_local_checkout && r.home_label == "Team";
+    let mode_sig = if !r.cloud_agents.is_empty() || is_cloud_only {
+        wait
+    } else {
+        ok
+    };
+    v_flex()
+        .id(SharedString::from(format!("proj-repo-detail-{}", r.id)))
+        .w_full()
+        .p(px(14.))
+        .gap_2()
+        .rounded(brand::RADIUS_PANEL)
+        .bg(c(pal.surface))
+        .child(
+            h_flex()
+                .gap_3()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(32.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(brand::RADIUS_ROW)
+                        .bg(brand::avatar_well(pal.dark))
+                        .child(UiIcon::new(
+                            if is_cloud_only {
+                                "cloud"
+                            } else if r.is_git {
+                                "repo"
+                            } else {
+                                "folder"
+                            },
+                            15.,
+                        )),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(pal.ink))
+                                        .child(r.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(brand::RADIUS_CONTROL)
+                                        .bg(c(mode_sig.wash))
+                                        .text_color(c(mode_sig.text))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(r.mode_tag.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(brand::RADIUS_CONTROL)
+                                        .bg(c(pal.surface_2))
+                                        .text_color(c(pal.ink_2))
+                                        .text_size(px(11.))
+                                        .child(r.home_label.clone()),
+                                ),
+                        )
+                        .when_some(r.remote.clone(), |el, rem| {
+                            el.child(parts::mono(rem, pal).truncate())
+                        }),
+                ),
+        )
+        // Local checkouts / worktrees rolled up cleanly under this canonical repository
+        .when(!r.checkouts.is_empty(), |el| {
+            el.child(
+                v_flex()
+                    .pl(px(44.))
+                    .gap(px(4.))
+                    .children(r.checkouts.iter().enumerate().map(|(idx, path)| {
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(UiIcon::muted("folder", 12.))
+                            .child(parts::mono(path.clone(), pal).flex_1().min_w_0().truncate())
+                            .child(parts::ghost(
+                                SharedString::from(format!("reveal-checkout-{}-{idx}", r.id)),
+                                "Reveal",
+                                Action::RevealPath(path.clone()),
+                                on_action,
+                            ))
+                    })),
+            )
+        })
+        .when(r.checkouts.is_empty() && is_cloud_only, |el| {
+            el.child(
+                div().pl(px(44.)).child(parts::quiet(
+                    "Not cloned on this computer — remote teammates and cloud sessions still report here.",
+                    pal,
+                )),
+            )
+        })
+        .when(!r.cloud_agents.is_empty(), |el| {
+            el.child(
+                h_flex()
+                    .pl(px(44.))
+                    .gap_2()
+                    .items_center()
+                    .child(UiIcon::muted("cloud", 12.))
+                    .child(parts::quiet(
+                        format!("Cloud hooks active: {}", r.cloud_agents.join(", ")),
+                        pal,
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
 fn opened(
     o: &OpenProjectProps,
     pal: &Palette,
@@ -772,14 +926,6 @@ fn opened(
     } else {
         "Team"
     });
-    let mut rel_parts = vec![workspace.to_owned()];
-    if !p.repositories.is_empty() {
-        rel_parts.push(format!("Repos: {}", p.repositories.join(", ")));
-    }
-    if !p.shortcuts.is_empty() {
-        rel_parts.push(format!("Reads: {}", p.shortcuts.join(", ")));
-    }
-    let rel_line = rel_parts.join(" · ");
 
     let mode_btn = |label: &'static str, mode: FilesViewMode| {
         let cb = on_action.clone();
@@ -791,17 +937,40 @@ fn opened(
             .on_click(move |_, window, cx| cb.emit(Action::SetFilesViewMode(mode), window, cx))
     };
 
+    let subtab_btn =
+        |tab_id: &'static str, icon_name: &'static str, label: String, tab: ProjectTab| {
+            let active = o.tab == tab;
+            let cb = on_action.clone();
+            h_flex()
+                .id(tab_id)
+                .h(px(38.))
+                .gap(px(6.))
+                .items_center()
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(if active { c(pal.ink) } else { c(pal.ground) })
+                .text_size(brand::TEXT_12)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active { c(pal.ink) } else { c(pal.ink_2) })
+                .hover(|st| st.text_color(c(pal.ink)))
+                .on_click(move |_, window, cx| cb.emit(Action::SetProjectTab(tab), window, cx))
+                .child(if active {
+                    UiIcon::new(icon_name, 13.)
+                } else {
+                    UiIcon::muted(icon_name, 13.)
+                })
+                .child(label)
+        };
+
     let search_slot = slots.try_take("file-search").unwrap_or_else(|| {
         div()
-            .w(px(160.))
-            .h(px(26.))
+            .w(px(164.))
+            .h(px(27.))
             .px_2()
             .flex()
             .items_center()
             .rounded(brand::RADIUS_CONTROL)
-            .border_1()
-            .border_color(c(pal.line))
-            .bg(c(pal.ground))
+            .bg(c(pal.surface))
             .text_size(brand::TEXT_12)
             .text_color(c(if o.search.is_empty() {
                 pal.ink_3
@@ -864,28 +1033,201 @@ fn opened(
         }
     };
 
+    let tab_body: AnyElement = match o.tab {
+        ProjectTab::Docs => h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(
+                        h_flex()
+                            .px_4()
+                            .py_2()
+                            .gap_2()
+                            .items_center()
+                            .border_b_1()
+                            .border_color(c(pal.line))
+                            .child(
+                                h_flex()
+                                    .p(px(3.))
+                                    .gap(px(2.))
+                                    .rounded(brand::RADIUS_ROW)
+                                    .bg(c(pal.surface))
+                                    .child(mode_btn("Tree", FilesViewMode::Tree))
+                                    .child(mode_btn("Attention", FilesViewMode::Attention))
+                                    .child(mode_btn("Recent", FilesViewMode::Recent)),
+                            )
+                            .child(div().flex_1())
+                            .child(search_slot)
+                            .child(parts::plain(
+                                "open-new-file",
+                                "+ New file",
+                                Action::OpenNewFile,
+                                on_action,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("tree-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(list_body),
+                    ),
+            )
+            .child(inspector(
+                p,
+                o.selected_file.as_ref(),
+                o.history.as_ref(),
+                pal,
+                on_action,
+            ))
+            .into_any_element(),
+        ProjectTab::Sessions => div()
+            .id("project-sessions-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py_3()
+            .child(if o.sessions.is_empty() {
+                div()
+                    .px_5()
+                    .py_6()
+                    .child(parts::quiet(
+                        format!("No live or recent sessions in {} yet.", p.name),
+                        pal,
+                    ))
+                    .into_any_element()
+            } else {
+                v_flex()
+                    .w_full()
+                    .gap(px(2.))
+                    .children(
+                        o.sessions
+                            .iter()
+                            .map(|r| crate::now::row(r, pal, on_action)),
+                    )
+                    .into_any_element()
+            })
+            .into_any_element(),
+        ProjectTab::Repositories => div()
+            .id("project-repos-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_5()
+            .child(
+                v_flex()
+                    .max_w(px(760.))
+                    .gap_4()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                v_flex()
+                                    .gap(px(2.))
+                                    .child(parts::title("Linked repositories", pal))
+                                    .child(parts::quiet(
+                                        format!(
+                                            "Agents working in any repository below read and write shared plans in {}.",
+                                            p.name
+                                        ),
+                                        pal,
+                                    )),
+                            )
+                            .child(parts::primary(
+                                "repos-tab-link",
+                                "+ Link repo",
+                                Action::OpenAddRepo,
+                                on_action,
+                            )),
+                    )
+                    .child(if p.repo_details.is_empty() {
+                        div()
+                            .py_4()
+                            .child(parts::quiet("No repositories linked to this project yet.", pal))
+                            .into_any_element()
+                    } else {
+                        v_flex()
+                            .gap_2()
+                            .children(
+                                p.repo_details
+                                    .iter()
+                                    .map(|r| repo_detail_row(r, pal, on_action)),
+                            )
+                            .into_any_element()
+                    })
+                    .child(
+                        v_flex()
+                            .pt_2()
+                            .gap_2()
+                            .child(parts::heading("Shared project files location", pal))
+                            .child(
+                                h_flex()
+                                    .p(px(12.))
+                                    .gap_3()
+                                    .items_center()
+                                    .rounded(brand::RADIUS_PANEL)
+                                    .bg(c(pal.surface))
+                                    .child(UiIcon::new("project", 15.))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(p.name.clone()),
+                                            )
+                                            .child(parts::mono(p.folder.clone(), pal).truncate()),
+                                    )
+                                    .child(parts::ghost(
+                                        "repos-open-proj-folder",
+                                        "Open folder",
+                                        Action::OpenPath(p.folder.clone()),
+                                        on_action,
+                                    )),
+                            ),
+                    ),
+            )
+            .into_any_element(),
+    };
+
+    let link_strip_cb = on_action.clone();
     v_flex()
         .size_full()
-        // Compact 2-line project detail header (no noisy ACTIVE SESSIONS row)
+        // Header bar
         .child(
-            v_flex()
+            h_flex()
                 .px_5()
                 .py_3()
-                .gap_1()
-                .bg(c(pal.surface))
+                .gap_3()
+                .items_center()
+                .justify_between()
                 .border_b_1()
                 .border_color(c(pal.line))
                 .child(
                     h_flex()
+                        .flex_1()
+                        .min_w_0()
                         .gap_2()
                         .items_center()
-                        .child(parts::ghost(
-                            "files-back",
-                            "← Projects",
-                            Action::ShowFiles,
-                            on_action,
-                        ))
-                        .child(parts::quiet("/", pal))
+                        .overflow_hidden()
+                        .child(
+                            div().flex_none().child(parts::ghost(
+                                "files-back",
+                                "← Projects",
+                                Action::ShowFiles,
+                                on_action,
+                            )),
+                        )
+                        .child(div().flex_none().child(parts::quiet("/", pal)))
+                        .child(UiIcon::new("project", 15.))
                         .child(
                             div()
                                 .id(SharedString::from(format!("project-{}", p.id)))
@@ -895,6 +1237,7 @@ fn opened(
                                     "{}: {}",
                                     p.name, p.sentence
                                 )))
+                                .flex_none()
                                 .text_size(brand::TEXT_15)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(pal.ink))
@@ -902,6 +1245,20 @@ fn opened(
                         )
                         .child(
                             div()
+                                .flex_none()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(brand::RADIUS_CONTROL)
+                                .bg(c(pal.surface_2))
+                                .text_size(px(11.))
+                                .text_color(c(pal.ink_2))
+                                .child(workspace.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(280.))
+                                .truncate()
                                 .px(px(6.))
                                 .py(px(1.))
                                 .rounded(brand::RADIUS_CONTROL)
@@ -912,9 +1269,14 @@ fn opened(
                                 .child(p.sentence.clone()),
                         )
                         .when_some(live, |el, txt| {
-                            el.child(parts::quiet(format!("· {txt}"), pal))
-                        })
-                        .child(div().flex_1())
+                            el.child(div().flex_none().child(parts::quiet(format!("· {txt}"), pal)))
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_2()
+                        .items_center()
                         .child(parts::ghost(
                             SharedString::from(format!("open-folder-{}", p.id)),
                             "Open folder",
@@ -922,67 +1284,164 @@ fn opened(
                             on_action,
                         ))
                         .when(p.has_follow, |el| el.child(follow(p, on_action))),
-                )
-                .child(parts::quiet(rel_line, pal).truncate()),
+                ),
         )
-        .children(parts::look_line(&o.look, pal).map(|l| div().px_5().pt_2().child(l)))
-        // Split body: left folder tree + right file inspector
+        // Option C: Visual Repository-Level Connection Strip
         .child(
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
+            v_flex()
+                .px_5()
+                .py_3()
+                .gap_2()
+                .bg(c(pal.surface))
+                .border_b_1()
+                .border_color(c(pal.line))
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(
-                            h_flex()
-                                .px_4()
-                                .py_2()
-                                .gap_2()
-                                .items_center()
-                                .border_b_1()
-                                .border_color(c(pal.line))
-                                .child(
-                                    h_flex()
-                                        .p(px(2.))
-                                        .gap(px(2.))
-                                        .rounded(brand::RADIUS_CONTROL)
-                                        .bg(c(pal.surface))
-                                        .border_1()
-                                        .border_color(c(pal.line))
-                                        .child(mode_btn("Tree", FilesViewMode::Tree))
-                                        .child(mode_btn("Attention", FilesViewMode::Attention))
-                                        .child(mode_btn("Recent", FilesViewMode::Recent)),
-                                )
-                                .child(div().flex_1())
-                                .child(search_slot)
-                                .child(parts::plain(
-                                    "open-new-file",
-                                    "+ New file",
-                                    Action::OpenNewFile,
-                                    on_action,
-                                )),
-                        )
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .flex_wrap()
                         .child(
                             div()
-                                .id("tree-scroll")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .child(list_body),
+                                .w(px(92.))
+                                .flex_none()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(pal.ink_3))
+                                .child("Repositories"),
+                        )
+                        .children(p.repo_details.iter().map(|r| {
+                            let cb = on_action.clone();
+                            let icon_name = if !r.has_local_checkout && r.home_label == "Team" {
+                                "cloud"
+                            } else if r.is_git {
+                                "repo"
+                            } else {
+                                "folder"
+                            };
+                            h_flex()
+                                .id(SharedString::from(format!("strip-repo-{}", r.id)))
+                                .h(px(26.))
+                                .px(px(9.))
+                                .gap(px(6.))
+                                .items_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .bg(c(pal.surface_2))
+                                .cursor_pointer()
+                                .hover(|st| st.opacity(0.86))
+                                .on_click(move |_, window, cx| {
+                                    cb.emit(
+                                        Action::SetProjectTab(ProjectTab::Repositories),
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .child(UiIcon::muted(icon_name, 13.))
+                                .child(
+                                    div()
+                                        .text_size(brand::TEXT_12)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c(pal.ink))
+                                        .child(r.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(c(pal.ink_3))
+                                        .child(r.mode_tag.clone()),
+                                )
+                        }))
+                        .child(
+                            h_flex()
+                                .id("strip-link-repo")
+                                .h(px(26.))
+                                .px(px(9.))
+                                .gap(px(5.))
+                                .items_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .border_1()
+                                .border_color(c(pal.line_strong))
+                                .cursor_pointer()
+                                .text_size(brand::TEXT_12)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(pal.ink_2))
+                                .hover(|st| st.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                                .on_click(move |_, window, cx| {
+                                    link_strip_cb.emit(Action::OpenAddRepo, window, cx)
+                                })
+                                .child(UiIcon::muted("plus", 12.))
+                                .child("Link repo"),
                         ),
                 )
-                .child(inspector(
-                    p,
-                    o.selected_file.as_ref(),
-                    o.history.as_ref(),
-                    pal,
-                    on_action,
+                .when(!p.shortcuts.is_empty(), |el| {
+                    el.child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .w(px(92.))
+                                    .flex_none()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(pal.ink_3))
+                                    .child("Also reads"),
+                            )
+                            .children(p.shortcuts.iter().map(|sc| {
+                                h_flex()
+                                    .h(px(25.))
+                                    .px(px(8.))
+                                    .gap(px(5.))
+                                    .items_center()
+                                    .rounded(brand::RADIUS_CONTROL)
+                                    .bg(c(pal.surface_2))
+                                    .child(UiIcon::muted("shortcut", 12.))
+                                    .child(
+                                        div()
+                                            .text_size(brand::TEXT_12)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(pal.ink))
+                                            .child(sc.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(c(pal.ink_3))
+                                            .child("read-only"),
+                                    )
+                            })),
+                    )
+                }),
+        )
+        // Option C: 3 Clean Project Sub-tabs
+        .child(
+            h_flex()
+                .px_5()
+                .gap_5()
+                .items_center()
+                .border_b_1()
+                .border_color(c(pal.line))
+                .child(subtab_btn(
+                    "proj-subtab-docs",
+                    "docs",
+                    format!("Docs & Plans ({})", p.file_count),
+                    ProjectTab::Docs,
+                ))
+                .child(subtab_btn(
+                    "proj-subtab-sessions",
+                    "sessions",
+                    format!("Sessions ({})", o.sessions.len()),
+                    ProjectTab::Sessions,
+                ))
+                .child(subtab_btn(
+                    "proj-subtab-repos",
+                    "repo",
+                    format!("Repositories ({})", p.repo_count),
+                    ProjectTab::Repositories,
                 )),
         )
+        .children(parts::look_line(&o.look, pal).map(|l| div().px_5().pt_2().child(l)))
+        .child(tab_body)
         .into_any_element()
 }
 

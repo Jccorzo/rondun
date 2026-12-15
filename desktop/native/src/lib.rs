@@ -74,6 +74,20 @@ pub struct MenuLine {
     pub separated: bool,
 }
 
+/// Tag offset for quick-continue buttons in native menus (macOS popover).
+/// Tags `< CONTINUE_TAG_OFFSET` trigger `menu.rows[tag].action`; tags `>= CONTINUE_TAG_OFFSET`
+/// trigger `menu.rows[tag - CONTINUE_TAG_OFFSET].continue_action`.
+pub const CONTINUE_TAG_OFFSET: usize = 100_000;
+
+/// Resolves a native menu tag back to its [`MenuAction`].
+pub fn action_for_tag(menu: &Menu, tag: usize) -> Option<MenuAction> {
+    if let Some(idx) = tag.checked_sub(CONTINUE_TAG_OFFSET) {
+        menu.rows.get(idx).and_then(|r| r.continue_action.clone())
+    } else {
+        menu.rows.get(tag).map(|r| r.action.clone())
+    }
+}
+
 /// The lines of the menu. Line `i` does `menu.rows[i].action`.
 pub fn menu_lines(menu: &Menu) -> Vec<MenuLine> {
     menu.rows
@@ -120,9 +134,10 @@ impl StatusItem {
         self.inner.set(menu, &menu_lines(menu), &badge_text(menu));
     }
 
-    /// What line `i` does, in the menu drawn last.
+    /// What line `i` (or a quick-continue button at `i + CONTINUE_TAG_OFFSET`) does, in the menu
+    /// drawn last.
     pub fn action(&self, i: usize) -> Option<MenuAction> {
-        self.menu.rows.get(i).map(|r| r.action.clone())
+        action_for_tag(&self.menu, i)
     }
 }
 
@@ -221,6 +236,7 @@ mod tests {
             tone: None,
             agent: None,
             plan_badge: None,
+            continue_action: None,
             section: MenuSection::Info,
             action,
             separated,
@@ -248,6 +264,27 @@ mod tests {
         assert!(lines[0].enabled && !lines[1].enabled && lines[1].separated);
         assert_eq!(badge_text(&menu), "1");
         assert_eq!(badge_text(&Menu::default()), "");
+    }
+
+    #[test]
+    fn continue_tags_decode_to_continue_action() {
+        let mut r = row("Checkout", MenuAction::OpenWork("s1".into()), false);
+        r.continue_action = Some(MenuAction::ContinueWork("s1".into()));
+        let menu = Menu {
+            rows: vec![r],
+            badge: 1,
+            active_team: None,
+            providers: Vec::new(),
+        };
+        assert_eq!(
+            action_for_tag(&menu, 0),
+            Some(MenuAction::OpenWork("s1".into()))
+        );
+        assert_eq!(
+            action_for_tag(&menu, CONTINUE_TAG_OFFSET),
+            Some(MenuAction::ContinueWork("s1".into()))
+        );
+        assert_eq!(action_for_tag(&menu, CONTINUE_TAG_OFFSET + 1), None);
     }
 
     #[test]

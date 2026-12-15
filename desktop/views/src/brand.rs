@@ -176,18 +176,39 @@ pub const MONO: &str = "IBM Plex Mono";
 pub const TEXT_12: Pixels = px(12.);
 pub const TEXT_13: Pixels = px(13.);
 pub const TEXT_15: Pixels = px(15.);
-/// Corners: panels, controls, marks.
-pub const RADIUS_PANEL: Pixels = px(6.);
-pub const RADIUS_CONTROL: Pixels = px(4.);
+/// Corners: floating overlays, panels, rows, controls, marks.
+pub const RADIUS_OVERLAY: Pixels = px(11.);
+pub const RADIUS_PANEL: Pixels = px(9.);
+pub const RADIUS_ROW: Pixels = px(7.);
+pub const RADIUS_CONTROL: Pixels = px(6.);
 pub const RADIUS_MARK: Pixels = px(2.);
 /// Provider brand accent colours (canonical brand marks; all hex values stay in `brand.rs`).
 pub const CLAUDE_ORANGE: u32 = 0xd97757;
 pub const ANTIGRAVITY_BLUE: u32 = 0x4285f4;
 
+/// Floating popover & modal surface fill.
+pub fn floating_bg(dark: bool) -> Hsla {
+    color(if dark { 0x181c24 } else { 0xffffff })
+}
+
+/// Subtle rim for floating overlays and modals.
+pub fn floating_rim(dark: bool) -> Hsla {
+    let mut c = color(if dark { 0xffffff } else { 0x0f141c });
+    c.a = if dark { 0.11 } else { 0.10 };
+    c
+}
+
+/// Soft translucent tint for squircle avatar wells.
+pub fn avatar_well(dark: bool) -> Hsla {
+    let mut c = color(if dark { 0xffffff } else { 0x0f141c });
+    c.a = if dark { 0.055 } else { 0.048 };
+    c
+}
+
 /// Translucent modal backdrop over the window.
 pub fn backdrop(dark: bool) -> Hsla {
-    let mut bg = color(if dark { 0x000000 } else { 0x0d0e11 });
-    bg.a = if dark { 0.62 } else { 0.42 };
+    let mut bg = color(if dark { 0x040507 } else { 0x0f141c });
+    bg.a = if dark { 0.56 } else { 0.24 };
     bg
 }
 

@@ -17,6 +17,8 @@ pub const MAX_WORKING: usize = 3;
 pub enum MenuAction {
     /// Opens the window on this piece of work (a session id).
     OpenWork(String),
+    /// Opens Session Detail directly on the Handover tab for a stopped/quiet session.
+    ContinueWork(String),
     OpenNow,
     OpenHistory,
     /// Opens Projects / Files: project files need the person.
@@ -40,6 +42,7 @@ pub enum MenuAction {
 pub enum MenuSection {
     Attention,
     Active,
+    Waiting,
     #[default]
     Info,
     Footer,
@@ -67,6 +70,8 @@ pub struct MenuRow {
     pub agent: Option<String>,
     /// Compact plan step count such as `"3/6"`, if this session has a saved plan.
     pub plan_badge: Option<String>,
+    /// Optional quick-continue action for Attention rows (opens Handover tab).
+    pub continue_action: Option<MenuAction>,
     /// Which section of the popover this row sits in.
     pub section: MenuSection,
     pub action: MenuAction,
@@ -87,12 +92,24 @@ pub struct Menu {
 }
 
 fn work_row(r: &Row, section: MenuSection, plan_badge: Option<String>) -> MenuRow {
+    let detail = if r.project == r.repo_name {
+        format!("{} · {}", r.tool, r.project)
+    } else {
+        format!("{} · {} / {}", r.tool, r.project, r.repo_name)
+    };
+    let continue_action =
+        (section == MenuSection::Attention).then(|| MenuAction::ContinueWork(r.session.0.clone()));
     MenuRow {
-        text: format!("{} · {}", r.style.word, r.title),
-        detail: format!("{} · {}", r.tool, r.project),
+        text: r.title.clone(),
+        detail: if section == MenuSection::Attention {
+            format!("{} · {detail}", r.style.word)
+        } else {
+            detail
+        },
         tone: Some(r.style.tone),
         agent: Some(r.session_view.agent.as_str().to_owned()),
         plan_badge,
+        continue_action,
         section,
         action: MenuAction::OpenWork(r.session.0.clone()),
         separated: false,
@@ -106,6 +123,7 @@ fn line(text: String, section: MenuSection, action: MenuAction, separated: bool)
         tone: None,
         agent: None,
         plan_badge: None,
+        continue_action: None,
         section,
         action,
         separated,
@@ -160,6 +178,7 @@ pub fn menu_rich(
             tone: Some(Tone::Warn),
             agent: None,
             plan_badge: None,
+            continue_action: None,
             section: MenuSection::Attention,
             action: MenuAction::OpenFiles,
             separated: false,
@@ -181,32 +200,23 @@ pub fn menu_rich(
         .iter()
         .filter(|r| r.group == Group::Working)
         .collect();
-    for r in working.iter().take(MAX_WORKING) {
+    for r in working {
         out.push(work_row(
             r,
             MenuSection::Active,
             plan_badges.get(&r.session).cloned(),
         ));
     }
-    if working.len() > MAX_WORKING {
-        out.push(line(
-            format!("{} more working…", working.len() - MAX_WORKING),
-            MenuSection::Active,
-            MenuAction::OpenNow,
-            false,
-        ));
-    }
-    let waiting = by_time
+    let waiting: Vec<&&Row> = by_time
         .iter()
         .filter(|r| r.group == Group::YourTurn)
-        .count();
-    if waiting > 0 {
-        let text = if waiting == 1 {
-            "1 waits for your next message".to_owned()
-        } else {
-            format!("{waiting} wait for your next message")
-        };
-        out.push(line(text, MenuSection::Info, MenuAction::OpenNow, false));
+        .collect();
+    for r in waiting {
+        out.push(work_row(
+            r,
+            MenuSection::Waiting,
+            plan_badges.get(&r.session).cloned(),
+        ));
     }
     if out.iter().all(|r| r.action == MenuAction::OpenFiles) {
         out.push(line(
@@ -322,14 +332,33 @@ mod tests {
         ];
         let all = rows([&b], Offset(0), &Default::default());
         let m = menu(&all, 2, Millis(now), Offset(0));
-        let texts: Vec<_> = m.rows.iter().map(|r| r.text.as_str()).collect();
-        assert!(texts[0].starts_with("Stopped"));
-        assert!(texts[1].starts_with("No news since"));
-        assert!(texts[2].starts_with("Working"));
-        assert_eq!(texts[5], "2 more working…");
-        assert_eq!(texts[6], "2 wait for your next message");
-        assert_eq!(texts[7], "1 ended today");
-        assert_eq!(texts[8], "History");
+        let attn: Vec<_> = m
+            .rows
+            .iter()
+            .filter(|r| r.section == MenuSection::Attention)
+            .collect();
+        let active: Vec<_> = m
+            .rows
+            .iter()
+            .filter(|r| r.section == MenuSection::Active)
+            .collect();
+        let waiting: Vec<_> = m
+            .rows
+            .iter()
+            .filter(|r| r.section == MenuSection::Waiting)
+            .collect();
+        assert_eq!(attn.len(), 2);
+        assert!(attn[0].detail.starts_with("Stopped"));
+        assert!(attn[1].detail.starts_with("No news since"));
+        assert_eq!(
+            attn[0].continue_action,
+            Some(MenuAction::ContinueWork("s1".into()))
+        );
+        // All 5 working sessions and both waiting sessions are shown without truncation.
+        assert_eq!(active.len(), 5);
+        assert_eq!(waiting.len(), 2);
+        assert!(m.rows.iter().any(|r| r.text == "1 ended today"));
+        assert!(m.rows.iter().any(|r| r.text == "History"));
         assert_eq!(m.badge, 2);
         assert_eq!(m.rows[0].action, MenuAction::OpenWork("s1".into()));
     }

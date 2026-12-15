@@ -89,6 +89,8 @@ pub enum Action {
     FinishOnboarding,
     SetDemoPhase(DemoPhase),
     ToggleOnboardingCli,
+    /// Switch Option C Project sub-tab (`Docs & Plans` | `Sessions` | `Repositories`).
+    SetProjectTab(crate::files::ProjectTab),
     /// Project file tree, search & create file.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
@@ -231,6 +233,7 @@ impl Action {
             Action::FinishOnboarding => Msg::FinishOnboarding { now },
             Action::SetDemoPhase(phase) => Msg::SetDemoPhase(phase),
             Action::ToggleOnboardingCli => Msg::ToggleOnboardingCli,
+            Action::SetProjectTab(tab) => Msg::SetProjectTab(tab),
             Action::SetFilesViewMode(mode) => Msg::SetFilesViewMode(mode),
             Action::ToggleDir(dir) => Msg::ToggleDir(dir),
             Action::SetFileSearch(q) => Msg::SetFileSearch(q),
@@ -316,6 +319,8 @@ pub struct SidebarProjectProps {
     pub name: String,
     pub open: bool,
     pub needs_you: bool,
+    pub working: bool,
+    pub repo_count: usize,
     pub is_local_only: bool,
 }
 
@@ -450,10 +455,16 @@ pub struct PlanProgressProps {
 pub struct RowProps {
     pub id: String,
     pub title: String,
+    /// True when the row fell back to `"New <Provider> session"` (subtle muted styling).
+    pub is_fallback_title: bool,
     pub tool: String,
     /// Provider closed word (`claude-code`, `antigravity`, `codex`, `cursor`) for icon rendering.
     pub agent_word: String,
     pub project: String,
+    /// The repository's own name (shown alongside `project` when they differ).
+    pub repo_name: String,
+    /// Optional provenance badge such as `"Cloud"` or `"@Ana"` for remote/teammate sessions.
+    pub provenance: Option<String>,
     pub style: StateStyle,
     /// "for 12 min".
     pub since: String,
@@ -534,12 +545,28 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         })
         .next();
     let needs_attention = r.group == Group::NeedsYou;
+    let is_local_repo = m.repositories.data().is_some_and(|list| {
+        list.repositories
+            .iter()
+            .any(|lr| lr.repository.id == r.repository)
+    });
+    let my_name = m.account.signed_in().map(|me| me.person.name.as_str());
+    let provenance = match &r.session_view.person {
+        Some(p) if my_name.is_some_and(|me| !p.name.is_empty() && p.name != me) => {
+            Some(format!("@{}", p.name))
+        }
+        _ if !is_local_repo => Some("Cloud".to_owned()),
+        _ => None,
+    };
     RowProps {
         id: r.session.0.clone(),
         title: r.title.clone(),
+        is_fallback_title: r.is_fallback_title,
         tool: r.tool.clone(),
         agent_word: r.session_view.agent.as_str().to_owned(),
         project: r.project.clone(),
+        repo_name: r.repo_name.clone(),
+        provenance,
         since: format!("for {}", r.since(now)),
         short_time: short_time_label(r, now, m.offset),
         when: format!("last event {}", hh_mm(r.last_event_at, m.offset)),
@@ -1093,6 +1120,7 @@ impl AppModel {
         };
         let needing: std::collections::BTreeSet<api::ProjectId> =
             self.files.needs().into_iter().map(|n| n.project).collect();
+        let all_rows = self.rows();
         let mut projects: Vec<SidebarProjectProps> = self
             .files
             .views()
@@ -1104,12 +1132,25 @@ impl AppModel {
                 }
                 None => true,
             })
-            .map(|v| SidebarProjectProps {
-                id: v.project.id.as_str().to_owned(),
-                name: v.project.name.clone(),
-                open: section == Section::Files && self.files.open.as_ref() == Some(&v.project.id),
-                needs_you: needing.contains(&v.project.id),
-                is_local_only: v.home.known() == Some(rules::repository::Home::Machine),
+            .map(|v| {
+                let repo_ids: std::collections::BTreeSet<&api::RepositoryId> =
+                    v.repositories.iter().map(|r| &r.id).collect();
+                let working = all_rows
+                    .iter()
+                    .any(|r| r.group == Group::Working && repo_ids.contains(&r.repository));
+                let session_needs = all_rows
+                    .iter()
+                    .any(|r| r.group == Group::NeedsYou && repo_ids.contains(&r.repository));
+                SidebarProjectProps {
+                    id: v.project.id.as_str().to_owned(),
+                    name: v.project.name.clone(),
+                    open: section == Section::Files
+                        && self.files.open.as_ref() == Some(&v.project.id),
+                    needs_you: needing.contains(&v.project.id) || session_needs,
+                    working,
+                    repo_count: v.repositories.len(),
+                    is_local_only: v.home.known() == Some(rules::repository::Home::Machine),
+                }
             })
             .collect();
         projects.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1251,7 +1292,7 @@ impl AppModel {
     }
 
     pub fn now_props(&self, now: Millis) -> NowProps {
-        let all = self.rows();
+        let all = self.filtered_rows();
         let history_count = history_rows(all.clone()).len() as u32;
         let rows = now_rows(all, self.order);
         let live_count = rows.len() as u32;
@@ -1307,6 +1348,26 @@ impl AppModel {
         let look = look(&self.files.projects, now, self);
         let activity = self.project_activity();
         let unlinked = self.unlinked_repositories();
+        let open_sessions = self
+            .files
+            .open
+            .as_ref()
+            .and_then(|pid| self.files.project(pid))
+            .map(|v| {
+                let repo_ids: std::collections::BTreeSet<&api::RepositoryId> =
+                    v.repositories.iter().map(|r| &r.id).collect();
+                let mut proj_rows: Vec<Row> = self
+                    .rows()
+                    .into_iter()
+                    .filter(|r| repo_ids.contains(&r.repository))
+                    .collect();
+                proj_rows.sort_by(|a, b| {
+                    (a.group, std::cmp::Reverse(a.last_event_at))
+                        .cmp(&(b.group, std::cmp::Reverse(b.last_event_at)))
+                });
+                proj_rows.iter().map(|r| row_props(r, now, self)).collect()
+            })
+            .unwrap_or_default();
         self.files.props_with_context(
             now,
             self.offset,
@@ -1315,11 +1376,12 @@ impl AppModel {
             self.active_team.as_ref(),
             &activity,
             unlinked,
+            open_sessions,
         )
     }
 
     pub fn history_props(&self, now: Millis) -> HistoryProps {
-        let all = self.rows();
+        let all = self.filtered_rows();
         let live_count = now_rows(all.clone(), self.order).len() as u32;
         let rows = history_rows(all);
         let history_count = rows.len() as u32;
