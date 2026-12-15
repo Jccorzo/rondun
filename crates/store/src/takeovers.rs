@@ -677,6 +677,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn in_a_pilot_a_confirmed_restatement_is_asked_and_graded_once() {
+        use rules::ledger::RestatementGrade;
+        let mut s = store();
+        let (old, new, item) = setup(&mut s);
+        let offer = s
+            .offer_takeover(&item, &old, TakeoverReason::Person, T0)
+            .unwrap();
+        s.accept_takeover(&offer.id, &new, None, T0).unwrap();
+        s.pilot_join("9f1e0000-0000-4000-8000-000000000001", T0)
+            .unwrap();
+        // Not confirmed yet: nothing to grade.
+        assert!(s.ungraded_takeovers(T0).unwrap().is_empty());
+        let r = Restated {
+            goal: "g".into(),
+            done: "d".into(),
+            failed: "f".into(),
+            next: "n".into(),
+            test_result: "ok".into(),
+            plan: None,
+        };
+        s.confirm_takeover(&offer.id, &r, T0).unwrap();
+        assert_eq!(s.ungraded_takeovers(T0).unwrap(), [offer.id.clone()]);
+        assert!(
+            s.grade_takeover(&offer.id, RestatementGrade::Partly, T0)
+                .unwrap()
+        );
+        assert!(
+            !s.grade_takeover(&offer.id, RestatementGrade::Right, T0)
+                .unwrap()
+        );
+        assert!(s.ungraded_takeovers(T0).unwrap().is_empty());
+        let facts = s.ledger_facts(Millis(0), "", None, T0).unwrap();
+        let graded: Vec<_> = facts
+            .tallies
+            .iter()
+            .filter(|(_, k, _)| crate::pilot::graded(*k).is_some())
+            .map(|(_, k, n)| (*k, *n))
+            .collect();
+        assert_eq!(graded, [(rules::ledger::TallyKind::RestatedPartly, 1)]);
+        // Outside the pilot nothing is asked.
+        s.pilot_leave(T0).unwrap();
+        assert!(s.ungraded_takeovers(T0).unwrap().is_empty());
+    }
+
+    #[test]
     fn an_offer_is_replaced_by_the_next_and_late_ones_are_gone() {
         let mut s = store();
         let (old, new, item) = setup(&mut s);

@@ -234,7 +234,7 @@ impl Store {
             let repo: Option<String> = tx
                 .query_row(
                     "SELECT i.repository_id FROM takeovers t JOIN items i ON i.id = t.item_id
-                     WHERE t.id = ?1 AND t.to_session IS NOT NULL",
+                     WHERE t.id = ?1 AND t.state = 'confirmed'",
                     [takeover],
                     |r| r.get(0),
                 )
@@ -254,13 +254,13 @@ impl Store {
         })
     }
 
-    /// In a pilot: takeovers this machine continued (accepted or confirmed) and nobody graded,
-    /// newest first.
+    /// In a pilot: confirmed takeovers (the new session restated the work) that a session of this
+    /// machine continued and nobody graded, newest first.
     pub fn ungraded_takeovers(&mut self, now: Millis) -> Result<Vec<String>> {
         self.read(now, |tx| {
             let mut q = tx.prepare(
                 "SELECT t.id FROM takeovers t
-                 WHERE t.to_session IN (SELECT id FROM sessions
+                 WHERE t.state = 'confirmed' AND t.to_session IN (SELECT id FROM sessions
                                         WHERE machine_id = (SELECT id FROM machine WHERE one = 1))
                    AND NOT EXISTS (SELECT 1 FROM restatement_grades g WHERE g.takeover_id = t.id)
                    AND (SELECT pilot_phase FROM machine_settings WHERE id = 1) != 'none'
