@@ -10919,6 +10919,80 @@
       ]
     },
     {
+      "list": "launch_state",
+      "type": "LaunchState",
+      "words": [
+        {
+          "label": "Preparing",
+          "word": "preparing"
+        },
+        {
+          "label": "Running",
+          "word": "running"
+        },
+        {
+          "label": "Ended",
+          "word": "ended"
+        }
+      ]
+    },
+    {
+      "list": "stop_old",
+      "type": "StopOld",
+      "words": [
+        {
+          "label": "No process to stop",
+          "word": "none"
+        },
+        {
+          "label": "Waiting to stop",
+          "word": "pending"
+        },
+        {
+          "label": "Stopped",
+          "word": "done"
+        },
+        {
+          "label": "Already gone",
+          "word": "gone"
+        }
+      ]
+    },
+    {
+      "list": "tally_kind",
+      "type": "TallyKind",
+      "words": [
+        {
+          "label": "Uncommitted turns kept",
+          "word": "kept_uncommitted"
+        },
+        {
+          "label": "Edit warnings",
+          "word": "edit_warning"
+        },
+        {
+          "label": "Loop warnings",
+          "word": "loop_warning"
+        },
+        {
+          "label": "Loops paused",
+          "word": "loop_paused"
+        },
+        {
+          "label": "Right",
+          "word": "restated_right"
+        },
+        {
+          "label": "Partly right",
+          "word": "restated_partly"
+        },
+        {
+          "label": "Wrong",
+          "word": "restated_wrong"
+        }
+      ]
+    },
+    {
       "list": "gate_verdict",
       "type": "GateVerdict",
       "words": [

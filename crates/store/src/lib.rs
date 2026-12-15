@@ -23,9 +23,12 @@ mod projects;
 mod repositories;
 pub mod schema;
 mod sessions;
+mod settings;
 mod setup;
 pub mod spool;
+mod stops;
 mod takeovers;
+mod tallies;
 mod team;
 mod team_cache;
 mod tool_events;
@@ -487,5 +490,37 @@ mod tests {
             copies::KEEP
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use crate::{sessions::tests::event, test_support::*};
+    use rules::session::{HookEvent, PauseReason};
+
+    #[test]
+    fn a_usage_limit_pause_opens_exactly_one_stop() {
+        let mut db = store();
+        let mut e = event(HookEvent::TurnFailed, 1);
+        e.reason = Some(api::Word(PauseReason::RateLimit));
+        db.apply_event(&e, T0).unwrap();
+        db.apply_event(&e, T0).unwrap();
+        let count = || {
+            db.conn
+                .query_row(
+                    "SELECT count(*) FROM stops WHERE kind='limit' AND state='open'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(count(), 1);
+        db.apply_event(&event(HookEvent::Prompt, 2), T0).unwrap();
+        assert!(db.open_stops(T0).unwrap().is_empty());
+        e.seq = 3;
+        db.apply_event(&e, T0).unwrap();
+        assert_eq!(db.open_stops(T0).unwrap().len(), 1);
+        db.apply_event(&event(HookEvent::End, 4), T0).unwrap();
+        assert!(db.open_stops(T0).unwrap().is_empty());
     }
 }
