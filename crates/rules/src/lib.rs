@@ -22,6 +22,7 @@
 pub mod actions;
 pub mod checkpoint;
 pub mod claim;
+pub mod fence;
 pub mod github;
 pub mod handoff;
 pub mod item;
@@ -173,6 +174,8 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<session::PauseReason>(),
         info::<session::SessionStatus>(),
         info::<session::SessionWord>(),
+        info::<fence::FenceSupport>(),
+        info::<fence::FenceRefusal>(),
         info::<stop::StopKind>(),
         info::<stop::StopState>(),
         info::<settings::ContinueWith>(),

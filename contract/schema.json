@@ -1748,6 +1748,19 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/FenceView",
+          "properties": {
+            "about": {
+              "const": "fence",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/MachineSettings",
           "properties": {
             "about": {
@@ -2045,6 +2058,88 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "FenceRefusal": {
+      "enum": [
+        "no_sandbox_tool",
+        "windows",
+        "probe_failed",
+        "tool_missing",
+        "probe_required"
+      ],
+      "type": "string",
+      "x-labels": {
+        "no_sandbox_tool": "No sandbox program was found.",
+        "probe_failed": "The fence test failed.",
+        "probe_required": "Run the fence test before continuing.",
+        "tool_missing": "The tool was not found.",
+        "windows": "rondun can't fence agents on Windows yet."
+      }
+    },
+    "FenceRefusalOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FenceRefusal"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "FenceSupport": {
+      "enum": [
+        "fenced",
+        "refused"
+      ],
+      "type": "string",
+      "x-labels": {
+        "fenced": "Fenced",
+        "refused": "Not fenced"
+      }
+    },
+    "FenceSupportOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FenceSupport"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "FenceView": {
+      "description": "A missing time means no test has run for this tool yet.",
+      "properties": {
+        "checked_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refusal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FenceRefusalOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "support": {
+          "$ref": "#/$defs/FenceSupportOrUnknown"
+        }
+      },
+      "required": [
+        "support"
+      ],
+      "type": "object"
     },
     "FileAuthor": {
       "description": "Who made a version.",
@@ -10204,6 +10299,46 @@
       ]
     },
     {
+      "list": "fence_support",
+      "type": "FenceSupport",
+      "words": [
+        {
+          "label": "Fenced",
+          "word": "fenced"
+        },
+        {
+          "label": "Not fenced",
+          "word": "refused"
+        }
+      ]
+    },
+    {
+      "list": "fence_refusal",
+      "type": "FenceRefusal",
+      "words": [
+        {
+          "label": "No sandbox program was found.",
+          "word": "no_sandbox_tool"
+        },
+        {
+          "label": "rondun can't fence agents on Windows yet.",
+          "word": "windows"
+        },
+        {
+          "label": "The fence test failed.",
+          "word": "probe_failed"
+        },
+        {
+          "label": "The tool was not found.",
+          "word": "tool_missing"
+        },
+        {
+          "label": "Run the fence test before continuing.",
+          "word": "probe_required"
+        }
+      ]
+    },
+    {
       "list": "stop_kind",
       "type": "StopKind",
       "words": [
@@ -12378,6 +12513,8 @@
   ],
   "screen_lists": [
     "session_word",
+    "fence_support",
+    "fence_refusal",
     "stop_kind",
     "stop_state",
     "continue_with",

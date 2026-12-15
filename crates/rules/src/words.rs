@@ -29,6 +29,8 @@ pub fn screen_words() -> Vec<ListInfo> {
     }
     vec![
         info::<SessionWord>(),
+        info::<crate::fence::FenceSupport>(),
+        info::<crate::fence::FenceRefusal>(),
         info::<crate::stop::StopKind>(),
         info::<crate::stop::StopState>(),
         info::<crate::settings::ContinueWith>(),
@@ -83,6 +85,6 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 20);
+        assert_eq!(screen_words().len(), 22);
     }
 }

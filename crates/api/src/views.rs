@@ -452,3 +452,11 @@ pub struct StopView {
     pub ended_at: Option<Time>,
     pub takeover: Option<TakeoverId>,
 }
+
+/// A missing time means no test has run for this tool yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FenceView {
+    pub support: OpenWord<rules::fence::FenceSupport>,
+    pub refusal: Option<OpenWord<rules::fence::FenceRefusal>>,
+    pub checked_at: Option<Time>,
+}

@@ -33,6 +33,7 @@ pub enum Current {
     /// For `already_answered`: the question with its first answer.
     Message(MessageView),
     Note(NoteView),
+    Fence(FenceView),
     MachineSettings(crate::local::MachineSettings),
     Settings(SettingsView),
     /// For an override refused as `stale`: the pull request's check now.

@@ -71,6 +71,7 @@ pub fn document() -> Value {
         LocalFileCreate,
         LocalFileMove,
         One<LocalRepository>,
+        FenceView,
         LocalStops,
         One<StopView>,
         MachineSettings,
