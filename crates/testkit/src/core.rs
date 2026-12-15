@@ -749,6 +749,7 @@ impl FakeCore {
                 server_time: now,
                 weeks: s.weeks.clone(),
                 loops: s.loops.clone(),
+                ungraded: vec![],
             }),
             "local_settings" => ok(&s.settings),
             "local_loop_dismiss" | "local_session_pause_and_save" => {
