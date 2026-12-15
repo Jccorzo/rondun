@@ -23,6 +23,7 @@
 //! - [`utc_offset_minutes`]: the local wall clock's offset from UTC at a moment.
 
 mod bundle;
+pub mod fence;
 mod files;
 mod folders;
 pub mod login;
