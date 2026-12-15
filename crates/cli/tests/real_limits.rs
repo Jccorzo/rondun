@@ -66,7 +66,8 @@ impl Home {
         path
     }
 
-    fn connect(&self, agent: Agent, repo: &Path, url: &str) {
+    /// Returns the tool's version line, for the bench's results.
+    fn connect(&self, agent: Agent, repo: &Path, url: &str) -> String {
         let name = match agent {
             Agent::Codex => {
                 fs::write(self.0.join(".codex/config.toml"),format!("model_provider=\"mock\"\nmodel=\"gpt-5\"\n[model_providers.mock]\nname=\"mock\"\nbase_url=\"{url}/v1\"\nwire_api=\"responses\"\n[projects.\"{}\"]\ntrust_level=\"trusted\"\n",repo.display())).unwrap();
@@ -95,7 +96,61 @@ impl Home {
             .output()
             .unwrap();
         assert!(version.status.success());
-        eprintln!("{}", String::from_utf8_lossy(&version.stdout));
+        let version = String::from_utf8_lossy(&version.stdout).trim().to_owned();
+        eprintln!("{version}");
+        version
+    }
+}
+
+/// The launch must not swap the tool's home or settings: it runs with the same
+/// sign-in, configuration and hooks as when the person starts it.
+fn keeps_normal_settings(script: &str) {
+    for line in script.lines() {
+        for var in [
+            "HOME",
+            "CODEX_HOME",
+            "GROK_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "XDG_CONFIG_HOME",
+        ] {
+            assert!(
+                !line.starts_with(&format!("export {var}=")) && !line.contains(&format!(" {var}=")),
+                "start.sh replaces {var}: {line}"
+            );
+        }
+        if line.starts_with("exec ") {
+            for flag in [
+                " -c ",
+                " --config",
+                " --settings",
+                " --profile",
+                " --model ",
+            ] {
+                assert!(!line.contains(flag), "start.sh overrides settings: {line}");
+            }
+        }
+    }
+}
+
+/// One line per pair: tools, versions, and minutes from the stop to the next tool's
+/// first tool call. The bench sets RONDUN_BENCH_RESULTS to collect them.
+fn record(from: Agent, to: Agent, versions: [&str; 2], minutes: f64) {
+    let line = format!(
+        "{}\t{}\t{}\t{}\t{minutes:.2}\n",
+        checkpoint::launch::program(from),
+        checkpoint::launch::program(to),
+        versions[0],
+        versions[1]
+    );
+    eprint!("limit-result\t{line}");
+    if let Ok(file) = std::env::var("RONDUN_BENCH_RESULTS") {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .unwrap();
+        f.write_all(line.as_bytes()).unwrap();
     }
 }
 
@@ -166,7 +221,8 @@ async fn exercise(from: Agent, to: Agent) {
         "echo \"$1\" >> limit-test.txt\n",
     )
     .unwrap();
-    if from == Agent::Antigravity {
+    let sample = "recorded sample".to_owned();
+    let from_version = if from == Agent::Antigravity {
         let script = home.antigravity(&repo, "stop-error-quota");
         assert!(
             home.command(script, &source.url)
@@ -175,15 +231,17 @@ async fn exercise(from: Agent, to: Agent) {
                 .unwrap()
                 .success()
         );
+        sample.clone()
     } else {
-        home.connect(from, &repo, &source.url);
+        let version = home.connect(from, &repo, &source.url);
         let mut command = home.command(checkpoint::launch::program(from), &source.url);
         if from == Agent::Codex {
             command.args(["--sandbox", "workspace-write"]);
         }
         run_tool(command.current_dir(&repo).arg("Edit limit-test.txt."), from);
         assert!(repo.join("limit-test.txt").is_file(), "missing mock edit");
-    }
+        version
+    };
     let mut store = store::Store::open(&folders.data().join(store::FILE_NAME)).unwrap();
     let now = system_now();
     store.sweep_stops(now).unwrap();
@@ -213,14 +271,16 @@ async fn exercise(from: Agent, to: Agent) {
         "echo \"$1\" >> limit-test.txt\n",
     )
     .unwrap();
-    if to == Agent::Antigravity {
+    let to_version = if to == Agent::Antigravity {
         home.antigravity(folder, "post-tool-use-write-file");
+        sample
     } else {
-        home.connect(to, folder, &target.url);
-    }
+        home.connect(to, folder, &target.url)
+    };
     let script = fs::read_to_string(&started.script).unwrap();
     assert!(!script.contains("sandbox-exec") && !script.contains("RONDUN_FENCE_SOCKET"));
     assert!(script.contains("export RONDUN_TAKEOVER="));
+    keeps_normal_settings(&script);
     if to == Agent::Codex {
         assert!(script.contains("--sandbox workspace-write"));
     }
@@ -250,7 +310,10 @@ async fn exercise(from: Agent, to: Agent) {
         let launch = db.launch(started.launch.as_str(), t).unwrap();
         let next = db.session(launch.session.as_deref().unwrap(), t).unwrap();
         assert_eq!(next.agent, to);
-        assert!(launch.first_tool_at.expect("missing AfterTools").0 >= stop.stopped_at.0);
+        let first_tool = launch.first_tool_at.expect("missing AfterTools").0;
+        assert!(first_tool >= stop.stopped_at.0);
+        let minutes = (first_tool - stop.stopped_at.0) as f64 / 60_000.0;
+        record(from, to, [&from_version, &to_version], minutes);
     });
 }
 

@@ -204,3 +204,49 @@ lines; the builders may not open `~/.claude`. Once, on a Mac with rondun connect
 3. If it is missing or wrong, save the conversation's lines (with paths and text replaced) as a
    new `crates/testkit/plans/plan_*.jsonl` sample and open an issue: the reader follows the
    real format.
+
+## Real usage limits
+
+The ignored suite `crates/cli/tests/real_limits.rs` runs Claude Code, Codex and Grok Build's
+terminal against a model server on 127.0.0.1 that answers once, then refuses with each tool's
+limit error. Each tool gets a temporary `HOME`, `CODEX_HOME`, `GROK_HOME` and
+`CLAUDE_CONFIG_DIR`, a throwaway API key and a throwaway repository; Antigravity is replayed
+from recorded hook samples. It checks the stop, the continue into each other tool, and the
+minutes from the stop to the next tool's first tool call. It cannot check a real sign-in or a
+real notification: that is the manual check below.
+
+Run it by hand from any worktree: `scripts/limit-bench.sh` (`--dry-run` only builds and
+checks the tool wrappers). Set `RONDUN_BENCH_RESULTS=<file>` to collect one line per pair.
+
+### Nightly run (not installed)
+
+`scripts/limit-nightly.sh <worktree> <log folder>` runs the suite once against the tools
+installed at that moment and appends to `limit-nightly.log` and `limit-results.tsv` in the log
+folder. It is not for CI. To schedule it on the Mac that builds releases:
+
+1. Make a worktree that only the job uses:
+   `git -C <repo> worktree add ../wt/limit-nightly-job -b limit-nightly-job main`.
+2. Try it once: `scripts/limit-nightly.sh <that worktree> <log folder> --dry-run`, then
+   without `--dry-run`, and read the log.
+3. Write `~/Library/LaunchAgents/local.rondun.limits.plist` with `Label`
+   `local.rondun.limits`, `ProgramArguments` `/bin/bash`, the script's full path, the
+   worktree and the log folder, and `StartCalendarInterval` `Hour` 3, `Minute` 15.
+   Load it with `launchctl bootstrap gui/$(id -u) <the plist>`.
+4. Remove it with `launchctl bootout gui/$(id -u)/local.rondun.limits` and delete the plist.
+
+The job refuses to run if the worktree has changes, isn't on its own branch, can't
+fast-forward to `main`, or less than 30 GB is free. It deletes its `target/` after each run.
+
+### Manual check on real accounts
+
+Once per tool, the next time it hits a real usage limit (`scripts/limit-check.sh` prints the
+same list). Use the signed build for the notification. Record the date, macOS version, both
+tools' versions and the answers in `docs/open-questions.md` under H4. Leave out account
+details, paths and messages.
+
+- [ ] A notification appeared within a minute of the stop.
+- [ ] One click on "Continue in <tool>" started the chosen tool in the same folder.
+- [ ] The tool kept its sign-in, its settings and its normal hooks.
+- [ ] The old session read "Continued elsewhere" once the new one started.
+- [ ] The handover listed every instruction you gave and the expected test results.
+- [ ] Any file read outside the repository is noted, or marked "not observed".
