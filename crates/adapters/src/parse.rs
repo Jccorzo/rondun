@@ -260,12 +260,12 @@ fn antigravity(
         // The first model call of a turn is the prompt; later ones show the turn runs, and are
         // where steps can be injected.
         "PreInvocation" => {
+            ev.prompt = text(v, &["lastUserInput"]).map(str::to_string);
+            ev.title = ev
+                .prompt
+                .as_deref()
+                .and_then(|p| redact::title(p, env.pairs()));
             if v.get("invocationNum").and_then(Value::as_i64) == Some(0) {
-                ev.prompt = text(v, &["lastUserInput"]).map(str::to_string);
-                ev.title = ev
-                    .prompt
-                    .as_deref()
-                    .and_then(|p| redact::title(p, env.pairs()));
                 ev.turn = v
                     .get("initialNumSteps")
                     .and_then(Value::as_i64)
