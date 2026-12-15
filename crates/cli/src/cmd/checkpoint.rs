@@ -747,9 +747,11 @@ fn start_tool(
         None => Agent::ALL.to_vec(),
     };
     if tool.is_none() || print {
-        println!("\nStart the next agent in that folder:");
+        println!(
+            "\nThese manual commands run without the rondun fence. Other tools may see private files."
+        );
         for t in tools {
-            let l = handover::launch(t, folder, &h.prompt, takeover_id);
+            let l = checkpoint::launch::manual(t, folder, &h.prompt, takeover_id);
             if let Some(note) = &l.note {
                 println!("  {note}");
             }
@@ -763,31 +765,15 @@ fn start_tool(
         return Ok(Exit::Done);
     }
     let t = tools[0];
-    let l = handover::launch(t, folder, &h.prompt, takeover_id);
-    if !l.starts {
-        if let Some(note) = &l.note {
-            println!("{note}");
-        }
-        println!("cd {} && {}", shell_quote(folder), l.line());
-        return Ok(Exit::Done);
-    }
-    let mut cmd = std::process::Command::new(&l.program);
-    cmd.args(&l.args).current_dir(folder);
-    for (k, v) in &l.env {
-        cmd.env(k, v);
-    }
-    match cmd.status() {
-        Ok(_) => Ok(Exit::Done),
-        Err(e) => {
-            println!(
-                "Couldn't start {} ({e}). Run this instead:\ncd {} && {}",
-                t.label(),
-                shell_quote(folder),
-                l.line()
-            );
-            Ok(Exit::Done)
-        }
-    }
+    let reason = match platform::Os::current() {
+        platform::Os::Windows => rules::fence::FenceRefusal::Windows,
+        _ => rules::fence::FenceRefusal::ProbeRequired,
+    };
+    Err(wrong(format!(
+        "{} is not fenced. {} Use --print for manual instructions.",
+        t.label(),
+        reason.message(t, None)
+    )))
 }
 
 fn shell_quote(p: &Path) -> String {

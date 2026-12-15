@@ -20,6 +20,7 @@ pub mod crypt;
 pub mod facts;
 pub mod git;
 pub mod handover;
+pub mod launch;
 pub mod redact;
 pub mod restore;
 pub mod session_plan;

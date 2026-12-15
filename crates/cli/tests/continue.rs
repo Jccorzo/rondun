@@ -505,3 +505,180 @@ fn a_stopped_agents_plan_reaches_the_next_agent_who_must_restate_it() {
 
     let _ = std::fs::remove_dir_all(&w.root);
 }
+
+#[test]
+fn continue_does_not_let_the_next_tool_read_another_tools_folder() {
+    if platform::Os::current() != platform::Os::MacOs {
+        return;
+    }
+    let w = World::new("canary");
+    let old = FakeAgent::new(&w.home.join(".claude/projects/work"), "old");
+    let key = format!("path:{}", w.work.display());
+    let mut s = w.store();
+    let mut edit = event(&old, HookEvent::AfterTools, 1, &key);
+    edit.paths = vec!["src/main.rs".into()];
+    std::fs::write(w.work.join("src/main.rs"), "fn main(){/*work*/}").unwrap();
+    let answer = s.apply_event(&edit, now()).unwrap();
+    let out = w.rondun(
+        &w.work,
+        &[
+            "checkpoint",
+            "save",
+            "--session",
+            &answer.session.unwrap().id,
+            "--agent",
+            "claude-code",
+            "--item",
+            &answer.item.unwrap(),
+        ],
+        &[],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    std::fs::write(w.home.join(".claude/CANARY"), "private marker").unwrap();
+    let fake = w.root.join("codex");
+    std::fs::write(
+        &fake,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'codex-cli 1'; exit 0; fi
+cat "$HOME/.claude/CANARY" > out.txt 2>/dev/null || echo denied > out.txt
+"#,
+    )
+    .unwrap();
+    platform::set_executable(&fake, true).unwrap();
+    let path = format!("{}:/usr/bin:/bin", w.root.display());
+    let out = w.rondun(
+        &w.work,
+        &["continue", "--here", "--with", "codex"],
+        &[("PATH", &path)],
+    );
+    assert!(
+        w.work.join(".rondun/handoff/summary.md").is_file(),
+        "{}",
+        text(&out)
+    );
+    let result = std::fs::read_to_string(w.work.join("out.txt")).unwrap_or_default();
+    assert!(
+        !result.contains("private marker"),
+        "the unfenced tool read the marker"
+    );
+    assert!(
+        result.trim() == "denied" || text(&out).contains("not fenced"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[tokio::test]
+async fn start_sh_is_written_whole_and_runs_the_wrapped_command() {
+    use std::fs;
+    if platform::Os::current() != platform::Os::MacOs {
+        return;
+    }
+    let w = World::new("script");
+    let work = w.work.canonicalize().unwrap();
+    let tmp = w.root.join("scratch");
+    fs::create_dir_all(work.join(checkpoint::handover::DIR)).unwrap();
+    fs::create_dir_all(&tmp).unwrap();
+    let folders = platform::Folders::resolve(
+        platform::Os::current(),
+        &platform::Vars {
+            home: Some(w.home.clone()),
+            rondun_home: Some(w.sync_home.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    folders.create().unwrap();
+    let lock = platform::CoreLock::try_acquire(&folders).unwrap().unwrap();
+    let socket = w.root.join("run/f.sock");
+    let _listener =
+        platform::socket::CoreListener::bind(&platform::CoreAddress::Socket(socket.clone()), &lock)
+            .unwrap();
+    let mut spec = platform::fence::FenceSpec {
+        home: w.home.clone(),
+        worktree: work.clone(),
+        git_common_dir: work.join(".git"),
+        tmpdir: tmp.clone(),
+        allow_rw: vec![],
+        allow_ro: vec![],
+        deny: vec![],
+        socket: socket.clone(),
+    };
+    spec.protect(Agent::Codex, &folders);
+    let saved = "go on, don't run $(exit 1)";
+    for agent in [
+        Agent::Codex,
+        Agent::ClaudeCode,
+        Agent::Cursor,
+        Agent::Antigravity,
+    ] {
+        let l = checkpoint::launch::fenced(
+            agent,
+            &work,
+            saved,
+            "takeover",
+            &["cargo test".into(), "bad)*".into()],
+            &spec,
+        )
+        .unwrap();
+        assert!(l.starts && l.fenced);
+        assert_eq!(l.program, "/usr/bin/sandbox-exec");
+        assert!(
+            l.env
+                .contains(&("RONDUN_FENCE_SOCKET".into(), socket.display().to_string()))
+        );
+        assert!(
+            l.env
+                .contains(&("TMPDIR".into(), tmp.display().to_string()))
+        );
+        let script = fs::read_to_string(&l.script).unwrap();
+        assert!(script.ends_with(&format!("exec {}\n", l.line())));
+        let line = match agent {
+            Agent::ClaudeCode => {
+                fs::read_to_string(work.join(".rondun/fence/claude.json")).unwrap()
+            }
+            _ => script.clone(),
+        };
+        assert!(!line.contains("bad)*"));
+        match agent {
+            Agent::ClaudeCode => {
+                assert!(line.contains("Bash(cargo test:*)") && line.contains("SessionStart"))
+            }
+            Agent::Cursor => assert!(
+                line.contains("Bash(cargo test *)")
+                    && line.contains("GROK_CURSOR_HOOKS_ENABLED=false")
+            ),
+            Agent::Antigravity => assert!(
+                line.contains("command(cargo test)") && line.contains("--prompt-interactive")
+            ),
+            Agent::Codex => {
+                assert!(line.contains("danger-full-access") && !line.contains("cargo test"))
+            }
+        }
+        // Run a shell stand-in, never an installed tool.
+        let standin = work.join("fake");
+        fs::write(
+            &standin,
+            "#!/bin/sh\nfor last do :; done\nprintf '%s' \"$last\" > received\n",
+        )
+        .unwrap();
+        platform::set_executable(&standin, true).unwrap();
+        let fake = script.replacen(
+            &format!(" {} ", checkpoint::launch::program(agent)),
+            " ./fake ",
+            1,
+        );
+        assert_ne!(script, fake);
+        let out = Command::new("/bin/sh")
+            .args(["-c", &fake])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(fs::read_to_string(work.join("received")).unwrap(), saved);
+    }
+    fs::remove_file(socket).unwrap();
+}

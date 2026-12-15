@@ -1,0 +1,285 @@
+//! Handovers have a printable manual command. Only a wrapped command may be
+//! started automatically. The script contains the fixed prompt, never the conversation.
+use crate::handover::{DIR, TAKEOVER_VAR};
+use FenceRefusal::ProbeFailed;
+use platform::fence::{FenceSpec, wrap};
+use rules::{ClosedList, fence::FenceRefusal, session::Agent};
+use serde_json::json;
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub starts: bool,
+    pub note: Option<String>,
+    pub fenced: bool,
+    pub script: PathBuf,
+}
+
+fn quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:@".contains(c))
+    {
+        word.into()
+    } else {
+        format!("'{}'", word.replace('\'', "'\"'\"'"))
+    }
+}
+
+impl Launch {
+    pub fn line(&self) -> String {
+        let mut parts = Vec::new();
+        if self.fenced {
+            parts.push("/usr/bin/env -i".into());
+        }
+        parts.extend(self.env.iter().map(|(k, v)| format!("{k}={}", quote(v))));
+        parts.push(quote(&self.program));
+        parts.extend(self.args.iter().map(|s| quote(s)));
+        parts.join(" ")
+    }
+}
+
+pub fn program(agent: Agent) -> &'static str {
+    match agent {
+        Agent::ClaudeCode => "claude",
+        Agent::Codex => "codex",
+        Agent::Cursor => "grok",
+        Agent::Antigravity => "agy",
+    }
+}
+
+/// For --print only. Keep the tool's own sandbox when the outer fence is absent.
+pub fn manual(agent: Agent, folder: &Path, prompt: &str, takeover: &str) -> Launch {
+    let mut env = vec![(TAKEOVER_VAR.to_owned(), takeover.to_owned())];
+    let mut args = Vec::new();
+    let mut note = None;
+    match agent {
+        Agent::ClaudeCode => {}
+        Agent::Codex => args.extend([
+            "--cd".into(),
+            folder.to_string_lossy().into_owned(),
+            "--sandbox".into(),
+            "workspace-write".into(),
+        ]),
+        Agent::Cursor => {
+            note = Some("Continue opens Grok Build's terminal, not its app.".into());
+            env.push(("GROK_AUTO_PERMISSION_MODE".into(), "0".into()));
+            for source in ["CLAUDE", "CURSOR"] {
+                for kind in ["AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS", "SESSIONS"] {
+                    env.push((format!("GROK_{source}_{kind}_ENABLED"), "false".into()));
+                }
+            }
+        }
+        Agent::Antigravity => args.push("--prompt-interactive".into()),
+    }
+    args.push(prompt.into());
+    Launch {
+        program: program(agent).into(),
+        args,
+        env,
+        starts: true,
+        note,
+        fenced: false,
+        script: folder.join(DIR).join("start.sh"),
+    }
+}
+
+fn text(path: &Path) -> Result<&str, FenceRefusal> {
+    path.to_str().ok_or(ProbeFailed)
+}
+
+fn permitted(commands: &[String]) -> impl Iterator<Item = &str> {
+    commands.iter().map(String::as_str).filter(|c| {
+        !c.is_empty()
+            && !c.starts_with('-')
+            && c.trim() == *c
+            && c.chars()
+                .all(|c| c.is_ascii_alphanumeric() || " -_/.:=".contains(c))
+    })
+}
+
+fn settings(agent: Agent, commands: &[String], spec: &FenceSpec) -> Result<String, FenceRefusal> {
+    let mut hooks = json!({});
+    let binary = std::env::current_exe().map_err(|_| ProbeFailed)?;
+    let cmd = quote(text(&binary)?);
+    for event in [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolBatch",
+        "Stop",
+        "StopFailure",
+        "SessionEnd",
+    ] {
+        let mut entry = json!({"hooks":[{"type":"command","command":format!("{cmd} hook {event} --agent {}",agent.as_str()),"timeout":5}]});
+        if event == "PreToolUse" {
+            entry["matcher"] = json!("Edit|Write|MultiEdit|NotebookEdit");
+        }
+        hooks[event] = json!([entry]);
+    }
+    let allow: Vec<_> = permitted(commands)
+        .map(|c| format!("Bash({c}:*)"))
+        .collect();
+    let deny: Vec<_> = spec
+        .deny
+        .iter()
+        .map(|p| format!("Read(/{}/**)", p.display()))
+        .collect();
+    let contents = json!({"permissions":{"allow":allow,"deny":deny},"hooks":hooks,"sandbox":{"enabled":false},"enabledPlugins":{}});
+    let dir = spec.worktree.join(".rondun/fence");
+    if !dir.exists() {
+        std::fs::create_dir(&dir).map_err(|_| ProbeFailed)?;
+    }
+    if dir.canonicalize().map_err(|_| ProbeFailed)? != dir {
+        return Err(ProbeFailed);
+    }
+    let file = dir.join("claude.json");
+    platform::replace_file(&file, contents.to_string().as_bytes()).map_err(|_| ProbeFailed)?;
+    Ok(text(&file)?.into())
+}
+
+fn recipe(
+    agent: Agent,
+    folder: &Path,
+    prompt: &str,
+    takeover: &str,
+    allowed: &[String],
+    spec: &FenceSpec,
+) -> Result<Launch, FenceRefusal> {
+    let mut l = manual(agent, folder, prompt, takeover);
+    l.env
+        .push(("RONDUN_FENCE_SOCKET".into(), text(&spec.socket)?.into()));
+    l.args.clear();
+    match agent {
+        Agent::ClaudeCode => {
+            l.args.extend([
+                "--strict-mcp-config".into(),
+                "--setting-sources".into(),
+                String::new(),
+                "--settings".into(),
+                settings(agent, allowed, spec)?,
+            ]);
+        }
+        Agent::Codex => {
+            l.args.extend([
+                "--cd".into(),
+                text(folder)?.into(),
+                "--sandbox".into(),
+                "danger-full-access".into(),
+            ]);
+            for setting in [
+                "mcp_servers={}",
+                "plugins={}",
+                "notify=[]",
+                "features.hooks=true",
+            ] {
+                l.args.extend(["-c".into(), setting.into()]);
+            }
+        }
+        Agent::Cursor => {
+            l.args.extend(
+                [
+                    "--sandbox",
+                    "disabled",
+                    "--no-memory",
+                    "--disable-web-search",
+                    "--allow",
+                    "Edit(./**)",
+                    "--allow",
+                    "Write(./**)",
+                ]
+                .map(str::to_owned),
+            );
+            for c in permitted(allowed) {
+                l.args.extend([
+                    "--allow".into(),
+                    format!("Bash({c})"),
+                    "--allow".into(),
+                    format!("Bash({c} *)"),
+                ]);
+            }
+        }
+        Agent::Antigravity => {
+            let allow: Vec<_> = permitted(allowed)
+                .map(|c| format!("command({c})"))
+                .collect();
+            l.args.extend([
+                "--settings".into(),
+                json!({"permissions":{"allow":allow}}).to_string(),
+                "--prompt-interactive".into(),
+            ]);
+        }
+    }
+    l.args.push(prompt.into());
+    Ok(l)
+}
+
+/// Require a live private socket and the same canonical folder the profile grants.
+pub fn fenced(
+    agent: Agent,
+    folder: &Path,
+    prompt: &str,
+    takeover: &str,
+    allowed: &[String],
+    spec: &FenceSpec,
+) -> Result<Launch, FenceRefusal> {
+    let handoff = folder.join(DIR);
+    if folder != spec.worktree || handoff.canonicalize().map_err(|_| ProbeFailed)? != handoff {
+        return Err(ProbeFailed);
+    }
+    let mut l = recipe(agent, folder, prompt, takeover, allowed, spec)?;
+    let mut inner = Command::new(&l.program);
+    inner.args(&l.args).envs(l.env.iter().map(|(k, v)| (k, v)));
+    let wrapped = wrap(spec, inner)?;
+    l.program = wrapped.get_program().to_str().ok_or(ProbeFailed)?.into();
+    l.args = wrapped
+        .get_args()
+        .map(|v| v.to_str().map(str::to_owned).ok_or(ProbeFailed))
+        .collect::<Result<_, _>>()?;
+    l.env = wrapped
+        .get_envs()
+        .filter_map(|(k, v)| Some((k, v?)))
+        .map(|(k, v)| {
+            Ok((
+                k.to_str().ok_or(ProbeFailed)?.into(),
+                v.to_str().ok_or(ProbeFailed)?.into(),
+            ))
+        })
+        .collect::<Result<_, _>>()?;
+    l.fenced = true;
+    let script = format!(
+        "#!/bin/sh\nset -eu\ncd {}\nexec {}\n",
+        quote(text(folder)?),
+        l.line()
+    );
+    platform::replace_private_file(&l.script, script.as_bytes()).map_err(|_| ProbeFailed)?;
+    platform::set_executable(&l.script, true).map_err(|_| ProbeFailed)?;
+    Ok(l)
+}
+#[cfg(test)]
+mod launch_regressions {
+    use super::*;
+    #[test]
+    fn grok_launch_turns_off_cursor_loaders_too() {
+        let l = manual(Agent::Cursor, Path::new("/w"), "continue", "id");
+        for kind in ["AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS", "SESSIONS"] {
+            assert!(
+                l.env
+                    .contains(&(format!("GROK_CURSOR_{kind}_ENABLED"), "false".into()))
+            );
+        }
+    }
+    #[test]
+    fn antigravity_launch_starts() {
+        let l = manual(Agent::Antigravity, Path::new("/w"), "continue", "id");
+        assert!(l.starts);
+        assert!(l.args.contains(&"--prompt-interactive".to_owned()));
+    }
+}

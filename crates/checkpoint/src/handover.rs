@@ -344,6 +344,8 @@ pub fn prompt(old_tool: &str, new_worktree: bool) -> String {
     format!(
         "Another coding agent ({old_tool}) started this work in this directory and was stopped before it finished. You are continuing it. {place} What it left for you is in `{DIR}/`: read every file there first (summary.md, then commands.md and conversation.md). Read {PLAN_FILE} before anything else, if it is there.
 
+When started with `{DIR}/start.sh`, other tools' folders are closed.
+
 Before you change any file:
 1. Write `{DIR}/{RESTATED}` with these headings: `## Goal`, `## Plan`, `## Done`, `## Failed`, `## Next`, `## Tests`. Under them put the goal, which steps of the plan are left, in your words, and what you would change (only when {PLAN_FILE} is there), what is done, what failed, and what is next, with every requirement you know of, including each one from the person's messages.
 2. Run the tests, and under `## Tests` write the result as their output shows it (not the exit code).
@@ -505,94 +507,6 @@ fn exclude(top: &Path) -> std::io::Result<()> {
     let tmp = file.with_extension("rondun.tmp");
     std::fs::write(&tmp, new)?;
     std::fs::rename(&tmp, &file)
-}
-
-/// How to start a tool on the handover.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Launch {
-    pub program: String,
-    pub args: Vec<String>,
-    pub env: Vec<(String, String)>,
-    /// Whether the command starts an interactive session. If not, it is only printed.
-    pub starts: bool,
-    /// A line for the person, when the tool can't be started from here.
-    pub note: Option<String>,
-}
-
-impl Launch {
-    /// The command as one line to copy.
-    pub fn line(&self) -> String {
-        let quote = |a: &str| {
-            if a.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_./=:@".contains(c))
-            {
-                a.to_owned()
-            } else {
-                format!("'{}'", a.replace('\'', "'\\''"))
-            }
-        };
-        let mut parts: Vec<String> = self
-            .env
-            .iter()
-            .map(|(k, v)| format!("{k}={}", quote(v)))
-            .collect();
-        parts.push(self.program.clone());
-        parts.extend(self.args.iter().map(|a| quote(a)));
-        parts.join(" ")
-    }
-}
-
-/// The command that starts `agent` in `folder` with `prompt` and the takeover's id.
-pub fn launch(agent: Agent, folder: &Path, prompt: &str, takeover: &str) -> Launch {
-    let mut env = vec![(TAKEOVER_VAR.to_owned(), takeover.to_owned())];
-    let folder = folder.to_string_lossy().into_owned();
-    match agent {
-        Agent::ClaudeCode => Launch {
-            program: "claude".into(),
-            args: vec![prompt.to_owned()],
-            env,
-            starts: true,
-            note: None,
-        },
-        Agent::Codex => Launch {
-            program: "codex".into(),
-            args: vec![
-                "--cd".into(),
-                folder,
-                "--sandbox".into(),
-                "workspace-write".into(),
-                prompt.to_owned(),
-            ],
-            env,
-            starts: true,
-            note: None,
-        },
-        Agent::Cursor => {
-            // Grok Build reads Claude's and Cursor's settings by default, including Claude's
-            // permission mode; the takeover test found it then approves commands on its own.
-            env.push(("GROK_AUTO_PERMISSION_MODE".into(), "0".into()));
-            for v in ["AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS", "SESSIONS"] {
-                env.push((format!("GROK_CLAUDE_{v}_ENABLED"), "false".into()));
-            }
-            Launch {
-                program: "grok".into(),
-                args: vec![prompt.to_owned()],
-                env,
-                starts: true,
-                note: None,
-            }
-        }
-        Agent::Antigravity => Launch {
-            program: "agy".into(),
-            args: vec!["-p".into(), prompt.to_owned()],
-            env,
-            starts: false,
-            note: Some(
-                "Antigravity: open this folder and paste the prompt from .rondun/handoff/prompt.txt, or run the line below for a headless run."
-                    .into(),
-            ),
-        },
-    }
 }
 
 #[cfg(test)]
@@ -865,7 +779,7 @@ mod tests {
             Agent::Cursor,
             Agent::Antigravity,
         ] {
-            let l = launch(a, Path::new("/w"), "go on", "t-1");
+            let l = crate::launch::manual(a, Path::new("/w"), "go on", "t-1");
             assert!(l.env.contains(&(TAKEOVER_VAR.into(), "t-1".into())));
             assert!(l.line().contains("'go on'"), "{}", l.line());
         }
