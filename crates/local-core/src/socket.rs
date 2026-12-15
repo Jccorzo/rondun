@@ -168,6 +168,41 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
         surface: Surface::App,
     };
     let local = match &c.routes {
+        Some(routes)
+            if matched
+                .as_ref()
+                .is_some_and(|m| m.route.name == "local_continue_start") =>
+        {
+            // Git and checkpoint I/O can take seconds. Leave the socket runtime free
+            // to handle hooks and drive the existing client during a team download.
+            let facts = routes.facts.clone();
+            let server = c.server.clone();
+            let body = req.body.clone();
+            let path = req.path.clone();
+            let method = req.method;
+            tokio::task::spawn_blocking(move || {
+                facts.continue_with_server(
+                    &ApiCall {
+                        method,
+                        path: &path,
+                        body: body.as_ref(),
+                        surface: Surface::App,
+                    },
+                    server.as_ref(),
+                )
+            })
+            .await
+            .unwrap_or_else(|_| {
+                Some(crate::local::ApiAnswer {
+                    status: 500,
+                    body: serde_json::to_value(ErrorBody::from_refusal(
+                        &Refusal::new(Code::Internal),
+                        None,
+                    ))
+                    .unwrap(),
+                })
+            })
+        }
         Some(routes) => routes.answer(&call),
         None => None,
     }

@@ -1,5 +1,5 @@
 //! Shared continue engine used by `local_continue_start` (desktop app) and
-//! `rondun continue` / `rondun fence probe` (CLI).
+//! `rondun continue` (CLI).
 //!
 //! One path prepares a takeover from a stop or session (creating a local work item if the session
 //! never triggered an edit-path hook), restores the checkpoint into a fresh git worktree, writes
@@ -13,7 +13,7 @@ use api::views::FenceView;
 use api::{LaunchId, Time};
 use checkpoint::facts::ItemRef;
 use checkpoint::git::Repo;
-use checkpoint::handover::{self, Handover};
+use checkpoint::handover;
 use checkpoint::launch;
 use checkpoint::redact::Redactor;
 use checkpoint::{CheckpointMode, Saved, Shelf, Take, restore, transcript};
@@ -22,7 +22,9 @@ use platform::socket::CoreListener;
 use platform::{CoreAddress, Folders, Os};
 use rules::fence::{self, FenceRefusal, FenceSupport};
 use rules::launch::LaunchMove;
-use rules::session::{Agent, PauseReason, SessionWord};
+#[cfg(test)]
+use rules::session::PauseReason;
+use rules::session::{Agent, SessionWord};
 use rules::stop::StopKind;
 use rules::takeover::TakeoverReason;
 use rules::{ClosedList, Code, Millis, Refusal};
@@ -322,14 +324,13 @@ fn prepare_fence(
     })
 }
 
-fn unique_worktree(repo: &Repo, saved: &Saved) -> (PathBuf, String) {
+fn unique_worktree(repo: &Repo, session: &str, seq: i64) -> (PathBuf, String) {
     let name = repo
         .top
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "work".into());
-    let short: String = saved.facts.session.chars().take(8).collect();
-    let seq = saved.seq();
+    let short: String = session.chars().take(8).collect();
     let base_branch = format!("rondun/continue-{short}-{seq}");
     let base_dir = repo
         .top
@@ -368,13 +369,13 @@ fn branch_exists(repo_dir: &Path, branch: &str) -> bool {
 }
 
 fn fallback_checkpoint(
-    store: &mut Store,
+    local: &StoreLocal,
     shelf: &Shelf,
     session: &store::SessionRow,
     now: Millis,
 ) -> Result<Saved, Refusal> {
-    let checkouts = store
-        .checkouts(&session.repository_id, now)
+    let checkouts = local
+        .with(|store, t| store.checkouts(&session.repository_id, t))
         .unwrap_or_default();
     let folder = checkouts
         .iter()
@@ -398,273 +399,112 @@ fn fallback_checkpoint(
             "No saved checkpoint for this session, and its folder is not a git repository.",
         )
     })?;
-    let prompts = store.prompts(&session.id, now).unwrap_or_default();
-    let item = store
-        .held_claim(&session.id, now)
-        .ok()
-        .flatten()
-        .and_then(|c| {
-            store.item(&c.item_id, now).ok().map(|i| ItemRef {
-                id: i.id,
-                number: i.number,
-                title: Some(i.title),
-            })
-        });
+    let (prompts, item) = local.with(|s, t| {
+        (
+            s.prompts(&session.id, t).unwrap_or_default(),
+            held_item(s, &session.id, t),
+        )
+    });
     let redactor = Redactor::for_checkout(&repo.top);
-    shelf
-        .take(Take {
-            session: &session.id,
-            agent: session.agent,
-            item,
-            mode: CheckpointMode::Code,
-            now,
-            folder: &repo.top,
-            transcript_path: None,
-            hook_prompts: prompts,
-            redactor: &redactor,
-            plan: None,
-        })
-        .map_err(|e| {
-            Refusal::with_message(
-                Code::Unavailable,
-                format!("Could not snapshot this session before continuing: {e}."),
-            )
-        })
+    let attempt = shelf.take(Take {
+        session: &session.id,
+        agent: session.agent,
+        item,
+        mode: CheckpointMode::Code,
+        now,
+        folder: &repo.top,
+        transcript_path: None,
+        hook_prompts: prompts,
+        redactor: &redactor,
+        plan: None,
+    });
+    // The stop hook saves in another process. Wait for its atomic rename without
+    // holding the store lock, so normal hook traffic can keep going.
+    if matches!(attempt, Err(checkpoint::TakeError::Busy)) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            if let Some(saved) = shelf.newest(&session.id, now) {
+                return Ok(saved);
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+    attempt.map_err(|e| {
+        Refusal::with_message(
+            Code::Unavailable,
+            format!("Could not snapshot this session before continuing: {e}."),
+        )
+    })
 }
 
-/// Runs `POST /v0/local/continue/start` inside the core's Tokio runtime:
-/// resolves the stop/session, reuses an active running launch if present, ensures an item &
-/// takeover offer exist, restores the checkpoint into a fresh git worktree, writes
-/// `.rondun/handoff/` (including any linked project plan), writes `start.sh` using the target
-/// provider's own sandbox and flags, and returns `{ launch, script, folder }`.
+mod prepare;
+pub use prepare::{Prepared, Request, Source, held_item, of_this_repository, prepare};
+
 pub fn start_local(
     local: Arc<StoreLocal>,
     folders: &Folders,
     req: &ContinueStart,
     now: Millis,
 ) -> Result<ContinueStarted, (Refusal, Option<Box<Current>>)> {
-    let (session_id, agent, reason) = match req {
-        ContinueStart::Stop { stop, with } => {
-            let st = local
-                .with(|s, t| s.stop(stop.as_str(), t))
-                .map_err(|e| (store_refusal(e), None))?;
-            let reason = match st.kind.known() {
-                Some(StopKind::Limit | StopKind::Billing) => TakeoverReason::Limit,
-                Some(StopKind::LeaseRanOut) => TakeoverReason::Expired,
-                _ => TakeoverReason::Person,
-            };
-            (st.session.0, with.0, reason)
-        }
-        ContinueStart::Session { session, with } => {
-            let s = local
-                .with(|st, t| st.session(session.as_str(), t))
-                .map_err(|e| (store_refusal(e), None))?;
-            let reason = match (s.word, s.pause_reason) {
-                (SessionWord::Stopped, Some(PauseReason::RateLimit | PauseReason::Billing)) => {
-                    TakeoverReason::Limit
-                }
-                (SessionWord::Quiet, _) => TakeoverReason::Expired,
-                _ => TakeoverReason::Person,
-            };
-            (s.id, with.0, reason)
-        }
-    };
+    start_with_server(&local, folders, None, req, now).map_err(|e| (e, None))
+}
 
-    // Reuse an already-running fenced launch for the same session & target provider so double
-    // clicks never spawn duplicate worktrees.
-    if let Ok(Some(existing)) = local.with(|s, t| s.active_launch_for_session(&session_id, t)) {
-        let script = PathBuf::from(&existing.folder)
-            .join(handover::DIR)
-            .join("start.sh");
+pub(crate) fn start_with_server(
+    local: &StoreLocal,
+    folders: &Folders,
+    server: Option<&crate::net::Server>,
+    req: &ContinueStart,
+    now: Millis,
+) -> Result<ContinueStarted, Refusal> {
+    let (session_id, agent) = match req {
+        ContinueStart::Stop { stop, with } => {
+            let stop = local
+                .with(|s, t| s.stop(stop.as_str(), t))
+                .map_err(store_refusal)?;
+            (stop.session.0, with.0)
+        }
+        ContinueStart::Session { session, with } => (session.0.clone(), with.0),
+    };
+    if let Some(existing) = local
+        .with(|s, t| s.active_launch_for_session(&session_id, t))
+        .map_err(store_refusal)?
+    {
+        let folder = PathBuf::from(&existing.folder);
+        let script = folder.join(handover::DIR).join("start.sh");
         if existing.agent == agent && script.is_file() {
             return Ok(ContinueStarted {
                 launch: LaunchId::new(existing.id),
-                script: script.to_string_lossy().into_owned(),
                 folder: existing.folder,
+                script: script.to_string_lossy().into_owned(),
             });
         }
         if existing.session.is_none() {
-            let _ = local.with(|s, t| s.move_launch(&existing.id, LaunchMove::End, t));
+            local
+                .with(|s, t| s.move_launch(&existing.id, LaunchMove::End, t))
+                .map_err(store_refusal)?;
         }
     }
-
-    let session = local
-        .with(|s, t| s.session(&session_id, t))
-        .map_err(|e| (store_refusal(e), None))?;
-    if !session.state.is_open() {
-        return Err((
-            Refusal::with_message(
-                Code::WrongState,
-                "This session has already ended or been continued.",
-            ),
-            None,
-        ));
-    }
-
-    let shelf = Shelf::new(folders.checkpoints());
-    let saved = match shelf.newest(&session_id, now) {
-        Some(s) => s,
-        None => local
-            .with(|s, t| fallback_checkpoint(s, &shelf, &session, t))
-            .map_err(|r| (r, None))?,
-    };
-
-    // Ensure the session holds a local item so we can offer a takeover even if the agent never
-    // emitted edit-path hooks (for example Codex shell/sub-worktree edits).
-    let item_id = local
-        .with(|s, t| s.ensure_session_item(&session_id, t))
-        .map_err(|e| (store_refusal(e), None))?;
-
-    let takeover = local
-        .with(|s, t| s.offer_takeover(&item_id, &session_id, reason, t))
-        .map_err(|e| (store_refusal(e), None))?;
-
-    // Discover the source git repository and restore the checkpoint into a fresh worktree.
-    let source_folder = PathBuf::from(&saved.facts.folder);
-    let source_repo = Repo::discover(&source_folder)
-        .ok()
-        .or_else(|| {
-            let checkouts = local
-                .with(|s, t| s.checkouts(&session.repository_id, t))
-                .unwrap_or_default();
-            checkouts
-                .into_iter()
-                .map(PathBuf::from)
-                .find_map(|p| Repo::discover(&p).ok())
-        })
-        .ok_or_else(|| {
-            (
-                Refusal::with_message(
-                    Code::Unavailable,
-                    "The repository folder for this session could not be found on disk.",
-                ),
-                None,
-            )
-        })?;
-
-    let (worktree_dir, branch) = unique_worktree(&source_repo, &saved);
-    let base = saved.facts.code.base.as_deref().ok_or_else(|| {
-        (
-            Refusal::with_message(
-                Code::WrongState,
-                "The saved checkpoint has no base commit to restore.",
-            ),
-            None,
-        )
-    })?;
-    restore::into_worktree(
-        &source_repo.top,
-        &saved.bundle(),
-        base,
-        &worktree_dir,
-        &branch,
-    )
-    .map_err(|e| {
-        (
-            Refusal::with_message(
-                Code::Unavailable,
-                format!("Could not restore the checkpoint into a new worktree: {e}."),
-            ),
-            None,
-        )
-    })?;
-
-    let folder = worktree_dir.canonicalize().map_err(|e| {
-        (
-            Refusal::with_message(Code::Unavailable, format!("Worktree path error: {e}.")),
-            None,
-        )
-    })?;
-
-    // Build and write the handover files (including any linked project plan file).
-    let old_agent = Agent::parse(&saved.facts.agent);
-    let conversation = match (&saved.facts.transcript, old_agent) {
-        (Some(path), Some(a)) => transcript::read(a, Path::new(path)),
-        _ => Err(saved
-            .facts
-            .conversation_note
-            .clone()
-            .unwrap_or_else(|| "no conversation file was recorded".into())),
-    };
-    let linked_plan = saved.plan().or_else(|| {
-        local.with(|s, t| {
-            crate::files::views::session_plan(s, folders, &session_id, t)
-                .ok()
-                .and_then(|p| p.markdown)
-        })
-    });
-    let redactor = Redactor::for_checkout(&folder);
-    let h: Handover = handover::build(
-        &handover::Context {
-            facts: &saved.facts,
-            conversation,
-            drift: None,
-            folder: &folder,
-            plan: linked_plan.as_deref(),
+    let work = prepare(
+        local,
+        folders,
+        server,
+        Request {
+            source: Source::Click(&session_id),
+            here: false,
+            worktree: None,
+            start: Some(agent),
         },
-        &redactor,
-    );
-    handover::write(&folder, &h).map_err(|e| {
-        (
-            Refusal::with_message(
-                Code::Unavailable,
-                format!("Could not write the handover files: {e}."),
-            ),
-            None,
-        )
-    })?;
-
-    // Mirror the project's shared docs & plans into `<worktree>/.rondun/files/<project>/` so the
-    // continued session sees them inside its workspace right away.
-    local.with(|s, t| {
-        let _ = crate::files::mirror::sync_checkout_for_repository(
-            s,
-            folders,
-            &session.repository_id,
-            &folder,
-            t,
-        );
-    });
-
-    // Verify the target provider is installed, then write a direct start.sh using the tool's own
-    // sandbox and flags (no outer Seatbelt/bwrap fence, so existing logins stay intact).
-    let exe = find_executable(agent).ok_or_else(|| {
-        (
-            Refusal::with_message(
-                Code::NotAllowed,
-                format!(
-                    "{} was not found on this computer. Install it and try again.",
-                    agent.label()
-                ),
-            ),
-            None,
-        )
-    })?;
-
-    let command =
-        launch::direct(agent, &folder, &h.prompt, &takeover.id, exe.parent()).map_err(|e| {
-            (
-                Refusal::with_message(
-                    Code::Unavailable,
-                    format!("Could not write the launch script: {e}."),
-                ),
-                None,
-            )
-        })?;
-
-    let launch_id = store::new_id();
-    let folder_str = folder.to_string_lossy().into_owned();
-    let launch_row = local
-        .with(|s, t| {
-            s.prepare_direct_launch(&launch_id, &takeover.id, agent, &folder_str, t)?;
-            s.move_launch(&launch_id, LaunchMove::Start, t)
-        })
-        .map_err(|e| (store_refusal(e), None))?;
-
+        now,
+    )?;
     Ok(ContinueStarted {
-        launch: LaunchId::new(launch_row.id),
-        script: command.script.to_string_lossy().into_owned(),
-        folder: folder_str,
+        launch: work.launch.ok_or_else(|| Refusal::new(Code::WrongState))?,
+        script: work
+            .folder
+            .join(handover::DIR)
+            .join("start.sh")
+            .to_string_lossy()
+            .into_owned(),
+        folder: work.folder.to_string_lossy().into_owned(),
     })
 }
 

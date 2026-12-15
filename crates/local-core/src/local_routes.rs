@@ -81,8 +81,15 @@ pub trait MachineFacts: Send + Sync {
         None
     }
 
-    /// Local stops, machine settings, and one-click fenced continue routes (`C1`/`C3`).
-    fn continue_route(&self, _call: &ApiCall<'_>) -> Option<ApiAnswer> {
+    /// Local stops, machine settings, and one-click Continue routes.
+    fn continue_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        self.continue_with_server(call, None)
+    }
+    fn continue_with_server(
+        &self,
+        _call: &ApiCall<'_>,
+        _server: Option<&crate::net::Server>,
+    ) -> Option<ApiAnswer> {
         None
     }
 
@@ -438,7 +445,11 @@ impl MachineFacts for StoreLocal {
         Some(self.with(|s, now| session_answer(s, &folders, call, now)))
     }
 
-    fn continue_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+    fn continue_with_server(
+        &self,
+        call: &ApiCall<'_>,
+        server: Option<&crate::net::Server>,
+    ) -> Option<ApiAnswer> {
         let matched = api::routes::find(call.method, call.path)?;
         let param = |name: &str| matched.param(name).unwrap_or_default().to_owned();
         Some(match matched.route.name {
@@ -527,11 +538,10 @@ impl MachineFacts for StoreLocal {
                     ));
                 };
                 let now = self.with(|_, t| t);
-                match crate::continue_work::start_local(Arc::new(self.clone()), &folders, &req, now)
-                {
+                match crate::continue_work::start_with_server(self, &folders, server, &req, now) {
                     Ok(started) => ok(&started),
-                    Err((r, current)) => {
-                        let body = ErrorBody::from_refusal(&r, current.map(|c| *c));
+                    Err(r) => {
+                        let body = ErrorBody::from_refusal(&r, None);
                         json(body.http_status(), &body)
                     }
                 }
