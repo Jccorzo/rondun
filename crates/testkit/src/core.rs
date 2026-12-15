@@ -61,6 +61,11 @@ struct State {
     seq: i64,
     requests: Vec<SocketRequest>,
     connections: Vec<Writer>,
+    /// The weekly counts `local_ledger` answers, newest first.
+    weeks: Vec<api::views::LedgerWeek>,
+    /// Loop watches `local_ledger` lists.
+    loops: Vec<api::views::LoopView>,
+    settings: api::local::MachineSettings,
     /// Answers held back: requests whose answer the test releases later.
     hold: bool,
     held: Vec<(Writer, SocketAnswer)>,
@@ -279,6 +284,15 @@ impl FakeCore {
                 seq: 0,
                 requests: Vec::new(),
                 connections: Vec::new(),
+                weeks: Vec::new(),
+                loops: Vec::new(),
+                settings: api::local::MachineSettings {
+                    version: 0,
+                    continue_with: rules::settings::ContinueWith::Ask.into(),
+                    team_features: rules::settings::TeamFeatures::Off.into(),
+                    share_counts: rules::settings::ShareCounts::Off.into(),
+                    pilot_phase: rules::settings::PilotPhase::None.into(),
+                },
                 hold: false,
                 held: Vec::new(),
             }),
@@ -382,6 +396,36 @@ impl FakeCore {
             .count() as u32;
         drop(s);
         self.event(FeedKind::Session, session);
+    }
+
+    /// The weeks `local_ledger` answers, newest first.
+    pub fn set_weeks(&self, weeks: Vec<api::views::LedgerWeek>) {
+        self.state().weeks = weeks;
+    }
+
+    /// A session's loop watch, as the core's pass would leave it.
+    pub fn set_loop(
+        &self,
+        session: &str,
+        state: rules::ledger::LoopState,
+        signal: Option<rules::ledger::LoopSignal>,
+    ) {
+        let mut s = self.state();
+        s.loops.retain(|l| l.session.as_str() != session);
+        s.loops.push(api::views::LoopView {
+            session: SessionId::new(session),
+            state: state.into(),
+            signal: signal.map(Into::into),
+        });
+        drop(s);
+        self.event(FeedKind::Session, session);
+    }
+
+    /// The machine's pilot phase, as the server would set it.
+    pub fn set_pilot_phase(&self, phase: rules::settings::PilotPhase) {
+        let mut s = self.state();
+        s.settings.pilot_phase = phase.into();
+        s.settings.version += 1;
     }
 
     /// The takeovers offered and not yet accepted or cancelled.
@@ -701,6 +745,52 @@ impl FakeCore {
                 }
                 None => refuse(rules::Code::NotFound, "No such takeover.", None),
             },
+            "local_ledger" => ok(&api::local::LocalLedger {
+                server_time: now,
+                weeks: s.weeks.clone(),
+                loops: s.loops.clone(),
+            }),
+            "local_settings" => ok(&s.settings),
+            "local_loop_dismiss" | "local_session_pause_and_save" => {
+                use rules::ledger::{LoopMove, LoopState, loop_step};
+                let session = values.last().cloned().unwrap_or_default();
+                let mv = if route == "local_loop_dismiss" {
+                    LoopMove::Dismiss
+                } else {
+                    LoopMove::Pause
+                };
+                let Some(l) = s.loops.iter_mut().find(|l| l.session.as_str() == session) else {
+                    return refuse(rules::Code::NotFound, "No loop watch.", None);
+                };
+                let from = l.state.known().unwrap_or(LoopState::Clear);
+                match loop_step(from, mv) {
+                    Ok(LoopState::Pausing) => {
+                        l.state = LoopState::Paused.into();
+                        let view = l.clone();
+                        if let Some(b) = s.boards.get_mut(REPO)
+                            && let Some(v) =
+                                b.sessions.iter_mut().find(|v| v.id.as_str() == session)
+                        {
+                            v.word = SessionWord::Stopped.into();
+                            v.pause_reason = Some(PauseReason::Person.into());
+                            v.last_event_at = now;
+                        }
+                        ok(&One {
+                            server_time: now,
+                            view,
+                        })
+                    }
+                    Ok(to) => {
+                        l.state = to.into();
+                        let view = l.clone();
+                        ok(&One {
+                            server_time: now,
+                            view,
+                        })
+                    }
+                    Err(r) => refuse(r.code, &r.message, None),
+                }
+            }
             _ => refuse(
                 rules::Code::NotFound,
                 "The fake core doesn't answer this route.",
