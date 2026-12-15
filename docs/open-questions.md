@@ -225,8 +225,16 @@ H4. **Codex's limits.** `Stop` doesn't say why. A `PostModelRequest` with `statu
     Upgrade to Pro …", which pauses the session as a usage limit; then `SessionEnd`, and no
     `Stop`. Grok 1.0.112 retries a 429 for about 90 s, then sends `StopFailure` with `error:
     "rate_limit"`, which pauses it the same way.
+    *Checked 2026-12-15* on macOS with a loopback model and throwaway homes. Codex
+    0.177.4, Claude Code 2.1.347 and Grok 1.0.112 each reached a mock limit and
+    continued in both other tools. Claude Code sometimes exits before its
+    `StopFailure` handler finishes. The final assistant record then has
+    `isApiErrorMessage: true` and `error: "rate_limit"`. Antigravity has no mock
+    endpoint. Six more tests replayed its hooks, including a derived quota error.
+    The bench isolates each child and uses headless commands. It cannot check
+    sign-in or real notifications. Run `scripts/limit-check.sh` for those checks.
 H5. **Worktrees share a repository.** The hook names a repository by its cleaned `origin` address
-    (else `path:<top folder>`), read from `.git/config` without running git. Two worktrees of
+    (else `path:<main checkout>`), read from `.git/config` without running git. Two worktrees of
     one repository are then one repository, and edits of one file in both warn. If separate
     worktrees should not warn each other, key by the top folder as well.
 H6. **Hook budget and input size.** The hook answers within 2 s (0.7 s for a session end: Claude
