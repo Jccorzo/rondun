@@ -10,7 +10,7 @@ use desktop_model::props::LaneProps;
 use desktop_model::style::{Mark, StateStyle, Tone};
 use gpui_kit::component::{Icon, IconName, h_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, App, Div, ElementId, Image, ImageFormat, IntoElement,
+    Animation, AnimationExt as _, App, Div, ElementId, FontWeight, Image, ImageFormat, IntoElement,
     ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, img, prelude::*,
     pulsating_between, px, relative, svg,
 };
@@ -305,6 +305,79 @@ impl RenderOnce for UiIcon {
             .size(n)
             .text_color(tint)
             .into_any_element()
+    }
+}
+
+/// Deterministic tinted monogram tile for a project (`RO`, `RS`, `HU`, `LI`, `CL`).
+#[derive(Clone, Debug, IntoElement)]
+#[cfg_attr(feature = "hot-ui", derive(hot_ui::HotWidget))]
+pub struct ProjectBadge {
+    pub name: String,
+    pub size: f32,
+}
+
+impl ProjectBadge {
+    pub fn new(name: impl Into<String>, size: f32) -> ProjectBadge {
+        ProjectBadge {
+            name: name.into(),
+            size,
+        }
+    }
+}
+
+fn project_monogram(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.len() >= 2 {
+        let a = words[0].chars().next().unwrap_or('P');
+        let b = words[1].chars().next().unwrap_or(' ');
+        format!("{a}{b}").to_uppercase()
+    } else if let Some(w) = words.first() {
+        let mut chars = w.chars();
+        match (chars.next(), chars.next()) {
+            (Some(a), Some(b)) => format!("{a}{b}").to_uppercase(),
+            (Some(a), None) => a.to_uppercase().to_string(),
+            _ => "P".into(),
+        }
+    } else {
+        "P".into()
+    }
+}
+
+impl RenderOnce for ProjectBadge {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = brand::palette(cx);
+        let (bg, fg) = brand::project_badge_colors(&self.name, pal.dark);
+        let radius = if self.size <= 20. {
+            px(5.)
+        } else if self.size <= 26. {
+            px(6.)
+        } else {
+            px(8.)
+        };
+        let font = if self.size <= 17. {
+            px(8.5)
+        } else if self.size <= 20. {
+            px(9.5)
+        } else if self.size <= 26. {
+            px(10.5)
+        } else {
+            px(12.)
+        };
+        div()
+            .flex_none()
+            .size(px(self.size))
+            .rounded(radius)
+            .bg(c(bg))
+            .text_color(c(fg))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(font)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(project_monogram(&self.name))
     }
 }
 

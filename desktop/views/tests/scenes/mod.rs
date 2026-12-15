@@ -35,6 +35,8 @@ pub struct FakeFiles {
     pub projects: Vec<Value>,
     /// Each project's files, by project id.
     pub lists: Vec<(String, Vec<Value>)>,
+    /// Optional override for `GET /v0/local/repositories`.
+    pub repositories: Option<Vec<Value>>,
 }
 
 /// The project folder's path in the scenes.
@@ -150,6 +152,12 @@ impl FakeFiles {
         body: Option<&Value>,
     ) -> Option<(u16, Value)> {
         let now = api::examples::NOW.0;
+        if method == api::Method::Get
+            && path == "/v0/local/repositories"
+            && let Some(repos) = &self.repositories
+        {
+            return Some((200, json!({"server_time": now, "repositories": repos})));
+        }
         if method == api::Method::Get && path == "/v0/local/sessions/summary" {
             return Some((
                 200,
@@ -831,6 +839,9 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("work-with-plan", work_with_plan()),
         ("now-files-need-you", now_files_need_you()),
         ("new-plan-modal", new_plan_modal()),
+        ("projects-multi", projects_multi()),
+        ("new-project-modal", new_project_modal()),
+        ("settings-repositories", settings_repositories()),
     ]
 }
 
@@ -1019,5 +1030,145 @@ pub fn new_plan_modal() -> Scene {
         "Verify Stripe webhook signature\nAdd exponential backoff queue for failed deliveries\nWrite integration tests for retry exhaustion"
             .into(),
     ));
+    s
+}
+
+fn multi_projects_data() -> (Vec<Value>, Vec<Value>) {
+    let mut team_proj = project("ok");
+    team_proj["project"] = json!({"id": PROJECT, "name": "hushrun"});
+    team_proj["team"] = "7ea70000-0000-4000-8000-000000000002".into();
+    team_proj["counts"]["files"] = 4.into();
+    team_proj["repositories"] = json!([
+        {"id": REPO, "name": "hushrun", "home": "team"},
+        {"id": "2e900000-0000-4000-8000-000000000002", "name": "cloud", "home": "team"}
+    ]);
+    team_proj["repository_details"] = json!([
+        {
+            "id": REPO,
+            "name": "hushrun",
+            "home": "team",
+            "is_git": true,
+            "remote": "github.com/acme/hushrun",
+            "checkouts": ["/Users/ana/Code/hushrun", "/Users/ana/Code/hushrun/wt/ci"],
+            "cloud_agents": ["claude-code", "codex"]
+        },
+        {
+            "id": "2e900000-0000-4000-8000-000000000002",
+            "name": "cloud",
+            "home": "team",
+            "is_git": true,
+            "remote": "github.com/acme/cloud",
+            "checkouts": ["/Users/ana/Code/cloud"],
+            "cloud_agents": []
+        }
+    ]);
+
+    let mut local_rondun = machine_project();
+    local_rondun["project"] =
+        json!({"id": "9a0e0000-0000-4000-8000-000000000002", "name": "rondun"});
+    local_rondun["folder"] = "/Users/ana/rondun/projects/rondun".into();
+    local_rondun["counts"]["files"] = 3.into();
+    local_rondun["shortcuts"] = json!([]);
+    local_rondun["repositories"] = json!([{"id": "2e900000-0000-4000-8000-000000000003", "name": "rondun", "home": "machine"}]);
+
+    let mut local_server = machine_project();
+    local_server["project"] =
+        json!({"id": "9a0e0000-0000-4000-8000-000000000003", "name": "rondun-server"});
+    local_server["folder"] = "/Users/ana/rondun/projects/rondun-server".into();
+    local_server["counts"]["files"] = 0.into();
+    local_server["shortcuts"] = json!([]);
+    local_server["repositories"] = json!([
+        {"id": "2e900000-0000-4000-8000-000000000004", "name": "rondun-server", "home": "machine"}
+    ]);
+
+    let mut local_lignun = machine_project();
+    local_lignun["project"] =
+        json!({"id": "9a0e0000-0000-4000-8000-000000000004", "name": "lignun"});
+    local_lignun["folder"] = "/Users/ana/rondun/projects/lignun".into();
+    local_lignun["counts"]["files"] = 1.into();
+    local_lignun["shortcuts"] = json!([]);
+    local_lignun["repositories"] = json!([{"id": "2e900000-0000-4000-8000-000000000005", "name": "lignun", "home": "machine"}]);
+
+    let repos = vec![
+        json!({
+            "folder": "/Users/ana/Code/hushrun",
+            "is_git": true,
+            "remote": "github.com/acme/hushrun",
+            "checkouts": ["/Users/ana/Code/hushrun", "/Users/ana/Code/hushrun/wt/ci"],
+            "team": "7ea70000-0000-4000-8000-000000000002",
+            "repository": {"id": REPO, "name": "hushrun", "home": "team"}
+        }),
+        json!({
+            "folder": "/Users/ana/Code/rondun",
+            "is_git": true,
+            "remote": "github.com/acme/rondun",
+            "checkouts": ["/Users/ana/Code/rondun", "/Users/ana/Code/rondun/wt/desktop"],
+            "repository": {"id": "2e900000-0000-4000-8000-000000000003", "name": "rondun", "home": "machine"}
+        }),
+        json!({
+            "folder": "/Users/ana/Code/lignun",
+            "is_git": true,
+            "remote": "github.com/acme/lignun",
+            "checkouts": ["/Users/ana/Code/lignun"],
+            "repository": {"id": "2e900000-0000-4000-8000-000000000005", "name": "lignun", "home": "machine"}
+        }),
+        json!({
+            "folder": "/Users/ana/Documents/lignun-notes",
+            "is_git": false,
+            "checkouts": ["/Users/ana/Documents/lignun-notes"],
+            "repository": {"id": "2e900000-0000-4000-8000-000000000006", "name": "lignun-notes", "home": "machine"}
+        }),
+    ];
+
+    (
+        vec![team_proj, local_rondun, local_server, local_lignun],
+        repos,
+    )
+}
+
+/// Projects Hub with both a Team workspace project, multiple Local projects, and an unlinked repo.
+pub fn projects_multi() -> Scene {
+    let (projects, repos) = multi_projects_data();
+    let mut s = now();
+    s.account = ana_signed_in();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.projects = projects;
+        f.lists = vec![(PROJECT.into(), synced_files())];
+        f.repositories = Some(repos);
+    }
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::SetSettingsTab {
+        tab: desktop_model::app::SettingsTab::Account,
+        now,
+    });
+    s.send(Msg::OpenSettingsRepositories { now });
+    s.send(Msg::Show {
+        section: Section::Files,
+        now,
+    });
+    s
+}
+
+/// Native + New project modal with tracked repos and workspace team picker.
+pub fn new_project_modal() -> Scene {
+    let mut s = projects_multi();
+    s.send(Msg::OpenNewProject);
+    s.send(Msg::SetNewProjectName("mobile-app".into()));
+    s.send(Msg::ToggleNewProjectRepo(api::RepositoryId::new(
+        "2e900000-0000-4000-8000-000000000006",
+    )));
+    s
+}
+
+/// Dedicated Settings -> Repositories tab showing tracked git & folder repos.
+pub fn settings_repositories() -> Scene {
+    let mut s = projects_multi();
+    let now = s.now;
+    s.send(Msg::OpenSettingsRepositories { now });
     s
 }

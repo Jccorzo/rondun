@@ -90,6 +90,7 @@ pub enum SettingsTab {
     #[default]
     General,
     Account,
+    Repositories,
     Policies,
     CloudKeys,
 }
@@ -182,6 +183,12 @@ pub enum Target {
     },
     /// Remove a project from this computer.
     ProjectDelete(ProjectId),
+    /// Create a new project by attaching one or more repositories and optionally sharing with a team.
+    ProjectCreate {
+        project: ProjectId,
+        remaining_repos: Vec<(RepositoryId, Option<ProjectId>)>,
+        share_team: Option<TeamId>,
+    },
     /// Read-only live repository settings for Settings → Policies.
     RepoSettings(RepositoryId),
     /// Move, unlink, join, or leave a repository from the Project → Repositories tab.
@@ -533,6 +540,23 @@ pub enum Msg {
     CreateTeam {
         now: Millis,
     },
+    /// Native New Project modal (creates a project and attaches selected tracked repositories).
+    OpenNewProject,
+    CloseNewProject,
+    SetNewProjectName(String),
+    SetNewProjectTeam(Option<TeamId>),
+    ToggleNewProjectRepo(RepositoryId),
+    SubmitNewProject {
+        project_id: ProjectId,
+        now: Millis,
+    },
+    TrackFolderForNewProject {
+        now: Millis,
+    },
+    /// Jump straight to Settings → Repositories.
+    OpenSettingsRepositories {
+        now: Millis,
+    },
     /// Add repo / folder modal.
     OpenAddRepo {
         now: Millis,
@@ -563,6 +587,17 @@ pub enum Msg {
         now: Millis,
     },
     SetTheme(ThemeChoice),
+}
+
+/// Modal state for creating a new project and selecting which tracked repositories belong to it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct NewProjectState {
+    pub open: bool,
+    pub name: String,
+    pub team: Option<TeamId>,
+    pub selected_repos: Vec<RepositoryId>,
+    pub busy: bool,
+    pub error: Option<String>,
 }
 
 /// Modal state for linking a local git repository or plain folder from the UI.
@@ -676,6 +711,7 @@ pub struct AppModel {
     pub create_team: CreateTeamState,
     pub new_file: NewFileState,
     pub new_plan: NewPlanState,
+    pub new_project: NewProjectState,
     /// Provider currently being approved (e.g. Codex hook trust via app-server).
     pub approving_tool: Option<Agent>,
     /// Last approval error for a provider.
@@ -727,6 +763,7 @@ impl AppModel {
             create_team: CreateTeamState::default(),
             new_file: NewFileState::default(),
             new_plan: NewPlanState::default(),
+            new_project: NewProjectState::default(),
             approving_tool: None,
             approve_error: None,
             seen_words: BTreeMap::new(),
@@ -1166,15 +1203,24 @@ impl AppModel {
             .insert(repo.clone(), load.request(g, now));
     }
 
-    /// Live per-project `(active_writing, active_reading)` session counts from `sessions_summary`.
-    pub fn project_activity(&self) -> BTreeMap<ProjectId, (u32, u32)> {
-        let mut counts: BTreeMap<ProjectId, (u32, u32)> = BTreeMap::new();
-        let active_ids: std::collections::BTreeSet<SessionId> = self
-            .rows()
-            .into_iter()
+    /// Live per-project `(active_writing, active_reading, active_sessions)` counts.
+    pub fn project_activity(&self) -> BTreeMap<ProjectId, (u32, u32, u32)> {
+        let mut counts: BTreeMap<ProjectId, (u32, u32, u32)> = BTreeMap::new();
+        let all_rows = self.rows();
+        let active_ids: std::collections::BTreeSet<SessionId> = all_rows
+            .iter()
             .filter(|r| r.group != crate::now::Group::Ended)
-            .map(|r| r.session)
+            .map(|r| r.session.clone())
             .collect();
+        for r in &all_rows {
+            if matches!(
+                r.group,
+                crate::now::Group::Working | crate::now::Group::NeedsYou
+            ) && let Some(pid) = self.project_of(&r.repository)
+            {
+                counts.entry(pid).or_default().2 += 1;
+            }
+        }
         if let Some(summary) = self.sessions_summary.data() {
             for s in &summary.sessions {
                 if !active_ids.is_empty() && !active_ids.contains(&s.session) {
@@ -2159,6 +2205,8 @@ impl AppModel {
             Msg::DismissOverlay => {
                 if self.team_menu_open {
                     self.team_menu_open = false;
+                } else if self.new_project.open {
+                    self.new_project.open = false;
                 } else if self.new_plan.open {
                     self.new_plan.open = false;
                 } else if self.new_file.open {
@@ -2337,6 +2385,97 @@ impl AppModel {
                         Some(serde_json::to_value(body).expect("JSON")),
                     );
                 }
+            }
+            Msg::OpenNewProject => {
+                self.team_menu_open = false;
+                self.new_project = NewProjectState {
+                    open: true,
+                    name: String::new(),
+                    team: self.active_team_id().cloned(),
+                    selected_repos: Vec::new(),
+                    busy: false,
+                    error: None,
+                };
+            }
+            Msg::CloseNewProject => self.new_project.open = false,
+            Msg::SetNewProjectName(name) => {
+                self.new_project.name = name;
+                self.new_project.error = None;
+            }
+            Msg::SetNewProjectTeam(team) => self.new_project.team = team,
+            Msg::ToggleNewProjectRepo(repo) => {
+                if let Some(pos) = self
+                    .new_project
+                    .selected_repos
+                    .iter()
+                    .position(|r| r == &repo)
+                {
+                    self.new_project.selected_repos.remove(pos);
+                } else {
+                    self.new_project.selected_repos.push(repo);
+                }
+                self.new_project.error = None;
+            }
+            Msg::TrackFolderForNewProject { now } => {
+                let name = self.new_project.name.trim().to_owned();
+                let team = self.new_project.team.clone();
+                self.new_project.open = false;
+                self.add_repo = AddRepoState {
+                    open: true,
+                    scanned: Load::Idle,
+                    folder: String::new(),
+                    team,
+                    project: None,
+                    locked_project: false,
+                    project_name: name,
+                    show_cli: false,
+                    busy: false,
+                    error: None,
+                };
+                self.scan_repositories(&mut out, now);
+            }
+            Msg::SubmitNewProject { project_id, now: _ } => {
+                let raw = self.new_project.name.trim();
+                if raw.is_empty() {
+                    self.new_project.error = Some("Give this project a name.".into());
+                } else if self.new_project.selected_repos.is_empty() {
+                    self.new_project.error =
+                        Some("Pick at least one repository, or track a new folder below.".into());
+                } else if self.connection.may_write() && !self.new_project.busy {
+                    let name = rules::project::name_from(raw);
+                    let mut pairs: Vec<(RepositoryId, Option<ProjectId>)> = self
+                        .new_project
+                        .selected_repos
+                        .iter()
+                        .map(|r| (r.clone(), self.project_of(r)))
+                        .collect();
+                    let (first_repo, first_seen) = pairs.remove(0);
+                    let share_team = self.new_project.team.clone();
+                    self.new_project.busy = true;
+                    self.new_project.error = None;
+                    let body = RepositoryProjectSet {
+                        project: project_id.clone(),
+                        name: Some(name),
+                        seen: first_seen,
+                    };
+                    self.ask(
+                        &mut out,
+                        Target::ProjectCreate {
+                            project: project_id,
+                            remaining_repos: pairs,
+                            share_team,
+                        },
+                        "local_repository_project",
+                        &[first_repo.as_str()],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::OpenSettingsRepositories { now } => {
+                self.screen = Screen::Section(Section::Settings);
+                self.settings_tab = SettingsTab::Repositories;
+                self.read_repositories(&mut out, now);
+                self.read_projects(&mut out, now);
             }
             Msg::OpenAddRepo { now } => {
                 self.team_menu_open = false;
@@ -3002,6 +3141,54 @@ impl AppModel {
                     self.file_move_error = Some(f.message);
                 }
             },
+            Target::ProjectCreate {
+                project,
+                remaining_repos,
+                share_team,
+            } => {
+                self.new_project.busy = false;
+                match parse::<serde_json::Value>(result) {
+                    Ok(_) => {
+                        for (repo, seen) in remaining_repos {
+                            let body = RepositoryProjectSet {
+                                project: project.clone(),
+                                name: None,
+                                seen,
+                            };
+                            self.ask(
+                                out,
+                                Target::RepoManage,
+                                "local_repository_project",
+                                &[repo.as_str()],
+                                Some(serde_json::to_value(body).expect("JSON")),
+                            );
+                        }
+                        if let Some(team) = share_team {
+                            let body = ProjectShare { team };
+                            self.ask(
+                                out,
+                                Target::RepoManage,
+                                "local_project_share",
+                                &[project.as_str()],
+                                Some(serde_json::to_value(body).expect("JSON")),
+                            );
+                        }
+                        self.new_project.open = false;
+                        self.new_project.name.clear();
+                        self.new_project.selected_repos.clear();
+                        self.new_project.error = None;
+                        self.screen = Screen::Section(Section::Files);
+                        self.files.open = Some(project.clone());
+                        self.files.tab = crate::files::ProjectTab::Docs;
+                        self.read_projects(out, now);
+                        self.read_repositories(out, now);
+                        self.read_files(out, project, now);
+                    }
+                    Err((f, _)) => {
+                        self.new_project.error = Some(f.message);
+                    }
+                }
+            }
             Target::ProjectDelete(project) => {
                 self.delete_project_busy = false;
                 match parse::<serde_json::Value>(result) {

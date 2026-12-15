@@ -64,6 +64,7 @@ struct LastSynced {
     new_file_content: String,
     new_plan_title: String,
     new_plan_steps: String,
+    new_project_name: String,
 }
 
 struct Inputs {
@@ -75,8 +76,10 @@ struct Inputs {
     new_file_content: Entity<InputState>,
     new_plan_title: Entity<InputState>,
     new_plan_steps: Entity<TextareaState>,
+    new_project_name: Entity<InputState>,
     last_synced: LastSynced,
     was_new_plan_open: bool,
+    was_new_project_open: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -138,6 +141,7 @@ impl Root {
                 .soft_wrap(true)
                 .auto_grow(6, 12)
         });
+        let new_project_name = make("e.g. Rondun, Mobile App, Q1 Launch", window, cx);
 
         let mut subs = Vec::new();
         let bind =
@@ -269,6 +273,16 @@ impl Root {
             ));
         }
 
+        bind(
+            &mut subs,
+            &new_project_name,
+            Action::SetNewProjectName,
+            Some(Action::SubmitNewProject),
+            self.on_action.clone(),
+            window,
+            cx,
+        );
+
         self.inputs = Some(Inputs {
             file_search,
             add_repo_folder,
@@ -278,8 +292,10 @@ impl Root {
             new_file_content,
             new_plan_title,
             new_plan_steps,
+            new_project_name,
             last_synced: LastSynced::default(),
             was_new_plan_open: false,
+            was_new_project_open: false,
             _subs: subs,
         });
     }
@@ -394,6 +410,24 @@ impl Root {
             });
         }
         inputs.was_new_plan_open = is_new_plan_open;
+        sync(
+            &inputs.new_project_name,
+            &mut inputs.last_synced.new_project_name,
+            self.shell
+                .new_project
+                .as_ref()
+                .map_or("", |m| m.name.as_str()),
+            window,
+            cx,
+        );
+        let is_new_project_open = self.shell.new_project.is_some();
+        if is_new_project_open && !inputs.was_new_project_open {
+            let name = inputs.new_project_name.clone();
+            window.defer(cx, move |window, cx| {
+                name.update(cx, |s, cx| s.focus(window, cx));
+            });
+        }
+        inputs.was_new_project_open = is_new_project_open;
     }
 }
 
@@ -460,6 +494,13 @@ impl Render for Root {
                     "new-plan-steps",
                     Textarea::new(&inputs.new_plan_steps)
                         .appearance(false)
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
+                    "new-project-name",
+                    Input::new(&inputs.new_project_name)
+                        .small()
                         .w_full()
                         .into_any_element(),
                 );

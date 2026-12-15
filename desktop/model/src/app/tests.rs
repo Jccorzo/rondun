@@ -957,3 +957,122 @@ fn team_shared_local_repo_routes_board_and_takeovers_under_its_team_id() {
         )
     );
 }
+
+#[test]
+fn new_project_modal_creates_project_links_multiple_repos_and_shares() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.11".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/repositories"),
+        serde_json::json!({
+            "server_time": T0.0,
+            "repositories": [
+                {
+                    "folder": "/Users/ana/Code/billing-api",
+                    "is_git": true,
+                    "remote": "github.com/acme/billing-api",
+                    "repository": {"id": "r1", "name": "billing-api", "home": "machine"}
+                },
+                {
+                    "folder": "/Users/ana/Code/billing-web",
+                    "is_git": true,
+                    "remote": "github.com/acme/billing-web",
+                    "repository": {"id": "r2", "name": "billing-web", "home": "machine"}
+                }
+            ]
+        }),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/projects"),
+        serde_json::json!({"server_time": T0.0, "projects": []}),
+    );
+
+    m.update(Msg::OpenNewProject);
+    assert!(m.shell_props().new_project.is_some());
+    m.update(Msg::SetNewProjectName("Billing Core".into()));
+    m.update(Msg::ToggleNewProjectRepo(RepositoryId::new("r1")));
+    m.update(Msg::ToggleNewProjectRepo(RepositoryId::new("r2")));
+    m.update(Msg::SetNewProjectTeam(Some(TeamId::new("team-acme"))));
+
+    let modal = m.shell_props().new_project.expect("new project modal");
+    assert!(modal.can_submit);
+    assert_eq!(modal.repos.len(), 2);
+    assert_eq!(modal.repos[0].source_label, "github.com/acme/billing-api");
+
+    let out = m.update(Msg::SubmitNewProject {
+        project_id: ProjectId::new("p-billing"),
+        now: T0,
+    });
+    let first_ask = ask_for(&out, "/local/repositories/r1/project");
+    assert_eq!(
+        first_ask
+            .body
+            .as_ref()
+            .and_then(|b| b.get("name"))
+            .and_then(serde_json::Value::as_str),
+        Some("billing-core")
+    );
+
+    let out = answer(
+        &mut m,
+        &first_ask,
+        serde_json::json!({
+            "server_time": T0.0,
+            "project": {"id": "p-billing", "name": "billing-core"},
+            "home": "machine",
+            "follow": "on",
+            "folder": "/Users/ana/rondun/projects/billing-core",
+            "folder_state": "ok",
+            "counts": {"files": 0, "pending": 0, "incoming": 0, "held_back": 0, "refused": 0, "conflicts": 0},
+            "repositories": [{"id": "r1", "name": "billing-api", "home": "machine"}],
+            "shortcuts": [],
+            "actions": []
+        }),
+    );
+    assert!(
+        asks(&out)
+            .iter()
+            .any(|a| a.path.ends_with("/local/repositories/r2/project")),
+        "expected second repo to be attached: {:?}",
+        asks(&out)
+    );
+    assert!(
+        asks(&out)
+            .iter()
+            .any(|a| a.path.ends_with("/local/projects/p-billing/share")),
+        "expected team share call when a workspace team was selected: {:?}",
+        asks(&out)
+    );
+    assert!(!m.new_project.open);
+    assert_eq!(m.screen, Screen::Section(Section::Files));
+    assert_eq!(m.files.open.as_ref().map(|p| p.as_str()), Some("p-billing"));
+}
+
+#[test]
+fn open_settings_repositories_selects_repositories_tab() {
+    let mut m = AppModel::new(Offset(0));
+    m.update(Msg::Connected {
+        core_version: "0.1.11".into(),
+        compatible: true,
+        now: T0,
+    });
+    let out = m.update(Msg::OpenSettingsRepositories { now: T0 });
+    assert_eq!(m.screen, Screen::Section(Section::Settings));
+    assert_eq!(m.settings_tab, SettingsTab::Repositories);
+    assert!(
+        asks(&out)
+            .iter()
+            .any(|a| a.path.ends_with("/local/repositories"))
+    );
+    assert!(
+        asks(&out)
+            .iter()
+            .any(|a| a.path.ends_with("/local/projects"))
+    );
+}

@@ -2,6 +2,8 @@
 //! a moment. Views draw props as they are: every word, count and tone is decided here or by the
 //! core, never in a view.
 
+use std::collections::BTreeMap;
+
 use hot_ui::{HotAction, HotValue};
 use rules::ClosedList;
 use rules::Millis;
@@ -149,6 +151,15 @@ pub enum Action {
     CloseCreateTeam,
     SetCreateTeamName(String),
     CreateTeam,
+    /// Native New Project modal.
+    OpenNewProject,
+    CloseNewProject,
+    SetNewProjectName(String),
+    SetNewProjectTeam(Option<String>),
+    ToggleNewProjectRepo(String),
+    SubmitNewProject,
+    TrackFolderForNewProject,
+    OpenSettingsRepositories,
     /// Add repo / folder picker modal.
     OpenAddRepo,
     OpenAddRepoForProject(String),
@@ -364,6 +375,17 @@ impl Action {
             Action::CloseCreateTeam => Msg::CloseCreateTeam,
             Action::SetCreateTeamName(name) => Msg::SetCreateTeamName(name),
             Action::CreateTeam => Msg::CreateTeam { now },
+            Action::OpenNewProject => Msg::OpenNewProject,
+            Action::CloseNewProject => Msg::CloseNewProject,
+            Action::SetNewProjectName(name) => Msg::SetNewProjectName(name),
+            Action::SetNewProjectTeam(t) => Msg::SetNewProjectTeam(t.map(api::TeamId::new)),
+            Action::ToggleNewProjectRepo(r) => Msg::ToggleNewProjectRepo(api::RepositoryId::new(r)),
+            Action::SubmitNewProject => Msg::SubmitNewProject {
+                project_id: api::ProjectId::new(new_id()),
+                now,
+            },
+            Action::TrackFolderForNewProject => Msg::TrackFolderForNewProject { now },
+            Action::OpenSettingsRepositories => Msg::OpenSettingsRepositories { now },
             Action::OpenAddRepo => Msg::OpenAddRepo { now },
             Action::OpenAddRepoForProject(p) => Msg::OpenAddRepoForProject {
                 project: api::ProjectId::new(p),
@@ -551,6 +573,30 @@ pub struct NewPlanModalProps {
     pub error: Option<String>,
 }
 
+/// One repository choice inside the New Project modal.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct NewProjectRepoChoice {
+    pub id: String,
+    pub name: String,
+    /// Clean source identifier (`github.com/org/repo` or local folder path).
+    pub source_label: String,
+    pub is_git: bool,
+    pub current_project: Option<String>,
+    pub selected: bool,
+}
+
+/// Props for the native New Project modal.
+#[derive(Clone, Debug, PartialEq, Default, HotValue)]
+pub struct NewProjectModalProps {
+    pub name: String,
+    pub selected_team: Option<String>,
+    pub teams: Vec<TeamItemProps>,
+    pub repos: Vec<NewProjectRepoChoice>,
+    pub can_submit: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 /// The window frame: left sidebar, connection banner, active screen, modals, and calm bottom bar.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ShellProps {
@@ -585,6 +631,7 @@ pub struct ShellProps {
     pub create_team: Option<CreateTeamModalProps>,
     pub new_file: Option<NewFileModalProps>,
     pub new_plan: Option<NewPlanModalProps>,
+    pub new_project: Option<NewProjectModalProps>,
 }
 
 /// A lane: where the last event sits on the last two hours, and how it is drawn.
@@ -837,12 +884,18 @@ pub struct ToolsProps {
     pub account: AccountProps,
 }
 
-/// One repository entry in Settings → Repository Policies & Cloud Keys.
+/// One repository entry in Settings (Repositories, Policies, and Cloud Keys).
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct SettingsRepoItemProps {
     pub id: String,
     pub name: String,
     pub folder: String,
+    pub is_git: bool,
+    pub remote: Option<String>,
+    pub checkout_count: usize,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub can_unlink: bool,
     pub team_name: Option<String>,
     pub is_local_only: bool,
     pub selected: bool,
@@ -867,7 +920,7 @@ pub struct SettingsRepoDetailProps {
     pub web_url: Option<String>,
 }
 
-/// Settings screen props (4 tabs: General, Account & Teams, Repository Policies, Cloud Keys).
+/// Settings screen props (General, Account & Teams, Repositories, Policies, Cloud Keys).
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct SettingsProps {
     pub tab: SettingsTab,
@@ -879,6 +932,10 @@ pub struct SettingsProps {
     pub account: AccountProps,
     pub repos: Vec<SettingsRepoItemProps>,
     pub selected_repo: Option<SettingsRepoDetailProps>,
+    pub projects: Vec<(String, String)>,
+    pub available_teams: Vec<(String, String)>,
+    pub repo_manage_error: Option<String>,
+    pub may_write: bool,
     pub web_url: Option<String>,
 }
 
@@ -1434,6 +1491,65 @@ impl AppModel {
                 error: self.new_file.error.clone(),
             }),
             new_plan: self.new_plan.open.then(|| self.new_plan_modal_props()),
+            new_project: self
+                .new_project
+                .open
+                .then(|| self.new_project_modal_props()),
+        }
+    }
+
+    fn new_project_modal_props(&self) -> NewProjectModalProps {
+        let mut by_repo: BTreeMap<&api::RepositoryId, &str> = BTreeMap::new();
+        for v in self.files.views() {
+            for r in &v.repositories {
+                by_repo.insert(&r.id, v.project.name.as_str());
+            }
+        }
+        let mut repos: Vec<NewProjectRepoChoice> = self
+            .repositories
+            .data()
+            .map(|list| {
+                list.repositories
+                    .iter()
+                    .map(|l| {
+                        let source_label = l
+                            .remote
+                            .clone()
+                            .unwrap_or_else(|| format!("Folder · {}", l.folder));
+                        NewProjectRepoChoice {
+                            id: l.repository.id.as_str().to_owned(),
+                            name: l.repository.name.clone(),
+                            source_label,
+                            is_git: l.is_git,
+                            current_project: by_repo.get(&l.repository.id).map(|s| (*s).to_owned()),
+                            selected: self.new_project.selected_repos.contains(&l.repository.id),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        repos.sort_by(|a, b| {
+            a.current_project
+                .is_some()
+                .cmp(&b.current_project.is_some())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let teams = self.account.props().teams;
+        NewProjectModalProps {
+            name: self.new_project.name.clone(),
+            selected_team: self
+                .new_project
+                .team
+                .as_ref()
+                .map(|t| t.as_str().to_owned()),
+            teams,
+            repos,
+            can_submit: !self.new_project.name.trim().is_empty()
+                && !self.new_project.selected_repos.is_empty()
+                && !self.new_project.busy
+                && self.connection.may_write(),
+            busy: self.new_project.busy,
+            error: self.new_project.error.clone(),
         }
     }
 
@@ -1821,15 +1937,36 @@ impl AppModel {
             .settings_repo
             .as_ref()
             .or_else(|| repo_list.first().map(|r| &r.repository.id));
+        let mut proj_by_repo: BTreeMap<&api::RepositoryId, (&api::ProjectId, &str, bool)> =
+            BTreeMap::new();
+        for v in self.files.views() {
+            let local_proj = v.home.known() == Some(rules::repository::Home::Machine);
+            for r in &v.repositories {
+                proj_by_repo.insert(&r.id, (&v.project.id, v.project.name.as_str(), local_proj));
+            }
+        }
+        let mut projects: Vec<(String, String)> = self
+            .files
+            .views()
+            .iter()
+            .map(|v| (v.project.id.as_str().to_owned(), v.project.name.clone()))
+            .collect();
+        projects.sort_by(|a, b| a.1.cmp(&b.1));
+        let available_teams: Vec<(String, String)> = account
+            .teams
+            .iter()
+            .map(|t| (t.id.clone(), t.name.clone()))
+            .collect();
         let repos: Vec<SettingsRepoItemProps> = repo_list
             .iter()
             .map(|l| {
-                let team_name = l.team.as_ref().and_then(|tid| {
+                let team_name = l.team.as_ref().map(|tid| {
                     account
                         .teams
                         .iter()
                         .find(|t| t.id == tid.as_str())
                         .map(|t| t.name.clone())
+                        .unwrap_or_else(|| "Team".to_owned())
                 });
                 let cloud_keys_url = match (&web_url, &l.team) {
                     (Some(base), Some(team)) => Some(format!(
@@ -1839,10 +1976,25 @@ impl AppModel {
                     )),
                     _ => None,
                 };
+                let (project_id, project_name, can_unlink) =
+                    match proj_by_repo.get(&l.repository.id) {
+                        Some((pid, pname, is_local_proj)) => (
+                            Some(pid.as_str().to_owned()),
+                            Some((*pname).to_owned()),
+                            *is_local_proj,
+                        ),
+                        None => (None, None, false),
+                    };
                 SettingsRepoItemProps {
                     id: l.repository.id.as_str().to_owned(),
                     name: l.repository.name.clone(),
                     folder: l.folder.clone(),
+                    is_git: l.is_git,
+                    remote: l.remote.clone(),
+                    checkout_count: l.checkouts.len(),
+                    project_id,
+                    project_name,
+                    can_unlink,
                     team_name,
                     is_local_only: l.team.is_none(),
                     selected: selected_id == Some(&l.repository.id),
@@ -1935,6 +2087,10 @@ impl AppModel {
             account,
             repos,
             selected_repo,
+            projects,
+            available_teams,
+            repo_manage_error: self.repo_manage_error.clone(),
+            may_write: self.connection.may_write(),
             web_url,
         }
     }
