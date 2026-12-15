@@ -813,6 +813,15 @@ fn held_item(store: &mut store::Store, session: &str, now: Millis) -> Option<Ite
 }
 
 fn confirm() -> Done {
+    if let Some(socket) = super::hook::fence::socket() {
+        let repo = here_repo()?;
+        handover::read_restated(&repo.top).map_err(wrong)?;
+        if !super::hook::fence::confirm(socket, &repo.top) {
+            return Err(wrong("rondun could not confirm this handover."));
+        }
+        println!("Handover confirmed.");
+        return Ok(Exit::Done);
+    }
     let id = std::env::var(TAKEOVER_VAR).map_err(|_| {
         wrong(format!(
             "{TAKEOVER_VAR} isn't set: run this from the session that continues the work"
