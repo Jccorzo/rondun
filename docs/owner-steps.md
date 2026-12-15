@@ -21,6 +21,10 @@ The unsigned pieces are in `desktop/packaging/` and build on any machine
    `cargo desktop-release && RONDUN_SIGN_IDENTITY="Developer ID Application: … (TEAMID)" RONDUN_NOTARY_PROFILE=rondun desktop/packaging/macos/build.sh`
    The script signs with the hardened runtime and `entitlements.plist`, makes the `.dmg`,
    notarizes it and staples the ticket.
+   Before the first real run, check the settings with a dry run, which builds, writes and
+   submits nothing: `desktop/packaging/macos/build.sh --dry-run` and
+   `scripts/release-local.sh --dry-run <out folder>`. Both read the identity and the profile
+   from `RONDUN_SIGN_IDENTITY` and `RONDUN_NOTARY_PROFILE`, and work without them too.
 5. The bundle id is `com.rondun.desktop` (in `Info.plist`), from the product's domain,
    rondun.com. Changing it later loses notification permission and the login item.
 6. Start at login on macOS uses `SMAppService`, which only works from the signed bundle; it is

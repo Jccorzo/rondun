@@ -1,7 +1,11 @@
 #!/bin/sh
 # Builds, signs and writes a beta release on the owner's Mac, without CI:
 #
-#   scripts/release-local.sh <out folder> [<version>]
+#   scripts/release-local.sh [--dry-run] <out folder> [<version>]
+#
+# --dry-run checks the settings below and prints what a release would sign, notarize and write,
+# then stops: it builds nothing, writes nothing and talks to no Apple service. It works with
+# or without the signing variables.
 #
 # The version defaults to the workspace's (Cargo.toml). It builds, on an Apple silicon Mac:
 #   - rondun for aarch64-apple-darwin, and the desktop app as rondun.app, signed ad hoc by
@@ -30,10 +34,13 @@
 # scripts/test-install.sh installs it from a server on this machine.
 set -eu
 
-[ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: $0 <out folder> [<version>]" >&2; exit 2; }
+dry=0
+if [ "${1:-}" = --dry-run ]; then
+  dry=1
+  shift
+fi
+[ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: $0 [--dry-run] <out folder> [<version>]" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
-mkdir -p "$1"
-out=$(cd "$1" && pwd)
 version=${2:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)}
 say() { printf 'release-local: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
@@ -47,6 +54,27 @@ elif [ -z "$identity" ] || [ -z "$profile" ]; then
 fi
 
 case $version in ''|*[!0-9.]*|.*|*.|*..*) die "\"$version\" isn't a version such as 1.2.3" ;; esac
+
+if [ "$dry" = 1 ]; then
+  conf="$root/crates/release/src/release.conf"
+  base=$(sed -n 's/^DOWNLOAD_BASE=//p' "$conf")
+  say "dry run: rondun $version into $1/download/$version (nothing is built or written)"
+  if [ -n "$identity" ]; then
+    say "would sign rondun-aarch64-apple-darwin and rondun.app with \"$identity\" and the hardened runtime"
+    say "would submit both to Apple with the notarytool profile \"$profile\", wait, and staple rondun.app"
+    say "would write no release unless Apple answers Accepted"
+  else
+    say "would sign rondun.app ad hoc; nothing is notarized"
+  fi
+  [ "$(uname -sm)" = "Darwin arm64" ] || say "note: a real run needs an Apple silicon Mac"
+  command -v cargo-zigbuild >/dev/null 2>&1 || say "note: a real run needs cargo-zigbuild and zig"
+  [ -f "${RONDUN_RELEASE_KEY:-$HOME/.config/rondun-release/update-signing-key}" ] ||
+    say "note: a real run needs the update signing key (RONDUN_RELEASE_KEY)"
+  case $base in ''|*.invalid|*.invalid/*) say "note: $conf's DOWNLOAD_BASE is not set" ;; esac
+  exit 0
+fi
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
 [ "$(uname -sm)" = "Darwin arm64" ] || die "builds on an Apple silicon Mac only"
 key_file=${RONDUN_RELEASE_KEY:-$HOME/.config/rondun-release/update-signing-key}
 [ -f "$key_file" ] || die "no signing key at $key_file"
