@@ -131,7 +131,13 @@ impl StoreLocal {
     }
 
     fn board(&self, repository: &str, call: &ApiCall<'_>) -> Result<Board, StoreError> {
-        self.with(|s, now| s.board(repository, call.surface, now))
+        let mut board = self.with(|s, now| s.board(repository, call.surface, now))?;
+        if let Some(folders) = self.files_folders() {
+            self.with(|s, now| {
+                crate::files::views::enrich_board_plan_titles(s, folders, &mut board, now);
+            });
+        }
+        Ok(board)
     }
 
     fn item_view(&self, repository: &str, item: &str, call: &ApiCall<'_>) -> Option<Current> {

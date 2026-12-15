@@ -809,6 +809,115 @@ fn read_plan_markdown(
     String::from_utf8(bytes).ok()
 }
 
+fn is_plan_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md")
+        && (lower.starts_with("plans/")
+            || lower.starts_with("personal/plans/")
+            || lower.contains("/plans/"))
+}
+
+fn prompt_mentions_path(prompt: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(idx) = prompt[start..].find(needle) {
+        let abs = start + idx;
+        let before_ok = abs == 0
+            || !prompt[..abs]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+        let after = abs + needle.len();
+        let after_ok = after == prompt.len()
+            || !prompt[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/' | '\\'));
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + needle.len();
+    }
+    false
+}
+
+fn normalize_slashes(s: &str) -> String {
+    s.replace('\\', "/")
+}
+
+fn home_prefix() -> Option<String> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| {
+            normalize_slashes(&h.to_string_lossy())
+                .trim_end_matches('/')
+                .to_owned()
+        })
+        .filter(|h| !h.is_empty())
+}
+
+fn find_plan_in_prompts(
+    store: &mut Store,
+    folders: &platform::Folders,
+    session: &store::SessionRow,
+    now: Millis,
+) -> Result<Option<(ProjectRow, FileRow)>, FilesError> {
+    let prompts = store.prompts(&session.id, now)?;
+    if prompts.is_empty() {
+        return Ok(None);
+    }
+    let own_project = store.project_of(&session.repository_id)?;
+    let mut projects: Vec<ProjectRow> = Vec::new();
+    if let Some(own) = own_project.clone() {
+        projects.push(own);
+    }
+    for p in store.projects()? {
+        if !projects.iter().any(|x| x.id == p.id) {
+            projects.push(p);
+        }
+    }
+    let home = home_prefix();
+    let own_id = own_project.as_ref().map(|p| p.id.as_str());
+    for prompt_raw in prompts.iter().rev() {
+        let prompt = normalize_slashes(prompt_raw);
+        for proj in &projects {
+            let proj_dir = normalize_slashes(&folder_of(folders, proj).to_string_lossy())
+                .trim_end_matches('/')
+                .to_owned();
+            let tilde_dir = home.as_deref().and_then(|h| {
+                proj_dir
+                    .strip_prefix(h)
+                    .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                    .map(|rest| format!("~{rest}"))
+            });
+            let is_own = own_id == Some(proj.id.as_str());
+            let mut files: Vec<FileRow> = store
+                .files(&proj.id)?
+                .into_iter()
+                .filter(|f| f.on_disk && f.path.to_ascii_lowercase().ends_with(".md"))
+                .collect();
+            // Match longer paths first so specific paths win before shorter suffixes.
+            files.sort_by_key(|a| std::cmp::Reverse(a.path.len()));
+            for f in files {
+                let rel = normalize_slashes(&f.path);
+                let full = format!("{proj_dir}/{rel}");
+                let matched_full = prompt_mentions_path(&prompt, &full);
+                let matched_tilde = tilde_dir
+                    .as_deref()
+                    .is_some_and(|td| prompt_mentions_path(&prompt, &format!("{td}/{rel}")));
+                let matched_rel =
+                    is_own && is_plan_path(&rel) && prompt_mentions_path(&prompt, &rel);
+                if matched_full || matched_tilde || matched_rel {
+                    return Ok(Some((proj.clone(), f)));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn find_plan_for_session(
     store: &mut Store,
     folders: &platform::Folders,
@@ -833,7 +942,76 @@ fn find_plan_for_session(
             return Ok(Some((proj, f)));
         }
     }
-    Ok(None)
+    for row in store.session_access(&session.id)? {
+        if is_plan_path(&row.path)
+            && let Ok(proj) = store.project(&row.project_id)
+            && let Some(f) = store
+                .files(&proj.id)?
+                .into_iter()
+                .find(|f| f.on_disk && f.path == row.path)
+        {
+            return Ok(Some((proj, f)));
+        }
+    }
+    find_plan_in_prompts(store, folders, session, now)
+}
+
+fn is_plan_launch_boilerplate(title: &str) -> bool {
+    let t = title.trim();
+    t.starts_with("Read and implement the plan at") || t.starts_with("Read the plan draft at")
+}
+
+fn extract_plan_heading(markdown: &str, file_path: &str) -> Option<String> {
+    let heading = markdown
+        .lines()
+        .map(str::trim)
+        .find_map(|line| {
+            line.strip_prefix("# ")
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+        })
+        .map(str::to_owned)
+        .or_else(|| {
+            let file = file_path.rsplit('/').next().unwrap_or(file_path);
+            let stem = file.strip_suffix(".md").unwrap_or(file).trim();
+            (!stem.is_empty()).then(|| stem.replace('-', " "))
+        })?;
+    let mut out: String = heading.chars().take(80).collect();
+    if heading.chars().count() > 80 {
+        out.push('…');
+    }
+    Some(out)
+}
+
+/// Replaces generic plan-launch prompt titles (or empty titles) on a board with the linked
+/// plan file's `# Heading` so sessions implementing a plan show a meaningful title everywhere.
+pub fn enrich_board_plan_titles(
+    store: &mut Store,
+    folders: &platform::Folders,
+    board: &mut api::requests::Board,
+    now: Millis,
+) {
+    for sv in &mut board.sessions {
+        let should_enrich = sv
+            .title
+            .as_deref()
+            .is_none_or(|t| t.trim().is_empty() || is_plan_launch_boilerplate(t));
+        if !should_enrich {
+            continue;
+        }
+        let Ok(session) = store.session(sv.id.as_str(), now) else {
+            continue;
+        };
+        let Ok(Some((proj, file))) = find_plan_for_session(store, folders, &session, now) else {
+            continue;
+        };
+        let Some(md) = read_plan_markdown(folders, &proj, &file) else {
+            continue;
+        };
+        if let Some(heading) = extract_plan_heading(&md, &file.path) {
+            sv.title = Some(heading);
+        }
+    }
 }
 
 fn plan_summary_of(parsed: &pf::ParsedPlan) -> PlanSummary {

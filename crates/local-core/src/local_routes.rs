@@ -120,6 +120,20 @@ fn local_repo_view(
     now: Millis,
 ) -> Result<LocalRepository, store::StoreError> {
     let mut checkouts = s.checkouts(&r.id, now)?;
+    // Prefer the primary git checkout (`.git` is a directory) over linked `git worktree`
+    // folders (`.git` is a file) so launching a plan or opening a repo targets the main tree.
+    if checkouts.len() > 1 {
+        let preferred_idx = checkouts
+            .iter()
+            .position(|dir| Path::new(dir).join(".git").is_dir())
+            .or_else(|| checkouts.iter().position(|dir| Path::new(dir).is_dir()));
+        if let Some(idx) = preferred_idx
+            && idx > 0
+        {
+            let primary = checkouts.remove(idx);
+            checkouts.insert(0, primary);
+        }
+    }
     let folder = checkouts
         .first()
         .cloned()

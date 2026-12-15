@@ -534,3 +534,97 @@ fn move_plan_between_projects_and_delete_project() {
             .any(|p| p["project"]["id"] == dst.id)
     );
 }
+
+#[test]
+fn prompt_referenced_plan_links_to_session_and_enriches_board_title() {
+    use local_core::local::LocalApi as _;
+
+    let s = Setup::new();
+    let (status, created) = s.ask(
+        "local_project_file_create",
+        &[s.project.as_str()],
+        Some(json!({
+            "path": "personal/plans/continue-fence-saved.md",
+            "content": "# Build plan: fence and one-click continue\n\n## Plan\n- [x] Verify sandbox\n- [ ] Wire one-click continue\n"
+        })),
+    );
+    assert_eq!(status, 200, "{created}");
+
+    let plan_full = s
+        .folders
+        .projects()
+        .join("shop/personal/plans/continue-fence-saved.md");
+    let prompt_text = format!(
+        "Read and implement the plan at {}. Work through each unchecked step and mark steps [x] in that plan file as you finish them.",
+        plan_full.display()
+    );
+    let mut ev = store::Event {
+        root_key: "path:/work/shop".into(),
+        repository_name: "shop".into(),
+        agent: Word(Agent::Codex),
+        external_id: "codex-plan-1".into(),
+        parent_id: None,
+        event: Word(HookEvent::Start),
+        reason: None,
+        attended: None,
+        at: T0.0 + 1000,
+        seq: 1,
+        paths: vec![],
+        title: None,
+        repeat_key: None,
+        ran_shell: false,
+        carries_context: true,
+        transcript_path: None,
+        prompt: None,
+        folder: Some("/work/shop".into()),
+    };
+    let codex_session = s.local.with(|st, now| {
+        let id = st.apply_event(&ev, now).unwrap().session.unwrap().id;
+        ev.event = Word(HookEvent::Prompt);
+        ev.seq = 2;
+        ev.at = T0.0 + 1100;
+        ev.prompt = Some(prompt_text);
+        st.apply_event(&ev, now).unwrap();
+        id
+    });
+
+    let (status, plan) = s.ask("local_session_plan", &[&codex_session], None);
+    assert_eq!(status, 200, "{plan}");
+    assert_eq!(plan["file_path"], "personal/plans/continue-fence-saved.md");
+    assert_eq!(plan["summary"]["done"], 1);
+    assert_eq!(plan["summary"]["pending"], 1);
+    assert_eq!(plan["steps"].as_array().unwrap().len(), 2);
+
+    let (status, summary) = s.ask("local_sessions_summary", &[], None);
+    assert_eq!(status, 200, "{summary}");
+    let row = summary["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["session"] == codex_session)
+        .expect("codex session appears in summary with plan progress");
+    assert_eq!(row["plan"]["done"], 1);
+    assert_eq!(row["plan"]["pending"], 1);
+
+    let board_path = format!("/v0/teams/local/repositories/{}/board", s.repository);
+    let board_ans = s
+        .local
+        .answer(&ApiCall {
+            method: api::routes::Method::Get,
+            path: &board_path,
+            body: None,
+            surface: Surface::App,
+        })
+        .expect("board answers");
+    assert_eq!(board_ans.status, 200, "{board_ans:?}");
+    let codex_view = board_ans.body["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == codex_session)
+        .expect("codex session on board");
+    assert_eq!(
+        codex_view["title"],
+        "Build plan: fence and one-click continue"
+    );
+}
