@@ -82,7 +82,7 @@ pub fn find_executable(agent: Agent) -> Option<PathBuf> {
 }
 
 /// Finds the `rondun` CLI binary for running the `fence try-read` probe.
-fn rondun_executable(folders: &Folders) -> Option<PathBuf> {
+pub(crate) fn rondun_executable(folders: &Folders) -> Option<PathBuf> {
     let installed = folders.command();
     if installed.is_file() {
         return Some(installed);

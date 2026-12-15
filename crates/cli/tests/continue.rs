@@ -210,6 +210,16 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
         &[],
     );
     assert!(out.status.success(), "{}", text(&out));
+    // A turn with uncommitted changes, kept: counted for the weekly view.
+    let kept: u32 = s
+        .ledger_facts(rules::Millis(0), "", now())
+        .unwrap()
+        .tallies
+        .iter()
+        .filter(|(_, k, _)| *k == rules::ledger::TallyKind::KeptUncommitted)
+        .map(|(_, _, n)| n)
+        .sum();
+    assert_eq!(kept, 1);
     assert_eq!(
         w.git(&w.work, &["status", "--short"]),
         before,

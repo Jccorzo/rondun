@@ -169,9 +169,12 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
     };
     let local = match &c.routes {
         Some(routes)
-            if matched
-                .as_ref()
-                .is_some_and(|m| m.route.name == "local_continue_start") =>
+            if matched.as_ref().is_some_and(|m| {
+                matches!(
+                    m.route.name,
+                    "local_continue_start" | "local_session_pause_and_save"
+                )
+            }) =>
         {
             // Git and checkpoint I/O can take seconds. Leave the socket runtime free
             // to handle hooks and drive the existing client during a team download.

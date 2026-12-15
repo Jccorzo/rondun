@@ -509,6 +509,21 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
     }
 
+    if e.event.0 == HookEvent::AfterTools {
+        crate::loops::after_tools(
+            tx,
+            &before,
+            Millis(e.at),
+            !e.paths.is_empty(),
+            e.folder.as_deref(),
+        )?;
+    }
+    if before.pause_reason == Some(PauseReason::Person)
+        && to != SessionState::Paused
+        && to.is_open()
+    {
+        crate::loops::resumed(tx, &id, Millis(e.at))?;
+    }
     // After the event's own change, so the team knows the session before what it touched.
     if e.event.0 == HookEvent::AfterTools && !e.paths.is_empty() && to.is_open() {
         for path in &e.paths {
@@ -553,6 +568,15 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         )?);
     }
 
+    if context.is_some() {
+        // A warning the tool shows now, counted for the weekly view.
+        crate::tallies::add(
+            tx,
+            &repo.id,
+            rules::ledger::TallyKind::EditWarning,
+            Millis(e.at),
+        )?;
+    }
     let session = get(tx, &id)?;
     crate::stops::observe(tx, &session, now)?;
     Ok(EventAnswer {
