@@ -48,6 +48,14 @@ fn board_with(words: &[(&str, &str)]) -> serde_json::Value {
 
 /// A model connected to the core, with one repository whose board holds `words`.
 fn connected(words: &[(&str, &str)]) -> AppModel {
+    connected_with_ledger(
+        words,
+        serde_json::json!({"server_time": T0.0, "weeks": [], "loops": []}),
+    )
+}
+
+/// [`connected`], with the core's weekly counts and loop watches.
+fn connected_with_ledger(words: &[(&str, &str)], ledger: serde_json::Value) -> AppModel {
     let mut m = AppModel::new(Offset(0));
     let out = m.update(Msg::Connected {
         core_version: "0.1.0".into(),
@@ -85,6 +93,7 @@ fn connected(words: &[(&str, &str)]) -> AppModel {
         &ask_for(&out, "/local/stops"),
         serde_json::json!({"server_time": T0.0, "stops": []}),
     );
+    answer(&mut m, &ask_for(&out, "/local/ledger"), ledger);
     let out = answer(
         &mut m,
         &ask_for(&out, "/local/repositories"),
@@ -1411,4 +1420,107 @@ fn open_settings_repositories_selects_repositories_tab() {
             .iter()
             .any(|a| a.path.ends_with("/local/projects"))
     );
+}
+
+fn ledger_with(state: &str) -> serde_json::Value {
+    serde_json::json!({
+        "server_time": T0.0,
+        "weeks": [],
+        "loops": [{"session": "sess-a", "state": state, "signal": "same_test_failing"}]
+    })
+}
+
+fn row_of(m: &AppModel, id: &str) -> crate::props::RowProps {
+    m.now_props(T0)
+        .groups
+        .into_iter()
+        .flat_map(|g| g.rows)
+        .find(|r| r.id == id)
+        .expect("the row")
+}
+
+#[test]
+fn a_looping_session_row_offers_pause_and_save() {
+    let mut m = connected_with_ledger(&[("working", "sess-a")], ledger_with("warned"));
+    let w = row_of(&m, "sess-a").loop_warning.expect("a loop warning");
+    assert!(
+        w.line
+            .ends_with("may be going in circles: the same test failed 3 times."),
+        "{}",
+        w.line
+    );
+    assert!(!w.busy);
+
+    let out = m.update(Msg::PauseAndSave {
+        session: SessionId::new("sess-a"),
+        now: T0,
+    });
+    let pause = ask_for(&out, "/local/sessions/sess-a/pause-and-save");
+    assert_eq!(pause.method, Method::Post);
+    assert!(row_of(&m, "sess-a").loop_warning.unwrap().busy);
+    // Pressed again while busy: nothing is sent twice.
+    let again = m.update(Msg::PauseAndSave {
+        session: SessionId::new("sess-a"),
+        now: T0,
+    });
+    assert!(asks(&again).is_empty());
+
+    // The core answers: still busy until a read asked after it shows the move.
+    let out = answer(
+        &mut m,
+        &pause,
+        serde_json::json!({"server_time": T0.0, "session": "sess-a", "state": "paused", "signal": null}),
+    );
+    let read = ask_for(&out, "/local/ledger");
+    assert!(row_of(&m, "sess-a").loop_warning.unwrap().busy);
+    answer(&mut m, &read, ledger_with("paused"));
+    assert_eq!(row_of(&m, "sess-a").loop_warning, None);
+}
+
+#[test]
+fn a_refused_loop_action_says_why_and_reads_again() {
+    let mut m = connected_with_ledger(&[("working", "sess-a")], ledger_with("warned"));
+    let out = m.update(Msg::DismissLoop {
+        session: SessionId::new("sess-a"),
+        now: T0,
+    });
+    let dismiss = ask_for(&out, "/local/sessions/sess-a/loop/dismiss");
+    let out = m.update(Msg::Answer {
+        id: dismiss.id,
+        status: 409,
+        body: serde_json::json!({"error": {"code": "wrong_state", "message": "This can't be done in its current state."}}),
+        now: T0,
+    });
+    ask_for(&out, "/local/ledger");
+    let w = row_of(&m, "sess-a").loop_warning.unwrap();
+    assert!(!w.busy);
+    assert!(w.error.is_some());
+}
+
+#[test]
+fn share_counts_shows_only_in_a_pilot_and_saves_the_choice() {
+    let mut m = connected(&[("working", "a")]);
+    assert_eq!(m.settings_props(T0).share_counts, None);
+    let out = m.update(Msg::SetContinueWith {
+        choice: ContinueWith::Ask,
+        now: T0,
+    });
+    let save = ask_for(&out, "/local/settings");
+    answer(
+        &mut m,
+        &save,
+        serde_json::json!({
+            "version": 2,
+            "continue_with": "ask",
+            "team_features": "off",
+            "share_counts": "off",
+            "pilot_phase": "baseline"
+        }),
+    );
+    assert_eq!(m.settings_props(T0).share_counts, Some(false));
+    let out = m.update(Msg::SetShareCounts { on: true, now: T0 });
+    let save = ask_for(&out, "/local/settings");
+    let body = save.body.expect("a change");
+    assert_eq!(body["share_counts"], "on");
+    assert_eq!(body["seen_version"], 2);
 }

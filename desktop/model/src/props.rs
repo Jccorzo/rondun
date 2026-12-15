@@ -59,8 +59,14 @@ pub enum Action {
         session: String,
         tool: Option<String>,
     },
+    /// "Pause and save" on a session's loop warning.
+    PauseAndSave(String),
+    /// "Dismiss" on a session's loop warning.
+    DismissLoop(String),
     /// Save the machine's default handover provider in Settings → General.
     SetContinueWith(String),
+    /// Turn "Share counts with rondun's owner" on or off (pilot only).
+    SetShareCounts(bool),
     OpenTerminal,
     CancelContinue,
     SetOrder(Order),
@@ -248,6 +254,15 @@ impl Action {
                 },
                 now,
             },
+            Action::PauseAndSave(session) => Msg::PauseAndSave {
+                session: api::SessionId::new(session),
+                now,
+            },
+            Action::DismissLoop(session) => Msg::DismissLoop {
+                session: api::SessionId::new(session),
+                now,
+            },
+            Action::SetShareCounts(on) => Msg::SetShareCounts { on, now },
             Action::SetContinueWith(w) => Msg::SetContinueWith {
                 choice: rules::settings::ContinueWith::parse(&w)?,
                 now,
@@ -723,6 +738,8 @@ pub struct RowProps {
     pub suggested_target: Option<String>,
     /// True when a default handover provider is configured, so clicking Continue launches at once.
     pub direct_continue: bool,
+    /// "Codex may be going in circles: …", with Pause and save and Dismiss.
+    pub loop_warning: Option<crate::saved::LoopWarningProps>,
 }
 
 fn short_time_label(r: &Row, now: Millis, offset: crate::clock::Offset) -> String {
@@ -793,6 +810,14 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         _ if !is_local_repo => Some("Cloud".to_owned()),
         _ => None,
     };
+    let busy = m.loop_busy.contains_key(&r.session);
+    let loop_error = m
+        .loop_error
+        .as_ref()
+        .filter(|(s, _)| s == &r.session)
+        .map(|(_, e)| e.as_str());
+    let loop_warning = crate::saved::loop_warning(&r.tool, m.loop_of(&r.session), busy, loop_error)
+        .filter(|_| r.group != Group::Ended);
     RowProps {
         id: r.session.0.clone(),
         title: r.title.clone(),
@@ -820,6 +845,7 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         can_continue,
         suggested_target,
         direct_continue,
+        loop_warning,
     }
 }
 
@@ -859,6 +885,8 @@ pub struct NowProps {
 /// Sessions (History): one line per piece of work that ended.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct HistoryProps {
+    /// The weekly counts, above the ended sessions.
+    pub saved: crate::saved::SavedProps,
     pub sentence: String,
     pub rows: Vec<RowProps>,
     pub empty: Option<EmptyProps>,
@@ -963,6 +991,8 @@ pub struct SettingsProps {
     pub continue_with: String,
     pub continue_with_busy: bool,
     pub continue_with_error: Option<String>,
+    /// "Share counts with rondun's owner": `Some(on)` only while this machine is in the pilot.
+    pub share_counts: Option<bool>,
 }
 
 /// The start at login line.
@@ -1881,6 +1911,7 @@ impl AppModel {
             })
             .count();
         HistoryProps {
+            saved: crate::saved::saved_props(self.ledger.data().map(|l| l.weeks.as_slice())),
             sentence: match ended_today {
                 0 => "Nothing ended today.".into(),
                 1 => "Today: 1 session ended.".into(),
@@ -2144,6 +2175,10 @@ impl AppModel {
             continue_with: self.continue_with_setting().as_str().to_owned(),
             continue_with_busy: self.settings_save_busy,
             continue_with_error: self.settings_save_error.clone(),
+            share_counts: self.machine_settings.data().and_then(|s| {
+                (s.pilot_phase.known() != Some(rules::settings::PilotPhase::None))
+                    .then(|| s.share_counts.known() == Some(rules::settings::ShareCounts::On))
+            }),
         }
     }
 

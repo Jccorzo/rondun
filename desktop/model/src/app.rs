@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use api::error::{Current, ErrorBody};
 use api::feed::{FeedKind, POLL_EVERY_MS};
 use api::local::{
-    ContinueStart, ContinueStarted, LocalFileCreate, LocalFileMove, LocalRepository,
+    ContinueStart, ContinueStarted, LocalFileCreate, LocalFileMove, LocalLedger, LocalRepository,
     LocalRepositoryAdd, LocalRepositoryJoin, LocalSessionPlan, LocalSessionWorkspace,
     LocalSessionsSummary, LocalStops, MachineSettings, MachineSettingsChange, RepositoriesAnswer,
     ScanRepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView,
@@ -202,6 +202,10 @@ pub enum Target {
     StopNotified(StopId),
     /// Dismiss one open stop (`POST /v0/local/stops/{stop}/drop`).
     StopDrop(StopId),
+    /// The weekly counts and loop watches (`GET /v0/local/ledger`).
+    Ledger,
+    /// Pause and save, or dismiss, on a session's loop warning.
+    LoopAct(SessionId),
     /// Machine-level settings (`GET /v0/local/settings`).
     MachineSettings,
     /// Save machine-level settings (`PUT /v0/local/settings`).
@@ -361,9 +365,24 @@ pub enum Msg {
         choice: ContinueWith,
         now: Millis,
     },
+    /// "Share counts with rondun's owner", in a pilot.
+    SetShareCounts {
+        on: bool,
+        now: Millis,
+    },
     /// Dismiss an open stop (`POST /v0/local/stops/{stop}/drop`).
     DismissStop {
         stop: StopId,
+        now: Millis,
+    },
+    /// "Pause and save" on a loop warning.
+    PauseAndSave {
+        session: SessionId,
+        now: Millis,
+    },
+    /// "Dismiss" on a loop warning.
+    DismissLoop {
+        session: SessionId,
         now: Millis,
     },
     OpenTerminal,
@@ -757,6 +776,12 @@ pub struct AppModel {
     pub approve_error: Option<(Agent, String)>,
     /// Open and recent stops from the local core (`GET /v0/local/stops`).
     pub stops: Load<LocalStops>,
+    /// Weekly counts and loop watches (`GET /v0/local/ledger`).
+    pub ledger: Load<LocalLedger>,
+    /// Loop actions in flight, by session: `None` until the core answers, then the ledger read
+    /// asked after the answer. Busy until that read shows the move.
+    pub loop_busy: BTreeMap<SessionId, Option<u64>>,
+    pub loop_error: Option<(SessionId, String)>,
     /// Machine-level settings (`continue_with`, etc.) from `GET /v0/local/settings`.
     pub machine_settings: Load<MachineSettings>,
     pub settings_save_busy: bool,
@@ -812,6 +837,9 @@ impl AppModel {
             approving_tool: None,
             approve_error: None,
             stops: Load::Idle,
+            ledger: Load::Idle,
+            loop_busy: BTreeMap::new(),
+            loop_error: None,
             machine_settings: Load::Idle,
             settings_save_busy: false,
             settings_save_error: None,
@@ -1185,6 +1213,73 @@ impl AppModel {
     fn read_stops(&mut self, out: &mut Vec<Out>, now: Millis) {
         let g = self.ask(out, Target::Stops, "local_stops", &[], None);
         self.stops = std::mem::take(&mut self.stops).request(g, now);
+        if !self.ledger.is_waiting() {
+            self.read_ledger(out, now);
+        }
+    }
+
+    fn read_ledger(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
+        let g = self.ask(out, Target::Ledger, "local_ledger", &[], None);
+        self.ledger = std::mem::take(&mut self.ledger).request(g, now);
+        g
+    }
+
+    /// Saves the machine settings with one change, against the version this app last read.
+    fn save_settings(
+        &mut self,
+        out: &mut Vec<Out>,
+        choice: ContinueWith,
+        share: Option<ShareCounts>,
+    ) {
+        if self.connection.may_write() && !self.settings_save_busy {
+            let (seen_version, team_features, share_counts) = match self.machine_settings.data() {
+                Some(s) => (
+                    s.version,
+                    s.team_features.known().unwrap_or(TeamFeatures::Off),
+                    s.share_counts.known().unwrap_or(ShareCounts::Off),
+                ),
+                None => (0, TeamFeatures::Off, ShareCounts::Off),
+            };
+            let share_counts = share.unwrap_or(share_counts);
+            self.settings_save_busy = true;
+            self.settings_save_error = None;
+            let body = MachineSettingsChange {
+                seen_version,
+                continue_with: choice.into(),
+                team_features: team_features.into(),
+                share_counts: share_counts.into(),
+            };
+            self.ask(
+                out,
+                Target::MachineSettingsChange,
+                "local_settings_change",
+                &[],
+                Some(serde_json::to_value(body).expect("JSON")),
+            );
+        }
+    }
+
+    /// One loop action at a time per session; busy until the core's answer and the read after.
+    fn loop_act(&mut self, out: &mut Vec<Out>, session: SessionId, route: &str) {
+        if !self.connection.may_write() || self.loop_busy.contains_key(&session) {
+            return;
+        }
+        self.loop_error = None;
+        self.loop_busy.insert(session.clone(), None);
+        self.ask(
+            out,
+            Target::LoopAct(session.clone()),
+            route,
+            &[session.as_str()],
+            None,
+        );
+    }
+
+    /// The loop watch the core reports for a session, if any.
+    pub fn loop_of(&self, session: &SessionId) -> Option<&api::views::LoopView> {
+        self.ledger
+            .data()
+            .and_then(|l| l.loops.iter().find(|w| &w.session == session))
     }
 
     fn read_machine_settings(&mut self, out: &mut Vec<Out>, now: Millis) {
@@ -1970,34 +2065,22 @@ impl AppModel {
             Msg::TerminalOpened => {
                 self.move_continue(ContinueMove::TerminalOpened);
             }
+            Msg::SetShareCounts { on, now } => {
+                self.now = now;
+                let Some(current) = self.machine_settings.data() else {
+                    return out;
+                };
+                let choice = current.continue_with.known().unwrap_or(ContinueWith::Ask);
+                let share = if on {
+                    ShareCounts::On
+                } else {
+                    ShareCounts::Off
+                };
+                self.save_settings(&mut out, choice, Some(share));
+            }
             Msg::SetContinueWith { choice, now } => {
                 self.now = now;
-                if self.connection.may_write() && !self.settings_save_busy {
-                    let (seen_version, team_features, share_counts) =
-                        match self.machine_settings.data() {
-                            Some(s) => (
-                                s.version,
-                                s.team_features.known().unwrap_or(TeamFeatures::Off),
-                                s.share_counts.known().unwrap_or(ShareCounts::Off),
-                            ),
-                            None => (0, TeamFeatures::Off, ShareCounts::Off),
-                        };
-                    self.settings_save_busy = true;
-                    self.settings_save_error = None;
-                    let body = MachineSettingsChange {
-                        seen_version,
-                        continue_with: choice.into(),
-                        team_features: team_features.into(),
-                        share_counts: share_counts.into(),
-                    };
-                    self.ask(
-                        &mut out,
-                        Target::MachineSettingsChange,
-                        "local_settings_change",
-                        &[],
-                        Some(serde_json::to_value(body).expect("JSON")),
-                    );
-                }
+                self.save_settings(&mut out, choice, None);
             }
             Msg::DismissStop { stop, now } => {
                 self.now = now;
@@ -2010,6 +2093,14 @@ impl AppModel {
                         None,
                     );
                 }
+            }
+            Msg::PauseAndSave { session, now } => {
+                self.now = now;
+                self.loop_act(&mut out, session, "local_session_pause_and_save");
+            }
+            Msg::DismissLoop { session, now } => {
+                self.now = now;
+                self.loop_act(&mut out, session, "local_loop_dismiss");
             }
             Msg::OpenTerminal => {
                 if let Screen::Work(w) = &self.screen {
@@ -3592,6 +3683,33 @@ impl AppModel {
                     *existing = one.view;
                 }
             }
+            Target::Ledger => {
+                let r = parse::<LocalLedger>(result).map_err(|(f, _)| f);
+                self.ledger = std::mem::take(&mut self.ledger).answer(id, r, now);
+                // A move is shown once a read asked after its answer arrives.
+                self.loop_busy
+                    .retain(|_, after| after.is_none_or(|g| g > id));
+            }
+            Target::LoopAct(session) => match parse::<serde_json::Value>(result) {
+                Ok(_) if self.connection.may_write() => {
+                    let g = self.read_ledger(out, now);
+                    self.loop_busy.insert(session.clone(), Some(g));
+                    if let Some(repo) = self.repo_of(&session) {
+                        self.read_board(out, repo, now);
+                    }
+                }
+                Ok(_) => {
+                    self.loop_busy.remove(&session);
+                }
+                Err((f, _)) => {
+                    // A refusal (409: the watch moved) shows what the core has now.
+                    self.loop_busy.remove(&session);
+                    self.loop_error = Some((session, f.message));
+                    if self.connection.may_write() {
+                        self.read_ledger(out, now);
+                    }
+                }
+            },
             Target::StopDrop(_) => {
                 if result.is_ok() && self.connection.may_write() {
                     self.read_stops(out, now);

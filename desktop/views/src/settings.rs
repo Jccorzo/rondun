@@ -156,6 +156,32 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                 })
                 .into_any_element(),
         ))
+        .when_some(props.share_counts, |el, on| {
+            el.child(section_card(
+                "Pilot",
+                pal,
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .gap(px(2.))
+                            .child(parts::body("Share counts with rondun's owner", pal))
+                            .child(parts::quiet(
+                                "Once a day: the weekly numbers only, with a random pilot id. No code, no conversation, no names.",
+                                pal,
+                            )),
+                    )
+                    .child(parts::plain(
+                        "share-counts",
+                        if on { "Turn off" } else { "Turn on" }.to_owned(),
+                        Action::SetShareCounts(!on),
+                        on_action,
+                    ))
+                    .into_any_element(),
+            ))
+        })
         .child(section_card(
             "Startup & notifications",
             pal,

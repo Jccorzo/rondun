@@ -20,6 +20,7 @@ pub mod menu;
 pub mod now;
 pub mod props;
 pub mod review;
+pub mod saved;
 pub mod style;
 pub mod tray;
 pub mod updates;
