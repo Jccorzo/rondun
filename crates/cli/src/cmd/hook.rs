@@ -18,7 +18,7 @@ pub(crate) mod fence;
 pub(crate) mod files;
 mod git;
 mod input;
-mod record;
+pub(crate) mod record;
 pub(crate) mod repo;
 
 use super::Exit;

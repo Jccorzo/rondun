@@ -10,7 +10,7 @@
 //!   session;
 //! - refuses an edit while the session's accepted takeover isn't confirmed
 //!   (`rules::takeover::edits_wait_for_confirm`), with `checkpoint::handover::confirm_hint()`,
-//!   and confirms it once the agent's restatement reads;
+//!   and checks the restatement against the tests run since acceptance;
 //! - after answering, saves a checkpoint at a turn's end, and after tools when one is due
 //!   (`checkpoint::due`), in a detached `rondun checkpoint save`, so a large repository never
 //!   holds the tool up.
@@ -86,7 +86,13 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
             {
                 // The session holds the item it took over from now on: the line about the
                 // project files names that item's plan.
-                if let Some(item) = takeover::accept(&folders, &id, &session.id, now) {
+                if let Some(item) = takeover::accept(
+                    &folders,
+                    &id,
+                    &session.id,
+                    ev.dialect == adapters::Dialect::Cursor,
+                    now,
+                ) {
                     ids.item = Some(item);
                 }
             }
@@ -247,21 +253,34 @@ mod checkpoints {
 }
 
 /// Takeovers at the hook (plan 01, 3.7).
-mod takeover {
+pub(crate) mod takeover {
     use super::*;
 
     /// At a start with `RONDUN_TAKEOVER=<id>`: `session` accepts that takeover, continuing
     /// from the old session's newest checkpoint. Accepting again is a no-op; an offer that is
     /// gone or another session's is left alone, and the session works as a new one. The item
     /// the session holds afterwards.
-    pub fn accept(folders: &Folders, id: &str, session: &str, now: Millis) -> Option<String> {
+    pub fn accept(
+        folders: &Folders,
+        id: &str,
+        session: &str,
+        grok_desktop: bool,
+        now: Millis,
+    ) -> Option<String> {
         let mut store = open(folders)?;
         let from_seq = store.takeover(id, now).ok().and_then(|t| {
             checkpoint::Shelf::new(folders.checkpoints())
                 .newest(&t.from_session, now)
                 .map(|s| s.seq())
         });
-        let _ = store.accept_takeover(id, session, from_seq, now);
+        let offset = store
+            .session_transcript(session, now)
+            .ok()
+            .flatten()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        let _ = store.accept_at_offset(id, session, from_seq, offset, grok_desktop, now);
         store
             .held_claim(session, now)
             .ok()
@@ -278,27 +297,85 @@ mod takeover {
         paths: &[String],
         now: Millis,
     ) -> Option<String> {
-        let mut store = open(folders)?;
-        let mine = store.takeover_of_session(session, now).ok().flatten()?;
-        if !rules::takeover::edits_wait_for_confirm(Some(mine.state)) {
+        let mut db = open(folders)?;
+        let mine = db.takeover_of_session(session, now).ok().flatten()?;
+        let state = Some(mine.state);
+        if !rules::takeover::edits_wait_for_confirm(state)
+            && !rules::takeover::edits_wait_for_tests(state, mine.tests_seen_at.is_some())
+        {
             return None;
         }
         gate(paths, &repo.root, |r| {
-            store
-                .confirm_takeover(
-                    &mine.id,
-                    &store::Restated {
-                        goal: r.goal,
-                        done: r.done,
-                        failed: r.failed,
-                        next: r.next,
-                        test_result: r.test_result,
-                        plan: r.plan,
-                    },
-                    now,
-                )
-                .is_ok()
+            confirm(&mut db, folders, &mine, r, now)
         })
+    }
+
+    /// Both the edit hook and an explicit confirm use the same evidence.
+    pub(crate) fn confirm(
+        db: &mut store::Store,
+        folders: &Folders,
+        mine: &store::TakeoverRow,
+        r: checkpoint::handover::Restated,
+        now: Millis,
+    ) -> Result<(), String> {
+        let id = mine
+            .to_session
+            .as_deref()
+            .ok_or("The next session has not started yet.")?;
+        let session = db.session(id, now).map_err(|e| e.to_string())?;
+        let path = match &mine.tests_path {
+            Some(p) => Some(p.clone()),
+            None => db.session_transcript(id, now).map_err(|e| e.to_string())?,
+        };
+        let restatement_only = session.agent == Agent::Antigravity
+            || (session.agent == Agent::Cursor && mine.grok_desktop);
+        let check =
+            rules::takeover::edits_wait_for_tests(Some(mine.state), mine.tests_seen_at.is_some())
+                && !restatement_only;
+        if check {
+            let run = path
+                .as_deref()
+                .and_then(|p| {
+                    checkpoint::tests_run::after_accept(
+                        session.agent,
+                        Path::new(p),
+                        mine.tests_offset,
+                        mine.accepted_at.unwrap_or(session.started_at),
+                        now,
+                    )
+                })
+                .ok_or_else(|| {
+                    let command = mine
+                        .from_seq
+                        .and_then(|seq| {
+                            checkpoint::Shelf::new(folders.checkpoints())
+                                .load(&mine.from_session, seq)
+                        })
+                        .and_then(|c| c.facts.last_test)
+                        .map(|t| t.command)
+                        .unwrap_or_else(|| "run this project's tests and show their output".into());
+                    rules::takeover::tests_required(&command).message
+                })?;
+            checkpoint::tests_run::check_restatement(&run, &r.test_result)?;
+        }
+        db.confirm_takeover(
+            &mine.id,
+            &store::Restated {
+                goal: r.goal,
+                done: r.done,
+                failed: r.failed,
+                next: r.next,
+                test_result: r.test_result,
+                plan: r.plan,
+            },
+            now,
+        )
+        .map_err(|e| e.to_string())?;
+        if check {
+            db.note_takeover_tests(&mine.id, id, now)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// The gate on its own. The agent may write its restatement; once the restatement reads and
@@ -306,7 +383,7 @@ mod takeover {
     pub(super) fn gate(
         paths: &[String],
         top: &Path,
-        confirm: impl FnOnce(checkpoint::handover::Restated) -> bool,
+        confirm: impl FnOnce(checkpoint::handover::Restated) -> Result<(), String>,
     ) -> Option<String> {
         if !paths.is_empty()
             && paths
@@ -321,7 +398,7 @@ mod takeover {
             .join(checkpoint::handover::RESTATED)
             .is_file();
         match checkpoint::handover::read_restated(top) {
-            Ok(restated) => (!confirm(restated)).then_some(hint),
+            Ok(restated) => confirm(restated).err(),
             // Written but refused: the reason `checkpoint confirm` and `sync_confirm` give,
             // then what to do.
             Err(why) if written => Some(format!("{why} {hint}")),
@@ -399,7 +476,7 @@ mod tests {
     fn gate_of(paths: &[String], top: &Path, confirmed: &mut bool) -> Option<String> {
         takeover::gate(paths, top, |_| {
             *confirmed = true;
-            true
+            Ok(())
         })
     }
 

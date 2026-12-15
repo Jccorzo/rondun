@@ -278,13 +278,13 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
     assert_eq!(s.held_claim(&old_id, now()).unwrap().unwrap().item_id, item);
 
     // The new session starts with the takeover's id; its start hook accepts.
-    let new = FakeAgent::new(&w.home.join(".claude/projects/continue"), "conv-new");
+    let mut new = FakeAgent::new(&w.home.join(".claude/projects/continue"), "conv-new");
     let started = s
         .apply_event(&event(&new, HookEvent::Start, next(), &root_key), now())
         .unwrap();
     let new_id = started.session.unwrap().id;
     let t = s
-        .accept_takeover(&takeover, &new_id, Some(1), now())
+        .accept_at_offset(&takeover, &new_id, Some(1), Some(0), false, now())
         .unwrap();
     assert_eq!(t.state, TakeoverState::Accepted);
 
@@ -308,6 +308,18 @@ fn a_stopped_agent_is_continued_and_its_late_writes_are_refused() {
         "## Goal\nA `stats` command with --json.\n## Done\nThe command exists.\n## Failed\nTwo tests.\n## Next\nThe `word_count` key, then two-space indent.\n## Tests\n2 failed: stats::json_output, stats::indent\n",
     )
     .unwrap();
+    let missing = w.rondun(
+        &folder,
+        &["checkpoint", "confirm"],
+        &[("RONDUN_TAKEOVER", &takeover)],
+    );
+    assert!(
+        text(&missing).contains("Run the tests first"),
+        "{}",
+        text(&missing)
+    );
+    new.bash("cargo test", "test stats::json_output ... FAILED\ntest stats::indent ... FAILED\ntest result: FAILED. 0 passed; 2 failed",0);
+    after_start(&new);
     let ok = w.rondun(
         &folder,
         &["checkpoint", "confirm"],
@@ -466,15 +478,15 @@ fn a_stopped_agents_plan_reaches_the_next_agent_who_must_restate_it() {
     }
 
     // The new session must restate the plan too.
-    let new = FakeAgent::new(&w.home.join(".claude/projects/continue"), "conv-new2");
+    let mut new = FakeAgent::new(&w.home.join(".claude/projects/continue"), "conv-new2");
     let started = s
         .apply_event(&event(&new, HookEvent::Start, next(), &root_key), now())
         .unwrap();
     let new_id = started.session.unwrap().id;
-    s.accept_takeover(&takeover, &new_id, Some(1), now())
+    s.accept_at_offset(&takeover, &new_id, Some(1), Some(0), false, now())
         .unwrap();
     let rest =
-        "## Done\nNothing yet.\n## Failed\nnothing\n## Next\nCount words.\n## Tests\n0 run\n";
+        "## Done\nNothing yet.\n## Failed\nnothing\n## Next\nCount words.\n## Tests\nPassed.\n";
     std::fs::write(
         handoff.join("restated.md"),
         format!("## Goal\nA stats command.\n{rest}"),
@@ -492,6 +504,8 @@ fn a_stopped_agents_plan_reaches_the_next_agent_who_must_restate_it() {
         format!("## Goal\nA stats command.\n## Plan\nBoth steps are left.\n{rest}"),
     )
     .unwrap();
+    new.bash("cargo test", "test result: ok. 2 passed; 0 failed", 0);
+    after_start(&new);
     let ok = w.rondun(
         &folder,
         &["checkpoint", "confirm"],
@@ -558,6 +572,7 @@ printf '%s\n%s\n' "$RONDUN_TAKEOVER" "$*" > out.txt
     );
     let script = std::fs::read_to_string(w.work.join(".rondun/handoff/start.sh")).unwrap();
     assert!(!script.contains("sandbox-exec"), "{script}");
+    assert!(!script.contains("folders are closed"));
     assert!(script.contains("--sandbox workspace-write"), "{script}");
     let result = std::fs::read_to_string(w.work.join("out.txt")).unwrap_or_default();
     let mut lines = result.lines();
@@ -926,4 +941,17 @@ async fn local_continue_start_restores_hands_over_and_reuses_running_launch() {
     }
     let _ = std::fs::remove_dir_all(&first.folder);
     let _ = std::fs::remove_dir_all(&w.sync_home);
+}
+
+// FakeAgent stamps December 13 on every line. Use the byte offset captured on accept.
+fn after_start(agent: &FakeAgent) {
+    let text = std::fs::read_to_string(&agent.transcript).unwrap();
+    let mut out = String::new();
+    for line in text.lines() {
+        let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+        v.as_object_mut().unwrap().remove("timestamp");
+        out.push_str(&v.to_string());
+        out.push('\n');
+    }
+    std::fs::write(&agent.transcript, out).unwrap();
 }

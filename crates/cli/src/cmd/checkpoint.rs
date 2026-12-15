@@ -841,20 +841,9 @@ fn confirm() -> Done {
     let repo = here_repo()?;
     let restated = handover::read_restated(&repo.top).map_err(wrong)?;
     let mut store = open_store()?;
-    let t = store
-        .confirm_takeover(
-            &id,
-            &store::Restated {
-                goal: restated.goal,
-                done: restated.done,
-                failed: restated.failed,
-                next: restated.next,
-                test_result: restated.test_result,
-                plan: restated.plan,
-            },
-            now(),
-        )
-        .map_err(store_failure)?;
+    let t = store.takeover(&id, now()).map_err(store_failure)?;
+    super::hook::record::takeover::confirm(&mut store, &folders()?, &t, restated, now())
+        .map_err(wrong)?;
     println!("Takeover {} confirmed: edits are allowed now.", t.id);
     Ok(Exit::Done)
 }

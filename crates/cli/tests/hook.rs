@@ -317,7 +317,7 @@ fn antigravity_hears_at_its_next_step() {
 /// A session started to continue another's work edits only after it restated the work; the old
 /// conversation can't edit any more.
 #[test]
-fn a_takeover_waits_for_the_restatement() {
+fn an_edit_after_restating_but_before_running_tests_is_refused() {
     let w = World::new("takeover");
     for n in [
         "session-start",
@@ -339,7 +339,26 @@ fn a_takeover_waits_for_the_restatement() {
             .id
     };
     let var = checkpoint::handover::TAKEOVER_VAR;
-    w.send_with("codex/session-start", "new", &[(var, &offer)]);
+    let transcript = w.dir.join("rollout.jsonl");
+    let run = |id: &str, output: &str| {
+        use std::fs::OpenOptions;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        writeln!(f,"{}",json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":id,"arguments":{"cmd":"cargo test | grep test"}}})).unwrap();
+        writeln!(f,"{}",json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":format!("Process exited with code 0\n{output}")}})).unwrap();
+    };
+    run("before", "test result: ok. 1 passed; 0 failed");
+    let start = sample("codex/session-start");
+    let (mut input, mut env) = w.moved(&start, "new");
+    env.push((var.into(), offer.clone()));
+    input["transcript_path"] = json!(transcript);
+    assert_eq!(
+        w.hook(&start.agent_flag, &start.event_arg, &input, &env).1,
+        0
+    );
     let hint = checkpoint::handover::confirm_hint();
 
     // Its edits wait.
@@ -356,7 +375,7 @@ fn a_takeover_waits_for_the_restatement() {
         "{out}"
     );
 
-    // Once the restatement reads, the takeover is confirmed and edits go on.
+    // A complete restatement cannot stand in for a fresh test run.
     let dir = w.repo.join(checkpoint::handover::DIR);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -367,10 +386,34 @@ fn a_takeover_waits_for_the_restatement() {
     // The agent tries the edit again: a new tool call.
     let s = sample("codex/pre-tool-use-apply-patch");
     let (mut input, env) = w.moved(&s, "new");
-    input["tool_use_id"] = json!("call_again");
-    let (out, code, _) = w.hook(&s.agent_flag, &s.event_arg, &input, &env);
-    assert_eq!(code, 0);
-    assert_ne!(told(&out), hint, "{out}");
+    input["transcript_path"] = json!(transcript);
+    let attempt = |id: &str| {
+        let mut event = input.clone();
+        event["tool_use_id"] = json!(id);
+        let (out, code, _) = w.hook(&s.agent_flag, &s.event_arg, &event, &env);
+        assert_eq!(code, 0);
+        out
+    };
+    let out = attempt("before_tests");
+    assert!(told(&out).contains("Run the tests first"), "{out}");
+    assert!(
+        attempt("before_tests").contains("deny"),
+        "a repeated edit must also wait"
+    );
+    run(
+        "after",
+        "test stats::count ... FAILED\ntest result: FAILED. 0 passed; 1 failed",
+    );
+    let out = attempt("wrong_result");
+    assert!(told(&out).contains("stats::count"), "{out}");
+    let file = dir.join(checkpoint::handover::RESTATED);
+    let corrected = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("Pass.", "Failed: stats::count.");
+    std::fs::write(file, corrected).unwrap();
+    assert!(!attempt("correct").contains("deny"));
+    std::fs::remove_file(&transcript).unwrap();
+    assert!(!attempt("cached").contains("deny"));
     let (mut s, _, now) = w.store();
     let t = s.takeover(&offer, now).unwrap();
     assert!(
@@ -626,4 +669,41 @@ exec "$@""#,
         local.with(|s, t| s.launch(&id, t).unwrap().state),
         rules::launch::LaunchState::Ended
     );
+}
+
+#[test]
+fn only_the_two_tools_without_readable_transcripts_use_just_the_restatement() {
+    for (agent, edit) in [
+        ("antigravity", "pre-tool-use-write-file"),
+        ("cursor", "pre-tool-use-write"),
+        ("grok", "pre-tool-use-write"),
+    ] {
+        let w = World::new(&format!("restated-{agent}"));
+        w.send("claude-code/session-start", "old");
+        w.send("claude-code/post-tool-use-edit", "old");
+        let (mut db, repo, now) = w.store();
+        let old = db.open_sessions(&repo, now).unwrap()[0].id.clone();
+        let item = db.held_claim(&old, now).unwrap().unwrap().item_id;
+        let offer = db
+            .offer_takeover(&item, &old, rules::takeover::TakeoverReason::Person, now)
+            .unwrap();
+        w.send_with(
+            &format!("{agent}/session-start"),
+            "next",
+            &[(checkpoint::handover::TAKEOVER_VAR, &offer.id)],
+        );
+        let handoff = w.repo.join(checkpoint::handover::DIR);
+        std::fs::create_dir_all(&handoff).unwrap();
+        std::fs::write(handoff.join("restated.md"),"## Goal\nShip it.\n## Done\nHalf.\n## Failed\nnothing\n## Next\nThe rest.\n## Tests\nPassed.\n").unwrap();
+        let out = w.send(&format!("{agent}/{edit}"), "next");
+        let t = db
+            .takeover(&offer.id, local_core::daemon::system_now())
+            .unwrap();
+        assert_eq!(
+            t.state == rules::takeover::TakeoverState::Confirmed,
+            agent != "grok",
+            "{agent}: {out}"
+        );
+        assert!(t.tests_seen_at.is_none());
+    }
 }
