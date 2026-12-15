@@ -498,6 +498,31 @@ impl Store {
         })
     }
 
+    /// Unlinks a local repository from its project on this machine without deleting any files.
+    /// Team-synced repositories must either move to another project or leave the team first.
+    pub fn detach_repository_project(&mut self, repository: &str) -> Result<ProjectRow> {
+        self.write(Millis::ZERO, |tx| {
+            let Some(current) = of_repository(tx, repository)? else {
+                return Err(Refusal::new(Code::NotFound).into());
+            };
+            if current.home == Home::Team {
+                return Err(Refusal::with_message(
+                    Code::NotAllowed,
+                    "Move this repository to another project, or leave the team first.",
+                )
+                .into());
+            }
+            let changed = tx.execute(
+                "DELETE FROM project_repositories WHERE repository_id = ?1 AND project_id = ?2",
+                params![repository, current.id],
+            )?;
+            if changed == 0 {
+                return Err(Refusal::new(Code::Stale).into());
+            }
+            get(tx, &current.id)
+        })
+    }
+
     /// Turns following a project on or off (plan 07, 3.9), as `actor` asks: `follow_step`
     /// decides, with the home and the state read in this write, and the UPDATE checks both.
     pub fn set_follow(&mut self, id: &str, to: Follow, actor: &Actor) -> Result<ProjectRow> {
@@ -814,5 +839,17 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(s.project_repositories("p-mine").unwrap(), vec![r.id]);
+    }
+
+    #[test]
+    fn detach_unlinks_local_repo_without_deleting_project() {
+        let mut s = store();
+        let r = repo(&mut s);
+        let p = s.ensure_project(&r.id, &folder, "p-local", T0).unwrap();
+        assert_eq!(s.project_repositories(&p.id).unwrap(), vec![r.id.clone()]);
+        let after = s.detach_repository_project(&r.id).unwrap();
+        assert_eq!(after.id, p.id);
+        assert!(s.project_repositories(&p.id).unwrap().is_empty());
+        assert!(s.project_of(&r.id).unwrap().is_none());
     }
 }
