@@ -125,6 +125,11 @@ left=$(cd "$h1" && find . -mindepth 1 -not -path './Applications/rondun.app/*' |
 if [ "$on_mac" = 1 ]; then
   [ -x "$h1/Applications/rondun.app/Contents/MacOS/rondun-desktop" ] || fail "no app in ~/Applications"
   codesign --verify "$h1/Applications/rondun.app" 2>"$work/cs" || { cat "$work/cs" >&2; fail "the app's signature doesn't verify"; }
+  if [ -n "${RONDUN_SIGN_IDENTITY:-}" ] && [ -n "${RONDUN_NOTARY_PROFILE:-}" ]; then
+    codesign --verify --strict "$h1/.rondun/bin/rondun" || fail "the command's signature doesn't verify"
+    spctl --assess --type execute "$h1/Applications/rondun.app" || fail "Gatekeeper refused the app"
+    xcrun stapler validate "$h1/Applications/rondun.app" || fail "the app has no valid ticket"
+  fi
   [ -z "$(xattr "$h1/Applications/rondun.app" 2>/dev/null | grep quarantine || true)" ] || fail "the app is quarantined"
 fi
 grep -q "isn't on your PATH" "$work/err" || fail "it didn't say how to add ~/.local/bin to PATH"

@@ -4,8 +4,9 @@
 #   scripts/release-local.sh <out folder> [<version>]
 #
 # The version defaults to the workspace's (Cargo.toml). It builds, on an Apple silicon Mac:
-#   - rondun for aarch64-apple-darwin, and the desktop app as rondun.app, signed ad hoc
-#     (`codesign --sign -`): no Apple developer ID and no notarization yet;
+#   - rondun for aarch64-apple-darwin, and the desktop app as rondun.app, signed ad hoc by
+#     default. Set RONDUN_SIGN_IDENTITY and RONDUN_NOTARY_PROFILE together to sign
+#     with Developer ID and submit both programs to Apple.
 #   - rondun for x86_64-unknown-linux-musl, with cargo-zigbuild (`cargo install cargo-zigbuild`,
 #     `brew install zig`, `rustup target add x86_64-unknown-linux-musl`).
 # Then it writes, in <out folder>:
@@ -36,6 +37,14 @@ out=$(cd "$1" && pwd)
 version=${2:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)}
 say() { printf 'release-local: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
+
+identity=${RONDUN_SIGN_IDENTITY:-}
+profile=${RONDUN_NOTARY_PROFILE:-}
+if [ -z "$identity" ] && [ -z "$profile" ]; then
+  say "not notarized"
+elif [ -z "$identity" ] || [ -z "$profile" ]; then
+  die "set RONDUN_SIGN_IDENTITY and RONDUN_NOTARY_PROFILE together"
+fi
 
 case $version in ''|*[!0-9.]*|.*|*.|*..*) die "\"$version\" isn't a version such as 1.2.3" ;; esac
 [ "$(uname -sm)" = "Darwin arm64" ] || die "builds on an Apple silicon Mac only"
@@ -83,22 +92,41 @@ for pair in "$mac:$mac_bin" "$linux:$linux_bin"; do
   target=${pair%%:*} bin=${pair#*:}
   cp "$bin" "$stage/rondun-$target"
   chmod 755 "$stage/rondun-$target"
+  if [ "$target" = "$mac" ] && [ -n "$identity" ]; then
+    codesign --force --options runtime --timestamp --sign "$identity" "$stage/rondun-$target"
+    codesign --verify --strict "$stage/rondun-$target"
+  fi
   dir="$work/rondun-$target"
   mkdir -p "$dir"
-  cp "$bin" "$dir/rondun"
+  cp "$stage/rondun-$target" "$dir/rondun"
   for f in README.md LICENSE NOTICE THIRD-PARTY-NOTICES.md TRADEMARKS.md; do
     [ ! -f "$root/$f" ] || cp "$root/$f" "$dir/"
   done
   COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$stage/rondun-$target.tar.gz" -C "$work" "rondun-$target"
 done
 
-# rondun.app, as desktop/packaging/macos/build.sh lays it out, signed ad hoc.
+# rondun.app, as desktop/packaging/macos/build.sh lays it out.
 app="$work/app/rondun.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$desktop_bin" "$app/Contents/MacOS/rondun-desktop"
 sed "s/@VERSION@/$version/g" "$root/desktop/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
 cp "$root/desktop/packaging/macos/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
-codesign --force --sign - --timestamp=none "$app"
+if [ -n "$identity" ]; then
+  codesign --force --options runtime --timestamp --sign "$identity" \
+    --entitlements "$root/desktop/packaging/macos/entitlements.plist" "$app"
+  # Submit exactly the command the updater installs, alongside the desktop app.
+  cp "$stage/rondun-$mac" "$work/app/rondun"
+  ditto -c -k --keepParent "$work/app" "$work/programs.zip"
+  xcrun notarytool submit "$work/programs.zip" --keychain-profile "$profile" \
+    --wait --output-format json > "$work/result.json"
+  status=$(plutil -extract status raw -o - "$work/result.json")
+  [ "$status" = Accepted ] || die "Apple returned $status. No release was written."
+  xcrun stapler staple "$app"
+  xcrun stapler validate "$app"
+  spctl --assess --type execute "$app"
+else
+  codesign --force --sign - --timestamp=none "$app"
+fi
 codesign --verify --strict "$app"
 COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$stage/rondun.app-$mac.tar.gz" -C "$work/app" rondun.app
 

@@ -1,0 +1,224 @@
+//! A loopback provider for the real tools in a throwaway repository.
+//! Each scripted command appends one line to a test file. Retries after the limit
+//! keep getting the same refusal. No request bodies or headers are logged.
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::{Bytes, Incoming};
+use hyper::{Request, Response, StatusCode};
+use serde_json::{Value, json};
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub struct ModelServer {
+    pub url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ModelServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl ModelServer {
+    /// Set the provider's API base to the returned URL plus /v1, or just the URL
+    /// for Claude Code. Start one instance for each run.
+    pub async fn start(turns: usize) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let calls = Arc::new(AtomicUsize::new(0));
+            while let Ok((stream, _)) = listener.accept().await {
+                let calls = calls.clone();
+                tokio::spawn(async move {
+                    let service =
+                        hyper::service::service_fn(move |req| respond(req, calls.clone(), turns));
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .keep_alive(false)
+                        .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+        Self { url, task }
+    }
+}
+
+fn reply(status: StatusCode, kind: &str, body: String) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(status)
+        .header("content-type", kind)
+        .body(Full::new(body.into()))
+        .unwrap()
+}
+
+async fn respond(
+    req: Request<Incoming>,
+    calls: Arc<AtomicUsize>,
+    turns: usize,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let path = req.uri().path().to_owned();
+    if req.method() != hyper::Method::POST
+        || !matches!(
+            path.as_str(),
+            "/v1/responses" | "/v1/messages" | "/v1/chat/completions"
+        )
+    {
+        return Ok(reply(
+            StatusCode::NOT_FOUND,
+            "application/json",
+            "{}".into(),
+        ));
+    }
+    let Ok(bytes) = Limited::new(req.into_body(), 8 * 1024 * 1024)
+        .collect()
+        .await
+    else {
+        return Ok(reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "application/json",
+            "{}".into(),
+        ));
+    };
+    let Ok(body) = serde_json::from_slice::<Value>(&bytes.to_bytes()) else {
+        return Ok(reply(
+            StatusCode::BAD_REQUEST,
+            "application/json",
+            "{}".into(),
+        ));
+    };
+    // Grok asks for a title separately. It must not consume the first edit.
+    if path == "/v1/chat/completions"
+        && body["tools"].as_array().is_some_and(|tools| {
+            !tools
+                .iter()
+                .any(|t| t["function"]["name"] == "run_terminal_command")
+        })
+    {
+        return Ok(reply(
+            StatusCode::OK,
+            "text/event-stream",
+            chat(json!({"content":"Test"}), "stop"),
+        ));
+    }
+    let n = calls.fetch_add(1, Ordering::Relaxed);
+    if n >= turns {
+        let error = match path.as_str() {
+            "/v1/messages" => {
+                json!({"type":"error","error":{"type":"rate_limit_error","message":"Rate limit reached"}})
+            }
+            "/v1/responses" => {
+                json!({"error":{"type":"usage_limit_reached","message":"You've hit your usage limit."}})
+            }
+            _ => json!({"error":{"code":"rate_limit","message":"Rate limit reached"}}),
+        };
+        return Ok(reply(
+            StatusCode::TOO_MANY_REQUESTS,
+            "application/json",
+            error.to_string(),
+        ));
+    }
+    let cmd = format!("echo turn-{n} >> limit-test.txt");
+    let id = format!("call_{n}");
+    let stream = match path.as_str() {
+        "/v1/messages" => messages(&id, &cmd),
+        "/v1/responses" => responses(&id, &cmd),
+        _ => chat(
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
+            "function":{"name":"run_terminal_command","arguments":json!({"command":cmd,"description":"Edit the test file"}).to_string()}}]}),
+            "tool_calls",
+        ),
+    };
+    Ok(reply(StatusCode::OK, "text/event-stream", stream))
+}
+
+fn chat(delta: Value, finish: &str) -> String {
+    let chunk = |delta: Value, reason: Option<&str>| {
+        json!({"id":"chatcmpl-test","model":"grok-4.7",
+        "created":1,"object":"chat.completion.chunk","choices":[{"index":0,"delta":delta,"finish_reason":reason}]})
+    };
+    format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        chunk(delta, None),
+        chunk(json!({}), Some(finish))
+    )
+}
+
+fn events(values: &[Value]) -> String {
+    values
+        .iter()
+        .map(|v| format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap()))
+        .collect()
+}
+
+fn messages(id: &str, cmd: &str) -> String {
+    let usage = json!({"input_tokens":1,"output_tokens":1});
+    events(&[
+        json!({"type":"message_start","message":{"id":format!("msg_{id}"),"type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"stop_reason":null,"usage":usage}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"Bash","id":id,"input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":json!({"command":cmd}).to_string()}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":usage}),
+        json!({"type":"message_stop"}),
+    ])
+}
+
+fn responses(id: &str, cmd: &str) -> String {
+    let response = format!("resp_{id}");
+    let item = json!({"type":"function_call","id":format!("fc_{id}"),"call_id":id,"name":"exec_command","arguments":json!({"cmd":cmd}).to_string()});
+    events(&[
+        json!({"type":"response.created","response":{"id":response}}),
+        json!({"type":"response.output_item.done","output_index":0,"item":item}),
+        json!({"type":"response.completed","response":{"id":response,"status":"completed","output":[item]}}),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn post(server: &ModelServer, path: &str, body: &str) -> String {
+        let mut socket =
+            tokio::net::TcpStream::connect(server.url.strip_prefix("http://").unwrap())
+                .await
+                .unwrap();
+        let request = format!(
+            "POST /v1/{path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await.unwrap();
+        response
+    }
+
+    #[tokio::test]
+    async fn each_provider_edits_twice_then_refuses_every_retry() {
+        for (path, tool, error) in [
+            ("responses", "exec_command", "usage_limit_reached"),
+            ("messages", "Bash", "rate_limit_error"),
+            ("chat/completions", "run_terminal_command", "rate_limit"),
+        ] {
+            let server = ModelServer::start(2).await;
+            if path == "chat/completions" {
+                let title = post(
+                    &server,
+                    path,
+                    r#"{"tools":[{"function":{"name":"session_title"}}]}"#,
+                )
+                .await;
+                assert!(title.contains("Test"));
+            }
+            for n in 0..2 {
+                let answer = post(&server, path, "{}").await;
+                assert!(answer.starts_with("HTTP/1.1 200") && answer.contains(tool));
+                assert!(answer.contains(&format!("turn-{n} >> limit-test.txt")));
+            }
+            for _ in 0..2 {
+                let answer = post(&server, path, "{}").await;
+                assert!(answer.starts_with("HTTP/1.1 429") && answer.contains(error));
+            }
+        }
+    }
+}
