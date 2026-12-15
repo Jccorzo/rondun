@@ -6076,6 +6076,7 @@ name = "platform"
 version = "0.1.10"
 dependencies = [
  "libc",
+ "rules",
  "secret-service",
  "security-framework",
  "tokio",

@@ -91,6 +91,8 @@ scopes:
   platform:
     include:
       - "crates/platform/**"
+      - "crates/rules/Cargo.toml"
+      - "crates/rules/src/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
