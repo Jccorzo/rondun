@@ -896,6 +896,18 @@ pub fn ana_signed_in() -> api::local::AccountAnswer {
     }
 }
 
+/// Settings (General) after the person said no to notifications: a stop still needs them.
+pub fn settings_notifications_off() -> Scene {
+    let mut s = settings_update(Ok(None));
+    let mut asked = Vec::new();
+    s.model.ask_notifications(&mut asked);
+    assert_eq!(asked, [Out::AskNotifications]);
+    s.send(Msg::NotificationAccess(
+        desktop_model::notifications::NotificationAnswer::Denied,
+    ));
+    s
+}
+
 /// Settings (General) with rondun's update in `answer`'s state.
 pub fn settings_update(answer: Result<Option<&str>, &str>) -> Scene {
     use desktop_model::updates::{Reach, UpdateState};

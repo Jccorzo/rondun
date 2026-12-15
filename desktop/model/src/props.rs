@@ -993,6 +993,10 @@ pub struct SettingsProps {
     pub continue_with_error: Option<String>,
     /// "Share counts with rondun's owner": `Some(on)` only while this machine is in the pilot.
     pub share_counts: Option<bool>,
+    /// What notifications do here, or why there are none.
+    pub notifications: String,
+    /// The person won't get notifications: the line shows as a warning.
+    pub notifications_off: bool,
 }
 
 /// The start at login line.
@@ -1992,7 +1996,11 @@ impl AppModel {
             },
             update: self.update.props(),
             settings: vec![
-                "Notifications: when an agent stops or goes quiet".into(),
+                if self.notification_access.off() {
+                    "Notifications: off. Stops still show in Now and on the menu bar icon".into()
+                } else {
+                    "Notifications: when an agent stops or goes quiet".into()
+                },
                 "Saved work is kept 14 days".into(),
             ],
             account: self.account.props(),
@@ -2179,6 +2187,8 @@ impl AppModel {
                 (s.pilot_phase.known() != Some(rules::settings::PilotPhase::None))
                     .then(|| s.share_counts.known() == Some(rules::settings::ShareCounts::On))
             }),
+            notifications: self.notification_access.line().into(),
+            notifications_off: self.notification_access.off(),
         }
     }
 

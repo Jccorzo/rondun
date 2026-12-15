@@ -1524,3 +1524,30 @@ fn share_counts_shows_only_in_a_pilot_and_saves_the_choice() {
     assert_eq!(body["share_counts"], "on");
     assert_eq!(body["seen_version"], 2);
 }
+
+#[test]
+fn the_app_asks_for_notifications_once_and_a_denial_keeps_the_stop_in_view() {
+    use crate::notifications::NotificationAnswer;
+    let mut m = AppModel::new(Offset(0));
+    let mut first = Vec::new();
+    m.ask_notifications(&mut first);
+    assert_eq!(first, [Out::AskNotifications]);
+    let mut again = Vec::new();
+    m.ask_notifications(&mut again);
+    assert!(again.is_empty(), "asked once per run");
+    assert!(
+        !m.settings_props(T0).notifications_off,
+        "no verdict before the answer"
+    );
+    m.update(Msg::NotificationAccess(NotificationAnswer::Denied));
+    let p = m.settings_props(T0);
+    assert!(p.notifications_off);
+    assert!(
+        p.notifications
+            .contains("Stops still show in Now and on the menu bar icon")
+    );
+    assert!(m.tools_props(T0).settings[0].starts_with("Notifications: off"));
+    // A late second answer doesn't change what the person was told.
+    m.update(Msg::NotificationAccess(NotificationAnswer::Allowed));
+    assert!(m.settings_props(T0).notifications_off);
+}

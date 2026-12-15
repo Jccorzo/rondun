@@ -157,6 +157,19 @@ pub fn reduce_motion() -> bool {
     system::reduce_motion()
 }
 
+/// Asks the system whether the app may show notifications and calls `done` with the answer,
+/// on any thread. macOS shows its prompt the first time a signed app asks and answers from the
+/// saved choice after that. Linux and Windows don't ask: notifications go out, and the
+/// person's system settings decide whether they show.
+pub fn ask_notifications(
+    done: impl FnOnce(desktop_model::notifications::NotificationAnswer) + Send + 'static,
+) {
+    #[cfg(target_os = "macos")]
+    system::ask_notifications(done);
+    #[cfg(not(target_os = "macos"))]
+    done(desktop_model::notifications::NotificationAnswer::Allowed);
+}
+
 /// Whether the system shows a tray item now.
 pub fn tray() -> Tray {
     system::tray()

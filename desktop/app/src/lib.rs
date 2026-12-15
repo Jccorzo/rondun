@@ -197,6 +197,13 @@ pub fn run() {
             }
         }
         let (update_tx, updates) = channel();
+        // Notification permission, asked once per run at start (macOS prompts only the first
+        // time); the answer comes back with the other background answers.
+        let mut asked = Vec::new();
+        model.ask_notifications(&mut asked);
+        if asked.contains(&Out::AskNotifications) {
+            ask_notifications(update_tx.clone());
+        }
         // What this copy may update, and the command's version, read in the background; the
         // first check follows.
         update_work(folders.clone(), update_tx.clone(), |f, tx| {
@@ -270,6 +277,13 @@ fn start_link(
         platform::CoreAddress::Socket(PathBuf::from(".rondun/run/core.sock"))
     });
     Link::start(desktop_link::Core(address), "desktop", on_event)
+}
+
+/// Asks the system for notification permission; the answer arrives as a message.
+fn ask_notifications(tx: Sender<Msg>) {
+    desktop_native::ask_notifications(move |answer| {
+        let _ = tx.send(Msg::NotificationAccess(answer));
+    });
 }
 
 /// One turn of the loop: what arrived, then the tick.
@@ -433,6 +447,7 @@ fn apply(cx: &mut App, msg: Msg) {
                     actions,
                 });
             }
+            Out::AskNotifications => ask_notifications(cx.global::<Desk>().update_tx.clone()),
             Out::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Out::OpenPath(path) => cx.open_with_system(std::path::Path::new(&path)),
             Out::RevealPath(path) => cx.reveal_path(std::path::Path::new(&path)),

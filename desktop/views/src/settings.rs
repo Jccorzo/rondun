@@ -63,7 +63,10 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                     v_flex()
                         .gap(px(2.))
                         .child(parts::body("Theme", pal))
-                        .child(parts::quiet("Follow macOS appearance or choose Light / Dark.", pal)),
+                        .child(parts::quiet(
+                            "Follow macOS appearance or choose Light / Dark.",
+                            pal,
+                        )),
                 )
                 .child(
                     h_flex()
@@ -111,16 +114,8 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                                 .items_center()
                                 .rounded(brand::RADIUS_CONTROL)
                                 .border_1()
-                                .border_color(c(if selected {
-                                    pal.ink
-                                } else {
-                                    pal.line
-                                }))
-                                .bg(c(if selected {
-                                    pal.surface_2
-                                } else {
-                                    pal.ground
-                                }))
+                                .border_color(c(if selected { pal.ink } else { pal.line }))
+                                .bg(c(if selected { pal.surface_2 } else { pal.ground }))
                                 .text_size(brand::TEXT_12)
                                 .font_weight(if selected {
                                     FontWeight::SEMIBOLD
@@ -203,12 +198,18 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                         }),
                 )
                 .when_some(props.login.failed.clone(), |el, why| {
-                    el.child(parts::banner("start-at-login-failed", &why, Tone::Stop, pal))
+                    el.child(parts::banner(
+                        "start-at-login-failed",
+                        &why,
+                        Tone::Stop,
+                        pal,
+                    ))
                 })
-                .child(parts::quiet(
-                    "Desktop notifications fire once when a session stops at a limit or goes quiet.",
-                    pal,
-                ))
+                .child(if props.notifications_off {
+                    parts::banner("notifications-off", &props.notifications, Tone::Warn, pal)
+                } else {
+                    parts::quiet(props.notifications.clone(), pal).into_any_element()
+                })
                 .child(parts::quiet(
                     "Local checkpoints and session history are kept for 14 days on this computer.",
                     pal,

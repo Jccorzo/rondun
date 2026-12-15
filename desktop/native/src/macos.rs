@@ -16,15 +16,17 @@ use std::io;
 use std::process::Command;
 
 use desktop_model::menu::{Menu, MenuAction, MenuRow, MenuSection};
+use desktop_model::notifications::NotificationAnswer;
 use desktop_model::style::Tone;
 use objc2::encode::{Encode, Encoding};
 use objc2::rc::{Allocated, Retained};
-use objc2::runtime::{AnyObject, NSObject};
+use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{
     DefinedClass as _, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel,
 };
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::NSString;
+use objc2_foundation::{NSError, NSString};
+use objc2_user_notifications::{UNAuthorizationOptions, UNUserNotificationCenter};
 
 use crate::{CONTINUE_TAG_OFFSET, MenuLine, Tray};
 
@@ -1484,6 +1486,55 @@ pub fn reduce_motion() -> bool {
 
 pub fn tray() -> Tray {
     Tray::Shown
+}
+
+/// Whether this process runs from an app bundle. UserNotifications aborts the process when
+/// it doesn't (a binary run straight from `target/`), so nothing asks then.
+fn in_app_bundle() -> bool {
+    // SAFETY: `mainBundle` and `bundleIdentifier` are documented NSBundle methods that return
+    // an object or nil; nothing is kept past this call.
+    unsafe {
+        let bundle: *mut AnyObject = msg_send![class!(NSBundle), mainBundle];
+        if bundle.is_null() {
+            return false;
+        }
+        let id: *mut AnyObject = msg_send![bundle, bundleIdentifier];
+        !id.is_null()
+    }
+}
+
+pub fn ask_notifications(done: impl FnOnce(NotificationAnswer) + Send + 'static) {
+    if !in_app_bundle() {
+        done(NotificationAnswer::Unavailable);
+        return;
+    }
+    // The notification center can wait on its service: ask from a thread of its own.
+    let started = std::thread::Builder::new()
+        .name("notification-permission".into())
+        .spawn(move || {
+            let done = std::sync::Mutex::new(Some(done));
+            let completion = block2::RcBlock::new(move |granted: Bool, error: *mut NSError| {
+                let answer = if granted.as_bool() {
+                    NotificationAnswer::Allowed
+                } else if error.is_null() {
+                    NotificationAnswer::Denied
+                } else {
+                    // An unsigned or ad hoc signed build gets an error instead of a prompt.
+                    NotificationAnswer::Unavailable
+                };
+                if let Some(done) = done.lock().ok().and_then(|mut d| d.take()) {
+                    done(answer);
+                }
+            });
+            UNUserNotificationCenter::currentNotificationCenter()
+                .requestAuthorizationWithOptions_completionHandler(
+                    UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+                    &completion,
+                );
+        });
+    if let Err(e) = started {
+        eprintln!("rondun: could not ask for notification permission: {e}");
+    }
 }
 
 #[cfg(test)]

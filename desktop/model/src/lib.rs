@@ -17,6 +17,7 @@ pub mod files;
 pub mod load;
 pub mod login;
 pub mod menu;
+pub mod notifications;
 pub mod now;
 pub mod props;
 pub mod review;
