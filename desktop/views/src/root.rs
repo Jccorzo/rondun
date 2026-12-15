@@ -6,8 +6,9 @@ use desktop_model::props::{Action, ScreenProps, ShellProps};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, Render, Styled as _,
-    Subscription, Window, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    px,
 };
 
 use crate::brand::{self, Palette};
@@ -53,6 +54,18 @@ pub fn render_window(
     shell::render_shell(shell_props, &pal, &mut shell_slots, on_action, window, cx)
 }
 
+#[derive(Default)]
+struct LastSynced {
+    file_search: String,
+    add_repo_folder: String,
+    add_repo_project: String,
+    create_team_name: String,
+    new_file_path: String,
+    new_file_content: String,
+    new_plan_title: String,
+    new_plan_steps: String,
+}
+
 struct Inputs {
     file_search: Entity<InputState>,
     add_repo_folder: Entity<InputState>,
@@ -60,6 +73,9 @@ struct Inputs {
     create_team_name: Entity<InputState>,
     new_file_path: Entity<InputState>,
     new_file_content: Entity<InputState>,
+    new_plan_title: Entity<InputState>,
+    new_plan_steps: Entity<InputState>,
+    last_synced: LastSynced,
     _subs: Vec<Subscription>,
 }
 
@@ -69,6 +85,7 @@ pub struct Root {
     screen: ScreenProps,
     on_action: UiCallback<Action>,
     inputs: Option<Inputs>,
+    focus: Option<FocusHandle>,
 }
 
 impl Root {
@@ -78,6 +95,7 @@ impl Root {
             screen,
             on_action,
             inputs: None,
+            focus: None,
         }
     }
 
@@ -94,6 +112,11 @@ impl Root {
         &self.screen
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn create_team_input(&self) -> Option<Entity<InputState>> {
+        self.inputs.as_ref().map(|i| i.create_team_name.clone())
+    }
+
     fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Root>) {
         if self.inputs.is_some() {
             return;
@@ -107,6 +130,12 @@ impl Root {
         let create_team_name = make("e.g. Acme Engineering", window, cx);
         let new_file_path = make("notes/architecture.md", window, cx);
         let new_file_content = make("Optional first line or heading", window, cx);
+        let new_plan_title = make("e.g. Add Stripe webhook retries", window, cx);
+        let new_plan_steps = make(
+            "Optional steps separated by ; (e.g. Verify signature; Add queue; Tests)",
+            window,
+            cx,
+        );
 
         let mut subs = Vec::new();
         let bind =
@@ -123,11 +152,19 @@ impl Root {
                     move |_root, state, event, window, cx| match event {
                         InputEvent::Change => {
                             let val = state.read(cx).value().to_string();
-                            cb.emit(on_change(val), window, cx);
+                            let cb = cb.clone();
+                            // Defer past the current Root subscription lease so an `on_action`
+                            // handler that calls `root.update(...)` never re-enters `Root`.
+                            window.defer(cx, move |window, cx| {
+                                cb.emit(on_change(val), window, cx);
+                            });
                         }
                         InputEvent::PressEnter { .. } => {
                             if let Some(act) = on_enter.clone() {
-                                cb.emit(act, window, cx);
+                                let cb = cb.clone();
+                                window.defer(cx, move |window, cx| {
+                                    cb.emit(act, window, cx);
+                                });
                             }
                         }
                         _ => {}
@@ -188,6 +225,24 @@ impl Root {
             window,
             cx,
         );
+        bind(
+            &mut subs,
+            &new_plan_title,
+            Action::SetNewPlanTitle,
+            Some(Action::CreateNewPlan(true)),
+            self.on_action.clone(),
+            window,
+            cx,
+        );
+        bind(
+            &mut subs,
+            &new_plan_steps,
+            Action::SetNewPlanSteps,
+            Some(Action::CreateNewPlan(true)),
+            self.on_action.clone(),
+            window,
+            cx,
+        );
 
         self.inputs = Some(Inputs {
             file_search,
@@ -196,26 +251,41 @@ impl Root {
             create_team_name,
             new_file_path,
             new_file_content,
+            new_plan_title,
+            new_plan_steps,
+            last_synced: LastSynced::default(),
             _subs: subs,
         });
     }
 
-    fn sync_inputs(&self, window: &mut Window, cx: &mut Context<Root>) {
-        let Some(inputs) = &self.inputs else { return };
+    fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Root>) {
+        let Some(inputs) = &mut self.inputs else {
+            return;
+        };
         let sync = |entity: &Entity<InputState>,
+                    last: &mut String,
                     want: &str,
                     window: &mut Window,
                     cx: &mut Context<Root>| {
-            if entity.read(cx).value().as_str() != want {
-                let text = want.to_owned();
-                entity.update(cx, |s, cx| s.set_value(text, window, cx));
+            if last.as_str() != want {
+                *last = want.to_owned();
+                if entity.read(cx).value().as_str() != want {
+                    let text = want.to_owned();
+                    entity.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
             }
         };
-        if let ScreenProps::Files(f) = &self.screen
-            && let Some(o) = &f.open
-        {
-            sync(&inputs.file_search, &o.search, window, cx);
-        }
+        let search_want = match &self.screen {
+            ScreenProps::Files(f) => f.open.as_ref().map_or("", |o| o.search.as_str()),
+            _ => "",
+        };
+        sync(
+            &inputs.file_search,
+            &mut inputs.last_synced.file_search,
+            search_want,
+            window,
+            cx,
+        );
         let add_repo =
             self.shell
                 .add_repo
@@ -225,17 +295,67 @@ impl Root {
                 } else {
                     None
                 });
-        if let Some(m) = add_repo {
-            sync(&inputs.add_repo_folder, &m.folder, window, cx);
-            sync(&inputs.add_repo_project, &m.project_name, window, cx);
-        }
-        if let Some(m) = &self.shell.create_team {
-            sync(&inputs.create_team_name, &m.name, window, cx);
-        }
-        if let Some(m) = &self.shell.new_file {
-            sync(&inputs.new_file_path, &m.path, window, cx);
-            sync(&inputs.new_file_content, &m.content, window, cx);
-        }
+        sync(
+            &inputs.add_repo_folder,
+            &mut inputs.last_synced.add_repo_folder,
+            add_repo.map_or("", |m| m.folder.as_str()),
+            window,
+            cx,
+        );
+        sync(
+            &inputs.add_repo_project,
+            &mut inputs.last_synced.add_repo_project,
+            add_repo.map_or("", |m| m.project_name.as_str()),
+            window,
+            cx,
+        );
+        sync(
+            &inputs.create_team_name,
+            &mut inputs.last_synced.create_team_name,
+            self.shell
+                .create_team
+                .as_ref()
+                .map_or("", |m| m.name.as_str()),
+            window,
+            cx,
+        );
+        sync(
+            &inputs.new_file_path,
+            &mut inputs.last_synced.new_file_path,
+            self.shell.new_file.as_ref().map_or("", |m| m.path.as_str()),
+            window,
+            cx,
+        );
+        sync(
+            &inputs.new_file_content,
+            &mut inputs.last_synced.new_file_content,
+            self.shell
+                .new_file
+                .as_ref()
+                .map_or("", |m| m.content.as_str()),
+            window,
+            cx,
+        );
+        sync(
+            &inputs.new_plan_title,
+            &mut inputs.last_synced.new_plan_title,
+            self.shell
+                .new_plan
+                .as_ref()
+                .map_or("", |m| m.title.as_str()),
+            window,
+            cx,
+        );
+        sync(
+            &inputs.new_plan_steps,
+            &mut inputs.last_synced.new_plan_steps,
+            self.shell
+                .new_plan
+                .as_ref()
+                .map_or("", |m| m.steps.as_str()),
+            window,
+            cx,
+        );
     }
 }
 
@@ -243,6 +363,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Root>) -> impl IntoElement {
         self.ensure_inputs(window, cx);
         self.sync_inputs(window, cx);
+        let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         let mut slots = UiSlots::new();
         if let Some(inputs) = &self.inputs {
             slots = slots
@@ -251,7 +372,7 @@ impl Render for Root {
                     Input::new(&inputs.file_search)
                         .small()
                         .cleanable(true)
-                        .w(px(176.))
+                        .w(px(136.))
                         .into_any_element(),
                 )
                 .with(
@@ -288,15 +409,38 @@ impl Render for Root {
                         .small()
                         .w_full()
                         .into_any_element(),
+                )
+                .with(
+                    "new-plan-title",
+                    Input::new(&inputs.new_plan_title)
+                        .small()
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
+                    "new-plan-steps",
+                    Input::new(&inputs.new_plan_steps)
+                        .small()
+                        .w_full()
+                        .into_any_element(),
                 );
         }
-        render_window(
-            &self.shell,
-            &self.screen,
-            slots,
-            self.on_action.clone(),
-            window,
-            cx,
-        )
+        let esc_cb = self.on_action.clone();
+        div()
+            .size_full()
+            .track_focus(&focus)
+            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    esc_cb.emit(Action::DismissOverlay, window, cx);
+                }
+            })
+            .child(render_window(
+                &self.shell,
+                &self.screen,
+                slots,
+                self.on_action.clone(),
+                window,
+                cx,
+            ))
     }
 }

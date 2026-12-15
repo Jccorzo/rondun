@@ -14,11 +14,8 @@ pub fn hh_mm(at: Millis, offset: Offset) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
-/// "14:05" when `at` is on the day of `now`, else "2026-12-12 14:05", in local time.
-pub fn when(at: Millis, now: Millis, offset: Offset) -> String {
-    if day(at, offset) == day(now, offset) {
-        return hh_mm(at, offset);
-    }
+/// `2026-12-15`: local civil date of `at`, in ISO `YYYY-MM-DD` format.
+pub fn iso_date(at: Millis, offset: Offset) -> String {
     // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
     let z = day(at, offset) + 719_468;
     let era = z.div_euclid(146_097);
@@ -29,7 +26,15 @@ pub fn when(at: Millis, now: Millis, offset: Offset) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {}", hh_mm(at, offset))
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// "14:05" when `at` is on the day of `now`, else "2026-12-12 14:05", in local time.
+pub fn when(at: Millis, now: Millis, offset: Offset) -> String {
+    if day(at, offset) == day(now, offset) {
+        return hh_mm(at, offset);
+    }
+    format!("{} {}", iso_date(at, offset), hh_mm(at, offset))
 }
 
 /// The local day of `at`, as a number of days since 1970-01-01: two moments on the same day

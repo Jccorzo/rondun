@@ -100,10 +100,38 @@ pub enum Action {
     SetNewFilePath(String),
     SetNewFileContent(String),
     CreateNewFile,
+    /// Start a new plan modal & launching saved plans in a coding provider.
+    OpenNewPlan(Option<String>, Option<String>),
+    CloseNewPlan,
+    SetNewPlanProject(String),
+    SetNewPlanTitle(String),
+    SetNewPlanSteps(String),
+    SetNewPlanShared(bool),
+    SetNewPlanProvider(String),
+    CreateNewPlan(bool),
+    StartPlanWithProvider {
+        project: String,
+        file_path: String,
+        provider: String,
+    },
     /// Workspace / team switcher & native create team.
     ToggleTeamMenu,
     CloseTeamMenu,
+    DismissOverlay,
     SelectTeam(Option<String>),
+    SelectLocalWorkspace,
+    /// Repository management actions from Project → Repositories tab.
+    MoveRepoProject {
+        repo: String,
+        from_project: String,
+        to_project: String,
+    },
+    UnlinkRepoProject(String),
+    JoinRepoTeam {
+        repo: String,
+        team: String,
+    },
+    LeaveRepoTeam(String),
     OpenCreateTeam,
     CloseCreateTeam,
     SetCreateTeamName(String),
@@ -242,9 +270,55 @@ impl Action {
             Action::SetNewFilePath(p) => Msg::SetNewFilePath(p),
             Action::SetNewFileContent(c) => Msg::SetNewFileContent(c),
             Action::CreateNewFile => Msg::CreateNewFile { now },
+            Action::OpenNewPlan(project, title) => Msg::OpenNewPlan {
+                project: project.map(api::ProjectId::new),
+                title,
+                now,
+            },
+            Action::CloseNewPlan => Msg::CloseNewPlan,
+            Action::SetNewPlanProject(p) => Msg::SetNewPlanProject(api::ProjectId::new(p)),
+            Action::SetNewPlanTitle(t) => Msg::SetNewPlanTitle(t),
+            Action::SetNewPlanSteps(s) => Msg::SetNewPlanSteps(s),
+            Action::SetNewPlanShared(shared) => Msg::SetNewPlanShared(shared),
+            Action::SetNewPlanProvider(w) => Msg::SetNewPlanProvider(Agent::parse(&w)?),
+            Action::CreateNewPlan(launch) => Msg::CreateNewPlan { launch, now },
+            Action::StartPlanWithProvider {
+                project,
+                file_path,
+                provider,
+            } => Msg::StartPlanWithProvider {
+                project: api::ProjectId::new(project),
+                file_path,
+                provider: Agent::parse(&provider)?,
+            },
             Action::ToggleTeamMenu => Msg::ToggleTeamMenu,
             Action::CloseTeamMenu => Msg::CloseTeamMenu,
+            Action::DismissOverlay => Msg::DismissOverlay,
             Action::SelectTeam(id) => Msg::SelectTeam(id.map(api::TeamId::new)),
+            Action::SelectLocalWorkspace => Msg::SelectLocalWorkspace,
+            Action::MoveRepoProject {
+                repo,
+                from_project,
+                to_project,
+            } => Msg::MoveRepoProject {
+                repo: api::RepositoryId::new(repo),
+                from_project: api::ProjectId::new(from_project),
+                to_project: api::ProjectId::new(to_project),
+                now,
+            },
+            Action::UnlinkRepoProject(repo) => Msg::UnlinkRepoProject {
+                repo: api::RepositoryId::new(repo),
+                now,
+            },
+            Action::JoinRepoTeam { repo, team } => Msg::JoinRepoTeam {
+                repo: api::RepositoryId::new(repo),
+                team: api::TeamId::new(team),
+                now,
+            },
+            Action::LeaveRepoTeam(repo) => Msg::LeaveRepoTeam {
+                repo: api::RepositoryId::new(repo),
+                now,
+            },
             Action::OpenCreateTeam => Msg::OpenCreateTeam,
             Action::CloseCreateTeam => Msg::CloseCreateTeam,
             Action::SetCreateTeamName(name) => Msg::SetCreateTeamName(name),
@@ -389,6 +463,24 @@ pub struct NewFileModalProps {
     pub error: Option<String>,
 }
 
+/// Props for the Start a Plan / New Plan modal.
+#[derive(Clone, Debug, PartialEq, Default, HotValue)]
+pub struct NewPlanModalProps {
+    pub projects: Vec<ProjectChoiceProps>,
+    pub selected_project: Option<String>,
+    pub title: String,
+    pub steps: String,
+    pub shared: bool,
+    pub preview_path: String,
+    pub launch_folder: Option<String>,
+    /// `(word, label, selected)` for each coding provider.
+    pub providers: Vec<(String, String, bool)>,
+    pub selected_provider_name: String,
+    pub can_submit: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 /// The window frame: left sidebar, connection banner, active screen, modals, and calm bottom bar.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ShellProps {
@@ -403,6 +495,7 @@ pub struct ShellProps {
     pub show_tabs: bool,
     /// Workspace / team switcher.
     pub active_team_id: Option<String>,
+    pub local_only_active: bool,
     pub active_team_name: String,
     pub active_team_sub: String,
     pub team_menu_open: bool,
@@ -421,6 +514,7 @@ pub struct ShellProps {
     pub add_repo: Option<AddRepoModalProps>,
     pub create_team: Option<CreateTeamModalProps>,
     pub new_file: Option<NewFileModalProps>,
+    pub new_plan: Option<NewPlanModalProps>,
 }
 
 /// A lane: where the last event sits on the last two hours, and how it is drawn.
@@ -615,6 +709,8 @@ pub struct NowProps {
     /// Counts for the Live | History segmented tab.
     pub live_count: u32,
     pub history_count: u32,
+    /// True when at least one project exists so the user can start a plan directly from Sessions.
+    pub has_projects: bool,
 }
 
 /// Sessions (History): one line per piece of work that ended.
@@ -667,7 +763,7 @@ pub struct ToolsProps {
     pub account: AccountProps,
 }
 
-/// One repository entry in Settings → Repository Policies.
+/// One repository entry in Settings → Repository Policies & Cloud Keys.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct SettingsRepoItemProps {
     pub id: String,
@@ -676,6 +772,8 @@ pub struct SettingsRepoItemProps {
     pub team_name: Option<String>,
     pub is_local_only: bool,
     pub selected: bool,
+    pub cloud_agents: Vec<String>,
+    pub cloud_keys_url: Option<String>,
 }
 
 /// Read-only live policy details for the selected repository in Settings → Policies.
@@ -867,6 +965,8 @@ pub struct SessionPlanProps {
     pub loading: bool,
     pub file_path: Option<String>,
     pub full_path: Option<String>,
+    pub project_id: Option<String>,
+    pub suggested_title: Option<String>,
     pub approved: Option<bool>,
     pub done: u32,
     pub total: u32,
@@ -1100,11 +1200,13 @@ impl AppModel {
             Screen::Work(w) => w.return_to,
         };
         let account = self.account.props();
-        let active_team_obj = self
-            .active_team
-            .as_ref()
-            .and_then(|id| account.teams.iter().find(|t| t.id == id.as_str()));
-        let (active_team_name, active_team_sub) = if let Some(t) = active_team_obj {
+        let active_team_id = self.active_team_id();
+        let local_only_active = self.workspace_filter == crate::app::WorkspaceFilter::LocalOnly;
+        let active_team_obj =
+            active_team_id.and_then(|id| account.teams.iter().find(|t| t.id == id.as_str()));
+        let (active_team_name, active_team_sub) = if local_only_active {
+            ("Local only".into(), "Only on this computer".into())
+        } else if let Some(t) = active_team_obj {
             (
                 t.name.clone(),
                 if t.is_personal {
@@ -1125,12 +1227,12 @@ impl AppModel {
             .files
             .views()
             .iter()
-            .filter(|v| match &self.active_team {
-                Some(t) => {
-                    v.team.as_ref() == Some(t)
-                        || v.home.known() == Some(rules::repository::Home::Machine)
+            .filter(|v| match &self.workspace_filter {
+                crate::app::WorkspaceFilter::All => true,
+                crate::app::WorkspaceFilter::Team(t) => v.team.as_ref() == Some(t),
+                crate::app::WorkspaceFilter::LocalOnly => {
+                    v.home.known() == Some(rules::repository::Home::Machine)
                 }
-                None => true,
             })
             .map(|v| {
                 let repo_ids: std::collections::BTreeSet<&api::RepositoryId> =
@@ -1217,7 +1319,8 @@ impl AppModel {
             banner: self.connection.banner(self.offset),
             footer: format!("{}. {}", self.connection.footer(), self.account.footer()),
             show_tabs: self.screen != Screen::Welcome,
-            active_team_id: self.active_team.as_ref().map(|t| t.as_str().to_owned()),
+            active_team_id: active_team_id.map(|t| t.as_str().to_owned()),
+            local_only_active,
             active_team_name,
             active_team_sub,
             team_menu_open: self.team_menu_open,
@@ -1244,6 +1347,65 @@ impl AppModel {
                 busy: self.new_file.busy,
                 error: self.new_file.error.clone(),
             }),
+            new_plan: self.new_plan.open.then(|| self.new_plan_modal_props()),
+        }
+    }
+
+    fn new_plan_modal_props(&self) -> NewPlanModalProps {
+        let mut projects: Vec<ProjectChoiceProps> = self
+            .files
+            .views()
+            .iter()
+            .map(|v| ProjectChoiceProps {
+                id: v.project.id.as_str().to_owned(),
+                name: v.project.name.clone(),
+                selected: self.new_plan.project.as_ref() == Some(&v.project.id),
+            })
+            .collect();
+        projects.sort_by(|a, b| a.name.cmp(&b.name));
+        let date = if self.new_plan.date.is_empty() {
+            crate::clock::iso_date(self.now, self.offset)
+        } else {
+            self.new_plan.date.clone()
+        };
+        let preview_path =
+            crate::work::plan_file_path(&date, &self.new_plan.title, self.new_plan.shared);
+        let launch_folder = self
+            .new_plan
+            .project
+            .as_ref()
+            .and_then(|p| self.launch_folder_for_project(p));
+        let mut providers: Vec<(String, String, bool)> = Agent::ALL
+            .iter()
+            .map(|a| {
+                (
+                    a.as_str().to_owned(),
+                    a.label().to_owned(),
+                    *a == self.new_plan.provider,
+                )
+            })
+            .collect();
+        providers.sort_by(|a, b| a.1.cmp(&b.1));
+        NewPlanModalProps {
+            projects,
+            selected_project: self
+                .new_plan
+                .project
+                .as_ref()
+                .map(|p| p.as_str().to_owned()),
+            title: self.new_plan.title.clone(),
+            steps: self.new_plan.steps.clone(),
+            shared: self.new_plan.shared,
+            preview_path,
+            launch_folder,
+            providers,
+            selected_provider_name: self.new_plan.provider.label().to_owned(),
+            can_submit: self.new_plan.project.is_some()
+                && !self.new_plan.title.trim().is_empty()
+                && !self.new_plan.busy
+                && self.connection.may_write(),
+            busy: self.new_plan.busy,
+            error: self.new_plan.error.clone(),
         }
     }
 
@@ -1341,6 +1503,7 @@ impl AppModel {
                 .map(|n| format!("Project files need you: {n}")),
             live_count,
             history_count,
+            has_projects: !self.files.views().is_empty(),
         }
     }
 
@@ -1368,15 +1531,26 @@ impl AppModel {
                 proj_rows.iter().map(|r| row_props(r, now, self)).collect()
             })
             .unwrap_or_default();
+        let account = self.account.props();
+        let web_origin = account.server.as_deref().map(crate::account::web_origin);
+        let available_teams: Vec<(String, String)> = account
+            .teams
+            .iter()
+            .map(|t| (t.id.clone(), t.name.clone()))
+            .collect();
         self.files.props_with_context(
             now,
             self.offset,
             self.connection.may_write(),
             look,
-            self.active_team.as_ref(),
+            &self.workspace_filter,
             &activity,
             unlinked,
             open_sessions,
+            web_origin.as_deref(),
+            available_teams,
+            self.repo_manage_error.clone(),
+            self.plan_start_providers(),
         )
     }
 
@@ -1482,7 +1656,7 @@ impl AppModel {
 
     pub fn settings_props(&self, _now: Millis) -> SettingsProps {
         let account = self.account.props();
-        let web_url = account.server.clone();
+        let web_url = account.server.as_deref().map(crate::account::web_origin);
         let core_version = match &self.connection {
             Connection::Connected { core_version, .. } | Connection::TooOld { core_version } => {
                 core_version.clone()
@@ -1508,6 +1682,14 @@ impl AppModel {
                         .find(|t| t.id == tid.as_str())
                         .map(|t| t.name.clone())
                 });
+                let cloud_keys_url = match (&web_url, &l.team) {
+                    (Some(base), Some(team)) => Some(format!(
+                        "{base}/t/{}/r/{}/settings",
+                        team.as_str(),
+                        l.repository.id.as_str()
+                    )),
+                    _ => None,
+                };
                 SettingsRepoItemProps {
                     id: l.repository.id.as_str().to_owned(),
                     name: l.repository.name.clone(),
@@ -1515,6 +1697,8 @@ impl AppModel {
                     team_name,
                     is_local_only: l.team.is_none(),
                     selected: selected_id == Some(&l.repository.id),
+                    cloud_agents: l.cloud_agents.clone(),
+                    cloud_keys_url,
                 }
             })
             .collect();
@@ -1526,8 +1710,7 @@ impl AppModel {
                 let data = load.and_then(Load::data);
                 let repo_web_url = match (&web_url, &l.team) {
                     (Some(base), Some(team)) => Some(format!(
-                        "{}/teams/{}/repositories/{}/settings",
-                        base.trim_end_matches('/'),
+                        "{base}/t/{}/r/{}/settings",
                         team.as_str(),
                         l.repository.id.as_str()
                     )),
@@ -1814,6 +1997,12 @@ impl AppModel {
             })
             .collect();
         let item = row.and_then(|r| r.item.clone());
+        let session_project_id = row
+            .and_then(|r| self.project_of(&r.repository))
+            .map(|p| p.as_str().to_owned());
+        let suggested_title = row
+            .filter(|r| !r.is_fallback_title)
+            .map(|r| r.title.clone());
         let plan = self.files.plan_of(session).map(|(full, path)| (path, full));
         let plan_detail = match work.plan.data() {
             Some(p) => {
@@ -1861,6 +2050,12 @@ impl AppModel {
                         .clone()
                         .or_else(|| plan.as_ref().map(|(rel, _)| rel.clone())),
                     full_path,
+                    project_id: p
+                        .project
+                        .as_ref()
+                        .map(|pid| pid.as_str().to_owned())
+                        .or(session_project_id),
+                    suggested_title,
                     approved: p.approved,
                     done,
                     total,
@@ -1872,6 +2067,8 @@ impl AppModel {
                 loading: work.plan.is_waiting(),
                 file_path: plan.as_ref().map(|(rel, _)| rel.clone()),
                 full_path: plan.as_ref().map(|(_, full)| full.clone()),
+                project_id: session_project_id,
+                suggested_title,
                 ..SessionPlanProps::default()
             },
         };
@@ -2027,5 +2224,17 @@ mod tests {
                 ..
             })
         ));
+        assert!(matches!(
+            Action::SelectLocalWorkspace.msg(Millis(1), String::new),
+            Some(Msg::SelectLocalWorkspace)
+        ));
+        assert!(matches!(
+            Action::DismissOverlay.msg(Millis(1), String::new),
+            Some(Msg::DismissOverlay)
+        ));
+        assert_eq!(
+            crate::account::web_origin("https://api.rondun.com/"),
+            "https://app.rondun.com"
+        );
     }
 }

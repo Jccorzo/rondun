@@ -687,8 +687,11 @@ fn add_session_row(
     add_provider_avatar(doc, 16., y + 10., row.agent.as_deref(), row.tone);
 
     let badge_w = if row.plan_badge.is_some() { 44.0 } else { 0.0 };
+    let prov_w = row.provenance.as_deref().map_or(0.0, |p| {
+        (p.len() as f64 * 6.5 + 16.0).clamp(44.0, 88.0) + 4.0
+    });
     let text_x = 48.0;
-    let text_w = (POPOVER_WIDTH - text_x - 16. - badge_w).max(80.);
+    let text_w = (POPOVER_WIDTH - text_x - 16. - badge_w - prov_w).max(80.);
 
     if row.detail.is_empty() {
         let title = make_label(
@@ -718,15 +721,18 @@ fn add_session_row(
         add_subview(doc, &sub);
     }
 
+    let mut rx = POPOVER_WIDTH - 16.0;
     if let Some(badge) = &row.plan_badge {
+        let bw = 38.0;
+        rx -= bw;
         let pill = make_box(
-            Rect::new(POPOVER_WIDTH - 54., y + 13., 38., 18.),
+            Rect::new(rx, y + 13., bw, 18.),
             5.0,
             &color_surface_soft(),
             None,
         );
         let b = make_label(
-            Rect::new(POPOVER_WIDTH - 54., y + 14., 38., 15.),
+            Rect::new(rx, y + 14., bw, 15.),
             badge,
             &font_mono(10.5, 0.1),
             &color_secondary(),
@@ -734,6 +740,26 @@ fn add_session_row(
         );
         add_subview(doc, &pill);
         add_subview(doc, &b);
+        rx -= 4.0;
+    }
+    if let Some(prov) = &row.provenance {
+        let pw = (prov.len() as f64 * 6.5 + 16.0).clamp(44.0, 88.0);
+        rx -= pw;
+        let pill = make_box(
+            Rect::new(rx, y + 13., pw, 18.),
+            5.0,
+            &color_continue_bg(),
+            None,
+        );
+        let p = make_label(
+            Rect::new(rx, y + 14.5, pw, 15.),
+            prov,
+            &font_system(10.0, 0.25),
+            &color_accent(),
+            Some(ALIGN_CENTER),
+        );
+        add_subview(doc, &pill);
+        add_subview(doc, &p);
     }
 
     if row.action != MenuAction::None {
@@ -1128,9 +1154,13 @@ fn build_popover_view(
                     &color_label(),
                     None,
                 );
+                let sub_text = match &row.provenance {
+                    Some(p) => format!("{} · {p}", row.detail),
+                    None => row.detail.clone(),
+                };
                 let sub = make_label(
                     Rect::new(text_x, y + 8., sub_w, 15.),
-                    &row.detail,
+                    &sub_text,
                     &font_system(11.0, 0.0),
                     &color_secondary(),
                     None,
@@ -1523,6 +1553,7 @@ mod tests {
             tone: Some(Tone::Ok),
             agent: Some("claude-code".into()),
             plan_badge: Some("3/6".into()),
+            provenance: (section == MenuSection::Active).then(|| "Cloud".into()),
             continue_action: (section == MenuSection::Attention)
                 .then(|| MenuAction::ContinueWork(format!("s{i}"))),
             section,
@@ -1554,6 +1585,7 @@ mod tests {
                     tone: None,
                     agent: None,
                     plan_badge: None,
+                    provenance: None,
                     continue_action: None,
                     section: MenuSection::Footer,
                     action: MenuAction::OpenNow,
@@ -1565,6 +1597,7 @@ mod tests {
                     tone: None,
                     agent: None,
                     plan_badge: None,
+                    provenance: None,
                     continue_action: None,
                     section: MenuSection::Footer,
                     action: MenuAction::Quit,

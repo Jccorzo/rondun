@@ -32,12 +32,18 @@ fn plan_tab(
         v_flex()
             .py_6()
             .items_center()
-            .gap_1()
+            .gap_2()
             .child(parts::body("No saved plan for this session yet.", pal))
             .child(parts::quiet(
                 "When the provider writes or approves a plan, each step and its progress tracks here.",
                 pal,
             ))
+            .child(div().pt_1().child(parts::primary(
+                "work-start-plan",
+                "+ Start a plan",
+                Action::OpenNewPlan(plan.project_id.clone(), plan.suggested_title.clone()),
+                on_action,
+            )))
             .into_any_element()
     } else {
         v_flex()
@@ -49,10 +55,8 @@ fn plan_tab(
                     .py_2()
                     .gap_3()
                     .items_center()
-                    .rounded(brand::RADIUS_CONTROL)
+                    .rounded(brand::RADIUS_PANEL)
                     .bg(c(pal.surface))
-                    .border_1()
-                    .border_color(c(pal.line))
                     .child(PlanBar::new(plan.done, plan.total, 72., false))
                     .child(
                         div()
@@ -96,8 +100,8 @@ fn plan_tab(
                 el.child(
                     v_flex()
                         .rounded(brand::RADIUS_PANEL)
-                        .border_1()
-                        .border_color(c(pal.line))
+                        .bg(c(pal.surface))
+                        .overflow_hidden()
                         .children(plan.steps.iter().enumerate().map(|(i, s)| {
                             let is_done = s.status == "done";
                             let is_doing = s.status == "in_progress";
@@ -111,7 +115,7 @@ fn plan_tab(
                                 .gap_3()
                                 .items_center()
                                 .when(i > 0, |r| r.border_t_1().border_color(c(pal.line)))
-                                .when(is_doing, |r| r.bg(c(pal.surface)))
+                                .when(is_doing, |r| r.bg(c(pal.surface_2)))
                                 .child(if is_done {
                                     div()
                                         .size(px(16.))
@@ -251,11 +255,10 @@ fn workspace_tab(
                             .py_2()
                             .gap_3()
                             .items_center()
-                            .rounded(brand::RADIUS_CONTROL)
-                            .border_1()
-                            .border_color(c(pal.line))
+                            .rounded(brand::RADIUS_PANEL)
+                            .bg(c(pal.surface))
                             .cursor_pointer()
-                            .hover(|st| st.bg(c(pal.surface)))
+                            .hover(|st| st.bg(c(pal.surface_2)))
                             .on_click(move |_, window, cx| {
                                 cb.emit(Action::OpenProject(pid.clone()), window, cx)
                             })
@@ -290,8 +293,7 @@ fn workspace_tab(
                     .child(
                         v_flex()
                             .rounded(brand::RADIUS_PANEL)
-                            .border_1()
-                            .border_color(c(pal.line))
+                            .bg(c(pal.surface))
                             .children(ws.activity.iter().enumerate().map(|(i, a)| {
                                 let verb = if a.access == "write" { "Wrote" } else { "Read" };
                                 h_flex()
@@ -342,8 +344,6 @@ fn continue_panel(
         .gap_3()
         .p_4()
         .rounded(brand::RADIUS_PANEL)
-        .border_1()
-        .border_color(c(pal.line))
         .bg(c(pal.surface));
     if p.phase == ContinuePhase::Closed {
         return if p.allowed && !read_only {
@@ -644,12 +644,10 @@ pub fn render_work(
                 .child(div().flex_1())
                 .child(
                     h_flex()
-                        .p(px(2.))
+                        .p(px(3.))
                         .gap(px(2.))
-                        .rounded(brand::RADIUS_CONTROL)
+                        .rounded(brand::RADIUS_ROW)
                         .bg(c(pal.surface))
-                        .border_1()
-                        .border_color(c(pal.line))
                         .child(tab_btn("work-tab-plan", plan_label, WorkTab::Plan))
                         .child(tab_btn("work-tab-files", files_label, WorkTab::Files))
                         .child(tab_btn(

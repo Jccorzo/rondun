@@ -63,8 +63,6 @@ pub fn render_review(
         .overflow_x_scroll()
         .py_2()
         .rounded(brand::RADIUS_PANEL)
-        .border_1()
-        .border_color(c(pal.line))
         .bg(c(pal.surface))
         .font_family(brand::MONO)
         .text_size(brand::TEXT_12)

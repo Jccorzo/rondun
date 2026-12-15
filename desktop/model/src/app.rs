@@ -10,13 +10,13 @@ use std::collections::BTreeMap;
 use api::error::{Current, ErrorBody};
 use api::feed::{FeedKind, POLL_EVERY_MS};
 use api::local::{
-    LocalFileCreate, LocalRepository, LocalRepositoryAdd, LocalSessionPlan, LocalSessionWorkspace,
-    LocalSessionsSummary, RepositoriesAnswer, ScanRepositoriesAnswer, SetupApply,
-    SetupPreviewRequest, SetupPreviewView,
+    LocalFileCreate, LocalRepository, LocalRepositoryAdd, LocalRepositoryJoin, LocalSessionPlan,
+    LocalSessionWorkspace, LocalSessionsSummary, RepositoriesAnswer, ScanRepositoriesAnswer,
+    SetupApply, SetupPreviewRequest, SetupPreviewView,
 };
 use api::project::{
     FolderDecision, FollowSet, LocalFileContent, LocalFileRestore, LocalFileVersions,
-    LocalProjectFiles, LocalProjects, ProjectShare,
+    LocalProjectFiles, LocalProjects, ProjectShare, RepositoryProjectSet,
 };
 use api::requests::{Board, One, TakeoverOffer, TeamCreate, ToolsAnswer};
 use api::routes::{self, Method};
@@ -46,7 +46,10 @@ use crate::now::{Order, ProjectNames, Row, rows};
 use crate::review::{Folder, Refused, Review, ReviewMove};
 use crate::tray::Tray;
 use crate::updates::{AppUpdate, Reach, UpdateOut};
-use crate::work::{Continue, ContinueMove, WorkScreen, WorkTab, continue_command};
+use crate::work::{
+    Continue, ContinueMove, WorkScreen, WorkTab, continue_command, format_plan_markdown,
+    plan_file_path, plan_start_command, plan_start_prompt,
+};
 
 /// The window's sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
@@ -98,6 +101,18 @@ pub enum ThemeChoice {
     System,
     Light,
     Dark,
+}
+
+/// Which workspace slice the sidebar & Sessions screen filter to.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum WorkspaceFilter {
+    /// Personal workspace, joined teams, and local-only repositories.
+    #[default]
+    All,
+    /// One specific team or personal workspace.
+    Team(TeamId),
+    /// Only repositories and projects kept strictly on this computer.
+    LocalOnly,
 }
 
 /// What the window shows. Screens with their own state carry it here, in one place.
@@ -154,8 +169,15 @@ pub enum Target {
     TeamCreate,
     /// Create a new file inside an opened project.
     ProjectFileCreate(ProjectId),
+    /// Create a new plan file inside a project (and optionally launch a coding provider on it).
+    ProjectPlanCreate {
+        project: ProjectId,
+        launch_provider: Option<Agent>,
+    },
     /// Read-only live repository settings for Settings → Policies.
     RepoSettings(RepositoryId),
+    /// Move, unlink, join, or leave a repository from the Project → Repositories tab.
+    RepoManage,
 }
 
 /// A request for the link to send.
@@ -429,10 +451,53 @@ pub enum Msg {
     CreateNewFile {
         now: Millis,
     },
+    /// Start a new plan modal and launching any saved plan in a coding provider.
+    OpenNewPlan {
+        project: Option<ProjectId>,
+        title: Option<String>,
+        now: Millis,
+    },
+    CloseNewPlan,
+    SetNewPlanProject(ProjectId),
+    SetNewPlanTitle(String),
+    SetNewPlanSteps(String),
+    SetNewPlanShared(bool),
+    SetNewPlanProvider(Agent),
+    CreateNewPlan {
+        launch: bool,
+        now: Millis,
+    },
+    StartPlanWithProvider {
+        project: ProjectId,
+        file_path: String,
+        provider: Agent,
+    },
     /// Sidebar workspace / team switcher & native team creation.
     ToggleTeamMenu,
     CloseTeamMenu,
+    DismissOverlay,
     SelectTeam(Option<TeamId>),
+    SelectLocalWorkspace,
+    /// Repository management actions from Project → Repositories tab.
+    MoveRepoProject {
+        repo: RepositoryId,
+        from_project: ProjectId,
+        to_project: ProjectId,
+        now: Millis,
+    },
+    UnlinkRepoProject {
+        repo: RepositoryId,
+        now: Millis,
+    },
+    JoinRepoTeam {
+        repo: RepositoryId,
+        team: TeamId,
+        now: Millis,
+    },
+    LeaveRepoTeam {
+        repo: RepositoryId,
+        now: Millis,
+    },
     OpenCreateTeam,
     CloseCreateTeam,
     SetCreateTeamName(String),
@@ -499,6 +564,36 @@ pub struct NewFileState {
     pub error: Option<String>,
 }
 
+/// Modal state for creating and optionally starting a new plan in a coding provider.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewPlanState {
+    pub open: bool,
+    pub project: Option<ProjectId>,
+    pub title: String,
+    pub steps: String,
+    pub shared: bool,
+    pub provider: Agent,
+    pub date: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl Default for NewPlanState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            project: None,
+            title: String::new(),
+            steps: String::new(),
+            shared: false,
+            provider: Agent::ClaudeCode,
+            date: String::new(),
+            busy: false,
+            error: None,
+        }
+    }
+}
+
 /// The app's state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppModel {
@@ -525,9 +620,11 @@ pub struct AppModel {
     pub local_only_chosen: bool,
     pub ob_demo_phase: DemoPhase,
     pub ob_show_cli: bool,
-    /// Active team filter (`None` = all workspaces).
-    pub active_team: Option<TeamId>,
+    /// Active workspace filter (`All`, `Team(id)`, or `LocalOnly`).
+    pub workspace_filter: WorkspaceFilter,
     pub team_menu_open: bool,
+    /// Last error from a repository management action (Move / Unlink / Join / Leave).
+    pub repo_manage_error: Option<String>,
     /// Settings state.
     pub settings_tab: SettingsTab,
     pub settings_repo: Option<RepositoryId>,
@@ -537,6 +634,7 @@ pub struct AppModel {
     pub add_repo: AddRepoState,
     pub create_team: CreateTeamState,
     pub new_file: NewFileState,
+    pub new_plan: NewPlanState,
     /// Provider currently being approved (e.g. Codex hook trust via app-server).
     pub approving_tool: Option<Agent>,
     /// Last approval error for a provider.
@@ -573,8 +671,9 @@ impl AppModel {
             local_only_chosen: false,
             ob_demo_phase: DemoPhase::Working,
             ob_show_cli: false,
-            active_team: None,
+            workspace_filter: WorkspaceFilter::All,
             team_menu_open: false,
+            repo_manage_error: None,
             settings_tab: SettingsTab::General,
             settings_repo: None,
             repo_settings: BTreeMap::new(),
@@ -582,6 +681,7 @@ impl AppModel {
             add_repo: AddRepoState::default(),
             create_team: CreateTeamState::default(),
             new_file: NewFileState::default(),
+            new_plan: NewPlanState::default(),
             approving_tool: None,
             approve_error: None,
             seen_words: BTreeMap::new(),
@@ -618,15 +718,57 @@ impl AppModel {
         })
     }
 
-    /// Rows scoped to the active workspace filter (`None` = All workspaces shows every session).
+    /// The selected team id, if the workspace filter targets a specific team.
+    pub fn active_team_id(&self) -> Option<&TeamId> {
+        match &self.workspace_filter {
+            WorkspaceFilter::Team(id) => Some(id),
+            WorkspaceFilter::All | WorkspaceFilter::LocalOnly => None,
+        }
+    }
+
+    /// Rows scoped to the active workspace filter.
     pub fn filtered_rows(&self) -> Vec<Row> {
         let all = self.rows();
-        let Some(team) = &self.active_team else {
-            return all;
-        };
-        all.into_iter()
-            .filter(|r| self.repo_team(&r.repository).as_ref() == Some(team))
-            .collect()
+        match &self.workspace_filter {
+            WorkspaceFilter::All => all,
+            WorkspaceFilter::Team(team) => all
+                .into_iter()
+                .filter(|r| self.repo_team(&r.repository).as_ref() == Some(team))
+                .collect(),
+            WorkspaceFilter::LocalOnly => all
+                .into_iter()
+                .filter(|r| self.repo_team(&r.repository).is_none())
+                .collect(),
+        }
+    }
+
+    /// Remote/cloud/teammate provenance labels (`"Cloud"` or `"@teammate"`) for every session.
+    pub fn session_provenances(&self) -> BTreeMap<SessionId, String> {
+        let local_repos: std::collections::BTreeSet<&RepositoryId> = self
+            .repositories
+            .data()
+            .map(|list| {
+                list.repositories
+                    .iter()
+                    .map(|lr| &lr.repository.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let my_name = self.account.signed_in().map(|me| me.person.name.as_str());
+        let mut out = BTreeMap::new();
+        for r in self.rows() {
+            let label = match &r.session_view.person {
+                Some(p) if my_name.is_some_and(|me| !p.name.is_empty() && p.name != me) => {
+                    Some(format!("@{}", p.name))
+                }
+                _ if !local_repos.contains(&r.repository) => Some("Cloud".to_owned()),
+                _ => None,
+            };
+            if let Some(l) = label {
+                out.insert(r.session, l);
+            }
+        }
+        out
     }
 
     /// The name of each repository's project, from the core's list of projects.
@@ -1026,14 +1168,18 @@ impl AppModel {
 
     /// The active team's name for headers and the menu bar popover.
     pub fn active_team_name(&self) -> Option<String> {
-        let me = self.account.signed_in()?;
-        if let Some(id) = &self.active_team {
-            return me
-                .teams
-                .iter()
-                .find(|t| &t.id == id)
-                .map(|t| t.name.clone());
+        match &self.workspace_filter {
+            WorkspaceFilter::LocalOnly => return Some("Local only".into()),
+            WorkspaceFilter::Team(id) => {
+                if let Some(me) = self.account.signed_in()
+                    && let Some(t) = me.teams.iter().find(|t| &t.id == id)
+                {
+                    return Some(t.name.clone());
+                }
+            }
+            WorkspaceFilter::All => {}
         }
+        let me = self.account.signed_in()?;
         me.teams
             .iter()
             .find(|t| t.is_personal)
@@ -1055,6 +1201,114 @@ impl AppModel {
             }
         }
         out
+    }
+
+    /// Default coding provider for starting a new plan: prefers the first connected provider.
+    pub fn default_plan_provider(&self) -> Agent {
+        let ready = |a: Agent| {
+            self.tool_views().iter().any(|t| {
+                t.tool.known() == Some(a)
+                    && matches!(
+                        t.connection.known(),
+                        Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)
+                    )
+            })
+        };
+        for a in [
+            Agent::ClaudeCode,
+            Agent::Codex,
+            Agent::Antigravity,
+            Agent::Cursor,
+        ] {
+            if ready(a) {
+                return a;
+            }
+        }
+        Agent::ClaudeCode
+    }
+
+    /// Connected coding providers for launching plans (falls back to all four providers if none
+    /// have reported yet so the user can always pick one).
+    pub fn plan_start_providers(&self) -> Vec<(String, String)> {
+        let mut connected: Vec<(String, String)> = self
+            .tool_views()
+            .iter()
+            .filter_map(|t| {
+                let a = t.tool.known()?;
+                let ready = matches!(
+                    t.connection.known(),
+                    Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)
+                );
+                ready.then(|| (a.as_str().to_owned(), a.label().to_owned()))
+            })
+            .collect();
+        if connected.is_empty() {
+            connected = Agent::ALL
+                .iter()
+                .map(|a| (a.as_str().to_owned(), a.label().to_owned()))
+                .collect();
+        }
+        connected.sort_by(|a, b| a.1.cmp(&b.1));
+        connected
+    }
+
+    /// Working directory where a coding provider should launch for `project`: its first linked
+    /// repository's local checkout, falling back to the project's shared files folder.
+    pub fn launch_folder_for_project(&self, project: &ProjectId) -> Option<String> {
+        let v = self.files.project(project)?;
+        for repo in &v.repositories {
+            if let Some(dir) = self.folder(&repo.id) {
+                return Some(dir.to_owned());
+            }
+        }
+        for repo in &v.repository_details {
+            if let Some(dir) = repo.checkouts.first()
+                && !dir.is_empty()
+            {
+                return Some(dir.clone());
+            }
+        }
+        (!v.folder.is_empty()).then(|| v.folder.clone())
+    }
+
+    /// Starts `provider` on a saved plan file in `project`. CLI providers open Terminal with the
+    /// launch command; Antigravity copies the prompt, opens the repo folder, and notifies.
+    fn launch_plan_in_provider(
+        &self,
+        out: &mut Vec<Out>,
+        project: &ProjectId,
+        rel_path: &str,
+        provider: Agent,
+    ) {
+        let Some(v) = self.files.project(project) else {
+            return;
+        };
+        let plan_full = crate::files::full_path(&v.folder, rel_path);
+        let work_folder = self
+            .launch_folder_for_project(project)
+            .unwrap_or_else(|| v.folder.clone());
+        match plan_start_command(provider, &work_folder, &plan_full) {
+            Some(command) => {
+                out.push(Out::OpenTerminal {
+                    folder: work_folder,
+                    command,
+                });
+            }
+            None => {
+                out.push(Out::Copy(plan_start_prompt(&plan_full)));
+                if !work_folder.is_empty() {
+                    out.push(Out::OpenPath(work_folder));
+                }
+                out.push(Out::Notify {
+                    title: format!("Plan ready for {}", provider.label()),
+                    body: format!(
+                        "Start prompt copied for {rel_path}. Paste it into {} to begin.",
+                        provider.label()
+                    ),
+                    tag: "start-plan".into(),
+                });
+            }
+        }
     }
 
     /// Provider status strip entries for the macOS menu bar popover.
@@ -1701,11 +1955,178 @@ impl AppModel {
                     );
                 }
             }
+            Msg::OpenNewPlan {
+                project,
+                title,
+                now,
+            } => {
+                self.now = now;
+                self.team_menu_open = false;
+                let chosen_project = project.or_else(|| self.files.open.clone()).or_else(|| {
+                    self.files
+                        .views()
+                        .iter()
+                        .find(|v| match &self.workspace_filter {
+                            WorkspaceFilter::All => true,
+                            WorkspaceFilter::Team(t) => v.team.as_ref() == Some(t),
+                            WorkspaceFilter::LocalOnly => {
+                                v.home.known() == Some(rules::repository::Home::Machine)
+                            }
+                        })
+                        .or_else(|| self.files.views().first())
+                        .map(|v| v.project.id.clone())
+                });
+                self.new_plan = NewPlanState {
+                    open: true,
+                    project: chosen_project,
+                    title: title.unwrap_or_default(),
+                    steps: String::new(),
+                    shared: false,
+                    provider: self.default_plan_provider(),
+                    date: crate::clock::iso_date(now, self.offset),
+                    busy: false,
+                    error: None,
+                };
+            }
+            Msg::CloseNewPlan => self.new_plan.open = false,
+            Msg::SetNewPlanProject(p) => {
+                self.new_plan.project = Some(p);
+                self.new_plan.error = None;
+            }
+            Msg::SetNewPlanTitle(t) => {
+                self.new_plan.title = t;
+                self.new_plan.error = None;
+            }
+            Msg::SetNewPlanSteps(s) => self.new_plan.steps = s,
+            Msg::SetNewPlanShared(shared) => self.new_plan.shared = shared,
+            Msg::SetNewPlanProvider(provider) => self.new_plan.provider = provider,
+            Msg::CreateNewPlan { launch, now } => {
+                self.now = now;
+                let title = self.new_plan.title.trim().to_owned();
+                let Some(project) = self.new_plan.project.clone() else {
+                    self.new_plan.error = Some("Link a repository or project first.".into());
+                    return out;
+                };
+                if title.is_empty() {
+                    self.new_plan.error = Some("Give this plan a title.".into());
+                } else if self.connection.may_write() && !self.new_plan.busy {
+                    self.new_plan.busy = true;
+                    self.new_plan.error = None;
+                    let date = if self.new_plan.date.is_empty() {
+                        crate::clock::iso_date(now, self.offset)
+                    } else {
+                        self.new_plan.date.clone()
+                    };
+                    let path = plan_file_path(&date, &title, self.new_plan.shared);
+                    let content = format_plan_markdown(&title, &self.new_plan.steps);
+                    let launch_provider = launch.then_some(self.new_plan.provider);
+                    let body = LocalFileCreate { path, content };
+                    self.ask(
+                        &mut out,
+                        Target::ProjectPlanCreate {
+                            project: project.clone(),
+                            launch_provider,
+                        },
+                        "local_project_file_create",
+                        &[project.as_str()],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::StartPlanWithProvider {
+                project,
+                file_path,
+                provider,
+            } => {
+                self.launch_plan_in_provider(&mut out, &project, &file_path, provider);
+            }
             Msg::ToggleTeamMenu => self.team_menu_open = !self.team_menu_open,
             Msg::CloseTeamMenu => self.team_menu_open = false,
+            Msg::DismissOverlay => {
+                if self.team_menu_open {
+                    self.team_menu_open = false;
+                } else if self.new_plan.open {
+                    self.new_plan.open = false;
+                } else if self.new_file.open {
+                    self.new_file.open = false;
+                } else if self.create_team.open {
+                    self.create_team.open = false;
+                } else if self.add_repo.open {
+                    self.add_repo.open = false;
+                }
+            }
             Msg::SelectTeam(team) => {
-                self.active_team = team;
+                self.workspace_filter = match team {
+                    Some(id) => WorkspaceFilter::Team(id),
+                    None => WorkspaceFilter::All,
+                };
                 self.team_menu_open = false;
+            }
+            Msg::SelectLocalWorkspace => {
+                self.workspace_filter = WorkspaceFilter::LocalOnly;
+                self.team_menu_open = false;
+            }
+            Msg::MoveRepoProject {
+                repo,
+                from_project,
+                to_project,
+                now: _,
+            } => {
+                if self.connection.may_write() {
+                    self.repo_manage_error = None;
+                    let body = RepositoryProjectSet {
+                        project: to_project,
+                        name: None,
+                        seen: Some(from_project),
+                    };
+                    self.ask(
+                        &mut out,
+                        Target::RepoManage,
+                        "local_repository_project",
+                        &[repo.as_str()],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::UnlinkRepoProject { repo, now: _ } => {
+                if self.connection.may_write() {
+                    self.repo_manage_error = None;
+                    self.ask(
+                        &mut out,
+                        Target::RepoManage,
+                        "local_repository_project_remove",
+                        &[repo.as_str()],
+                        None,
+                    );
+                }
+            }
+            Msg::JoinRepoTeam { repo, team, now: _ } => {
+                if self.connection.may_write() {
+                    self.repo_manage_error = None;
+                    let body = LocalRepositoryJoin {
+                        team,
+                        share_project: true,
+                    };
+                    self.ask(
+                        &mut out,
+                        Target::RepoManage,
+                        "local_repository_join",
+                        &[repo.as_str()],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::LeaveRepoTeam { repo, now: _ } => {
+                if self.connection.may_write() {
+                    self.repo_manage_error = None;
+                    self.ask(
+                        &mut out,
+                        Target::RepoManage,
+                        "local_repository_leave",
+                        &[repo.as_str()],
+                        None,
+                    );
+                }
             }
             Msg::OpenCreateTeam => {
                 self.team_menu_open = false;
@@ -1737,7 +2158,7 @@ impl AppModel {
             }
             Msg::OpenAddRepo { now } => {
                 self.team_menu_open = false;
-                let default_team = self.active_team.clone();
+                let default_team = self.active_team_id().cloned();
                 self.add_repo.open = true;
                 self.add_repo.team = default_team;
                 self.add_repo.error = None;
@@ -2274,7 +2695,7 @@ impl AppModel {
                 self.create_team.busy = false;
                 match parse::<One<TeamView>>(result) {
                     Ok(one) => {
-                        self.active_team = Some(one.view.id);
+                        self.workspace_filter = WorkspaceFilter::Team(one.view.id);
                         self.create_team.open = false;
                         self.create_team.name.clear();
                         self.create_team.error = None;
@@ -2311,6 +2732,42 @@ impl AppModel {
                     }
                 }
             }
+            Target::ProjectPlanCreate {
+                project,
+                launch_provider,
+            } => {
+                self.new_plan.busy = false;
+                match parse::<One<api::project::LocalFileView>>(result) {
+                    Ok(one) => {
+                        let rel_path = one.view.path.clone();
+                        self.new_plan.open = false;
+                        self.new_plan.title.clear();
+                        self.new_plan.steps.clear();
+                        self.new_plan.error = None;
+                        self.screen = Screen::Section(Section::Files);
+                        self.files.open = Some(project.clone());
+                        self.files.tab = crate::files::ProjectTab::Docs;
+                        self.read_files(out, project.clone(), now);
+                        self.read_projects(out, now);
+                        self.files.history = Some(FileHistory {
+                            project: project.clone(),
+                            file: one.view.id,
+                            versions: Load::Idle,
+                            content: Load::Idle,
+                            tab: InspectorTab::Content,
+                            restore: Act::Idle,
+                        });
+                        self.read_versions(out, now);
+                        self.read_content(out, now);
+                        if let Some(provider) = launch_provider {
+                            self.launch_plan_in_provider(out, &project, &rel_path, provider);
+                        }
+                    }
+                    Err((f, _)) => {
+                        self.new_plan.error = Some(f.message);
+                    }
+                }
+            }
             Target::RepoSettings(repo) => {
                 let r = parse::<One<SettingsView>>(result)
                     .map(|o| o.view)
@@ -2318,6 +2775,17 @@ impl AppModel {
                 let load = self.repo_settings.remove(&repo).unwrap_or_default();
                 self.repo_settings.insert(repo, load.answer(id, r, now));
             }
+            Target::RepoManage => match parse::<serde_json::Value>(result) {
+                Ok(_) => {
+                    self.repo_manage_error = None;
+                    self.read_repositories(out, now);
+                    self.read_projects(out, now);
+                    self.read_sessions_summary(out, now);
+                }
+                Err((f, _)) => {
+                    self.repo_manage_error = Some(f.message);
+                }
+            },
         }
     }
 

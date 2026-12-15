@@ -24,8 +24,7 @@ fn section_card(title: &str, pal: &Palette, body: AnyElement) -> AnyElement {
         .gap_3()
         .p_4()
         .rounded(brand::RADIUS_PANEL)
-        .border_1()
-        .border_color(c(pal.line))
+        .bg(c(pal.surface))
         .child(parts::heading(title.to_owned(), pal))
         .child(body)
         .into_any_element()
@@ -59,12 +58,10 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                 )
                 .child(
                     h_flex()
-                        .p(px(2.))
+                        .p(px(3.))
                         .gap(px(2.))
-                        .rounded(brand::RADIUS_CONTROL)
-                        .bg(c(pal.surface))
-                        .border_1()
-                        .border_color(c(pal.line))
+                        .rounded(brand::RADIUS_ROW)
+                        .bg(c(pal.surface_2))
                         .child(theme_btn("System", ThemeChoice::System))
                         .child(theme_btn("Light", ThemeChoice::Light))
                         .child(theme_btn("Dark", ThemeChoice::Dark)),
@@ -163,9 +160,8 @@ fn account_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                 .when(!props.account.teams.is_empty(), |el| {
                     el.child(
                         v_flex()
-                            .rounded(brand::RADIUS_CONTROL)
-                            .border_1()
-                            .border_color(c(pal.line))
+                            .rounded(brand::RADIUS_ROW)
+                            .bg(c(pal.surface_2))
                             .children(props.account.teams.iter().enumerate().map(|(i, t)| {
                                 h_flex()
                                     .id(("settings-team", i))
@@ -175,7 +171,7 @@ fn account_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                                     .items_center()
                                     .when(i > 0, |r| r.border_t_1().border_color(c(pal.line)))
                                     .child(UiIcon::muted(
-                                        if t.is_personal { "user" } else { "building" },
+                                        if t.is_personal { "user" } else { "team" },
                                         13.,
                                     ))
                                     .child(
@@ -189,7 +185,7 @@ fn account_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                                             .px(px(6.))
                                             .py(px(1.))
                                             .rounded(brand::RADIUS_CONTROL)
-                                            .bg(c(pal.surface_2))
+                                            .bg(c(pal.surface))
                                             .text_size(px(11.))
                                             .text_color(c(pal.ink_2))
                                             .child(if t.is_personal {
@@ -198,6 +194,14 @@ fn account_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                                                 t.role.clone()
                                             }),
                                     )
+                                    .when_some(t.github_url.clone(), |r, url| {
+                                        r.child(parts::ghost(
+                                            SharedString::from(format!("team-github-{}", t.id)),
+                                            "GitHub ↗",
+                                            Action::OpenUrl(url),
+                                            on_action,
+                                        ))
+                                    })
                             })),
                     )
                 })
@@ -265,8 +269,7 @@ fn policies_tab(
                 .gap_3()
                 .p_4()
                 .rounded(brand::RADIUS_PANEL)
-                .border_1()
-                .border_color(c(pal.line))
+                .bg(c(pal.surface))
                 .child(
                     h_flex()
                         .items_center()
@@ -328,16 +331,14 @@ fn policies_tab(
                         .id(SharedString::from(format!("policy-repo-{}", r.id)))
                         .px_3()
                         .py_2()
-                        .rounded(brand::RADIUS_CONTROL)
-                        .border_1()
-                        .border_color(c(if r.selected {
-                            pal.line_strong
+                        .rounded(brand::RADIUS_ROW)
+                        .bg(c(if r.selected {
+                            pal.surface_2
                         } else {
-                            pal.line
+                            pal.surface
                         }))
-                        .when(r.selected, |el| el.bg(c(pal.surface)))
                         .cursor_pointer()
-                        .hover(|s| s.bg(c(pal.surface)))
+                        .hover(|s| s.bg(c(pal.surface_2)))
                         .on_click(move |_, window, cx| {
                             cb.emit(Action::SelectSettingsRepo(rid.clone()), window, cx)
                         })
@@ -363,6 +364,11 @@ fn cloud_keys_tab(
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
+    let team_repos: Vec<_> = props
+        .repos
+        .iter()
+        .filter(|r| !r.is_local_only && r.cloud_keys_url.is_some())
+        .collect();
     v_flex()
         .max_w(px(620.))
         .gap_4()
@@ -376,20 +382,82 @@ fn cloud_keys_tab(
                     pal,
                 ))
                 .child(parts::quiet(
-                    "For security, cloud keys are created and revoked in the web dashboard where you can review team-level permissions and copy one-time secrets.",
+                    "For security, one-time cloud key secrets are created and revoked in the web dashboard.",
                     pal,
                 ))
+                .when(!team_repos.is_empty(), |el| {
+                    el.child(
+                        v_flex()
+                            .rounded(brand::RADIUS_ROW)
+                            .bg(c(pal.surface_2))
+                            .children(team_repos.iter().enumerate().map(|(i, r)| {
+                                let url = r.cloud_keys_url.clone().unwrap_or_default();
+                                let hooks = if r.cloud_agents.is_empty() {
+                                    "No local cloud hooks detected".to_owned()
+                                } else {
+                                    format!("Cloud hooks: {}", r.cloud_agents.join(", "))
+                                };
+                                h_flex()
+                                    .id(SharedString::from(format!("cloud-key-repo-{}", r.id)))
+                                    .px_3()
+                                    .py_2()
+                                    .gap_3()
+                                    .items_center()
+                                    .when(i > 0, |row| row.border_t_1().border_color(c(pal.line)))
+                                    .child(UiIcon::muted("repo", 13.))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(c(pal.ink))
+                                                    .truncate()
+                                                    .child(r.name.clone()),
+                                            )
+                                            .child(parts::quiet(
+                                                format!(
+                                                    "{} · {hooks}",
+                                                    r.team_name.as_deref().unwrap_or("Team")
+                                                ),
+                                                pal,
+                                            )),
+                                    )
+                                    .child(parts::plain(
+                                        SharedString::from(format!("open-cloud-keys-{}", r.id)),
+                                        "Cloud Keys ↗",
+                                        Action::OpenUrl(url),
+                                        on_action,
+                                    ))
+                            })),
+                    )
+                })
+                .when(team_repos.is_empty() && props.web_url.is_some(), |el| {
+                    el.child(h_flex().gap_2().children(
+                        props.account.teams.iter().filter_map(|t| {
+                            t.github_url.clone().map(|url| {
+                                parts::plain(
+                                    SharedString::from(format!("cloud-github-{}", t.id)),
+                                    format!("Connect GitHub ({}) ↗", t.name),
+                                    Action::OpenUrl(url),
+                                    on_action,
+                                )
+                            })
+                        }),
+                    ))
+                })
                 .when_some(props.web_url.clone(), |el, url| {
-                    el.child(h_flex().child(parts::primary(
+                    el.child(h_flex().child(parts::ghost(
                         "manage-cloud-keys-web",
-                        "Manage Cloud Keys in Web ↗",
+                        "Open Web Dashboard ↗",
                         Action::OpenUrl(url),
                         on_action,
                     )))
                 })
                 .when(props.web_url.is_none(), |el| {
                     el.child(parts::quiet(
-                        "Sign in under Account & Teams to manage cloud keys for team repositories.",
+                        "Sign in under Account & Teams to manage cloud keys and GitHub connections for team repositories.",
                         pal,
                     ))
                 })

@@ -598,3 +598,127 @@ fn onboarding_and_add_repo_folder_picker_flow() {
             .any(|a| a.path.ends_with("/local/repositories/add"))
     );
 }
+
+#[test]
+fn start_new_plan_creates_file_and_launches_provider() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.7".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/tools"),
+        serde_json::json!({
+            "server_time": T0.0,
+            "tools": [
+                {"tool": "claude-code", "connection": "connected", "found": true, "file": "~/.claude/settings.json"},
+                {"tool": "antigravity", "connection": "connected", "found": true, "file": "~/.gemini/config/hooks.json"}
+            ]
+        }),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/repositories"),
+        serde_json::json!({
+            "server_time": T0.0,
+            "repositories": [{
+                "folder": "/Users/ana/Code/shop",
+                "is_git": true,
+                "repository": {"id": "r1", "name": "shop", "home": "machine"}
+            }]
+        }),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/projects"),
+        serde_json::json!({
+            "server_time": T0.0,
+            "projects": [{
+                "project": {"id": "p1", "name": "shop"},
+                "home": "machine",
+                "follow": "on",
+                "folder": "/Users/ana/.rondun/projects/shop",
+                "folder_state": "ok",
+                "counts": {"files": 0, "pending": 0, "incoming": 0, "held_back": 0, "refused": 0, "conflicts": 0},
+                "repositories": [{"id": "r1", "name": "shop", "home": "machine"}],
+                "shortcuts": [],
+                "actions": []
+            }]
+        }),
+    );
+
+    m.update(Msg::OpenNewPlan {
+        project: None,
+        title: None,
+        now: T0,
+    });
+    let modal = m.shell_props().new_plan.expect("new plan modal open");
+    assert_eq!(modal.selected_project.as_deref(), Some("p1"));
+    assert_eq!(modal.launch_folder.as_deref(), Some("/Users/ana/Code/shop"));
+
+    m.update(Msg::SetNewPlanTitle("Add webhook retries".into()));
+    m.update(Msg::SetNewPlanSteps(
+        "Verify signature; Add retry queue".into(),
+    ));
+    let out = m.update(Msg::CreateNewPlan {
+        launch: true,
+        now: T0,
+    });
+    let create_ask = ask_for(&out, "/local/projects/p1/files/create");
+    let created_path = create_ask
+        .body
+        .as_ref()
+        .and_then(|b| b.get("path"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap();
+    assert!(created_path.starts_with("personal/plans/"));
+    assert!(created_path.ends_with("-add-webhook-retries.md"));
+
+    let out = answer(
+        &mut m,
+        &create_ask,
+        serde_json::json!({
+            "server_time": T0.0,
+            "id": "f_plan",
+            "path": created_path,
+            "visibility": "personal",
+            "word": "only_here",
+            "held": null,
+            "refused": null,
+            "size": 120,
+            "changed_at": T0.0,
+            "conflict_of": null,
+            "seen": "abc123",
+            "plan_of": null
+        }),
+    );
+    assert!(!m.new_plan.open);
+    assert_eq!(m.screen, Screen::Section(Section::Files));
+    assert_eq!(m.files.open.as_ref().map(|p| p.as_str()), Some("p1"));
+    assert!(out.iter().any(|o| matches!(
+        o,
+        Out::OpenTerminal { folder, command }
+        if folder == "/Users/ana/Code/shop" && command.starts_with("claude 'Read and implement the plan at /Users/ana/.rondun/projects/shop/")
+    )));
+
+    // Antigravity launches by copying the prompt, opening the folder, and notifying.
+    let out = m.update(Msg::StartPlanWithProvider {
+        project: ProjectId::new("p1"),
+        file_path: created_path.to_owned(),
+        provider: Agent::Antigravity,
+    });
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Out::Copy(t) if t.contains(created_path)))
+    );
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Out::OpenPath(p) if p == "/Users/ana/Code/shop"))
+    );
+    assert!(
+        out.iter()
+            .any(|o| matches!(o, Out::Notify { title, .. } if title.contains("Antigravity")))
+    );
+}

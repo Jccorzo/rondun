@@ -55,8 +55,7 @@ pub fn account_part(p: &AccountProps, pal: &Palette, on_action: &UiCallback<Acti
                 .px_4()
                 .py_3()
                 .rounded(brand::RADIUS_PANEL)
-                .border_1()
-                .border_color(c(pal.line))
+                .bg(c(pal.surface))
                 .child(
                     h_flex()
                         .gap_3()

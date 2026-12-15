@@ -70,6 +70,8 @@ pub struct MenuRow {
     pub agent: Option<String>,
     /// Compact plan step count such as `"3/6"`, if this session has a saved plan.
     pub plan_badge: Option<String>,
+    /// Optional remote/cloud/teammate tag such as `"Cloud"` or `"@ana"`.
+    pub provenance: Option<String>,
     /// Optional quick-continue action for Attention rows (opens Handover tab).
     pub continue_action: Option<MenuAction>,
     /// Which section of the popover this row sits in.
@@ -91,7 +93,12 @@ pub struct Menu {
     pub providers: Vec<MenuProvider>,
 }
 
-fn work_row(r: &Row, section: MenuSection, plan_badge: Option<String>) -> MenuRow {
+fn work_row(
+    r: &Row,
+    section: MenuSection,
+    plan_badge: Option<String>,
+    provenance: Option<String>,
+) -> MenuRow {
     let detail = if r.project == r.repo_name {
         format!("{} · {}", r.tool, r.project)
     } else {
@@ -109,6 +116,7 @@ fn work_row(r: &Row, section: MenuSection, plan_badge: Option<String>) -> MenuRo
         tone: Some(r.style.tone),
         agent: Some(r.session_view.agent.as_str().to_owned()),
         plan_badge,
+        provenance,
         continue_action,
         section,
         action: MenuAction::OpenWork(r.session.0.clone()),
@@ -123,6 +131,7 @@ fn line(text: String, section: MenuSection, action: MenuAction, separated: bool)
         tone: None,
         agent: None,
         plan_badge: None,
+        provenance: None,
         continue_action: None,
         section,
         action,
@@ -154,11 +163,12 @@ pub fn menu_with_files(
         None,
         Vec::new(),
         &std::collections::BTreeMap::new(),
+        &std::collections::BTreeMap::new(),
     )
 }
 
-/// The full menu with workspace header, provider strip, and per-session plan badges for the
-/// macOS popover (while remaining a clean flat list on Linux and Windows).
+/// The full menu with workspace header, provider strip, provenance tags, and per-session plan
+/// badges for the macOS popover (while remaining a clean flat list on Linux and Windows).
 #[allow(clippy::too_many_arguments)]
 pub fn menu_rich(
     rows: &[Row],
@@ -169,6 +179,7 @@ pub fn menu_rich(
     active_team: Option<String>,
     providers: Vec<MenuProvider>,
     plan_badges: &std::collections::BTreeMap<api::SessionId, String>,
+    provenances: &std::collections::BTreeMap<api::SessionId, String>,
 ) -> Menu {
     let mut out = Vec::new();
     if files_need_you {
@@ -178,6 +189,7 @@ pub fn menu_rich(
             tone: Some(Tone::Warn),
             agent: None,
             plan_badge: None,
+            provenance: None,
             continue_action: None,
             section: MenuSection::Attention,
             action: MenuAction::OpenFiles,
@@ -194,6 +206,7 @@ pub fn menu_rich(
             r,
             MenuSection::Attention,
             plan_badges.get(&r.session).cloned(),
+            provenances.get(&r.session).cloned(),
         ));
     }
     let working: Vec<&&Row> = by_time
@@ -205,6 +218,7 @@ pub fn menu_rich(
             r,
             MenuSection::Active,
             plan_badges.get(&r.session).cloned(),
+            provenances.get(&r.session).cloned(),
         ));
     }
     let waiting: Vec<&&Row> = by_time
@@ -216,6 +230,7 @@ pub fn menu_rich(
             r,
             MenuSection::Waiting,
             plan_badges.get(&r.session).cloned(),
+            provenances.get(&r.session).cloned(),
         ));
     }
     if out.iter().all(|r| r.action == MenuAction::OpenFiles) {

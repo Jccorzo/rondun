@@ -5,7 +5,8 @@
 
 use desktop_model::app::Section;
 use desktop_model::props::{
-    Action, AddRepoModalProps, CreateTeamModalProps, NewFileModalProps, ShellProps,
+    Action, AddRepoModalProps, CreateTeamModalProps, NewFileModalProps, NewPlanModalProps,
+    ShellProps,
 };
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -615,12 +616,262 @@ fn new_file_modal(
         .into_any_element()
 }
 
+fn new_plan_modal(
+    m: &NewPlanModalProps,
+    pal: &Palette,
+    slots: &mut UiSlots,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let close_cb = on_action.clone();
+    let save_cb = on_action.clone();
+    let launch_cb = on_action.clone();
+    let priv_cb = on_action.clone();
+    let team_cb = on_action.clone();
+    let title_input = input_box(
+        slots.try_take("new-plan-title"),
+        &m.title,
+        "e.g. Add Stripe webhook retries",
+        pal,
+    );
+    let steps_input = input_box(
+        slots.try_take("new-plan-steps"),
+        &m.steps,
+        "Optional steps separated by ; (e.g. Verify signature; Add queue; Tests)",
+        pal,
+    );
+    let link_cb = on_action.clone();
+    div()
+        .id("new-plan-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(brand::backdrop(pal.dark))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(move |_, window, cx| close_cb.emit(Action::CloseNewPlan, window, cx))
+        .child(
+            v_flex()
+                .id("new-plan-modal")
+                .test_support()
+                .role(Role::Dialog)
+                .aria_label("Start a plan")
+                .w(px(500.))
+                .rounded(brand::RADIUS_OVERLAY)
+                .bg(brand::floating_bg(pal.dark))
+                .border_1()
+                .border_color(brand::floating_rim(pal.dark))
+                .shadow_lg()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .px_4()
+                        .py_3()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(c(pal.line))
+                        .child(parts::title("Start a plan", pal))
+                        .child(parts::ghost(
+                            "close-new-plan",
+                            "Close",
+                            Action::CloseNewPlan,
+                            on_action,
+                        )),
+                )
+                .child(
+                    v_flex()
+                        .p_4()
+                        .gap_3()
+                        .when(m.projects.is_empty(), |el| {
+                            el.child(parts::banner(
+                                "new-plan-no-project",
+                                "Link a repository or folder first to create a project plan.",
+                                Tone::Wait,
+                                pal,
+                            ))
+                            .child(h_flex().child(
+                                Button::new("new-plan-link-repo")
+                                    .primary()
+                                    .small()
+                                    .label("+ Add repo")
+                                    .on_click(move |_, window, cx| {
+                                        link_cb.emit(Action::CloseNewPlan, window, cx);
+                                        link_cb.emit(Action::OpenAddRepo, window, cx);
+                                    }),
+                            ))
+                        })
+                        .when(!m.projects.is_empty(), |el| {
+                            el.child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(parts::heading("Project", pal))
+                                    .child(h_flex().gap_1().flex_wrap().children(
+                                        m.projects.iter().enumerate().map(|(i, p)| {
+                                            let cb = on_action.clone();
+                                            let id = p.id.clone();
+                                            Button::new(("new-plan-proj", i))
+                                                .xsmall()
+                                                .label(p.name.clone())
+                                                .when(p.selected, |b| b.primary())
+                                                .on_click(move |_, window, cx| {
+                                                    cb.emit(
+                                                        Action::SetNewPlanProject(id.clone()),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
+                                        }),
+                                    )),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(parts::heading("Plan title", pal))
+                                    .child(title_input)
+                                    .child(parts::mono(m.preview_path.clone(), pal).truncate()),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(parts::heading("Steps", pal))
+                                    .child(steps_input)
+                                    .child(parts::quiet(
+                                        "Optional — separate steps with semicolons, or leave blank for a starter checklist.",
+                                        pal,
+                                    )),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(parts::heading("Visibility", pal))
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(
+                                                Button::new("new-plan-private")
+                                                    .xsmall()
+                                                    .label("Only you (personal/plans/)")
+                                                    .when(!m.shared, |b| b.primary())
+                                                    .on_click(move |_, window, cx| {
+                                                        priv_cb.emit(
+                                                            Action::SetNewPlanShared(false),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new("new-plan-shared")
+                                                    .xsmall()
+                                                    .label("Shared with team (plans/)")
+                                                    .when(m.shared, |b| b.primary())
+                                                    .on_click(move |_, window, cx| {
+                                                        team_cb.emit(
+                                                            Action::SetNewPlanShared(true),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(parts::heading("Start with provider", pal))
+                                    .child(h_flex().gap_2().flex_wrap().children(
+                                        m.providers.iter().enumerate().map(|(i, (word, label, selected))| {
+                                            let cb = on_action.clone();
+                                            let w = word.clone();
+                                            h_flex()
+                                                .id(("new-plan-prov", i))
+                                                .h(px(28.))
+                                                .px(px(10.))
+                                                .gap(px(6.))
+                                                .items_center()
+                                                .rounded(brand::RADIUS_CONTROL)
+                                                .cursor_pointer()
+                                                .when(*selected, |p| {
+                                                    p.bg(c(pal.ink))
+                                                        .text_color(c(pal.on_ink))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                })
+                                                .when(!*selected, |p| {
+                                                    p.bg(c(pal.surface))
+                                                        .text_color(c(pal.ink))
+                                                        .hover(|st| st.bg(c(pal.surface_2)))
+                                                })
+                                                .text_size(brand::TEXT_12)
+                                                .on_click(move |_, window, cx| {
+                                                    cb.emit(
+                                                        Action::SetNewPlanProvider(w.clone()),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
+                                                .child(ProviderIcon::new(word.clone(), 13.))
+                                                .child(label.clone())
+                                        }),
+                                    ))
+                                    .when_some(m.launch_folder.clone(), |el, dir| {
+                                        el.child(
+                                            parts::quiet(format!("Opens in {dir}"), pal).truncate(),
+                                        )
+                                    }),
+                            )
+                        })
+                        .when_some(m.error.clone(), |el, err| {
+                            el.child(parts::banner("new-plan-error", &err, Tone::Stop, pal))
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .px_4()
+                        .py_3()
+                        .gap_2()
+                        .justify_end()
+                        .bg(c(pal.surface))
+                        .border_t_1()
+                        .border_color(c(pal.line))
+                        .child(parts::ghost(
+                            "cancel-new-plan",
+                            "Cancel",
+                            Action::CloseNewPlan,
+                            on_action,
+                        ))
+                        .child(
+                            Button::new("save-new-plan")
+                                .small()
+                                .label("Save plan")
+                                .disabled(!m.can_submit)
+                                .on_click(move |_, window, cx| {
+                                    save_cb.emit(Action::CreateNewPlan(false), window, cx)
+                                }),
+                        )
+                        .child(
+                            Button::new("launch-new-plan")
+                                .primary()
+                                .small()
+                                .label(format!("Start in {}", m.selected_provider_name))
+                                .loading(m.busy)
+                                .disabled(!m.can_submit)
+                                .on_click(move |_, window, cx| {
+                                    launch_cb.emit(Action::CreateNewPlan(true), window, cx)
+                                }),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
 fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let close_cb = on_action.clone();
     let all_cb = on_action.clone();
+    let local_cb = on_action.clone();
     let settings_cb = on_action.clone();
     let create_cb = on_action.clone();
     let ok = pal.signal(Tone::Ok);
+    let all_selected = props.active_team_id.is_none() && !props.local_only_active;
     div()
         .id("team-popover-scrim")
         .absolute()
@@ -653,7 +904,7 @@ fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action
                             .items_center()
                             .rounded(brand::RADIUS_ROW)
                             .cursor_pointer()
-                            .when(props.active_team_id.is_none(), |el| el.bg(c(pal.surface_2)))
+                            .when(all_selected, |el| el.bg(c(pal.surface_2)))
                             .hover(|s| s.bg(c(pal.surface_2)))
                             .on_click(move |_, window, cx| {
                                 all_cb.emit(Action::SelectTeam(None), window, cx)
@@ -687,7 +938,7 @@ fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action
                                             .child("Personal, teams & local"),
                                     ),
                             )
-                            .when(props.active_team_id.is_none(), |el| {
+                            .when(all_selected, |el| {
                                 el.child(
                                     div()
                                         .text_color(c(ok.text))
@@ -696,76 +947,126 @@ fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action
                             }),
                     ),
                 )
-                .when(!props.teams.is_empty(), |el| {
-                    el.child(div().h(px(1.)).mx(px(6.)).bg(c(pal.line))).child(
-                        v_flex()
-                            .p(px(5.))
-                            .gap(px(1.))
-                            .children(props.teams.iter().map(|t| {
-                                let selected =
-                                    props.active_team_id.as_deref() == Some(t.id.as_str());
-                                let cb = on_action.clone();
-                                let tid = t.id.clone();
-                                h_flex()
-                                    .id(SharedString::from(format!("team-opt-{}", t.id)))
-                                    .px(px(9.))
-                                    .py(px(7.))
-                                    .gap(px(9.))
-                                    .items_center()
-                                    .rounded(brand::RADIUS_ROW)
-                                    .cursor_pointer()
-                                    .when(selected, |el| el.bg(c(pal.surface_2)))
-                                    .hover(|s| s.bg(c(pal.surface_2)))
-                                    .on_click(move |_, window, cx| {
-                                        cb.emit(Action::SelectTeam(Some(tid.clone())), window, cx)
-                                    })
-                                    .child(
-                                        div()
-                                            .size(px(22.))
-                                            .flex()
-                                            .flex_none()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(brand::RADIUS_CONTROL)
-                                            .bg(brand::avatar_well(pal.dark))
-                                            .child(UiIcon::new(
-                                                if t.is_personal { "user" } else { "team" },
-                                                13.,
-                                            )),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .text_size(brand::TEXT_12)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(c(pal.ink))
-                                                    .truncate()
-                                                    .child(t.name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(c(pal.ink_3))
-                                                    .child(if t.is_personal {
-                                                        "Personal workspace".to_owned()
-                                                    } else {
-                                                        format!("Team · {}", t.role)
-                                                    }),
-                                            ),
-                                    )
-                                    .when(selected, |el| {
-                                        el.child(
+                .child(div().h(px(1.)).mx(px(6.)).bg(c(pal.line)))
+                .child(
+                    v_flex()
+                        .p(px(5.))
+                        .gap(px(1.))
+                        .children(props.teams.iter().map(|t| {
+                            let selected = !props.local_only_active
+                                && props.active_team_id.as_deref() == Some(t.id.as_str());
+                            let cb = on_action.clone();
+                            let tid = t.id.clone();
+                            h_flex()
+                                .id(SharedString::from(format!("team-opt-{}", t.id)))
+                                .px(px(9.))
+                                .py(px(7.))
+                                .gap(px(9.))
+                                .items_center()
+                                .rounded(brand::RADIUS_ROW)
+                                .cursor_pointer()
+                                .when(selected, |el| el.bg(c(pal.surface_2)))
+                                .hover(|s| s.bg(c(pal.surface_2)))
+                                .on_click(move |_, window, cx| {
+                                    cb.emit(Action::SelectTeam(Some(tid.clone())), window, cx)
+                                })
+                                .child(
+                                    div()
+                                        .size(px(22.))
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(brand::RADIUS_CONTROL)
+                                        .bg(brand::avatar_well(pal.dark))
+                                        .child(UiIcon::new(
+                                            if t.is_personal { "user" } else { "team" },
+                                            13.,
+                                        )),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
                                             div()
-                                                .text_color(c(ok.text))
-                                                .child(UiIcon::new("check", 13.)),
+                                                .text_size(brand::TEXT_12)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(c(pal.ink))
+                                                .truncate()
+                                                .child(t.name.clone()),
                                         )
-                                    })
-                            })),
-                    )
-                })
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(c(pal.ink_3))
+                                                .child(if t.is_personal {
+                                                    "Personal workspace".to_owned()
+                                                } else {
+                                                    format!("Team · {}", t.role)
+                                                }),
+                                        ),
+                                )
+                                .when(selected, |el| {
+                                    el.child(
+                                        div()
+                                            .text_color(c(ok.text))
+                                            .child(UiIcon::new("check", 13.)),
+                                    )
+                                })
+                        }))
+                        .child(
+                            h_flex()
+                                .id("team-opt-local")
+                                .px(px(9.))
+                                .py(px(7.))
+                                .gap(px(9.))
+                                .items_center()
+                                .rounded(brand::RADIUS_ROW)
+                                .cursor_pointer()
+                                .when(props.local_only_active, |el| el.bg(c(pal.surface_2)))
+                                .hover(|s| s.bg(c(pal.surface_2)))
+                                .on_click(move |_, window, cx| {
+                                    local_cb.emit(Action::SelectLocalWorkspace, window, cx)
+                                })
+                                .child(
+                                    div()
+                                        .size(px(22.))
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(brand::RADIUS_CONTROL)
+                                        .bg(brand::avatar_well(pal.dark))
+                                        .child(UiIcon::new("mac", 13.)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(brand::TEXT_12)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(c(pal.ink))
+                                                .child("Local only"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(c(pal.ink_3))
+                                                .child("Only on this computer"),
+                                        ),
+                                )
+                                .when(props.local_only_active, |el| {
+                                    el.child(
+                                        div()
+                                            .text_color(c(ok.text))
+                                            .child(UiIcon::new("check", 13.)),
+                                    )
+                                }),
+                        ),
+                )
                 .child(div().h(px(1.)).mx(px(6.)).bg(c(pal.line)))
                 .child(
                     v_flex()
@@ -1293,6 +1594,9 @@ pub fn render_shell(
         })
         .when_some(props.new_file.as_ref(), |el, m| {
             el.child(new_file_modal(m, pal, slots, &on_action))
+        })
+        .when_some(props.new_plan.as_ref(), |el, m| {
+            el.child(new_plan_modal(m, pal, slots, &on_action))
         })
         .into_any_element()
 }

@@ -140,8 +140,6 @@ fn step_sign_in(props: &WelcomeProps, pal: &Palette, on_action: &UiCallback<Acti
                 .gap_3()
                 .p_4()
                 .rounded(brand::RADIUS_PANEL)
-                .border_1()
-                .border_color(c(pal.line))
                 .bg(c(pal.surface))
                 .child(
                     h_flex()
@@ -159,8 +157,7 @@ fn step_sign_in(props: &WelcomeProps, pal: &Palette, on_action: &UiCallback<Acti
                 .gap_3()
                 .p_4()
                 .rounded(brand::RADIUS_PANEL)
-                .border_1()
-                .border_color(c(pal.line))
+                .bg(c(pal.surface))
                 .child(
                     h_flex()
                         .items_center()
@@ -358,8 +355,7 @@ fn step_providers(
                 .gap_3()
                 .items_center()
                 .rounded(brand::RADIUS_PANEL)
-                .border_1()
-                .border_color(c(pal.line))
+                .bg(c(pal.surface))
                 .child(ProviderAvatar::card(t.word.clone(), !t.found))
                 .child(
                     v_flex()
@@ -538,8 +534,6 @@ fn step_try_it(props: &WelcomeProps, pal: &Palette, on_action: &UiCallback<Actio
                 .gap_4()
                 .p_4()
                 .rounded(brand::RADIUS_PANEL)
-                .border_1()
-                .border_color(c(pal.line))
                 .bg(c(pal.surface))
                 .child(
                     h_flex()

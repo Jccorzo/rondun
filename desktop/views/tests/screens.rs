@@ -413,6 +413,94 @@ fn files_repos_tab() {
     check("files-repos-tab", scenes::files_repos_tab(), &[]);
 }
 
+fn new_plan_modal() {
+    check(
+        "new-plan-modal",
+        scenes::new_plan_modal(),
+        &["Start a plan"],
+    );
+}
+
+/// Regression test for the v0.1.6 crash when typing in Create Team (or any Root modal input):
+/// `InputEvent::Change` fires inside `Root`'s `subscribe_in` while `Root` is mutably leased.
+/// If `on_action` synchronously calls `root.update(...)`, `Root` must defer the callback so it
+/// never re-entrantly borrows `Root`.
+fn create_team_input_does_not_reenter_root() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let mut scene = scenes::tools_signed_in();
+    scene.send(desktop_model::Msg::OpenCreateTeam);
+    let (shell, screen) = scene.props();
+
+    let mut cx = context();
+    let root_slot: Rc<RefCell<Option<gpui_kit::Entity<Root>>>> = Rc::new(RefCell::new(None));
+    let seen: Rc<RefCell<Vec<Action>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let root_for_cb = root_slot.clone();
+    let seen_for_cb = seen.clone();
+    let screen_for_cb = screen.clone();
+    let shell_for_cb = shell.clone();
+    let on_action = UiCallback::new(move |action: Action, _window, cx| {
+        seen_for_cb.borrow_mut().push(action.clone());
+        let mut next_shell = shell_for_cb.clone();
+        if let Action::SetCreateTeamName(ref name) = action
+            && let Some(m) = next_shell.create_team.as_mut()
+        {
+            m.name = name.clone();
+        }
+        if let Some(root) = root_for_cb.borrow().clone() {
+            // Mirrors desktop/app::refresh calling `root.update(cx, |r, cx| r.set(...))`
+            // directly from `on_action`. Without `window.defer`, this panics with a
+            // re-entrant entity lease error on the very first `InputEvent::Change`.
+            root.update(cx, |r, cx| r.set(next_shell, screen_for_cb.clone(), cx));
+        }
+    });
+
+    let root_for_open = root_slot.clone();
+    let window: AnyWindowHandle = cx
+        .open_window(
+            size(px(brand::WINDOW_W), px(brand::WINDOW_H)),
+            move |window, cx| {
+                let view = cx.new(|_| Root::new(shell, screen, on_action));
+                *root_for_open.borrow_mut() = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            },
+        )
+        .expect("the window opens headless")
+        .into();
+
+    // First render creates `Inputs` & subscriptions.
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    // Simulate real user typing into `create_team_name` -> `InputState::insert` emits
+    // `InputEvent::Change` inside `Root`'s `subscribe_in`.
+    let root = root_slot.borrow().clone().unwrap();
+    cx.update_window(window, |_, window, cx| {
+        let input = root
+            .read(cx)
+            .create_team_input()
+            .expect("inputs initialized");
+        input.update(cx, |s, cx| s.insert("Acme", window, cx));
+    })
+    .unwrap();
+    for _ in 0..4 {
+        cx.advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    assert!(
+        seen.borrow()
+            .iter()
+            .any(|a| matches!(a, Action::SetCreateTeamName(n) if n == "Acme")),
+        "expected deferred SetCreateTeamName(\"Acme\"), got {:?}",
+        seen.borrow()
+    );
+}
+
 fn now_files_need_you() {
     check(
         "now-files-need-you",
@@ -495,6 +583,11 @@ const TESTS: &[(&str, fn())] = &[
     ("welcome_try_it", welcome_try_it),
     ("team_popover", team_popover),
     ("files_repos_tab", files_repos_tab),
+    ("new_plan_modal", new_plan_modal),
+    (
+        "create_team_input_does_not_reenter_root",
+        create_team_input_does_not_reenter_root,
+    ),
     ("now_files_need_you", now_files_need_you),
 ];
 

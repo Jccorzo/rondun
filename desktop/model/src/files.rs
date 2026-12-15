@@ -600,6 +600,7 @@ impl Files {
         enabled: bool,
         active_writing: u32,
         active_reading: u32,
+        web_origin: Option<&str>,
     ) -> ProjectRowProps {
         let (sentence, tone) = project_sentence(v);
         let follow = self.follow_shown(v);
@@ -609,6 +610,7 @@ impl Files {
             v.shortcuts.iter().map(|s| s.source.name.clone()).collect();
         shortcuts.sort();
         shortcuts.dedup();
+        let team_str = v.team.as_ref().map(|t| t.as_str().to_owned());
         let repo_details: Vec<ProjectRepoProps> = if !v.repository_details.is_empty() {
             v.repository_details
                 .iter()
@@ -627,6 +629,12 @@ impl Files {
                     } else {
                         "local".to_owned()
                     };
+                    let cloud_keys_url = match (web_origin, &team_str, is_team) {
+                        (Some(base), Some(tid), true) => {
+                            Some(format!("{base}/t/{tid}/r/{}/settings", r.id.as_str()))
+                        }
+                        _ => None,
+                    };
                     ProjectRepoProps {
                         id: r.id.as_str().to_owned(),
                         name: r.name.clone(),
@@ -641,6 +649,9 @@ impl Files {
                         checkouts: r.checkouts.clone(),
                         cloud_agents: r.cloud_agents.clone(),
                         has_local_checkout: has_local,
+                        team_id: is_team.then(|| team_str.clone()).flatten(),
+                        can_unlink: is_local_only,
+                        cloud_keys_url,
                     }
                 })
                 .collect()
@@ -649,6 +660,12 @@ impl Files {
                 .iter()
                 .map(|r| {
                     let is_team = r.home.known() != Some(Home::Machine);
+                    let cloud_keys_url = match (web_origin, &team_str, is_team) {
+                        (Some(base), Some(tid), true) => {
+                            Some(format!("{base}/t/{tid}/r/{}/settings", r.id.as_str()))
+                        }
+                        _ => None,
+                    };
                     ProjectRepoProps {
                         id: r.id.as_str().to_owned(),
                         name: r.name.clone(),
@@ -667,6 +684,9 @@ impl Files {
                         checkouts: Vec::new(),
                         cloud_agents: Vec::new(),
                         has_local_checkout: false,
+                        team_id: is_team.then(|| team_str.clone()).flatten(),
+                        can_unlink: is_local_only,
+                        cloud_keys_url,
                     }
                 })
                 .collect()
@@ -738,6 +758,7 @@ impl Files {
     }
 
     /// The opened project, if one is open.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_props(
         &self,
         now: Millis,
@@ -746,6 +767,10 @@ impl Files {
         look: LookProps,
         activity: &BTreeMap<ProjectId, (u32, u32)>,
         sessions: Vec<crate::props::RowProps>,
+        web_origin: Option<&str>,
+        available_teams: Vec<(String, String)>,
+        repo_manage_error: Option<String>,
+        start_providers: Vec<(String, String)>,
     ) -> Option<OpenProjectProps> {
         let id = self.open.as_ref()?;
         let v = self.project(id)?;
@@ -789,21 +814,42 @@ impl Files {
                 .and_then(|d| d.versions.first())
                 .map(|v| v.n);
             let content = content_props(&h.content);
+            let path = h
+                .versions
+                .data()
+                .map(|d| d.file.path.clone())
+                .or_else(|| {
+                    files
+                        .iter()
+                        .find(|f| f.id == h.file)
+                        .map(|f| f.path.clone())
+                })
+                .unwrap_or_default();
+            let parsed_plan = content
+                .text
+                .as_deref()
+                .map(rules::project_file::parse_plan_steps);
+            let plan_progress = parsed_plan.as_ref().and_then(|p| {
+                let counts = p.counts();
+                let total = counts.done + counts.in_progress + counts.pending;
+                (total > 0).then(|| crate::props::PlanProgressProps {
+                    done: counts.done,
+                    total,
+                    left: counts.in_progress + counts.pending,
+                    in_progress: counts.in_progress,
+                    current_step: counts.current_step,
+                })
+            });
+            let is_plan = path.starts_with("plans/")
+                || path.starts_with("personal/plans/")
+                || plan_progress.is_some();
             HistoryProps {
                 file: h.file.as_str().to_owned(),
-                path: h
-                    .versions
-                    .data()
-                    .map(|d| d.file.path.clone())
-                    .or_else(|| {
-                        files
-                            .iter()
-                            .find(|f| f.id == h.file)
-                            .map(|f| f.path.clone())
-                    })
-                    .unwrap_or_default(),
+                path,
                 tab: h.tab,
                 content,
+                is_plan,
+                plan_progress,
                 versions: h
                     .versions
                     .data()
@@ -836,10 +882,28 @@ impl Files {
         });
         let list_loaded = self.lists.get(id).is_some_and(|l| l.data().is_some());
         let (writing, reading) = activity.get(id).copied().unwrap_or((0, 0));
+        let mut other_projects: Vec<(String, String)> = self
+            .views()
+            .iter()
+            .filter(|other| {
+                other.project.id != v.project.id && other.home == v.home && other.team == v.team
+            })
+            .map(|other| {
+                (
+                    other.project.id.as_str().to_owned(),
+                    other.project.name.clone(),
+                )
+            })
+            .collect();
+        other_projects.sort_by(|a, b| a.1.cmp(&b.1));
         Some(OpenProjectProps {
-            project: self.project_row(v, enabled, writing, reading),
+            project: self.project_row(v, enabled, writing, reading, web_origin),
             tab: self.tab,
             sessions,
+            other_projects,
+            available_teams,
+            repo_manage_error,
+            start_providers,
             attention: attention
                 .into_iter()
                 .map(|f| self.file_row(f, now, offset))
@@ -911,14 +975,19 @@ impl Files {
             offset,
             enabled,
             look,
-            None,
+            &crate::app::WorkspaceFilter::All,
             &BTreeMap::new(),
             Vec::new(),
+            Vec::new(),
+            None,
+            Vec::new(),
+            None,
             Vec::new(),
         )
     }
 
-    /// Files with active team filter, live per-project session counts, unlinked repos, and open project sessions.
+    /// Files with workspace filter, live per-project session counts, unlinked repos, open project
+    /// sessions, and repository management metadata.
     #[allow(clippy::too_many_arguments)]
     pub fn props_with_context(
         &self,
@@ -926,17 +995,22 @@ impl Files {
         offset: Offset,
         enabled: bool,
         look: LookProps,
-        active_team: Option<&TeamId>,
+        filter: &crate::app::WorkspaceFilter,
         activity: &BTreeMap<ProjectId, (u32, u32)>,
         local_only_repos: Vec<UnlinkedRepoProps>,
         open_sessions: Vec<crate::props::RowProps>,
+        web_origin: Option<&str>,
+        available_teams: Vec<(String, String)>,
+        repo_manage_error: Option<String>,
+        start_providers: Vec<(String, String)>,
     ) -> FilesProps {
         let mut views: Vec<&LocalProjectView> = self
             .views()
             .iter()
-            .filter(|v| match active_team {
-                Some(t) => v.team.as_ref() == Some(t) || v.home.known() == Some(Home::Machine),
-                None => true,
+            .filter(|v| match filter {
+                crate::app::WorkspaceFilter::All => true,
+                crate::app::WorkspaceFilter::Team(t) => v.team.as_ref() == Some(t),
+                crate::app::WorkspaceFilter::LocalOnly => v.home.known() == Some(Home::Machine),
             })
             .collect();
         let needing: Vec<ProjectId> = self.needs().into_iter().map(|n| n.project).collect();
@@ -952,7 +1026,7 @@ impl Files {
                 .into_iter()
                 .map(|v| {
                     let (w, r) = activity.get(&v.project.id).copied().unwrap_or((0, 0));
-                    self.project_row(v, enabled, w, r)
+                    self.project_row(v, enabled, w, r, web_origin)
                 })
                 .collect(),
             local_only_repos,
@@ -963,6 +1037,10 @@ impl Files {
                 list_look.unwrap_or_default(),
                 activity,
                 open_sessions,
+                web_origin,
+                available_teams,
+                repo_manage_error,
+                start_providers,
             ),
             empty: (self.projects.data().is_some_and(|p| p.projects.is_empty())).then(|| {
                 EmptyProps {
@@ -1027,6 +1105,12 @@ pub struct ProjectRepoProps {
     pub checkouts: Vec<String>,
     pub cloud_agents: Vec<String>,
     pub has_local_checkout: bool,
+    /// Team id if this repository belongs to a team.
+    pub team_id: Option<String>,
+    /// True when the repo can be unlinked directly from this local project.
+    pub can_unlink: bool,
+    /// Direct link to this repository's Cloud Keys & settings page in the web dashboard.
+    pub cloud_keys_url: Option<String>,
 }
 
 /// One project of this machine.
@@ -1301,6 +1385,10 @@ pub struct HistoryProps {
     pub path: String,
     pub tab: InspectorTab,
     pub content: ContentProps,
+    /// True when the file lives in `plans/` / `personal/plans/` or contains checklist steps.
+    pub is_plan: bool,
+    /// Step progress parsed directly from this file's Markdown checklist, if any.
+    pub plan_progress: Option<crate::props::PlanProgressProps>,
     pub versions: Vec<VersionRowProps>,
     pub loading: bool,
     pub failed: Option<String>,
@@ -1316,6 +1404,14 @@ pub struct OpenProjectProps {
     pub tab: ProjectTab,
     /// Live and recent sessions running inside any repo linked to this project.
     pub sessions: Vec<crate::props::RowProps>,
+    /// Other projects in the same workspace home that a repository here can be moved to.
+    pub other_projects: Vec<(String, String)>,
+    /// Signed-in teams that a local repository here can join.
+    pub available_teams: Vec<(String, String)>,
+    /// Last error from moving, unlinking, joining, or leaving a repository.
+    pub repo_manage_error: Option<String>,
+    /// Coding providers offered to start a plan from the file inspector (`(word, label)`).
+    pub start_providers: Vec<(String, String)>,
     /// Files that aren't up to date, first.
     pub attention: Vec<FileRowProps>,
     /// Then the 20 most recently changed.

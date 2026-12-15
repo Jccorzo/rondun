@@ -296,6 +296,12 @@ pub fn render_now(
                     &on_action,
                 ))
                 .child(div().flex_1())
+                .child(parts::plain(
+                    "sessions-new-plan",
+                    "+ New plan",
+                    Action::OpenNewPlan(None, None),
+                    &on_action,
+                ))
                 .child(
                     h_flex()
                         .p(px(3.))

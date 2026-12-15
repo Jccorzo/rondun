@@ -498,6 +498,7 @@ fn refresh(cx: &mut App) {
                 desk.model.active_team_name(),
                 desk.model.menu_providers(),
                 &desk.model.plan_badges(),
+                &desk.model.session_provenances(),
             ),
             desk.model.update.props().menu_rows(),
         );
@@ -549,7 +550,11 @@ fn show_window(cx: &mut App) {
     };
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         brand::follow_system(window, cx);
-        let on_action = UiCallback::new(|action, _window, cx| on_action(action, cx));
+        // Defer actions out of GPUI event / subscription callbacks so `refresh(cx)` never
+        // re-entrantly borrows `Root` and native panels never block mid-dispatch.
+        let on_action = UiCallback::new(|action, _window, cx| {
+            cx.defer(move |cx| on_action(action, cx));
+        });
         cx.new(|_| Root::new(shell, screen, on_action))
     });
     cx.spawn(async move |cx| {

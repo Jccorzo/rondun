@@ -403,6 +403,7 @@ impl UpdateProps {
             tone: None,
             agent: None,
             plan_badge: None,
+            provenance: None,
             continue_action: None,
             section: MenuSection::Footer,
             action: MenuAction::OpenSettings,
@@ -415,6 +416,7 @@ impl UpdateProps {
                 tone: None,
                 agent: None,
                 plan_badge: None,
+                provenance: None,
                 continue_action: None,
                 section: MenuSection::Footer,
                 action: if self.update_now {

@@ -1004,3 +1004,18 @@ pub fn files_repos_tab() -> Scene {
     ));
     s
 }
+
+/// Start a Plan modal opened over an open project with prefilled title and steps.
+pub fn new_plan_modal() -> Scene {
+    let mut s = files_waiting();
+    let now = s.now;
+    s.send(Msg::OpenNewPlan {
+        project: Some(api::ProjectId::new(PROJECT)),
+        title: Some("Add Stripe webhook retries".into()),
+        now,
+    });
+    s.send(Msg::SetNewPlanSteps(
+        "Verify signature; Add exponential backoff; Write integration tests".into(),
+    ));
+    s
+}

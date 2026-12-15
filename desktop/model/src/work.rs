@@ -263,6 +263,101 @@ pub fn continue_command(item: &api::ItemId, tool: Agent) -> String {
     )
 }
 
+/// Canonical project-relative path for a new plan (`personal/plans/<date>-<slug>.md` or
+/// `plans/<date>-<slug>.md` when shared with the team).
+pub fn plan_file_path(date: &str, title: &str, shared: bool) -> String {
+    let trimmed = title.trim();
+    let base_name = if trimmed.is_empty() {
+        "new-plan"
+    } else {
+        trimmed
+    };
+    let personal = rules::project_file::plan_path(date, base_name);
+    if shared {
+        personal
+            .strip_prefix("personal/")
+            .unwrap_or(&personal)
+            .to_owned()
+    } else {
+        personal
+    }
+}
+
+/// Formats a structured Markdown plan file that `rules::project_file::parse_plan_steps` reads
+/// cleanly from the very first save.
+pub fn format_plan_markdown(title: &str, steps_raw: &str) -> String {
+    let heading = title.trim();
+    let heading = if heading.is_empty() {
+        "New plan"
+    } else {
+        heading
+    };
+    let steps: Vec<String> = steps_raw
+        .split(['\n', ';'])
+        .map(|raw| {
+            let mut s = raw.trim();
+            for prefix in ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "- ", "* "] {
+                if let Some(rest) = s.strip_prefix(prefix) {
+                    s = rest.trim();
+                    break;
+                }
+            }
+            s
+        })
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut md = format!("# {heading}\n\n## Plan\n");
+    if steps.is_empty() {
+        md.push_str("- [ ] Inspect the codebase and confirm scope\n");
+        md.push_str("- [ ] Implement the changes\n");
+        md.push_str("- [ ] Verify with tests\n");
+    } else {
+        for step in steps {
+            md.push_str(&format!("- [ ] {step}\n"));
+        }
+    }
+    md
+}
+
+/// The prompt sent to a provider to begin implementing a saved plan file.
+pub fn plan_start_prompt(plan_full_path: &str) -> String {
+    format!(
+        "Read and implement the plan at {plan_full_path}. Work through each unchecked step and mark steps [x] in that plan file as you finish them."
+    )
+}
+
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:@".contains(c))
+    {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Shell command to launch a CLI provider directly on a plan file, matching `handover::launch`.
+/// Returns `None` for GUI-first providers (Antigravity) where copying the prompt and opening the
+/// project folder is the cleanest flow.
+pub fn plan_start_command(tool: Agent, folder: &str, plan_full_path: &str) -> Option<String> {
+    let prompt = plan_start_prompt(plan_full_path);
+    match tool {
+        Agent::ClaudeCode => Some(format!("claude {}", shell_quote(&prompt))),
+        Agent::Codex => Some(format!(
+            "codex --cd {} --sandbox workspace-write {}",
+            shell_quote(folder),
+            shell_quote(&prompt)
+        )),
+        Agent::Cursor => Some(format!(
+            "GROK_AUTO_PERMISSION_MODE=0 GROK_CLAUDE_AGENTS_ENABLED=false GROK_CLAUDE_HOOKS_ENABLED=false GROK_CLAUDE_MCPS_ENABLED=false GROK_CLAUDE_RULES_ENABLED=false GROK_CLAUDE_SKILLS_ENABLED=false GROK_CLAUDE_SESSIONS_ENABLED=false grok {}",
+            shell_quote(&prompt)
+        )),
+        Agent::Antigravity => None,
+    }
+}
+
 /// What the new provider gets, and what it doesn't (step 10).
 pub const GETS: [&str; 5] = [
     "The folder as it is, with the changes not committed",
@@ -370,5 +465,57 @@ mod tests {
             continue_command(&api::ItemId::new("i1"), Agent::Antigravity),
             "~/.rondun/bin/rondun continue i1 --with antigravity"
         );
+    }
+
+    #[test]
+    fn plan_helpers_build_canonical_paths_markdown_and_commands() {
+        assert_eq!(
+            plan_file_path("2026-12-15", "Stripe Webhook Retries", false),
+            "personal/plans/2026-12-15-stripe-webhook-retries.md"
+        );
+        assert_eq!(
+            plan_file_path("2026-12-15", "Stripe Webhook Retries", true),
+            "plans/2026-12-15-stripe-webhook-retries.md"
+        );
+        assert_eq!(
+            plan_file_path("2026-12-15", "   ", false),
+            "personal/plans/2026-12-15-new-plan.md"
+        );
+
+        let md = format_plan_markdown(
+            "Webhook retries",
+            "Verify signature; - [ ] Add backoff; Tests",
+        );
+        let parsed = rules::project_file::parse_plan_steps(&md);
+        assert_eq!(parsed.steps.len(), 3);
+        assert_eq!(parsed.steps[0].text, "Verify signature");
+        assert_eq!(parsed.steps[1].text, "Add backoff");
+        assert_eq!(parsed.steps[2].text, "Tests");
+
+        let default_md = format_plan_markdown("Fix bug", "");
+        assert_eq!(
+            rules::project_file::parse_plan_steps(&default_md)
+                .steps
+                .len(),
+            3
+        );
+
+        let claude = plan_start_command(
+            Agent::ClaudeCode,
+            "/Users/me/repo",
+            "/Users/me/plans/2026-12-15-fix.md",
+        )
+        .expect("claude launches in terminal");
+        assert!(claude.starts_with(
+            "claude 'Read and implement the plan at /Users/me/plans/2026-12-15-fix.md."
+        ));
+        let codex = plan_start_command(
+            Agent::Codex,
+            "/Users/me/my repo",
+            "/Users/me/plans/2026-12-15-fix.md",
+        )
+        .expect("codex launches in terminal");
+        assert!(codex.starts_with("codex --cd '/Users/me/my repo' --sandbox workspace-write '"));
+        assert!(plan_start_command(Agent::Antigravity, "/Users/me/repo", "/p.md").is_none());
     }
 }

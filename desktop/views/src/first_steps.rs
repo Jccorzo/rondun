@@ -63,8 +63,7 @@ pub fn render_first_steps(
                         .px_3()
                         .h(px(40.))
                         .rounded(brand::RADIUS_PANEL)
-                        .border_1()
-                        .border_color(c(pal.line))
+                        .bg(c(pal.surface))
                         .child(if s.done {
                             div().size(px(10.)).rounded_full().bg(c(ok.mark))
                         } else {

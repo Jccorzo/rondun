@@ -233,6 +233,7 @@ impl Account {
             Last::Read(AccountAnswer::SignedIn { server, me }) => {
                 p.line = format!("Signed in as {}", me.person.name);
                 p.person_name = Some(me.person.name.clone());
+                let base = web_origin(server);
                 p.teams = me
                     .teams
                     .iter()
@@ -246,6 +247,7 @@ impl Account {
                             name: t.name.clone(),
                             role,
                             is_personal: t.is_personal,
+                            github_url: Some(format!("{base}/t/{}/github", t.id.as_str())),
                         }
                     })
                     .collect();
@@ -286,6 +288,19 @@ impl Account {
     }
 }
 
+/// Converts a team API server URL (e.g. `https://api.rondun.com`) into its web dashboard origin
+/// (`https://app.rondun.com`).
+pub fn web_origin(server: &str) -> String {
+    let trimmed = server.trim_end_matches('/');
+    if let Some(rest) = trimmed.strip_prefix("https://api.") {
+        format!("https://app.{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http://api.") {
+        format!("http://app.{rest}")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// One team or personal workspace the signed-in person belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Default, HotValue)]
 pub struct TeamItemProps {
@@ -293,6 +308,8 @@ pub struct TeamItemProps {
     pub name: String,
     pub role: String,
     pub is_personal: bool,
+    /// Web dashboard URL to connect or manage GitHub repositories for this team.
+    pub github_url: Option<String>,
 }
 
 /// The Account part of Settings and Onboarding.

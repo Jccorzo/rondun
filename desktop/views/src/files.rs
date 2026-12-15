@@ -20,7 +20,7 @@ use gpui_kit::{
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
-use crate::widgets::UiIcon;
+use crate::widgets::{PlanBar, ProviderIcon, UiIcon};
 
 fn activity_suffix(writing: u32, reading: u32) -> Option<String> {
     match (writing, reading) {
@@ -546,6 +546,7 @@ fn inspector(
     project: &ProjectRowProps,
     selected: Option<&FileRowProps>,
     hist: Option<&HistoryProps>,
+    start_providers: &[(String, String)],
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
@@ -726,7 +727,7 @@ fn inspector(
                         .child(parts::ghost(
                             "inspect-reveal",
                             "Show in Finder",
-                            Action::RevealPath(full),
+                            Action::RevealPath(full.clone()),
                             on_action,
                         ))
                         .when_some(copy_text, |el, txt| {
@@ -746,6 +747,75 @@ fn inspector(
                         on_action,
                     )))
                 })
+                .when(
+                    hist.is_some_and(|h| h.is_plan) && !start_providers.is_empty(),
+                    |el| {
+                        let plan_progress = hist.and_then(|h| h.plan_progress.clone());
+                        let prompt = desktop_model::work::plan_start_prompt(&full);
+                        el.child(
+                            v_flex()
+                                .mt_1()
+                                .p(px(10.))
+                                .gap_2()
+                                .rounded(brand::RADIUS_ROW)
+                                .bg(c(pal.ground))
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(parts::heading("Start this plan", pal))
+                                        .when_some(plan_progress, |row, pp| {
+                                            row.child(PlanBar::new(pp.done, pp.total, 48., true))
+                                        })
+                                        .child(div().flex_1())
+                                        .child(parts::ghost(
+                                            "inspect-copy-plan-prompt",
+                                            "Copy prompt",
+                                            Action::Copy(prompt),
+                                            on_action,
+                                        )),
+                                )
+                                .child(
+                                    h_flex().gap_1().flex_wrap().children(
+                                        start_providers.iter().enumerate().map(
+                                            |(i, (word, label))| {
+                                                let cb = on_action.clone();
+                                                let pid = project.id.clone();
+                                                let rel = f.path.clone();
+                                                let prov = word.clone();
+                                                h_flex()
+                                                    .id(("start-plan-prov", i))
+                                                    .h(px(26.))
+                                                    .px(px(8.))
+                                                    .gap(px(5.))
+                                                    .items_center()
+                                                    .rounded(brand::RADIUS_CONTROL)
+                                                    .bg(c(pal.surface))
+                                                    .cursor_pointer()
+                                                    .hover(|st| st.bg(c(pal.surface_2)))
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(c(pal.ink))
+                                                    .on_click(move |_, window, cx| {
+                                                        cb.emit(
+                                                            Action::StartPlanWithProvider {
+                                                                project: pid.clone(),
+                                                                file_path: rel.clone(),
+                                                                provider: prov.clone(),
+                                                            },
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    })
+                                                    .child(ProviderIcon::new(word.clone(), 12.))
+                                                    .child(label.clone())
+                                            },
+                                        ),
+                                    ),
+                                ),
+                        )
+                    },
+                )
                 .child(
                     h_flex()
                         .pt_1()
@@ -781,6 +851,10 @@ fn inspector(
 
 fn repo_detail_row(
     r: &ProjectRepoProps,
+    project_id: &str,
+    other_projects: &[(String, String)],
+    available_teams: &[(String, String)],
+    enabled: bool,
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
@@ -792,6 +866,13 @@ fn repo_detail_row(
     } else {
         ok
     };
+    let is_team_repo = r.team_id.is_some();
+    let has_actions = r.cloud_keys_url.is_some()
+        || (enabled
+            && (!other_projects.is_empty()
+                || r.can_unlink
+                || (!is_team_repo && !available_teams.is_empty())
+                || (is_team_repo && r.has_local_checkout)));
     v_flex()
         .id(SharedString::from(format!("proj-repo-detail-{}", r.id)))
         .w_full()
@@ -908,6 +989,67 @@ fn repo_detail_row(
                     )),
             )
         })
+        .when(has_actions, |el| {
+            el.child(
+                h_flex()
+                    .pl(px(44.))
+                    .pt_1()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .when_some(r.cloud_keys_url.clone(), |row, url| {
+                        row.child(parts::plain(
+                            SharedString::from(format!("repo-cloud-keys-{}", r.id)),
+                            "Cloud Keys ↗",
+                            Action::OpenUrl(url),
+                            on_action,
+                        ))
+                    })
+                    .when(enabled && !other_projects.is_empty(), |row| {
+                        row.children(other_projects.iter().take(3).map(|(pid, pname)| {
+                            parts::ghost(
+                                SharedString::from(format!("move-repo-{}-to-{pid}", r.id)),
+                                format!("Move to {pname}"),
+                                Action::MoveRepoProject {
+                                    repo: r.id.clone(),
+                                    from_project: project_id.to_owned(),
+                                    to_project: pid.clone(),
+                                },
+                                on_action,
+                            )
+                        }))
+                    })
+                    .when(enabled && !is_team_repo && !available_teams.is_empty(), |row| {
+                        row.children(available_teams.iter().take(2).map(|(tid, tname)| {
+                            parts::ghost(
+                                SharedString::from(format!("join-repo-{}-to-{tid}", r.id)),
+                                format!("Share with {tname}"),
+                                Action::JoinRepoTeam {
+                                    repo: r.id.clone(),
+                                    team: tid.clone(),
+                                },
+                                on_action,
+                            )
+                        }))
+                    })
+                    .when(enabled && is_team_repo && r.has_local_checkout, |row| {
+                        row.child(parts::ghost(
+                            SharedString::from(format!("leave-repo-{}", r.id)),
+                            "Keep local only",
+                            Action::LeaveRepoTeam(r.id.clone()),
+                            on_action,
+                        ))
+                    })
+                    .when(enabled && r.can_unlink, |row| {
+                        row.child(parts::ghost(
+                            SharedString::from(format!("unlink-repo-{}", r.id)),
+                            "Unlink",
+                            Action::UnlinkRepoProject(r.id.clone()),
+                            on_action,
+                        ))
+                    }),
+            )
+        })
         .into_any_element()
 }
 
@@ -991,12 +1133,22 @@ fn opened(
             .items_center()
             .gap_2()
             .child(parts::quiet(empty.clone(), pal).text_center())
-            .child(parts::plain(
-                "empty-new-file",
-                "+ New file",
-                Action::OpenNewFile,
-                on_action,
-            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(parts::primary(
+                        "empty-new-plan",
+                        "+ New plan",
+                        Action::OpenNewPlan(Some(id.clone()), None),
+                        on_action,
+                    ))
+                    .child(parts::plain(
+                        "empty-new-file",
+                        "+ New file",
+                        Action::OpenNewFile,
+                        on_action,
+                    )),
+            )
             .into_any_element()
     } else {
         match o.view_mode {
@@ -1063,6 +1215,12 @@ fn opened(
                             )
                             .child(div().flex_1())
                             .child(search_slot)
+                            .child(parts::primary(
+                                "open-new-plan",
+                                "+ New plan",
+                                Action::OpenNewPlan(Some(id.clone()), None),
+                                on_action,
+                            ))
                             .child(parts::plain(
                                 "open-new-file",
                                 "+ New file",
@@ -1083,6 +1241,7 @@ fn opened(
                 p,
                 o.selected_file.as_ref(),
                 o.history.as_ref(),
+                &o.start_providers,
                 pal,
                 on_action,
             ))
@@ -1147,6 +1306,9 @@ fn opened(
                                 on_action,
                             )),
                     )
+                    .when_some(o.repo_manage_error.clone(), |el, err| {
+                        el.child(parts::banner("repo-manage-error", &err, Tone::Stop, pal))
+                    })
                     .child(if p.repo_details.is_empty() {
                         div()
                             .py_4()
@@ -1155,11 +1317,17 @@ fn opened(
                     } else {
                         v_flex()
                             .gap_2()
-                            .children(
-                                p.repo_details
-                                    .iter()
-                                    .map(|r| repo_detail_row(r, pal, on_action)),
-                            )
+                            .children(p.repo_details.iter().map(|r| {
+                                repo_detail_row(
+                                    r,
+                                    &p.id,
+                                    &o.other_projects,
+                                    &o.available_teams,
+                                    p.enabled,
+                                    pal,
+                                    on_action,
+                                )
+                            }))
                             .into_any_element()
                     })
                     .child(
