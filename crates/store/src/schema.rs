@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 10;
+pub const VERSION: i64 = 11;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -37,7 +37,17 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (8, version_teams_and_workspace_access),
     (9, version_tool_heartbeats),
     (10, version_continue),
+    (11, version_tests),
 ];
+
+/// A transcript can already contain older runs when a session accepts a takeover.
+fn version_tests() -> String {
+    "ALTER TABLE takeovers ADD COLUMN accepted_at INTEGER;
+     ALTER TABLE takeovers ADD COLUMN tests_offset INTEGER CHECK(tests_offset >= 0);
+     ALTER TABLE takeovers ADD COLUMN tests_path TEXT;
+     ALTER TABLE takeovers ADD COLUMN grok_desktop INTEGER NOT NULL DEFAULT 0 CHECK(grok_desktop IN (0,1));"
+        .into()
+}
 
 /// Version 10 adds stops and settings without rewriting session or takeover history.
 pub fn version_continue() -> String {
@@ -1324,6 +1334,10 @@ INSERT INTO launches (id,takeover_id,agent,folder,fenced,state,socket,started_at
 INSERT INTO tallies VALUES ('2026-W53','repo-team','edit_warning',2);
 INSERT INTO fence_probes VALUES ('codex','1','test','refused','probe_failed',500);
 "#,
+        ),
+        (
+            11,
+            "UPDATE takeovers SET accepted_at=500, tests_offset=0 WHERE id='take-1';",
         ),
     ];
 

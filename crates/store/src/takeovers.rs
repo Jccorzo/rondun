@@ -43,6 +43,11 @@ pub struct TakeoverRow {
     pub restated: Option<String>,
     pub offered_at: Millis,
     pub offered_until: Millis,
+    pub accepted_at: Option<Millis>,
+    pub tests_seen_at: Option<Millis>,
+    pub tests_offset: Option<u64>,
+    pub tests_path: Option<String>,
+    pub grok_desktop: bool,
 }
 
 /// What the new session restates before it edits (`api::requests::TakeoverConfirm`'s parts).
@@ -59,7 +64,7 @@ pub struct Restated {
     pub plan: Option<String>,
 }
 
-const COLUMNS: &str = "id, item_id, from_session, on_server, reason, state, to_session, from_seq, restated, offered_at, offered_until";
+const COLUMNS: &str = "id, item_id, from_session, on_server, reason, state, to_session, from_seq, restated, offered_at, offered_until, accepted_at, tests_seen_at, tests_offset, tests_path, grok_desktop";
 
 fn from_row(r: &Row<'_>) -> Result<TakeoverRow> {
     Ok(TakeoverRow {
@@ -74,6 +79,13 @@ fn from_row(r: &Row<'_>) -> Result<TakeoverRow> {
         restated: r.get(8)?,
         offered_at: Millis(r.get(9)?),
         offered_until: Millis(r.get(10)?),
+        accepted_at: r.get::<_, Option<i64>>(11)?.map(Millis),
+        tests_seen_at: r.get::<_, Option<i64>>(12)?.map(Millis),
+        tests_offset: r
+            .get::<_, Option<i64>>(13)?
+            .and_then(|n| u64::try_from(n).ok()),
+        tests_path: r.get(14)?,
+        grok_desktop: r.get(15)?,
     })
 }
 
@@ -129,6 +141,8 @@ pub(crate) fn accept_in(
     id: &str,
     session: &str,
     from_seq: Option<i64>,
+    offset: Option<u64>,
+    grok_desktop: bool,
     now: Millis,
 ) -> Result<TakeoverRow> {
     let t = get(tx, id)?;
@@ -148,9 +162,10 @@ pub(crate) fn accept_in(
     };
     let to = takeover_step(t.state, TakeoverMove::Accept(facts))?;
     let changed = tx.execute(
-        "UPDATE takeovers SET state = ?1, to_session = ?2, from_seq = ?3
+        "UPDATE takeovers SET state = ?1, to_session = ?2, from_seq = ?3,
+                 accepted_at=?5, tests_offset=?6, grok_desktop=?7, tests_path=(SELECT transcript_path FROM sessions WHERE id=?2)
                  WHERE id = ?4 AND state = 'offered' AND offered_until > ?5",
-        params![to.as_str(), session, from_seq, id, now.0],
+        params![to.as_str(), session, from_seq, id, now.0, offset.and_then(|n|i64::try_from(n).ok()),grok_desktop],
     )?;
     if changed != 1 {
         return Err(Refusal::new(Code::TakeoverGone).into());
@@ -393,7 +408,50 @@ impl Store {
         from_seq: Option<i64>,
         now: Millis,
     ) -> Result<TakeoverRow> {
-        self.write(now, |tx| accept_in(tx, id, session, from_seq, now))
+        self.accept_at_offset(id, session, from_seq, None, false, now)
+    }
+
+    /// The start hook measures the transcript before accepting. Retries keep the first offset.
+    pub fn accept_at_offset(
+        &mut self,
+        id: &str,
+        session: &str,
+        from_seq: Option<i64>,
+        offset: Option<u64>,
+        grok_desktop: bool,
+        now: Millis,
+    ) -> Result<TakeoverRow> {
+        self.write(now, |tx| {
+            accept_in(tx, id, session, from_seq, offset, grok_desktop, now)
+        })
+    }
+
+    /// A missing transcript at startup may first be named by the edit event.
+    pub fn session_transcript(&mut self, session: &str, now: Millis) -> Result<Option<String>> {
+        self.read(now, |tx| {
+            Ok(tx.query_row(
+                "SELECT transcript_path FROM sessions WHERE id=?1",
+                [session],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    pub fn note_takeover_tests(&mut self, id: &str, session: &str, now: Millis) -> Result<()> {
+        self.write(now, |tx| {
+            let n = tx.execute(
+                "UPDATE takeovers SET tests_seen_at=?3 WHERE id=?1 AND to_session=?2
+                AND state='confirmed' AND tests_seen_at IS NULL",
+                params![id, session, now.0],
+            )?;
+            if n == 0 {
+                let t = get(tx, id)?;
+                if t.to_session.as_deref() != Some(session) || t.tests_seen_at.is_none() {
+                    return Err(Refusal::new(Code::WrongState).into());
+                }
+            }
+            Ok(())
+        })
     }
 
     /// The new session restated the goal, what is done, what failed, what is next and the test

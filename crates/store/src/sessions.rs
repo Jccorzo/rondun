@@ -301,13 +301,18 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
     if repo.watching == Watching::Off {
         return Ok(EventAnswer::nothing(EventOutcome::Ignored, None));
     }
+    let mut repeated_edit = false;
     if let Some(key) = &e.repeat_key {
         let fresh = tx.execute(
             "INSERT INTO applied_keys (key, at) VALUES (?1, ?2) ON CONFLICT (key) DO NOTHING",
             params![key, e.at],
         )?;
         if fresh == 0 {
-            return Ok(EventAnswer::nothing(EventOutcome::Repeated, None));
+            if e.event.0 != HookEvent::BeforeEdit {
+                return Ok(EventAnswer::nothing(EventOutcome::Repeated, None));
+            }
+            // The hook must still check the takeover when the tool retries an edit.
+            repeated_edit = true;
         }
     }
     let machine = crate::machine::id(tx)?;
@@ -322,6 +327,10 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
+    if repeated_edit {
+        let session = open.as_ref().map(|(id, _)| get(tx, id)).transpose()?;
+        return Ok(EventAnswer::nothing(EventOutcome::Repeated, session));
+    }
     let (id, fresh_start) = match open {
         Some((id, last)) => {
             if !rules::session::event_applies(Some(last), e.seq) {
@@ -420,6 +429,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
     if changed != 1 {
         return Err(Refusal::new(Code::Stale).into());
     }
+    crate::launches::note_session_event(tx, &id, e.event.0, Millis(e.at))?;
     if let (HookEvent::Prompt, Some(text)) = (e.event.0, &e.prompt) {
         tx.execute(
             "INSERT INTO prompts (session_id, seq, at, text) VALUES (?1, ?2, ?3, ?4)

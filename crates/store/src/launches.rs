@@ -1,4 +1,4 @@
-//! Fenced launches. A socket names a launch. A caller cannot select another
+//! Direct launches and older private sockets. A socket names a launch. A caller cannot select another
 //! repository or bind an existing session by supplying its external id.
 use crate::{Result, Store, sessions, takeovers};
 use api::local::FenceHook;
@@ -52,6 +52,33 @@ fn get_filtered(tx: &Transaction<'_>, id: &str, fenced_only: bool) -> Result<Lau
     })
 }
 
+/// Normal hooks and older private sockets both apply their events through sessions.
+pub(crate) fn note_session_event(
+    tx: &Transaction<'_>,
+    session: &str,
+    event: HookEvent,
+    at: Millis,
+) -> Result<()> {
+    match event {
+        HookEvent::AfterTools => {
+            tx.execute(
+                "UPDATE launches SET first_tool_at=?1 WHERE session_id=?2 AND state='running'
+                AND first_tool_at IS NULL",
+                params![at.0, session],
+            )?;
+        }
+        HookEvent::End => {
+            let next = launch_step(LaunchState::Running, LaunchMove::End)?;
+            tx.execute(
+                "UPDATE launches SET state=?1,ended_at=?2 WHERE session_id=?3
+                AND state='running'",
+                params![next.as_str(), at.0, session],
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
 impl Store {
     pub fn prepare_launch(
         &mut self,
@@ -206,15 +233,7 @@ impl Store {
                 if s.id!=*bound {return Err(denied());}
             }else{
                 if tx.execute("UPDATE launches SET session_id=?1 WHERE id=?2 AND state='running' AND session_id IS NULL",params![s.id,id])?!=1{return Err(denied());}
-                answer.item=Some(takeovers::accept_in(tx,&launch.takeover,&s.id,from_seq,now)?.item_id);
-            }
-            if hook.event.0==HookEvent::AfterTools {
-                tx.execute("UPDATE launches SET first_tool_at=?1 WHERE id=?2 AND state='running'
-                    AND session_id=?3 AND first_tool_at IS NULL",params![now.0,id,s.id])?;
-            }
-            if hook.event.0==HookEvent::End {
-                let next=launch_step(launch.state,LaunchMove::End)?;
-                tx.execute("UPDATE launches SET state=?1,ended_at=?2 WHERE id=?3 AND state='running'",params![next.as_str(),now.0,id])?;
+                answer.item=Some(takeovers::accept_in(tx,&launch.takeover,&s.id,from_seq,None,false,now)?.item_id);
             }
             Ok(answer)
         })
@@ -226,6 +245,40 @@ mod tests {
     use super::*;
     use crate::test_support::*;
     use rules::takeover::TakeoverReason;
+
+    #[test]
+    fn direct_launch_records_the_first_tool_once_and_ends_with_the_session() {
+        let mut db = store();
+        let (old, new, item) = crate::takeovers::tests::setup(&mut db);
+        let t = db
+            .offer_takeover(&item, &old, TakeoverReason::Person, T0)
+            .unwrap();
+        let launch = db
+            .prepare_direct_launch(&crate::new_id(), &t.id, Agent::Codex, "work", T0)
+            .unwrap();
+        db.move_launch(&launch.id, LaunchMove::Start, T0).unwrap();
+        db.accept_takeover(&t.id, &new, None, T0).unwrap();
+        let mut event = crate::sessions::tests::event(HookEvent::AfterTools, 5);
+        event.agent = Agent::Codex.into();
+        event.external_id = "new".into();
+        for i in 1..=2 {
+            event.seq += 1;
+            event.at = T0.0 + i * 1000;
+            db.apply_event(&event, T0 + Millis(i * 1000)).unwrap();
+        }
+        let first: Option<i64> = db
+            .conn()
+            .query_row("SELECT first_tool_at FROM launches", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(first, Some(T0.0 + 1000));
+        event.event = HookEvent::End.into();
+        event.seq += 1;
+        db.apply_event(&event, T0 + Millis(3000)).unwrap();
+        assert_eq!(
+            db.launch(&launch.id, T0 + Millis(3000)).unwrap().state,
+            LaunchState::Ended
+        );
+    }
     #[test]
     fn the_fence_socket_applies_only_its_own_session() {
         let mut store = store();
