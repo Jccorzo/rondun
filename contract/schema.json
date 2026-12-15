@@ -11737,6 +11737,14 @@
       "request": "RepositoryProjectSet"
     },
     {
+      "answer": "LocalProjectViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_repository_project_remove",
+      "path": "/v0/local/repositories/{repository}/project/remove",
+      "request": null
+    },
+    {
       "answer": "ShortcutViewAnswer",
       "caller": "local",
       "method": "PUT",

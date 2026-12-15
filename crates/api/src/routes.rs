@@ -160,6 +160,7 @@ routes! {
     "local_project_share" Post "/v0/local/projects/{project}/share" "ProjectShare" => "LocalProjectViewAnswer" Local,
     "local_project_sync" Post "/v0/local/projects/{project}/sync" - => "LocalProjectViewAnswer" Local,
     "local_repository_project" Put "/v0/local/repositories/{repository}/project" "RepositoryProjectSet" => "LocalProjectViewAnswer" Local,
+    "local_repository_project_remove" Post "/v0/local/repositories/{repository}/project/remove" - => "LocalProjectViewAnswer" Local,
     "local_shortcut"     Put  "/v0/local/repositories/{repository}/shortcuts/{shortcut}" "ShortcutPut" => "ShortcutViewAnswer" Local,
     "local_shortcut_remove" Post "/v0/local/repositories/{repository}/shortcuts/{shortcut}/remove" - => "ShortcutViewAnswer" Local,
 }
@@ -185,6 +186,7 @@ pub const LOCAL_PROJECT_ROUTES: &[&str] = &[
     "local_project_share",
     "local_project_sync",
     "local_repository_project",
+    "local_repository_project_remove",
     "local_shortcut",
     "local_shortcut_remove",
 ];
