@@ -997,13 +997,17 @@ impl AppModel {
     }
 
     fn board_team(&self, repository: &RepositoryId) -> String {
-        let is_local = self.repositories.data().is_some_and(|r| {
+        if let Some(local) = self.repositories.data().and_then(|r| {
             r.repositories
                 .iter()
-                .any(|x| &x.repository.id == repository)
-        });
-        if is_local {
-            return LOCAL_TEAM.to_owned();
+                .find(|x| &x.repository.id == repository)
+        }) {
+            if local.repository.home.known() == Some(rules::repository::Home::Machine) {
+                return LOCAL_TEAM.to_owned();
+            }
+            if let Some(t) = &local.team {
+                return t.as_str().to_owned();
+            }
         }
         self.repo_team(repository)
             .map_or_else(|| LOCAL_TEAM.to_owned(), |t| t.as_str().to_owned())
@@ -1070,11 +1074,12 @@ impl AppModel {
     }
 
     fn read_takeover(&mut self, out: &mut Vec<Out>, repository: &RepositoryId, id: &TakeoverId) {
+        let team = self.board_team(repository);
         self.ask(
             out,
             Target::TakeoverRead(id.clone()),
             "takeover_read",
-            &[LOCAL_TEAM, repository.as_str(), id.as_str()],
+            &[team.as_str(), repository.as_str(), id.as_str()],
             None,
         );
     }
@@ -1715,12 +1720,13 @@ impl AppModel {
                         }
                         Continue::Waiting { takeover, .. } => {
                             if let Some(repo) = self.repo_of(&w.session) {
+                                let team = self.board_team(&repo);
                                 let id = takeover.id.clone();
                                 let g = self.ask(
                                     &mut out,
                                     Target::Cancel,
                                     "takeover_cancel",
-                                    &[LOCAL_TEAM, repo.as_str(), id.as_str()],
+                                    &[team.as_str(), repo.as_str(), id.as_str()],
                                     None,
                                 );
                                 self.move_continue(ContinueMove::Cancel { generation: g });
@@ -2583,11 +2589,12 @@ impl AppModel {
             item,
             reason: reason.into(),
         };
+        let team = self.board_team(&row.repository);
         let g = self.ask(
             out,
             Target::Offer,
             "takeover_offer",
-            &[LOCAL_TEAM, row.repository.as_str(), takeover.as_str()],
+            &[team.as_str(), row.repository.as_str(), takeover.as_str()],
             Some(serde_json::to_value(body).expect("JSON")),
         );
         self.move_continue(ContinueMove::Start {

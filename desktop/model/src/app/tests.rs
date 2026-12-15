@@ -850,3 +850,110 @@ fn move_file_delete_project_and_quick_link_repo_flow() {
     assert!(m.files.open.is_none());
     assert!(m.confirm_delete_project.is_none());
 }
+
+#[test]
+fn team_shared_local_repo_routes_board_and_takeovers_under_its_team_id() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.7".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/tools"),
+        testkit::example("tool.connected"),
+    );
+    let mut repos = testkit::example("local.repositories");
+    let local_id = repos["repositories"][0]["repository"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut team_repo = repos["repositories"][0].clone();
+    team_repo["folder"] = "/Users/ana/code/cloud".into();
+    team_repo["team"] = "team-acme".into();
+    team_repo["repository"]["id"] = "repo-cloud".into();
+    team_repo["repository"]["name"] = "cloud".into();
+    team_repo["repository"]["home"] = "team".into();
+    repos["repositories"]
+        .as_array_mut()
+        .unwrap()
+        .push(team_repo);
+
+    let out = answer(&mut m, &ask_for(&out, "/local/repositories"), repos);
+    let board_asks: Vec<String> = asks(&out)
+        .into_iter()
+        .filter(|a| a.path.ends_with("/board"))
+        .map(|a| a.path)
+        .collect();
+    assert!(
+        board_asks
+            .iter()
+            .any(|p| p == &format!("/v0/teams/local/repositories/{local_id}/board")),
+        "machine-home repo must use local team: {board_asks:?}"
+    );
+    assert!(
+        board_asks
+            .iter()
+            .any(|p| p == "/v0/teams/team-acme/repositories/repo-cloud/board"),
+        "team-home local repo must use its team id, not local: {board_asks:?}"
+    );
+
+    // Populate cloud's board with a stopped session and verify takeover routes use team-acme.
+    let mut cloud_board = board_with(&[("stopped", "5e55a1c0-0000-4000-8000-000000000099")]);
+    cloud_board["repository"]["id"] = "repo-cloud".into();
+    cloud_board["repository"]["name"] = "cloud".into();
+    cloud_board["repository"]["home"] = "team".into();
+    answer(
+        &mut m,
+        &ask_for(&out, "/teams/team-acme/repositories/repo-cloud/board"),
+        cloud_board,
+    );
+    assert!(m.now_props(T0).look.failed.is_none());
+
+    m.update(Msg::OpenWork {
+        session: SessionId::new("5e55a1c0-0000-4000-8000-000000000099"),
+    });
+    m.update(Msg::OpenContinue);
+    m.update(Msg::PickTool(Agent::Antigravity));
+    let t = testkit::example("takeover.offered");
+    let id = TakeoverId::new(t["id"].as_str().unwrap());
+    let out = m.update(Msg::Continue {
+        takeover: id.clone(),
+        now: T0,
+    });
+    let offer = ask_for(&out, id.as_str());
+    assert_eq!(
+        offer.path,
+        format!(
+            "/v0/teams/team-acme/repositories/repo-cloud/takeovers/{}",
+            id.0
+        )
+    );
+    answer(&mut m, &offer, t);
+
+    let out = m.update(Msg::Event {
+        repository: RepositoryId::new("repo-cloud"),
+        kind: FeedKind::Takeover.into(),
+        entity: id.0.clone(),
+        now: T0,
+    });
+    let read = ask_for(&out, id.as_str());
+    assert_eq!(
+        read.path,
+        format!(
+            "/v0/teams/team-acme/repositories/repo-cloud/takeovers/{}",
+            id.0
+        )
+    );
+
+    let out = m.update(Msg::CancelContinue { now: T0 });
+    let cancel = ask_for(&out, "/cancel");
+    assert_eq!(
+        cancel.path,
+        format!(
+            "/v0/teams/team-acme/repositories/repo-cloud/takeovers/{}/cancel",
+            id.0
+        )
+    );
+}
