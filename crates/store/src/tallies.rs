@@ -4,18 +4,26 @@ use rules::{
     ClosedList, Millis,
     ledger::{TallyKind, week_of},
 };
-use rusqlite::params;
+use rusqlite::{Transaction, params};
+
+/// Adds one, inside the write that made the event counted.
+pub(crate) fn add(
+    tx: &Transaction<'_>,
+    repository: &str,
+    kind: TallyKind,
+    at: Millis,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO tallies(week,repository_id,kind,n) VALUES (?1,?2,?3,1)
+        ON CONFLICT(week,repository_id,kind) DO UPDATE SET n=n+1",
+        params![week_of(at), repository, kind.as_str()],
+    )?;
+    Ok(())
+}
 
 impl Store {
     pub fn tally(&mut self, repository: &str, kind: TallyKind, at: Millis) -> Result<()> {
-        self.write(at, |tx| {
-            tx.execute(
-                "INSERT INTO tallies(week,repository_id,kind,n) VALUES (?1,?2,?3,1)
-                ON CONFLICT(week,repository_id,kind) DO UPDATE SET n=n+1",
-                params![week_of(at), repository, kind.as_str()],
-            )?;
-            Ok(())
-        })
+        self.write(at, |tx| add(tx, repository, kind, at))
     }
 }
 

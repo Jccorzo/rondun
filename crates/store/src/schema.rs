@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 11;
+pub const VERSION: i64 = 12;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -38,7 +38,38 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (9, version_tool_heartbeats),
     (10, version_continue),
     (11, version_tests),
+    (12, version_loops),
 ];
+
+/// SQLite needs a table rebuild to accept the new personal pause reason.
+/// Preserve both project file columns added after the original rebuild.
+fn version_loops() -> String {
+    use rules::ledger::LoopState;
+    rebuild_sessions(true)
+        + &format!(
+            r#"
+CREATE TABLE loop_watch(
+    session_id TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE,
+    transcript_offset INTEGER NOT NULL DEFAULT 0 CHECK(transcript_offset>=0),
+    failing_fingerprint BLOB CHECK(length(failing_fingerprint)=32),
+    failing_repeats INTEGER NOT NULL DEFAULT 0 CHECK(failing_repeats>=0),
+    command_fingerprint BLOB CHECK(length(command_fingerprint)=32),
+    command_repeats INTEGER NOT NULL DEFAULT 0 CHECK(command_repeats>=0),
+    tool_calls_since_change INTEGER NOT NULL DEFAULT 0 CHECK(tool_calls_since_change>=0),
+    last_change_at INTEGER NOT NULL,
+    last_tool_at INTEGER,
+    state TEXT NOT NULL DEFAULT 'clear' {state},
+    warned_at INTEGER,
+    pause_pid INTEGER,
+    pause_started INTEGER,
+    CHECK((pause_pid IS NULL)=(pause_started IS NULL)),
+    CHECK(pause_pid IS NULL OR state IN ('pausing','paused')),
+    CHECK((state!='clear')=(warned_at IS NOT NULL))
+) STRICT;
+"#,
+            state = check_in::<LoopState>("state")
+        )
+}
 
 /// A transcript can already contain older runs when a session accepts a takeover.
 fn version_tests() -> String {
@@ -575,7 +606,7 @@ CREATE UNIQUE INDEX setup_one_live ON setup_changes (tool, file) WHERE state IN 
 "#,
         tool = check_in::<Agent>("tool"),
         state = check_in::<SetupState>("state"),
-    ) + &sessions_without_handle()
+    ) + &rebuild_sessions(false)
 }
 
 /// `sessions` made again without its `handle` column: a session's handle is derived from its
@@ -584,7 +615,15 @@ CREATE UNIQUE INDEX setup_one_live ON setup_changes (tool, file) WHERE state IN 
 /// place, so the table is made again and its rows copied; [`crate::Store`] turns foreign keys
 /// off around the migration, or dropping the old table would delete every row that refers to
 /// it.
-fn sessions_without_handle() -> String {
+fn rebuild_sessions(files: bool) -> String {
+    let (extra, columns) = if files {
+        (
+            "files_line_at INTEGER, files_line_item TEXT,",
+            ", files_line_at, files_line_item",
+        )
+    } else {
+        ("", "")
+    };
     let state_list = |open: bool| {
         quoted(
             &SessionState::ALL
@@ -596,7 +635,7 @@ fn sessions_without_handle() -> String {
     };
     format!(
         r#"
-CREATE TABLE sessions_4 (
+CREATE TABLE sessions_new (
   id TEXT PRIMARY KEY,
   repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
   attended INTEGER NOT NULL DEFAULT 1 CHECK (attended IN (0, 1)),
@@ -621,17 +660,18 @@ CREATE TABLE sessions_4 (
   pending_warning TEXT,
   -- The tool's own transcript file, from the start hook, for checkpoints.
   transcript_path TEXT,
+  {extra}
   CHECK ((state = '{paused}') = (pause_reason IS NOT NULL)),
   CHECK ((state IN ({closed})) = (ended_at IS NOT NULL))
 ) STRICT;
-INSERT INTO sessions_4 (id, repository_id, attended, agent, external_id, machine_id, generation,
+INSERT INTO sessions_new (id, repository_id, attended, agent, external_id, machine_id, generation,
     state, pause_reason, started_at, last_event_at, last_event_seq, fresh_until, ended_at,
-    parent_external_id, title, pending_warning, transcript_path)
+    parent_external_id, title, pending_warning, transcript_path{columns})
   SELECT id, repository_id, attended, agent, external_id, machine_id, generation, state,
     pause_reason, started_at, last_event_at, last_event_seq, fresh_until, ended_at,
-    parent_external_id, title, pending_warning, transcript_path FROM sessions;
+    parent_external_id, title, pending_warning, transcript_path{columns} FROM sessions;
 DROP TABLE sessions;
-ALTER TABLE sessions_4 RENAME TO sessions;
+ALTER TABLE sessions_new RENAME TO sessions;
 CREATE UNIQUE INDEX sessions_one_open ON sessions (repository_id, agent, machine_id, external_id)
   WHERE state IN ({open});
 CREATE UNIQUE INDEX sessions_generation
@@ -1339,7 +1379,41 @@ INSERT INTO fence_probes VALUES ('codex','1','test','refused','probe_failed',500
             11,
             "UPDATE takeovers SET accepted_at=500, tests_offset=0 WHERE id='take-1';",
         ),
+        (
+            12,
+            "INSERT INTO loop_watch(session_id,last_change_at) VALUES ('sess-working', 500);",
+        ),
     ];
+
+    #[test]
+    fn version_11_store_with_paused_sessions_migrates_to_12_keeping_pause_reasons() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        for (_, step) in MIGRATIONS.iter().take(11) {
+            conn.execute_batch(&step().replace(",'person'", "").replace(", 'person'", ""))
+                .unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO repositories(id,root_key,name) VALUES ('r','path:/shop','Shop');",
+        )
+        .unwrap();
+        for reason in ["rate_limit", "billing", "error"] {
+            conn.execute("INSERT INTO sessions(id,repository_id,agent,external_id,machine_id,state,pause_reason,started_at,last_event_at,last_event_seq,fresh_until,files_line_at,files_line_item) VALUES (?1,'r','codex',?1,'m','paused',?1,1,2,3,4,55,'note')",[reason]).unwrap();
+        }
+        assert!(
+            conn.execute("UPDATE sessions SET pause_reason='person'", [])
+                .is_err()
+        );
+        conn.execute_batch("PRAGMA user_version=11").unwrap();
+        let db = Store::setup(conn).unwrap();
+        assert_eq!(db.conn().query_row("SELECT count(*) FROM sessions WHERE id=pause_reason AND files_line_at=55 AND files_line_item='note'",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+        assert_eq!(
+            db.conn()
+                .execute("UPDATE sessions SET pause_reason='person'", [])
+                .unwrap(),
+            3
+        );
+    }
 
     #[test]
     fn versions_are_numbered_one_by_one_up_to_the_newest() {

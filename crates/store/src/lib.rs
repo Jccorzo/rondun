@@ -17,6 +17,7 @@ pub mod copies;
 mod error;
 mod items;
 mod launches;
+pub mod loops;
 mod machine;
 mod outbox;
 pub mod probes;

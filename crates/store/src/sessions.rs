@@ -509,6 +509,15 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
     }
 
+    if e.event.0 == HookEvent::AfterTools {
+        crate::loops::after_tools(tx, &before, Millis(e.at), !e.paths.is_empty())?;
+    }
+    if before.pause_reason == Some(PauseReason::Person)
+        && to != SessionState::Paused
+        && to.is_open()
+    {
+        crate::loops::resumed(tx, &id, Millis(e.at))?;
+    }
     // After the event's own change, so the team knows the session before what it touched.
     if e.event.0 == HookEvent::AfterTools && !e.paths.is_empty() && to.is_open() {
         for path in &e.paths {
