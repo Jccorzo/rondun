@@ -3924,6 +3924,18 @@
       ],
       "type": "object"
     },
+    "LocalFileMove": {
+      "description": "`POST /v0/local/projects/{project}/files/{file}/move`: move a plan or doc to another project.",
+      "properties": {
+        "target_project": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "target_project"
+      ],
+      "type": "object"
+    },
     "LocalFileRestore": {
       "description": "`POST …/files/{file}/restore` on the socket: write an old content as a new edit.",
       "properties": {
@@ -11673,6 +11685,14 @@
       "request": "LocalFileCreate"
     },
     {
+      "answer": "LocalFileViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_file_move",
+      "path": "/v0/local/projects/{project}/files/{file}/move",
+      "request": "LocalFileMove"
+    },
+    {
       "answer": "LocalFileContentAnswer",
       "caller": "local",
       "method": "GET",
@@ -11695,6 +11715,14 @@
       "name": "local_project_file_restore",
       "path": "/v0/local/projects/{project}/files/{file}/restore",
       "request": "LocalFileRestore"
+    },
+    {
+      "answer": "LocalProjectViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_delete",
+      "path": "/v0/local/projects/{project}/delete",
+      "request": null
     },
     {
       "answer": "LocalProjectViewAnswer",

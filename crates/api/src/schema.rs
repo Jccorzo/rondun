@@ -69,6 +69,7 @@ pub fn document() -> Value {
         LocalRepositoryAdd,
         LocalRepositoryJoin,
         LocalFileCreate,
+        LocalFileMove,
         One<LocalRepository>,
         LocalSessionsSummary,
         One<LocalSessionPlan>,

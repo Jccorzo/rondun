@@ -99,6 +99,12 @@ pub struct LocalFileCreate {
     pub content: String,
 }
 
+/// `POST /v0/local/projects/{project}/files/{file}/move`: move a plan or doc to another project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFileMove {
+    pub target_project: ProjectId,
+}
+
 /// One step of a session's saved plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlanStepView {
