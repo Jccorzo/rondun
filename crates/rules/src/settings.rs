@@ -53,6 +53,14 @@ closed_list! {
     }
 }
 
+impl PilotPhase {
+    /// Whether the one-click Continue is offered. The baseline week counts stops without it,
+    /// so the weeks after it can be compared.
+    pub fn offers_continue(self) -> bool {
+        self != PilotPhase::Baseline
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +72,8 @@ mod tests {
         assert_eq!(TeamFeatures::default(), TeamFeatures::Off);
         assert_eq!(ShareCounts::default(), ShareCounts::Off);
         assert_eq!(PilotPhase::default(), PilotPhase::None);
+        assert!(!PilotPhase::Baseline.offers_continue());
+        assert!(PilotPhase::None.offers_continue() && PilotPhase::Continue.offers_continue());
         for &agent in Agent::ALL {
             assert_eq!(
                 ContinueWith::parse(agent.as_str()).unwrap().agent(),
