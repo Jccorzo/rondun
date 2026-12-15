@@ -37,6 +37,8 @@ pub struct FakeFiles {
     pub lists: Vec<(String, Vec<Value>)>,
     /// Optional override for `GET /v0/local/repositories`.
     pub repositories: Option<Vec<Value>>,
+    /// Optional override for `POST /v0/local/continue/start` `(status, body)`.
+    pub continue_start: Option<(u16, Value)>,
 }
 
 /// The project folder's path in the scenes.
@@ -157,6 +159,34 @@ impl FakeFiles {
             && let Some(repos) = &self.repositories
         {
             return Some((200, json!({"server_time": now, "repositories": repos})));
+        }
+        if method == api::Method::Get && path == "/v0/local/stops" {
+            return Some((200, json!({"server_time": now, "stops": []})));
+        }
+        if method == api::Method::Get && path == "/v0/local/settings" {
+            return Some((
+                200,
+                json!({
+                    "version": 1,
+                    "continue_with": "ask",
+                    "team_features": "off",
+                    "share_counts": "off",
+                    "pilot_phase": "none"
+                }),
+            ));
+        }
+        if method == api::Method::Post && path == "/v0/local/continue/start" {
+            if let Some(ans) = &self.continue_start {
+                return Some(ans.clone());
+            }
+            return Some((
+                200,
+                json!({
+                    "launch": "launch-demo-1",
+                    "script": "/Users/ana/code/shop.continue-5e55-1/.rondun/handoff/start.sh",
+                    "folder": "/Users/ana/code/shop.continue-5e55-1"
+                }),
+            ));
         }
         if method == api::Method::Get && path == "/v0/local/sessions/summary" {
             return Some((
@@ -820,6 +850,9 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-offline", now_offline()),
         ("now-empty", now_empty()),
         ("work-stopped", work_stopped()),
+        ("work-stop-hero", work_stop_hero()),
+        ("work-launching", work_launching()),
+        ("work-fence-refused", work_fence_refused()),
         ("continue-picking", continue_picking()),
         ("continue-waiting", continue_waiting()),
         ("continued", continued()),
@@ -1170,5 +1203,47 @@ pub fn settings_repositories() -> Scene {
     let mut s = projects_multi();
     let now = s.now;
     s.send(Msg::OpenSettingsRepositories { now });
+    s
+}
+
+/// Stopped session opened on Plan tab showing the prominent Hero Stopped Callout Card.
+pub fn work_stop_hero() -> Scene {
+    let mut s = work_with_plan();
+    s.send(Msg::SetWorkTab(desktop_model::work::WorkTab::Plan));
+    s
+}
+
+/// Handover launched locally into a fresh fenced worktree, waiting for the new provider to start.
+pub fn work_launching() -> Scene {
+    let mut s = continue_picking();
+    let now = s.now;
+    s.send(Msg::StartLocalContinue { now });
+    s.send(Msg::TerminalOpened);
+    s
+}
+
+/// Handover refused by the kernel fence probe, showing the plain reason and manual `--print` fallback.
+pub fn work_fence_refused() -> Scene {
+    let mut s = continue_picking();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.continue_start = Some((
+            409,
+            json!({
+                "error": {
+                    "code": "not_allowed",
+                    "message": "The fence probe could not isolate Antigravity on this computer."
+                },
+                "current": {
+                    "about": "fence",
+                    "support": "refused",
+                    "refusal": "probe_failed",
+                    "checked_at": api::examples::NOW.0
+                }
+            }),
+        ));
+    }
+    let now = s.now;
+    s.send(Msg::StartLocalContinue { now });
     s
 }

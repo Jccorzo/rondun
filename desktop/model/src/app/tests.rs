@@ -69,6 +69,22 @@ fn connected(words: &[(&str, &str)]) -> AppModel {
         &ask_for(&out, "/local/sessions/summary"),
         serde_json::json!({"server_time": T0.0, "sessions": []}),
     );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/settings"),
+        serde_json::json!({
+            "version": 1,
+            "continue_with": "ask",
+            "team_features": "off",
+            "share_counts": "off",
+            "pilot_phase": "none"
+        }),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/stops"),
+        serde_json::json!({"server_time": T0.0, "stops": []}),
+    );
     let out = answer(
         &mut m,
         &ask_for(&out, "/local/repositories"),
@@ -120,28 +136,348 @@ fn an_old_board_answer_never_replaces_a_newer_one() {
 }
 
 #[test]
-fn a_stop_notifies_once_and_a_first_read_never_does() {
-    let mut m = connected(&[("stopped", "old"), ("working", "a")]);
-    let repo = m.boards.keys().next().unwrap().clone();
-    let mut notes = 0;
-    for _ in 0..2 {
-        let out = m.update(Msg::Event {
-            repository: repo.clone(),
-            kind: FeedKind::Session.into(),
-            entity: "a".into(),
-            now: T0,
-        });
-        let out = answer(
-            &mut m,
-            &ask_for(&out, "/board"),
-            board_with(&[("stopped", "old"), ("stopped", "a")]),
-        );
-        notes += out
+fn a_limit_stop_notification_has_a_continue_action() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.12".into(),
+        compatible: true,
+        now: T0,
+    });
+    let repo_id = testkit::example("local.repositories")["repositories"][0]["repository"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/tools"),
+        four_tools("connected"),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/repositories"),
+        testkit::example("local.repositories"),
+    );
+    // Stops arrive BEFORE settings settle: notification waits for settings so the action label
+    // reflects the saved `continue_with` choice.
+    let stop_payload = serde_json::json!({
+        "server_time": T0.0,
+        "stops": [{
+            "id": "stop-1",
+            "session": "sess-a",
+            "repository": repo_id,
+            "agent": "claude-code",
+            "kind": "limit",
+            "state": "open",
+            "stopped_at": T0.0,
+            "notified_at": null,
+            "ended_at": null,
+            "takeover": null
+        }]
+    });
+    let before_settings = answer(&mut m, &ask_for(&out, "/local/stops"), stop_payload.clone());
+    assert!(
+        !before_settings
             .iter()
-            .filter(|o| matches!(o, Out::Notify { tag, .. } if tag == "a"))
-            .count();
+            .any(|o| matches!(o, Out::Notify { .. })),
+        "waits for machine_settings to settle before choosing notification action"
+    );
+    let after_settings = answer(
+        &mut m,
+        &ask_for(&out, "/local/settings"),
+        serde_json::json!({
+            "version": 2,
+            "continue_with": "codex",
+            "team_features": "off",
+            "share_counts": "off",
+            "pilot_phase": "none"
+        }),
+    );
+    assert!(
+        after_settings.iter().any(|o| matches!(
+            o,
+            Out::Notify { title, body, tag, action }
+                if tag == "sess-a"
+                    && title.contains("Claude Code")
+                    && body.contains("usage limit")
+                    && body.contains("shop")
+                    && action.as_ref() == Some(&("continue:codex".into(), "Continue in Codex".into()))
+        )),
+        "expected limit stop notification with Continue in Codex action, got {after_settings:?}"
+    );
+    let notified_ask = ask_for(&after_settings, "/local/stops/stop-1/notified");
+    assert_eq!(notified_ask.method, Method::Post);
+    answer(
+        &mut m,
+        &notified_ask,
+        serde_json::json!({
+            "server_time": T0.0,
+            "id": "stop-1",
+            "session": "sess-a",
+            "repository": repo_id,
+            "agent": "claude-code",
+            "kind": "limit",
+            "state": "open",
+            "stopped_at": T0.0,
+            "notified_at": T0.0,
+            "ended_at": null,
+            "takeover": null
+        }),
+    );
+}
+
+#[test]
+fn a_restart_does_not_notify_a_stop_already_notified() {
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.12".into(),
+        compatible: true,
+        now: T0,
+    });
+    let repo_id = testkit::example("local.repositories")["repositories"][0]["repository"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/settings"),
+        serde_json::json!({
+            "version": 1,
+            "continue_with": "ask",
+            "team_features": "off",
+            "share_counts": "off",
+            "pilot_phase": "none"
+        }),
+    );
+    let out = answer(
+        &mut m,
+        &ask_for(&out, "/local/stops"),
+        serde_json::json!({
+            "server_time": T0.0,
+            "stops": [{
+                "id": "stop-1",
+                "session": "sess-a",
+                "repository": repo_id,
+                "agent": "claude-code",
+                "kind": "limit",
+                "state": "open",
+                "stopped_at": T0.0,
+                "notified_at": T0.0,
+                "ended_at": null,
+                "takeover": null
+            }]
+        }),
+    );
+    assert!(
+        !out.iter().any(|o| matches!(o, Out::Notify { .. })),
+        "a stop already marked notified_at in the core must never notify again after restart"
+    );
+}
+
+#[test]
+fn the_button_stays_busy_until_the_terminal_opened_and_the_launch_runs() {
+    let mut m = connected(&[("stopped", "sess-no-item")]);
+    // Strip the item from the stopped session to reproduce the real-world bug where a stopped
+    // session had no item row yet (`item: null`).
+    let repo = m.boards.keys().next().unwrap().clone();
+    if let Some(board) = m.boards.get_mut(&repo).and_then(Load::data_mut) {
+        board.sessions[0].item = None;
     }
-    assert_eq!(notes, 1);
+    let row = m
+        .rows()
+        .into_iter()
+        .find(|r| r.session.as_str() == "sess-no-item")
+        .unwrap();
+    assert!(
+        row.can_continue(),
+        "stopped session without item can still continue"
+    );
+
+    m.update(Msg::OpenWorkHandover {
+        session: SessionId::new("sess-no-item"),
+    });
+    m.update(Msg::PickTool(Agent::Antigravity));
+    let out = m.update(Msg::StartLocalContinue { now: T0 });
+    let start_ask = ask_for(&out, "/local/continue/start");
+    assert_eq!(start_ask.method, Method::Post);
+    assert_eq!(
+        start_ask
+            .body
+            .as_ref()
+            .and_then(|b| b.get("session"))
+            .and_then(|v| v.as_str()),
+        Some("sess-no-item")
+    );
+    let Screen::Work(w) = &m.screen else {
+        panic!("Work")
+    };
+    assert!(
+        w.cont.busy(),
+        "busy while local_continue_start is in flight"
+    );
+    assert_eq!(
+        m.work_props(w, T0).cont.phase,
+        crate::props::ContinuePhase::Launching
+    );
+
+    let out = answer(
+        &mut m,
+        &start_ask,
+        serde_json::json!({
+            "launch": "launch-1",
+            "script": "/Users/ana/code/shop.continue-1/.rondun/handoff/start.sh",
+            "folder": "/Users/ana/code/shop.continue-1"
+        }),
+    );
+    assert!(
+        out.iter().any(|o| matches!(
+            o,
+            Out::OpenTerminal { folder, command }
+                if folder == "/Users/ana/code/shop.continue-1"
+                    && command == "sh /Users/ana/code/shop.continue-1/.rondun/handoff/start.sh"
+        )),
+        "expected Out::OpenTerminal on start.sh, got {out:?}"
+    );
+    // Still busy until Terminal actually opens!
+    let Screen::Work(w) = &m.screen else {
+        panic!("Work")
+    };
+    assert!(w.cont.busy(), "stays busy until TerminalOpened arrives");
+    assert_eq!(
+        m.work_props(w, T0).cont.phase,
+        crate::props::ContinuePhase::Launching
+    );
+
+    // Terminal opens: now Waiting for the new provider to start.
+    m.update(Msg::TerminalOpened);
+    let Screen::Work(w) = &m.screen else {
+        panic!("Work")
+    };
+    assert!(!w.cont.busy());
+    let wp = m.work_props(w, T0);
+    assert_eq!(wp.cont.phase, crate::props::ContinuePhase::Waiting);
+    assert!(wp.cont.message.contains("Waiting for Antigravity to start"));
+    assert_eq!(
+        wp.cont.worktree_folder.as_deref(),
+        Some("/Users/ana/code/shop.continue-1")
+    );
+
+    // Core reports the old session as TakenOver on the next board read -> Continued!
+    let event_out = m.update(Msg::Event {
+        repository: repo,
+        kind: FeedKind::Session.into(),
+        entity: "sess-no-item".into(),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&event_out, "/board"),
+        board_with(&[("taken_over", "sess-no-item")]),
+    );
+    let Screen::Work(w) = &m.screen else {
+        panic!("Work")
+    };
+    assert_eq!(
+        m.work_props(w, T0).cont.phase,
+        crate::props::ContinuePhase::Continued
+    );
+    assert!(
+        m.work_props(w, T0)
+            .cont
+            .message
+            .contains("Continued in Antigravity")
+    );
+}
+
+#[test]
+fn a_fence_refusal_shows_reason_and_manual_fallback_and_allows_switching_tool() {
+    let mut m = connected(&[("stopped", "sess-fence")]);
+    m.update(Msg::OpenWorkHandover {
+        session: SessionId::new("sess-fence"),
+    });
+    m.update(Msg::PickTool(Agent::Codex));
+    let out = m.update(Msg::StartLocalContinue { now: T0 });
+    let start_ask = ask_for(&out, "/local/continue/start");
+    m.update(Msg::Answer {
+        id: start_ask.id,
+        status: 409,
+        body: serde_json::json!({
+            "error": {
+                "code": "not_allowed",
+                "message": "Codex is not installed on this computer."
+            },
+            "current": {
+                "about": "fence",
+                "support": "refused",
+                "refusal": "tool_missing",
+                "checked_at": T0.0
+            }
+        }),
+        now: T0,
+    });
+    let Screen::Work(w) = &m.screen else {
+        panic!("Work")
+    };
+    let wp = m.work_props(w, T0);
+    assert_eq!(wp.cont.phase, crate::props::ContinuePhase::Failed);
+    assert!(wp.cont.fence_refused);
+    assert!(wp.cont.message.contains("Codex is not installed"));
+    assert!(wp.cont.fallback_command.contains("--print"));
+
+    // Picking another provider immediately returns to Picking so the user can retry.
+    m.update(Msg::PickTool(Agent::Antigravity));
+    let Screen::Work(w) = &m.screen else {
+        panic!("Work")
+    };
+    assert_eq!(
+        w.cont,
+        Continue::Picking {
+            tool: Some(Agent::Antigravity)
+        }
+    );
+}
+
+#[test]
+fn continue_with_setting_saves_and_handles_stale_409() {
+    let mut m = connected(&[]);
+    let out = m.update(Msg::SetContinueWith {
+        choice: ContinueWith::Codex,
+        now: T0,
+    });
+    let put = ask_for(&out, "/local/settings");
+    assert_eq!(put.method, Method::Put);
+    assert_eq!(
+        put.body
+            .as_ref()
+            .and_then(|b| b.get("seen_version"))
+            .and_then(|v| v.as_i64()),
+        Some(1)
+    );
+    assert!(m.settings_save_busy);
+
+    // 409 stale carries Current::MachineSettings -> updates the shown setting & reports why.
+    m.update(Msg::Answer {
+        id: put.id,
+        status: 409,
+        body: serde_json::json!({
+            "error": {
+                "code": "stale",
+                "message": "Machine settings changed elsewhere."
+            },
+            "current": {
+                "about": "machine_settings",
+                "version": 4,
+                "continue_with": "claude-code",
+                "team_features": "off",
+                "share_counts": "off",
+                "pilot_phase": "none"
+            }
+        }),
+        now: T0,
+    });
+    assert!(!m.settings_save_busy);
+    assert_eq!(m.continue_with_setting(), ContinueWith::ClaudeCode);
+    assert_eq!(m.settings_props(T0).continue_with, "claude-code");
+    assert!(m.settings_props(T0).continue_with_error.is_some());
 }
 
 #[test]

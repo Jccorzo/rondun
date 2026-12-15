@@ -80,6 +80,7 @@ pub struct ProviderIcon {
     pub word: String,
     pub size: f32,
     pub muted: bool,
+    pub inverted: bool,
 }
 
 impl ProviderIcon {
@@ -88,6 +89,7 @@ impl ProviderIcon {
             word: word.into(),
             size,
             muted: false,
+            inverted: false,
         }
     }
 
@@ -96,6 +98,17 @@ impl ProviderIcon {
             word: word.into(),
             size,
             muted,
+            inverted: false,
+        }
+    }
+
+    /// Icon rendered on top of an ink-filled primary button (`bg(pal.ink)`, `text(pal.on_ink)`).
+    pub fn on_ink(word: impl Into<String>, size: f32) -> ProviderIcon {
+        ProviderIcon {
+            word: word.into(),
+            size,
+            muted: false,
+            inverted: true,
         }
     }
 }
@@ -134,13 +147,25 @@ impl RenderOnce for ProviderIcon {
                 .data(CODEX_SVG)
                 .flex_none()
                 .size(n)
-                .text_color(c(if self.muted { pal.ink_3 } else { pal.ink }))
+                .text_color(c(if self.muted {
+                    pal.ink_3
+                } else if self.inverted {
+                    pal.on_ink
+                } else {
+                    pal.ink
+                }))
                 .into_any_element(),
             "cursor" => svg()
                 .data(GROK_SVG)
                 .flex_none()
                 .size(n)
-                .text_color(c(if self.muted { pal.ink_3 } else { pal.ink }))
+                .text_color(c(if self.muted {
+                    pal.ink_3
+                } else if self.inverted {
+                    pal.on_ink
+                } else {
+                    pal.ink
+                }))
                 .into_any_element(),
             _ => Icon::new(IconName::Bot)
                 .flex_none()

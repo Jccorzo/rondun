@@ -22,7 +22,10 @@ use crate::load::{Load, Look};
 use crate::now::{Group, Order, Row, history_rows, now_rows};
 use crate::review::{Review, apply_label};
 use crate::style::{StateStyle, Tone};
-use crate::work::{Continue, DOES_NOT_GET, GETS, WorkTab, continue_command};
+use crate::work::{
+    Continue, DOES_NOT_GET, GETS, WorkTab, continue_command, launch_script_command,
+    manual_continue_command,
+};
 
 /// Everything a view can ask for.
 #[derive(Clone, Debug, PartialEq, HotAction)]
@@ -49,6 +52,15 @@ pub enum Action {
     OpenContinue,
     PickTool(String),
     StartContinue,
+    /// One-click fenced handover from Session Detail (`POST /v0/local/continue/start`).
+    StartLocalContinue,
+    /// One-click fenced handover from a Hero callout card or Sessions row.
+    QuickContinue {
+        session: String,
+        tool: Option<String>,
+    },
+    /// Save the machine's default handover provider in Settings → General.
+    SetContinueWith(String),
     OpenTerminal,
     CancelContinue,
     SetOrder(Order),
@@ -225,6 +237,19 @@ impl Action {
             Action::PickTool(w) => Msg::PickTool(tool(&w)?),
             Action::StartContinue => Msg::Continue {
                 takeover: api::TakeoverId::new(new_id()),
+                now,
+            },
+            Action::StartLocalContinue => Msg::StartLocalContinue { now },
+            Action::QuickContinue { session, tool } => Msg::QuickContinue {
+                session: api::SessionId::new(session),
+                tool: match tool {
+                    Some(w) => Some(Agent::parse(&w)?),
+                    None => None,
+                },
+                now,
+            },
+            Action::SetContinueWith(w) => Msg::SetContinueWith {
+                choice: rules::settings::ContinueWith::parse(&w)?,
                 now,
             },
             Action::OpenTerminal => Msg::OpenTerminal,
@@ -692,10 +717,12 @@ pub struct RowProps {
     pub workspace_line: Option<String>,
     /// True when the row sits in the Needs you group.
     pub needs_attention: bool,
-    /// True when the row has an active item that allows handover (`Action::TakeOver`).
+    /// True when the row has an active item or is stopped and allows handover.
     pub can_continue: bool,
     /// Suggested target provider word for quick handover button (e.g. `"antigravity"`).
     pub suggested_target: Option<String>,
+    /// True when a default handover provider is configured, so clicking Continue launches at once.
+    pub direct_continue: bool,
 }
 
 fn short_time_label(r: &Row, now: Millis, offset: crate::clock::Offset) -> String {
@@ -745,18 +772,12 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     let workspace_line =
         summary.and_then(|s| format_workspace_line(&s.writing_projects, &s.reading_projects));
     let current = r.session_view.agent.known();
-    let suggested_target = m
-        .tool_views()
-        .iter()
-        .filter_map(|t| {
-            let a = t.tool.known()?;
-            let ready = matches!(
-                t.connection.known(),
-                Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)
-            );
-            (ready && Some(a) != current).then(|| a.as_str().to_owned())
-        })
-        .next();
+    let default_target = m.default_continue_tool(current);
+    let suggested_target = default_target.map(|a| a.as_str().to_owned());
+    let direct_continue = m
+        .continue_with_setting()
+        .agent()
+        .is_some_and(|pref| Some(pref) == default_target);
     let needs_attention = r.group == Group::NeedsYou;
     let can_continue = needs_attention && r.can_continue() && m.connection.may_write();
     let is_local_repo = m.repositories.data().is_some_and(|list| {
@@ -798,6 +819,7 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         needs_attention,
         can_continue,
         suggested_target,
+        direct_continue,
     }
 }
 
@@ -937,6 +959,10 @@ pub struct SettingsProps {
     pub repo_manage_error: Option<String>,
     pub may_write: bool,
     pub web_url: Option<String>,
+    /// Machine-level default handover provider (`ask`, `claude-code`, `antigravity`, `codex`, `cursor`).
+    pub continue_with: String,
+    pub continue_with_busy: bool,
+    pub continue_with_error: Option<String>,
 }
 
 /// The start at login line.
@@ -1057,6 +1083,7 @@ pub enum ContinuePhase {
     Closed,
     Picking,
     Offering,
+    Launching,
     Waiting,
     Cancelling,
     Continued,
@@ -1078,6 +1105,17 @@ pub struct ContinueProps {
     /// The core allows a takeover of this work; else why not.
     pub allowed: bool,
     pub refused: String,
+    /// Picked or active target provider word (`"claude-code"`, etc.) and display name.
+    pub picked_word: String,
+    pub picked_name: String,
+    /// Fresh git worktree prepared by `local_continue_start`.
+    pub worktree_folder: Option<String>,
+    /// True when the last failure was a fence refusal (shows copyable `--print` fallback).
+    pub fence_refused: bool,
+    /// Copyable `--print` manual command shown on fence refusal.
+    pub fallback_command: String,
+    /// Button text while busy (`Offering`, `Launching`, or `Cancelling`).
+    pub busy_label: String,
 }
 
 /// One structured step in a session's saved plan.
@@ -1137,9 +1175,20 @@ pub struct SessionWorkspaceProps {
 /// One piece of work (Session Detail).
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct WorkProps {
+    pub session_id: String,
     pub row: Option<RowProps>,
     pub tab: WorkTab,
     pub back_label: String,
+    /// True when the session needs handover attention (stopped or quiet holding work).
+    pub is_stopped: bool,
+    /// Headline shown in the Hero Stopped Callout Card (e.g. `"Codex hit its usage limit"`).
+    pub stop_headline: Option<String>,
+    /// True when handover can be started right now.
+    pub can_continue: bool,
+    /// True when a handover is currently preparing, running, or waiting for start.
+    pub handover_active: bool,
+    /// Best ready target provider `(word, label)` for the 1-click Hero Continue button.
+    pub suggested_tool: Option<(String, String)>,
     /// Label and value pairs: provider, project, folder, item, claim, last event.
     pub facts: Vec<(String, String)>,
     pub cont: ContinueProps,
@@ -2092,6 +2141,9 @@ impl AppModel {
             repo_manage_error: self.repo_manage_error.clone(),
             may_write: self.connection.may_write(),
             web_url,
+            continue_with: self.continue_with_setting().as_str().to_owned(),
+            continue_with_busy: self.settings_save_busy,
+            continue_with_error: self.settings_save_error.clone(),
         }
     }
 
@@ -2261,21 +2313,44 @@ impl AppModel {
                 .iter()
                 .find(|a| a.action.known() == Some(rules::actions::Action::TakeOver))
         });
+        let is_ended = row.is_some_and(|r| {
+            matches!(
+                r.session_view.word.known(),
+                Some(rules::words::SessionWord::Ended | rules::words::SessionWord::TakenOver)
+            )
+        });
         let (allowed, refused) = match take_over {
             Some(a) if a.allowed => (true, String::new()),
             Some(a) => (false, a.reason.clone().unwrap_or_default()),
-            None => (false, "This work has no item to continue.".into()),
+            None if row.is_some() && !is_ended => (true, String::new()),
+            None if is_ended => (false, "This session has already ended.".into()),
+            None => (false, "This session is no longer on the board.".into()),
         };
-        let picked = match cont {
-            Continue::Picking { tool } => *tool,
-            Continue::Offering { tool, .. }
-            | Continue::Waiting { tool, .. }
-            | Continue::Cancelling { tool, .. }
-            | Continue::Continued { tool, .. }
-            | Continue::Cancelled { tool }
-            | Continue::Failed { tool, .. } => Some(*tool),
-            Continue::Closed => None,
-        };
+        let picked = cont.tool();
+        let suggested_tool = self
+            .default_continue_tool(current)
+            .map(|a| (a.as_str().to_owned(), a.label().to_owned()));
+        let is_stopped = row.is_some_and(|r| r.group == Group::NeedsYou);
+        let stop_headline = row.and_then(|r| match r.session_view.word.known() {
+            Some(rules::words::SessionWord::Stopped) => Some(
+                match r.session_view.pause_reason.as_ref().and_then(|p| p.known()) {
+                    Some(rules::session::PauseReason::RateLimit) => {
+                        format!("{} hit its usage limit", r.tool)
+                    }
+                    Some(rules::session::PauseReason::Billing) => {
+                        format!("{} stopped for billing", r.tool)
+                    }
+                    Some(rules::session::PauseReason::Error) => {
+                        format!("{} stopped with an error", r.tool)
+                    }
+                    None => format!("{} stopped", r.tool),
+                },
+            ),
+            Some(rules::words::SessionWord::Quiet) if r.group == Group::NeedsYou => {
+                Some(format!("{} went quiet while holding work", r.tool))
+            }
+            _ => None,
+        });
         let tools = self
             .tool_views()
             .iter()
@@ -2415,12 +2490,30 @@ impl AppModel {
             gets.push("The plan".into());
         }
         let tool_name = picked.map_or("the provider", |t| t.label());
-        let (phase, message) = match cont {
-            Continue::Closed => (ContinuePhase::Closed, String::new()),
-            Continue::Picking { .. } => (ContinuePhase::Picking, String::new()),
+        let (phase, message, busy_label) = match cont {
+            Continue::Closed => (ContinuePhase::Closed, String::new(), String::new()),
+            Continue::Picking { .. } => (ContinuePhase::Picking, String::new(), String::new()),
             Continue::Offering { .. } => (
                 ContinuePhase::Offering,
                 "Asking rondun to hand this work over…".into(),
+                "Preparing handover…".into(),
+            ),
+            Continue::StartingLocal { .. } => (
+                ContinuePhase::Launching,
+                format!("Preparing a clean fenced worktree and handoff for {tool_name}…"),
+                "Preparing fenced worktree…".into(),
+            ),
+            Continue::Launched { opened: false, .. } => (
+                ContinuePhase::Launching,
+                format!("Opening {tool_name} in Terminal…"),
+                "Opening Terminal…".into(),
+            ),
+            Continue::Launched { opened: true, .. } => (
+                ContinuePhase::Waiting,
+                format!(
+                    "Waiting for {tool_name} to start… Until it does, the work stays with the previous session."
+                ),
+                String::new(),
             ),
             Continue::Waiting { opened, .. } => (
                 ContinuePhase::Waiting,
@@ -2431,47 +2524,109 @@ impl AppModel {
                 } else {
                     format!("Ready. Open {tool_name} to continue; until it starts, nothing moves.")
                 },
+                String::new(),
             ),
-            Continue::Cancelling { .. } => (ContinuePhase::Cancelling, "Cancelling…".into()),
-            Continue::Continued { at, .. } => (
+            Continue::Cancelling { .. } => (
+                ContinuePhase::Cancelling,
+                "Cancelling…".into(),
+                "Cancelling…".into(),
+            ),
+            Continue::Continued { at, .. } | Continue::ContinuedLocal { at, .. } => (
                 ContinuePhase::Continued,
                 format!(
-                    "{tool_name} continued this at {}.",
+                    "Continued in {tool_name} at {}.",
                     hh_mm((*at).into(), self.offset)
                 ),
+                String::new(),
             ),
             Continue::Cancelled { .. } => (
                 ContinuePhase::Cancelled,
                 "The handover was cancelled. Nothing moved.".into(),
+                String::new(),
             ),
-            Continue::Failed { failure, .. } => (
+            Continue::Failed {
+                failure,
+                fence_refused,
+                ..
+            } => (
                 ContinuePhase::Failed,
-                format!("{} Nothing moved.", failure.message),
+                if *fence_refused {
+                    failure.message.clone()
+                } else {
+                    format!("{} Nothing moved.", failure.message)
+                },
+                String::new(),
             ),
         };
+        let (command, worktree_folder) = match cont {
+            Continue::Launched { script, folder, .. } => {
+                (launch_script_command(script), Some(folder.clone()))
+            }
+            Continue::Waiting { .. } => (
+                match (&item, picked) {
+                    (Some(i), Some(t)) => continue_command(i, t),
+                    _ => String::new(),
+                },
+                None,
+            ),
+            _ => (String::new(), None),
+        };
+        let fence_refused = matches!(
+            cont,
+            Continue::Failed {
+                fence_refused: true,
+                ..
+            }
+        );
+        let fallback_command = if fence_refused {
+            let target = item
+                .as_ref()
+                .map(|i| i.as_str())
+                .unwrap_or_else(|| session.as_str());
+            picked.map_or_else(String::new, |t| manual_continue_command(target, t))
+        } else {
+            String::new()
+        };
+        let handover_active = matches!(
+            phase,
+            ContinuePhase::Offering
+                | ContinuePhase::Launching
+                | ContinuePhase::Waiting
+                | ContinuePhase::Cancelling
+        );
+        let can_continue = allowed && self.connection.may_write();
         let back_label = if work.return_to == Section::History {
             "← History".into()
         } else {
             "← Sessions".into()
         };
         WorkProps {
+            session_id: session.0.clone(),
             row: row.map(|r| row_props(r, now, self)),
             tab: work.tab,
             back_label,
+            is_stopped,
+            stop_headline,
+            can_continue,
+            handover_active,
+            suggested_tool,
             facts,
             cont: ContinueProps {
                 phase,
                 tools,
                 gets,
                 not_gets: DOES_NOT_GET.iter().map(|s| (*s).to_owned()).collect(),
-                command: match (item, picked) {
-                    (Some(i), Some(t)) => continue_command(&i, t),
-                    _ => String::new(),
-                },
+                command,
                 terminal_button: format!("Open {tool_name} in Terminal"),
                 message,
                 allowed,
                 refused,
+                picked_word: picked.map_or_else(String::new, |t| t.as_str().to_owned()),
+                picked_name: picked.map_or_else(String::new, |t| t.label().to_owned()),
+                worktree_folder,
+                fence_refused,
+                fallback_command,
+                busy_label,
             },
             read_only: !self.connection.may_write(),
             plan,

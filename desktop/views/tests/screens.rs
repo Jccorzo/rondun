@@ -255,6 +255,30 @@ fn work_stopped() {
     );
 }
 
+fn work_stop_hero() {
+    check(
+        "work-stop-hero",
+        scenes::work_stop_hero(),
+        &["Claude Code hit its usage limit", "Continue in Antigravity"],
+    );
+}
+
+fn work_launching() {
+    check(
+        "work-launching",
+        scenes::work_launching(),
+        &["Continue", "Open Antigravity in Terminal"],
+    );
+}
+
+fn work_fence_refused() {
+    check(
+        "work-fence-refused",
+        scenes::work_fence_refused(),
+        &["Continue", "Try again in Antigravity"],
+    );
+}
+
 fn continue_picking() {
     check(
         "continue-picking",
@@ -581,6 +605,9 @@ const TESTS: &[(&str, fn())] = &[
     ("now_offline", now_offline),
     ("now_empty", now_empty),
     ("work_stopped", work_stopped),
+    ("work_stop_hero", work_stop_hero),
+    ("work_launching", work_launching),
+    ("work_fence_refused", work_fence_refused),
     ("continue_picking", continue_picking),
     ("continue_waiting", continue_waiting),
     ("continued", continued),

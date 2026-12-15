@@ -118,6 +118,17 @@ impl<T> Load<T> {
         self.last().map(|s| &s.data)
     }
 
+    /// Mutable reference to the data on screen, if any has been shown.
+    pub fn data_mut(&mut self) -> Option<&mut T> {
+        match self {
+            Load::Idle => None,
+            Load::Waiting { last, .. } | Load::Failed { last, .. } => {
+                last.as_mut().map(|s| &mut s.data)
+            }
+            Load::Shown(s) => Some(&mut s.data),
+        }
+    }
+
     pub fn last(&self) -> Option<&Shown<T>> {
         match self {
             Load::Idle => None,

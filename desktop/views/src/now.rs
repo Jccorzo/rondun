@@ -183,29 +183,35 @@ pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
                         .child(r.short_time.clone()),
                 )
                 .child(if r.can_continue {
+                    let quick_target = r.suggested_target.clone();
+                    let direct = r.direct_continue;
                     h_flex()
                         .id(SharedString::from(format!("quick-continue-{}", r.id)))
-                        .h(px(26.))
-                        .px(px(10.))
+                        .h(px(28.))
+                        .px(px(11.))
                         .gap(px(6.))
                         .items_center()
                         .rounded(brand::RADIUS_CONTROL)
                         .bg(c(pal.ink))
                         .text_color(c(pal.on_ink))
                         .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .hover(|st| st.opacity(0.88))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            handover_cb.emit(
-                                Action::OpenWorkHandover(handover_id.clone()),
-                                window,
-                                cx,
-                            );
+                            let action = if direct && quick_target.is_some() {
+                                Action::QuickContinue {
+                                    session: handover_id.clone(),
+                                    tool: quick_target.clone(),
+                                }
+                            } else {
+                                Action::OpenWorkHandover(handover_id.clone())
+                            };
+                            handover_cb.emit(action, window, cx);
                         })
                         .when_some(r.suggested_target.as_ref(), |el, target| {
-                            el.child(ProviderIcon::new(target.clone(), 12.))
+                            el.child(ProviderIcon::on_ink(target.clone(), 13.))
                         })
                         .child("Continue")
                         .into_any_element()

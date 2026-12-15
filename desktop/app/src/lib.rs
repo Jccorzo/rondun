@@ -24,9 +24,9 @@ use desktop_views::{Action, Root, UiCallback, brand};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem, Entity, Global, QuitMode,
-    SystemNotification, WindowBounds, WindowOptions, px, size,
+    SystemNotification, SystemNotificationAction, WindowBounds, WindowOptions, px, size,
 };
-use rules::Millis;
+use rules::{ClosedList as _, Millis};
 
 /// The environment variable that points the app at another core (tests, the demo core): a
 /// socket's path, or a pipe's name on Windows. When it is set the app starts no core.
@@ -232,7 +232,22 @@ pub fn run() {
         cx.on_system_notification_response(|response, cx| {
             show_window(cx);
             let session = api::SessionId::new(response.tag.to_string());
-            send(cx, Msg::OpenWork { session });
+            let msg = match response.action_id.as_deref() {
+                Some("continue:ask") => Msg::OpenWorkHandover { session },
+                Some(id) => match id
+                    .strip_prefix("continue:")
+                    .and_then(rules::session::Agent::parse)
+                {
+                    Some(tool) => Msg::QuickContinue {
+                        session,
+                        tool: Some(tool),
+                        now: now(),
+                    },
+                    None => Msg::OpenWork { session },
+                },
+                None => Msg::OpenWork { session },
+            };
+            send(cx, msg);
         });
         cx.spawn(async move |cx| {
             loop {
@@ -395,13 +410,27 @@ fn apply(cx: &mut App, msg: Msg) {
                         actions: Vec::new(),
                     });
                 }
+                cx.global_mut::<Desk>().model.update(Msg::TerminalOpened);
             }
-            Out::Notify { title, body, tag } => {
+            Out::Notify {
+                title,
+                body,
+                tag,
+                action,
+            } => {
+                let actions = action
+                    .map(|(id, label)| {
+                        vec![SystemNotificationAction {
+                            id: id.into(),
+                            label: label.into(),
+                        }]
+                    })
+                    .unwrap_or_default();
                 cx.show_system_notification(SystemNotification {
                     tag: tag.into(),
                     title: title.into(),
                     body: body.into(),
-                    actions: Vec::new(),
+                    actions,
                 });
             }
             Out::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),

@@ -330,6 +330,220 @@ fn workspace_tab(
         .into_any_element()
 }
 
+fn stop_hero_card(props: &WorkProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let stop = pal.signal(Tone::Stop);
+    let headline = props
+        .stop_headline
+        .clone()
+        .unwrap_or_else(|| "This session stopped".into());
+    let choose_cb = on_action.clone();
+    let cta: AnyElement = if let Some((word, name)) = props.suggested_tool.clone() {
+        let cb = on_action.clone();
+        let sid = props.session_id.clone();
+        let icon_word = word.clone();
+        let label = format!("Continue in {name}");
+        h_flex()
+            .gap_2()
+            .items_center()
+            .flex_none()
+            .child(
+                h_flex()
+                    .id("hero-quick-continue")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(label.clone()))
+                    .h(px(36.))
+                    .px(px(14.))
+                    .gap(px(8.))
+                    .items_center()
+                    .rounded(brand::RADIUS_ROW)
+                    .bg(c(pal.ink))
+                    .text_color(c(pal.on_ink))
+                    .text_size(brand::TEXT_13)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .hover(|st| st.opacity(0.9))
+                    .on_click(move |_, window, cx| {
+                        cb.emit(
+                            Action::QuickContinue {
+                                session: sid.clone(),
+                                tool: Some(word.clone()),
+                            },
+                            window,
+                            cx,
+                        )
+                    })
+                    .child(ProviderIcon::on_ink(icon_word, 15.))
+                    .child(label)
+                    .child("→"),
+            )
+            .child(
+                Button::new("hero-choose-provider")
+                    .ghost()
+                    .small()
+                    .label("Choose provider")
+                    .on_click(move |_, window, cx| {
+                        choose_cb.emit(Action::OpenContinue, window, cx)
+                    }),
+            )
+            .into_any_element()
+    } else {
+        let cb = on_action.clone();
+        h_flex()
+            .id("hero-open-handover")
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Continue in another provider")
+            .h(px(36.))
+            .px(px(14.))
+            .gap(px(6.))
+            .items_center()
+            .rounded(brand::RADIUS_ROW)
+            .bg(c(pal.ink))
+            .text_color(c(pal.on_ink))
+            .text_size(brand::TEXT_13)
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .hover(|st| st.opacity(0.9))
+            .on_click(move |_, window, cx| cb.emit(Action::OpenContinue, window, cx))
+            .child("Continue in another provider →")
+            .into_any_element()
+    };
+    h_flex()
+        .id("work-stop-hero")
+        .test_support()
+        .role(Role::Region)
+        .aria_label(SharedString::from(headline.clone()))
+        .w_full()
+        .px_4()
+        .py_3()
+        .gap_4()
+        .items_center()
+        .rounded(brand::RADIUS_PANEL)
+        .bg(c(stop.wash))
+        .border_1()
+        .border_color(brand::stop_rim(pal))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(brand::TEXT_15)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(pal.ink))
+                        .child(headline),
+                )
+                .child(
+                    div()
+                        .text_size(brand::TEXT_12)
+                        .text_color(c(pal.ink_2))
+                        .child("Resume from the latest saved checkpoint in a fenced worktree."),
+                ),
+        )
+        .child(cta)
+        .into_any_element()
+}
+
+fn provider_card(
+    i: usize,
+    t: &desktop_model::props::ToolChoiceProps,
+    interactive: bool,
+    fence_failed: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let cb = on_action.clone();
+    let word = t.word.clone();
+    let enabled = t.enabled && interactive;
+    let stop = pal.signal(Tone::Stop);
+    let (subtitle, sub_color) = if fence_failed && t.selected {
+        ("Fence check failed".to_owned(), stop.text)
+    } else if !t.reason.is_empty() {
+        (t.reason.clone(), pal.ink_3)
+    } else {
+        ("Connected · ready".to_owned(), pal.ink_2)
+    };
+    h_flex()
+        .id(("tool-choice", i))
+        .test_support()
+        .role(Role::RadioButton)
+        .aria_label(SharedString::from(t.name.clone()))
+        .flex_1()
+        .min_w_0()
+        .p_3()
+        .gap_3()
+        .items_center()
+        .rounded(brand::RADIUS_PANEL)
+        .border_1()
+        .border_color(c(if t.selected { pal.ink } else { pal.line }))
+        .bg(c(if t.selected {
+            pal.surface_2
+        } else {
+            pal.ground
+        }))
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .hover(|s| s.bg(c(pal.surface_2)))
+                .on_click(move |_, window, cx| cb.emit(Action::PickTool(word.clone()), window, cx))
+        })
+        .child(
+            div()
+                .size(px(32.))
+                .flex_none()
+                .rounded(brand::RADIUS_ROW)
+                .bg(brand::avatar_well(pal.dark))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(ProviderIcon::muted(t.word.clone(), 18., !t.enabled)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(brand::TEXT_13)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(if t.enabled { pal.ink } else { pal.ink_3 }))
+                        .truncate()
+                        .child(t.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(brand::TEXT_12)
+                        .text_color(c(sub_color))
+                        .truncate()
+                        .child(subtitle),
+                ),
+        )
+        .child(
+            div()
+                .size(px(16.))
+                .flex_none()
+                .rounded_full()
+                .border_1()
+                .border_color(c(if t.selected {
+                    pal.ink
+                } else if t.enabled {
+                    pal.line_strong
+                } else {
+                    pal.line
+                }))
+                .when(t.selected, |el| el.bg(c(pal.ink)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(t.selected, |el| {
+                    el.child(div().size(px(6.)).rounded_full().bg(c(pal.on_ink)))
+                }),
+        )
+        .into_any_element()
+}
+
 fn continue_panel(
     p: &ContinueProps,
     read_only: bool,
@@ -341,28 +555,51 @@ fn continue_panel(
         .test_support()
         .role(Role::Region)
         .aria_label("Continue")
-        .gap_3()
+        .gap_4()
         .p_4()
         .rounded(brand::RADIUS_PANEL)
         .bg(c(pal.surface));
     if p.phase == ContinuePhase::Closed {
         return if p.allowed && !read_only {
+            let cb = on_action.clone();
             panel
-                .child(parts::heading("Continue in another provider", pal))
-                .child(parts::quiet(
-                    "Another provider picks the work up from its last save point. You see what moves before anything moves.",
-                    pal,
-                ))
-                .child(h_flex().child(parts::primary(
-                    "open-continue",
-                    "Continue in another provider…",
-                    Action::OpenContinue,
-                    on_action,
-                )))
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(parts::title("Continue in another provider", pal))
+                        .child(parts::quiet(
+                            "Hand off from the latest saved checkpoint into a clean fenced worktree.",
+                            pal,
+                        )),
+                )
+                .child(
+                    h_flex().child(
+                        h_flex()
+                            .id("open-continue")
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Continue in another provider")
+                            .h(px(36.))
+                            .px(px(16.))
+                            .gap(px(8.))
+                            .items_center()
+                            .rounded(brand::RADIUS_ROW)
+                            .bg(c(pal.ink))
+                            .text_color(c(pal.on_ink))
+                            .text_size(brand::TEXT_13)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .hover(|st| st.opacity(0.9))
+                            .on_click(move |_, window, cx| {
+                                cb.emit(Action::OpenContinue, window, cx)
+                            })
+                            .child("Choose provider & continue →"),
+                    ),
+                )
                 .into_any_element()
         } else {
             panel
-                .child(parts::heading("Continue in another provider", pal))
+                .child(parts::title("Continue in another provider", pal))
                 .child(parts::quiet(
                     if read_only {
                         "rondun on this computer is not answering, so nothing can move now."
@@ -375,128 +612,194 @@ fn continue_panel(
                 .into_any_element()
         };
     }
-    let picking = p.phase == ContinuePhase::Picking;
-    let any_picked = p.tools.iter().any(|t| t.selected);
-    let tools = v_flex()
-        .gap_1()
-        .children(p.tools.iter().enumerate().map(|(i, t)| {
-            let cb = on_action.clone();
-            let word = t.word.clone();
-            let enabled = t.enabled && picking;
+
+    let can_pick = matches!(
+        p.phase,
+        ContinuePhase::Picking | ContinuePhase::Failed | ContinuePhase::Cancelled
+    );
+    let any_picked = p.tools.iter().any(|t| t.selected && t.enabled);
+    let pair_rows =
+        v_flex()
+            .gap_2()
+            .children(p.tools.chunks(2).enumerate().map(|(row_idx, chunk)| {
+                let base = row_idx * 2;
+                let row = h_flex().gap_2().w_full().child(provider_card(
+                    base,
+                    &chunk[0],
+                    can_pick,
+                    p.fence_refused,
+                    pal,
+                    on_action,
+                ));
+                if let Some(second) = chunk.get(1) {
+                    row.child(provider_card(
+                        base + 1,
+                        second,
+                        can_pick,
+                        p.fence_refused,
+                        pal,
+                        on_action,
+                    ))
+                } else {
+                    row.child(div().flex_1())
+                }
+            }));
+
+    let moves = v_flex()
+        .pt_3()
+        .border_t_1()
+        .border_color(c(pal.line))
+        .child(
             h_flex()
-                .id(("tool-choice", i))
-                .test_support()
-                .role(Role::RadioButton)
-                .aria_label(SharedString::from(t.name.clone()))
-                .gap_2()
-                .items_center()
-                .h(px(30.))
-                .px_2()
-                .rounded(brand::RADIUS_CONTROL)
-                .when(t.selected, |el| el.bg(c(pal.surface_2)))
-                .when(enabled, |el| {
-                    el.cursor_pointer()
-                        .hover(|s| s.bg(c(pal.surface_2)))
-                        .on_click(move |_, window, cx| {
-                            cb.emit(Action::PickTool(word.clone()), window, cx)
-                        })
-                })
+                .gap_6()
+                .items_start()
                 .child(
-                    div()
-                        .size(px(14.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(c(if t.enabled { pal.line_strong } else { pal.line }))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(t.selected, |el| {
-                            el.child(div().size(px(6.)).rounded_full().bg(c(pal.ink)))
-                        }),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(parts::heading("The new provider gets", pal))
+                        .child(parts::list(&p.gets, "+", pal)),
                 )
-                .child(ProviderIcon::muted(t.word.clone(), 14., !t.enabled))
                 .child(
-                    div()
-                        .text_color(c(if t.enabled { pal.ink } else { pal.ink_3 }))
-                        .child(t.name.clone()),
-                )
-                .when(!t.reason.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(brand::TEXT_12)
-                            .text_color(c(pal.ink_3))
-                            .child(t.reason.clone()),
-                    )
-                })
-        }));
-    let moves = h_flex()
-        .gap_6()
-        .items_start()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .child(parts::heading("The new provider gets", pal))
-                .child(parts::list(&p.gets, "+", pal)),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .child(parts::heading("It does not get", pal))
-                .child(parts::list(&p.not_gets, "–", pal)),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(parts::heading("It does not get", pal))
+                        .child(parts::list(&p.not_gets, "–", pal)),
+                ),
         );
+
     let tone = match p.phase {
         ContinuePhase::Continued => Some(Tone::Ok),
         ContinuePhase::Failed => Some(Tone::Stop),
         ContinuePhase::Cancelled => Some(Tone::Off),
-        ContinuePhase::Waiting | ContinuePhase::Offering | ContinuePhase::Cancelling => {
-            Some(Tone::Wait)
-        }
+        ContinuePhase::Waiting
+        | ContinuePhase::Offering
+        | ContinuePhase::Launching
+        | ContinuePhase::Cancelling => Some(Tone::Wait),
         ContinuePhase::Picking | ContinuePhase::Closed => None,
     };
+
     let cancel_cb = on_action.clone();
     let start_cb = on_action.clone();
+    let terminal_cb = on_action.clone();
+    let back_cb = on_action.clone();
+    let is_busy = matches!(
+        p.phase,
+        ContinuePhase::Offering | ContinuePhase::Launching | ContinuePhase::Cancelling
+    );
+    let primary_cta_label = if p.picked_name.is_empty() {
+        "Select a provider".to_owned()
+    } else if p.phase == ContinuePhase::Failed {
+        format!("Try again in {}", p.picked_name)
+    } else {
+        format!("Continue in {}", p.picked_name)
+    };
+    let can_start = any_picked && !read_only && p.allowed;
+
     let buttons = h_flex()
-        .gap_2()
-        .when(picking, |el| {
+        .gap_3()
+        .items_center()
+        .when(can_pick, |el| {
+            let icon_word = p.picked_word.clone();
+            let label = primary_cta_label.clone();
             el.child(
-                Button::new("start-continue")
-                    .primary()
-                    .small()
-                    .label("Continue")
-                    .disabled(!any_picked || read_only)
-                    .on_click(move |_, window, cx| {
-                        start_cb.emit(Action::StartContinue, window, cx)
-                    }),
+                h_flex()
+                    .id("start-continue")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(label.clone()))
+                    .h(px(38.))
+                    .px(px(16.))
+                    .gap(px(8.))
+                    .items_center()
+                    .rounded(brand::RADIUS_ROW)
+                    .bg(c(if can_start { pal.ink } else { pal.surface_2 }))
+                    .text_color(c(if can_start { pal.on_ink } else { pal.ink_3 }))
+                    .text_size(brand::TEXT_13)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(can_start, |b| {
+                        b.cursor_pointer().hover(|st| st.opacity(0.9)).on_click(
+                            move |_, window, cx| {
+                                start_cb.emit(Action::StartLocalContinue, window, cx)
+                            },
+                        )
+                    })
+                    .when(can_start && !icon_word.is_empty(), |b| {
+                        b.child(ProviderIcon::on_ink(icon_word, 15.))
+                    })
+                    .child(label)
+                    .when(can_start, |b| b.child("→")),
             )
         })
         .when(
             matches!(p.phase, ContinuePhase::Waiting) && !p.command.is_empty(),
             |el| {
-                el.child(parts::primary(
-                    "open-terminal",
-                    p.terminal_button.clone(),
-                    Action::OpenTerminal,
-                    on_action,
-                ))
-            },
-        )
-        .when(
-            matches!(p.phase, ContinuePhase::Offering | ContinuePhase::Cancelling),
-            |el| {
+                let icon_word = p.picked_word.clone();
+                let label = p.terminal_button.clone();
                 el.child(
-                    Button::new("continue-busy")
-                        .outline()
-                        .small()
-                        .label("Please wait")
-                        .loading(true)
-                        .disabled(true),
+                    h_flex()
+                        .id("open-terminal")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(label.clone()))
+                        .h(px(36.))
+                        .px(px(14.))
+                        .gap(px(8.))
+                        .items_center()
+                        .rounded(brand::RADIUS_ROW)
+                        .bg(c(pal.ink))
+                        .text_color(c(pal.on_ink))
+                        .text_size(brand::TEXT_13)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .hover(|st| st.opacity(0.9))
+                        .on_click(move |_, window, cx| {
+                            terminal_cb.emit(Action::OpenTerminal, window, cx)
+                        })
+                        .when(!icon_word.is_empty(), |b| {
+                            b.child(ProviderIcon::on_ink(icon_word, 14.))
+                        })
+                        .child(label),
                 )
             },
         )
+        .when(matches!(p.phase, ContinuePhase::Waiting), |el| {
+            el.when_some(p.worktree_folder.clone(), |el, folder| {
+                el.child(parts::plain(
+                    "open-worktree",
+                    "Open worktree",
+                    Action::OpenPath(folder),
+                    on_action,
+                ))
+            })
+        })
+        .when(is_busy, |el| {
+            let busy_text = if p.busy_label.is_empty() {
+                "Please wait…".to_owned()
+            } else {
+                p.busy_label.clone()
+            };
+            el.child(
+                Button::new("continue-busy")
+                    .outline()
+                    .small()
+                    .label(busy_text)
+                    .loading(true)
+                    .disabled(true),
+            )
+        })
+        .when(p.phase == ContinuePhase::Continued, |el| {
+            el.child(
+                Button::new("continue-done-back")
+                    .outline()
+                    .small()
+                    .label("Back to Sessions")
+                    .on_click(move |_, window, cx| back_cb.emit(Action::Back, window, cx)),
+            )
+        })
         .when(
             matches!(p.phase, ContinuePhase::Picking | ContinuePhase::Waiting),
             |el| {
@@ -504,10 +807,10 @@ fn continue_panel(
                     Button::new("cancel-continue")
                         .ghost()
                         .small()
-                        .label(if picking {
+                        .label(if p.phase == ContinuePhase::Picking {
                             "Cancel"
                         } else {
-                            "Cancel the handover"
+                            "Cancel handover"
                         })
                         .on_click(move |_, window, cx| {
                             cancel_cb.emit(Action::CancelContinue, window, cx)
@@ -515,10 +818,14 @@ fn continue_panel(
                 )
             },
         );
+
     let command = (!p.command.is_empty()).then(|| {
         v_flex()
             .gap_1()
-            .child(parts::quiet("Or run it yourself:", pal))
+            .child(parts::quiet(
+                "Launch command (or run in your terminal):",
+                pal,
+            ))
             .child(parts::copyable(
                 "continue-command",
                 &p.command,
@@ -526,26 +833,40 @@ fn continue_panel(
                 on_action,
             ))
     });
+    let fallback = (p.fence_refused && !p.fallback_command.is_empty()).then(|| {
+        v_flex()
+            .gap_1()
+            .child(parts::quiet(
+                "Start manually (unfenced — review before running):",
+                pal,
+            ))
+            .child(parts::copyable(
+                "continue-fallback",
+                &p.fallback_command,
+                pal,
+                on_action,
+            ))
+    });
     let message = tone
         .filter(|_| !p.message.is_empty())
         .map(|tone| parts::banner("continue-message", &p.message, tone, pal));
-    if picking {
-        panel
-            .child(parts::heading("Continue with", pal))
-            .child(tools)
-            .child(moves)
-            .children(command)
-            .child(buttons)
-    } else {
-        panel
-            .child(parts::heading("Continue with", pal))
-            .children(message)
-            .child(buttons)
-            .children(command)
-            .child(tools)
-            .child(moves)
-    }
-    .into_any_element()
+
+    panel
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(parts::title("Continue in another provider", pal))
+                .child(parts::quiet("Fenced worktree · checkpoint preserved", pal)),
+        )
+        .children(message)
+        .when(can_pick, |el| el.child(pair_rows))
+        .child(buttons)
+        .children(command)
+        .children(fallback)
+        .child(moves)
+        .into_any_element()
 }
 
 #[hot_ui::hot_ui]
@@ -578,7 +899,18 @@ pub fn render_work(
                             .child(parts::title(r.title.clone(), pal).min_w_0().truncate())
                             .child(parts::quiet(format!("{} · {}", r.tool, r.project), pal)),
                     )
-                    .child(StateChip::new(r.style.clone(), r.lane.pulse)),
+                    .child(StateChip::new(r.style.clone(), r.lane.pulse))
+                    .when(
+                        props.can_continue && !props.is_stopped && props.tab != WorkTab::Handover,
+                        |el| {
+                            el.child(parts::plain(
+                                "work-header-handover",
+                                "Handover →",
+                                Action::OpenContinue,
+                                &on_action,
+                            ))
+                        },
+                    ),
             )
             .child(Lane::new("work-lane", r.lane.clone(), true, 0.))
             .child(
@@ -588,6 +920,10 @@ pub fn render_work(
                     .text_color(c(pal.ink_3))
                     .child("2 hours ago")
                     .child("now"),
+            )
+            .when(
+                props.is_stopped && props.can_continue && props.tab != WorkTab::Handover,
+                |el| el.child(stop_hero_card(props, pal, &on_action)),
             )
             .into_any_element(),
         None => parts::quiet("This session is no longer on the board.", pal).into_any_element(),
@@ -617,6 +953,46 @@ pub fn render_work(
     } else {
         "Project files".into()
     };
+
+    let handover_dot = if props.is_stopped {
+        Some(pal.signal(Tone::Stop).mark)
+    } else if props.handover_active {
+        Some(pal.signal(Tone::Wait).mark)
+    } else {
+        None
+    };
+    let handover_tab_cb = on_action.clone();
+    let handover_tab = h_flex()
+        .id("work-tab-handover")
+        .test_support()
+        .role(Role::Tab)
+        .aria_label("Handover")
+        .h(px(24.))
+        .px(px(8.))
+        .gap(px(5.))
+        .items_center()
+        .rounded(brand::RADIUS_CONTROL)
+        .cursor_pointer()
+        .when(props.tab == WorkTab::Handover, |el| el.bg(c(pal.surface_2)))
+        .text_size(brand::TEXT_12)
+        .font_weight(if props.tab == WorkTab::Handover {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(c(if props.tab == WorkTab::Handover {
+            pal.ink
+        } else {
+            pal.ink_2
+        }))
+        .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+        .on_click(move |_, window, cx| {
+            handover_tab_cb.emit(Action::SetWorkTab(WorkTab::Handover), window, cx)
+        })
+        .when_some(handover_dot, |el, dot| {
+            el.child(div().size(px(6.)).rounded_full().bg(c(dot)))
+        })
+        .child("Handover");
 
     let tab_body: AnyElement = match props.tab {
         WorkTab::Plan => plan_tab(&props.plan_detail, &props.facts, pal, &on_action),
@@ -650,11 +1026,7 @@ pub fn render_work(
                         .bg(c(pal.surface))
                         .child(tab_btn("work-tab-plan", plan_label, WorkTab::Plan))
                         .child(tab_btn("work-tab-files", files_label, WorkTab::Files))
-                        .child(tab_btn(
-                            "work-tab-handover",
-                            "Handover".into(),
-                            WorkTab::Handover,
-                        )),
+                        .child(handover_tab),
                 ),
         )
         .child(

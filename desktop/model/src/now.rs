@@ -107,13 +107,15 @@ impl Row {
         length(now - self.last_event_at)
     }
 
-    /// True when the core allows taking over this session's item right now (`Action::TakeOver`).
+    /// True when the core allows taking over this session's item right now (`Action::TakeOver`),
+    /// or when the session is stopped and ready for one-click local handover (which creates a
+    /// local work item if the session didn't record an edit-path hook yet).
     pub fn can_continue(&self) -> bool {
         self.item_view.as_ref().is_some_and(|i| {
             i.actions
                 .iter()
                 .any(|a| a.action.known() == Some(rules::actions::Action::TakeOver) && a.allowed)
-        })
+        }) || self.session_view.word.known() == Some(SessionWord::Stopped)
     }
 }
 
@@ -277,6 +279,13 @@ mod tests {
         assert_eq!(now, ["b", "e", "a", "c", "f"]);
         assert_eq!(ordered.last().unwrap().group, Group::Quiet);
         assert!(!ordered.last().unwrap().can_continue());
+        let mut stopped_no_item = with_session("stopped", "g", 5);
+        stopped_no_item.item = None;
+        let mut b2 = board();
+        b2.sessions = vec![stopped_no_item];
+        let g_row = &rows([&b2], Offset(0), &ProjectNames::new())[0];
+        assert_eq!(g_row.group, Group::NeedsYou);
+        assert!(g_row.can_continue());
         let hist: Vec<_> = history_rows(all).into_iter().map(|r| r.session.0).collect();
         assert_eq!(hist, ["d"]);
         assert_eq!(needs_you([&b]), b.counts.needs_you);

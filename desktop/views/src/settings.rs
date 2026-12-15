@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
-use crate::widgets::{ProjectBadge, UiIcon};
+use crate::widgets::{ProjectBadge, ProviderIcon, UiIcon};
 use crate::{account, parts};
 
 fn section_card(title: &str, pal: &Palette, body: AnyElement) -> AnyElement {
@@ -41,6 +41,14 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
             .selected(props.theme == choice)
             .on_click(move |_, window, cx| cb.emit(Action::SetTheme(choice), window, cx))
     };
+
+    let handover_choices: [(&'static str, &'static str, Option<&'static str>); 5] = [
+        ("ask", "Ask each time", None),
+        ("claude-code", "Claude Code", Some("claude-code")),
+        ("antigravity", "Antigravity", Some("antigravity")),
+        ("codex", "Codex", Some("codex")),
+        ("cursor", "Grok Build", Some("cursor")),
+    ];
 
     v_flex()
         .gap_4()
@@ -67,6 +75,85 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                         .child(theme_btn("Light", ThemeChoice::Light))
                         .child(theme_btn("Dark", ThemeChoice::Dark)),
                 )
+                .into_any_element(),
+        ))
+        .child(section_card(
+            "Handover",
+            pal,
+            v_flex()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .gap(px(2.))
+                        .child(parts::body("Continue in", pal))
+                        .child(parts::quiet(
+                            "Default provider for one-click handover notifications and Continue buttons.",
+                            pal,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .children(handover_choices.into_iter().map(|(word, label, icon)| {
+                            let selected = props.continue_with == word;
+                            let disabled = props.continue_with_busy || !props.may_write;
+                            let cb = on_action.clone();
+                            let choice = word.to_owned();
+                            h_flex()
+                                .id(SharedString::from(format!("continue-with-{word}")))
+                                .test_support()
+                                .role(Role::RadioButton)
+                                .aria_label(label)
+                                .h(px(30.))
+                                .px(px(10.))
+                                .gap(px(6.))
+                                .items_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .border_1()
+                                .border_color(c(if selected {
+                                    pal.ink
+                                } else {
+                                    pal.line
+                                }))
+                                .bg(c(if selected {
+                                    pal.surface_2
+                                } else {
+                                    pal.ground
+                                }))
+                                .text_size(brand::TEXT_12)
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(c(if disabled {
+                                    pal.ink_3
+                                } else if selected {
+                                    pal.ink
+                                } else {
+                                    pal.ink_2
+                                }))
+                                .when(!disabled, |el| {
+                                    el.cursor_pointer()
+                                        .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                                        .on_click(move |_, window, cx| {
+                                            cb.emit(
+                                                Action::SetContinueWith(choice.clone()),
+                                                window,
+                                                cx,
+                                            )
+                                        })
+                                })
+                                .when_some(icon, |el, w| {
+                                    el.child(ProviderIcon::muted(w, 13., disabled))
+                                })
+                                .child(label)
+                        })),
+                )
+                .when_some(props.continue_with_error.clone(), |el, err| {
+                    el.child(parts::banner("continue-with-error", &err, Tone::Stop, pal))
+                })
                 .into_any_element(),
         ))
         .child(section_card(

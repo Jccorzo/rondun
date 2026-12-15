@@ -3,8 +3,9 @@
 //! start. The row stays "Stopped" until the core says the new session accepted.
 
 use api::error::Current;
+use api::local::ContinueStarted;
 use api::views::TakeoverView;
-use api::{SessionId, TakeoverId, Time};
+use api::{LaunchId, SessionId, TakeoverId, Time};
 use rules::session::Agent;
 use rules::takeover::TakeoverStatus;
 
@@ -17,14 +18,23 @@ pub enum Continue {
     #[default]
     Closed,
     /// "Continue with": the person picks a tool.
-    Picking {
-        tool: Option<Agent>,
-    },
+    Picking { tool: Option<Agent> },
     /// Continue pressed: the offer is on its way to the core.
     Offering {
         tool: Agent,
         takeover: TakeoverId,
         generation: u64,
+    },
+    /// One-click local fenced continue (`POST /v0/local/continue/start`) in flight.
+    StartingLocal { tool: Agent, generation: u64 },
+    /// Core prepared the fenced worktree and `start.sh`; waiting for Terminal to open (`!opened`)
+    /// and then for the new provider to accept the takeover.
+    Launched {
+        tool: Agent,
+        launch: LaunchId,
+        script: String,
+        folder: String,
+        opened: bool,
     },
     /// The core holds the offer. The command is shown; we wait for the real start.
     Waiting {
@@ -45,13 +55,14 @@ pub enum Continue {
         takeover: TakeoverView,
         at: Time,
     },
+    /// Local fenced handover completed: the core reported the old session as taken over.
+    ContinuedLocal { tool: Agent, at: Time },
     /// The offer was cancelled (here or elsewhere).
-    Cancelled {
-        tool: Agent,
-    },
+    Cancelled { tool: Agent },
     Failed {
         tool: Agent,
         failure: Failure,
+        fence_refused: bool,
     },
 }
 
@@ -60,10 +71,20 @@ pub enum Continue {
 pub enum ContinueMove {
     Open,
     Pick(Agent),
-    /// Continue pressed, with a new takeover id made by the app.
+    /// Continue pressed, with a new takeover id made by the app (legacy offer path).
     Start {
         takeover: TakeoverId,
         generation: u64,
+    },
+    /// One-click local fenced continue pressed (`POST /v0/local/continue/start`).
+    StartLocal {
+        tool: Agent,
+        generation: u64,
+    },
+    /// Answer to `POST /v0/local/continue/start`.
+    LocalStarted {
+        generation: u64,
+        result: Result<ContinueStarted, Refused>,
     },
     Offered {
         generation: u64,
@@ -74,6 +95,10 @@ pub enum ContinueMove {
     Read {
         takeover: TakeoverView,
         server_time: Time,
+    },
+    /// The core reported the old session as taken over or its stop as continued.
+    SessionContinued {
+        at: Time,
     },
     Cancel {
         generation: u64,
@@ -97,11 +122,32 @@ impl Continue {
         }
     }
 
+    /// True while a core request is in flight OR while the newly launched terminal hasn't opened.
     pub fn busy(&self) -> bool {
         matches!(
             self,
-            Continue::Offering { .. } | Continue::Cancelling { .. }
+            Continue::Offering { .. }
+                | Continue::StartingLocal { .. }
+                | Continue::Launched { opened: false, .. }
+                | Continue::Cancelling { .. }
         )
+    }
+
+    /// The picked or active target tool, if any.
+    pub fn tool(&self) -> Option<Agent> {
+        match self {
+            Continue::Closed => None,
+            Continue::Picking { tool } => *tool,
+            Continue::Offering { tool, .. }
+            | Continue::StartingLocal { tool, .. }
+            | Continue::Launched { tool, .. }
+            | Continue::Waiting { tool, .. }
+            | Continue::Cancelling { tool, .. }
+            | Continue::Continued { tool, .. }
+            | Continue::ContinuedLocal { tool, .. }
+            | Continue::Cancelled { tool }
+            | Continue::Failed { tool, .. } => Some(*tool),
+        }
     }
 
     /// The one function that moves the panel. Moves that don't fit, and answers to older
@@ -113,7 +159,9 @@ impl Continue {
             (C::Closed | C::Cancelled { .. } | C::Failed { .. }, M::Open) => {
                 C::Picking { tool: None }
             }
-            (C::Picking { .. }, M::Pick(tool)) => C::Picking { tool: Some(tool) },
+            (C::Picking { .. } | C::Failed { .. } | C::Cancelled { .. }, M::Pick(tool)) => {
+                C::Picking { tool: Some(tool) }
+            }
             (
                 C::Picking { tool: Some(tool) },
                 M::Start {
@@ -124,6 +172,34 @@ impl Continue {
                 tool,
                 takeover,
                 generation,
+            },
+            (
+                C::Closed
+                | C::Picking { .. }
+                | C::Cancelled { .. }
+                | C::Failed { .. }
+                | C::Launched { .. },
+                M::StartLocal { tool, generation },
+            ) => C::StartingLocal { tool, generation },
+            (
+                C::StartingLocal { tool, generation },
+                M::LocalStarted {
+                    generation: g,
+                    result,
+                },
+            ) if g == generation => match result {
+                Ok(started) => C::Launched {
+                    tool,
+                    launch: started.launch,
+                    script: started.script,
+                    folder: started.folder,
+                    opened: false,
+                },
+                Err(r) => C::Failed {
+                    tool,
+                    fence_refused: matches!(r.current, Some(Current::Fence(_))),
+                    failure: r.failure,
+                },
             },
             (
                 C::Offering {
@@ -142,6 +218,7 @@ impl Continue {
                 }) => from_read(tool, t, false, None),
                 Err(r) => C::Failed {
                     tool,
+                    fence_refused: matches!(r.current, Some(Current::Fence(_))),
                     failure: r.failure,
                 },
             },
@@ -150,6 +227,26 @@ impl Continue {
                 takeover,
                 opened: true,
             },
+            (
+                C::Launched {
+                    tool,
+                    launch,
+                    script,
+                    folder,
+                    ..
+                },
+                M::TerminalOpened,
+            ) => C::Launched {
+                tool,
+                launch,
+                script,
+                folder,
+                opened: true,
+            },
+            (
+                C::Launched { tool, .. } | C::StartingLocal { tool, .. },
+                M::SessionContinued { at },
+            ) => C::ContinuedLocal { tool, at },
             (
                 C::Waiting {
                     tool,
@@ -259,6 +356,20 @@ pub fn continue_command(item: &api::ItemId, tool: Agent) -> String {
     format!(
         "~/.rondun/bin/rondun continue {} --with {}",
         item,
+        rules::ClosedList::as_str(tool)
+    )
+}
+
+/// Shell line that runs a fenced launch script prepared by `local_continue_start`.
+pub fn launch_script_command(script: &str) -> String {
+    format!("sh {}", shell_quote(script))
+}
+
+/// Manual `--print` fallback shown only when the kernel fence refuses an automatic launch.
+pub fn manual_continue_command(target: &str, tool: Agent) -> String {
+    format!(
+        "~/.rondun/bin/rondun continue {} --with {} --print",
+        shell_quote(target),
         rules::ClosedList::as_str(tool)
     )
 }

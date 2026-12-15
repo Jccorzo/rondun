@@ -5,13 +5,14 @@
 //! Every request has a generation from one counter. An answer is matched to what asked by its
 //! generation; an answer nobody waits for any more is dropped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use api::error::{Current, ErrorBody};
 use api::feed::{FeedKind, POLL_EVERY_MS};
 use api::local::{
-    LocalFileCreate, LocalFileMove, LocalRepository, LocalRepositoryAdd, LocalRepositoryJoin,
-    LocalSessionPlan, LocalSessionWorkspace, LocalSessionsSummary, RepositoriesAnswer,
+    ContinueStart, ContinueStarted, LocalFileCreate, LocalFileMove, LocalRepository,
+    LocalRepositoryAdd, LocalRepositoryJoin, LocalSessionPlan, LocalSessionWorkspace,
+    LocalSessionsSummary, LocalStops, MachineSettings, MachineSettingsChange, RepositoriesAnswer,
     ScanRepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView,
 };
 use api::project::{
@@ -20,22 +21,24 @@ use api::project::{
 };
 use api::requests::{Board, One, TakeoverOffer, TeamCreate, ToolsAnswer};
 use api::routes::{self, Method};
-use api::views::{SettingsView, TakeoverView, TeamView, ToolView};
+use api::views::{SettingsView, StopView, TakeoverView, TeamView, ToolView};
 use api::{
-    LOCAL_TEAM, OpenWord, ProjectFileId, ProjectId, RepositoryId, SessionId, TakeoverId, TeamId,
-    Time,
+    LOCAL_TEAM, OpenWord, ProjectFileId, ProjectId, RepositoryId, SessionId, StopId, TakeoverId,
+    TeamId, Time,
 };
 use rules::ClosedList;
 use rules::Millis;
 use rules::project::{FolderChoice, Follow};
 use rules::session::{Agent, PauseReason};
+use rules::settings::{ContinueWith, ShareCounts, TeamFeatures};
 use rules::setup::{ConnectionWord, SetupChange};
+use rules::stop::{StopKind, StopState, should_notify};
 use rules::takeover::TakeoverReason;
 use rules::words::SessionWord;
 use serde::de::DeserializeOwned;
 
 use crate::account::{Account, Code};
-use crate::clock::Offset;
+use crate::clock::{Offset, hh_mm};
 use crate::connection::Connection;
 use crate::files::{
     Act, ActMove, Button, FileHistory, Files, FilesViewMode, InspectorTab, ProjectAsk,
@@ -48,7 +51,7 @@ use crate::tray::Tray;
 use crate::updates::{AppUpdate, Reach, UpdateOut};
 use crate::work::{
     Continue, ContinueMove, WorkScreen, WorkTab, continue_command, format_plan_markdown,
-    plan_file_path, plan_start_command_for, plan_start_prompt_for,
+    launch_script_command, plan_file_path, plan_start_command_for, plan_start_prompt_for,
 };
 
 /// The window's sections.
@@ -193,6 +196,18 @@ pub enum Target {
     RepoSettings(RepositoryId),
     /// Move, unlink, join, or leave a repository from the Project → Repositories tab.
     RepoManage,
+    /// Open and recent stops on this machine (`GET /v0/local/stops`).
+    Stops,
+    /// Mark one stop as notified (`POST /v0/local/stops/{stop}/notified`).
+    StopNotified(StopId),
+    /// Dismiss one open stop (`POST /v0/local/stops/{stop}/drop`).
+    StopDrop(StopId),
+    /// Machine-level settings (`GET /v0/local/settings`).
+    MachineSettings,
+    /// Save machine-level settings (`PUT /v0/local/settings`).
+    MachineSettingsChange,
+    /// One-click fenced handover (`POST /v0/local/continue/start`).
+    ContinueStart,
 }
 
 /// A request for the link to send.
@@ -214,11 +229,13 @@ pub enum Out {
         folder: String,
         command: String,
     },
-    /// A system notification; `tag` is the session it is about.
+    /// A system notification; `tag` is the session it is about, and `action` is an optional
+    /// `(action_id, label)` button (for example `("continue:codex", "Continue in Codex")`).
     Notify {
         title: String,
         body: String,
         tag: String,
+        action: Option<(String, String)>,
     },
     /// Put text on the clipboard.
     Copy(String),
@@ -322,9 +339,31 @@ pub enum Msg {
     Back,
     OpenContinue,
     PickTool(Agent),
-    /// Continue pressed; the app made the takeover's id.
+    /// Continue pressed; the app made the takeover's id (legacy takeover-offer path).
     Continue {
         takeover: TakeoverId,
+        now: Millis,
+    },
+    /// One-click fenced continue pressed from Session Detail (`POST /v0/local/continue/start`).
+    StartLocalContinue {
+        now: Millis,
+    },
+    /// One-click continue from a notification action, Hero callout card, or Sessions row.
+    QuickContinue {
+        session: SessionId,
+        tool: Option<Agent>,
+        now: Millis,
+    },
+    /// The app opened (or attempted to open) Terminal for the current handover.
+    TerminalOpened,
+    /// Save the machine's default handover provider (`PUT /v0/local/settings`).
+    SetContinueWith {
+        choice: ContinueWith,
+        now: Millis,
+    },
+    /// Dismiss an open stop (`POST /v0/local/stops/{stop}/drop`).
+    DismissStop {
+        stop: StopId,
         now: Millis,
     },
     OpenTerminal,
@@ -716,8 +755,14 @@ pub struct AppModel {
     pub approving_tool: Option<Agent>,
     /// Last approval error for a provider.
     pub approve_error: Option<(Agent, String)>,
-    /// The last word seen per session, to notify once when one stops or goes quiet.
-    seen_words: BTreeMap<SessionId, String>,
+    /// Open and recent stops from the local core (`GET /v0/local/stops`).
+    pub stops: Load<LocalStops>,
+    /// Machine-level settings (`continue_with`, etc.) from `GET /v0/local/settings`.
+    pub machine_settings: Load<MachineSettings>,
+    pub settings_save_busy: bool,
+    pub settings_save_error: Option<String>,
+    /// Stops currently being acknowledged with `local_stop_notified` so polls don't double-notify.
+    notifying_stops: BTreeSet<StopId>,
     pending: BTreeMap<u64, Target>,
     next_generation: u64,
     /// The newest app clock reading.
@@ -766,7 +811,11 @@ impl AppModel {
             new_project: NewProjectState::default(),
             approving_tool: None,
             approve_error: None,
-            seen_words: BTreeMap::new(),
+            stops: Load::Idle,
+            machine_settings: Load::Idle,
+            settings_save_busy: false,
+            settings_save_error: None,
+            notifying_stops: BTreeSet::new(),
             pending: BTreeMap::new(),
             next_generation: 1,
             now: Millis::ZERO,
@@ -1133,6 +1182,68 @@ impl AppModel {
         self.sessions_summary = std::mem::take(&mut self.sessions_summary).request(g, now);
     }
 
+    fn read_stops(&mut self, out: &mut Vec<Out>, now: Millis) {
+        let g = self.ask(out, Target::Stops, "local_stops", &[], None);
+        self.stops = std::mem::take(&mut self.stops).request(g, now);
+    }
+
+    fn read_machine_settings(&mut self, out: &mut Vec<Out>, now: Millis) {
+        let g = self.ask(out, Target::MachineSettings, "local_settings", &[], None);
+        self.machine_settings = std::mem::take(&mut self.machine_settings).request(g, now);
+    }
+
+    /// The machine's configured default handover provider (`Ask` until loaded).
+    pub fn continue_with_setting(&self) -> ContinueWith {
+        self.machine_settings
+            .data()
+            .and_then(|s| s.continue_with.known())
+            .unwrap_or(ContinueWith::Ask)
+    }
+
+    /// The open stop for `session`, if the core currently tracks one.
+    pub fn open_stop_for(&self, session: &SessionId) -> Option<&StopView> {
+        self.stops.data().and_then(|list| {
+            list.stops
+                .iter()
+                .find(|s| &s.session == session && s.state.known() == Some(StopState::Open))
+        })
+    }
+
+    /// Best target provider to suggest or preselect for handing over a session whose current
+    /// provider is `current`. Prefers `machine_settings.continue_with` when connected and
+    /// distinct from `current`, else the first connected/waiting other provider.
+    pub fn default_continue_tool(&self, current: Option<Agent>) -> Option<Agent> {
+        let is_ready = |a: Agent| {
+            self.tool_views().iter().any(|t| {
+                t.tool.known() == Some(a)
+                    && matches!(
+                        t.connection.known(),
+                        Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)
+                    )
+            })
+        };
+        if let Some(pref) = self.continue_with_setting().agent()
+            && Some(pref) != current
+            && is_ready(pref)
+        {
+            return Some(pref);
+        }
+        let mut ready: Vec<Agent> = self
+            .tool_views()
+            .iter()
+            .filter_map(|t| {
+                let a = t.tool.known()?;
+                let ok = matches!(
+                    t.connection.known(),
+                    Some(ConnectionWord::Connected | ConnectionWord::WaitingFirstEvent)
+                );
+                (ok && Some(a) != current).then_some(a)
+            })
+            .collect();
+        ready.sort_by_key(|a| a.label());
+        ready.into_iter().next()
+    }
+
     fn read_session_plan(&mut self, out: &mut Vec<Out>, session: &SessionId, now: Millis) {
         let g = self.ask(
             out,
@@ -1448,6 +1559,7 @@ impl AppModel {
                         provider.label()
                     ),
                     tag: "start-plan".into(),
+                    action: None,
                 });
             }
         }
@@ -1497,6 +1609,8 @@ impl AppModel {
                 self.read_repositories(&mut out, now);
                 self.read_projects(&mut out, now);
                 self.read_sessions_summary(&mut out, now);
+                self.read_machine_settings(&mut out, now);
+                self.read_stops(&mut out, now);
                 // A list or history asked while the core was away was never answered.
                 let lists: Vec<ProjectId> = self.files.lists.keys().cloned().collect();
                 for p in lists {
@@ -1560,6 +1674,9 @@ impl AppModel {
                 if !self.sessions_summary.is_waiting() {
                     self.read_sessions_summary(&mut out, now);
                 }
+                if !self.stops.is_waiting() {
+                    self.read_stops(&mut out, now);
+                }
             }
             Msg::Tick { now } => {
                 self.now = now;
@@ -1589,6 +1706,9 @@ impl AppModel {
                     if !self.sessions_summary.is_waiting() {
                         self.read_sessions_summary(&mut out, now);
                     }
+                    if !self.stops.is_waiting() {
+                        self.read_stops(&mut out, now);
+                    }
                     if let Screen::Work(w) = &self.screen
                         && let Continue::Waiting { takeover, .. } = &w.cont
                     {
@@ -1614,6 +1734,9 @@ impl AppModel {
                 if matches!(section, Section::Tools | Section::Settings) {
                     // A sign-in made with the command shows when Providers or Settings opens.
                     self.read_account(&mut out);
+                }
+                if section == Section::Settings && !self.machine_settings.is_waiting() {
+                    self.read_machine_settings(&mut out, now);
                 }
                 if section == Section::Settings && self.settings_tab == SettingsTab::Policies {
                     self.ensure_settings_repo(&mut out, now);
@@ -1702,10 +1825,16 @@ impl AppModel {
                 } else {
                     Section::Now
                 };
+                let current = self
+                    .rows()
+                    .into_iter()
+                    .find(|r| r.session == session)
+                    .and_then(|r| r.session_view.agent.known());
+                let preselected = self.default_continue_tool(current);
                 let sid = session.clone();
                 self.screen = Screen::Work(WorkScreen {
                     session,
-                    cont: Continue::Picking { tool: None },
+                    cont: Continue::Picking { tool: preselected },
                     tab: WorkTab::Handover,
                     return_to,
                     plan: Load::Idle,
@@ -1717,10 +1846,24 @@ impl AppModel {
                 self.read_session_workspace(&mut out, &sid, now);
             }
             Msg::SetWorkTab(tab) => {
+                let preselected = if tab == WorkTab::Handover {
+                    if let Screen::Work(w) = &self.screen {
+                        let current = self
+                            .rows()
+                            .into_iter()
+                            .find(|r| r.session == w.session)
+                            .and_then(|r| r.session_view.agent.known());
+                        self.default_continue_tool(current)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 if let Screen::Work(w) = &mut self.screen {
                     w.tab = tab;
                     if tab == WorkTab::Handover && w.cont == Continue::Closed {
-                        w.cont = Continue::Picking { tool: None };
+                        w.cont = Continue::Picking { tool: preselected };
                     }
                 }
             }
@@ -1738,32 +1881,145 @@ impl AppModel {
                 });
             }
             Msg::OpenContinue => {
+                let preselected = if let Screen::Work(w) = &self.screen {
+                    let current = self
+                        .rows()
+                        .into_iter()
+                        .find(|r| r.session == w.session)
+                        .and_then(|r| r.session_view.agent.known());
+                    self.default_continue_tool(current)
+                } else {
+                    None
+                };
                 if let Screen::Work(w) = &mut self.screen {
                     w.tab = WorkTab::Handover;
                 }
                 self.move_continue(ContinueMove::Open);
+                if let Some(tool) = preselected
+                    && let Screen::Work(w) = &self.screen
+                    && matches!(w.cont, Continue::Picking { tool: None })
+                {
+                    self.move_continue(ContinueMove::Pick(tool));
+                }
             }
             Msg::PickTool(tool) => self.move_continue(ContinueMove::Pick(tool)),
             Msg::Continue { takeover, now: _ } => self.start_continue(&mut out, takeover),
-            Msg::OpenTerminal => {
-                if let Screen::Work(w) = &self.screen
-                    && let Continue::Waiting { tool, takeover, .. } = &w.cont
-                {
-                    let folder = self
-                        .repo_of(&w.session)
-                        .and_then(|r| self.folder(&r).map(str::to_owned))
-                        .unwrap_or_else(|| "~".into());
-                    out.push(Out::OpenTerminal {
-                        folder,
-                        command: continue_command(&takeover.item, *tool),
+            Msg::StartLocalContinue { now } => {
+                self.now = now;
+                self.start_local_continue(&mut out, None, now);
+            }
+            Msg::QuickContinue { session, tool, now } => {
+                self.now = now;
+                let already_open = matches!(&self.screen, Screen::Work(w) if w.session == session);
+                if !already_open {
+                    let return_to = match &self.screen {
+                        Screen::Section(Section::History) => Section::History,
+                        Screen::Work(w) => w.return_to,
+                        _ => Section::Now,
+                    };
+                    let current = self
+                        .rows()
+                        .into_iter()
+                        .find(|r| r.session == session)
+                        .and_then(|r| r.session_view.agent.known());
+                    let preselected = tool.or_else(|| self.default_continue_tool(current));
+                    let sid = session.clone();
+                    self.screen = Screen::Work(WorkScreen {
+                        session,
+                        cont: Continue::Picking { tool: preselected },
+                        tab: WorkTab::Handover,
+                        return_to,
+                        plan: Load::Idle,
+                        workspace: Load::Idle,
                     });
-                    self.move_continue(ContinueMove::TerminalOpened);
+                    self.read_wanted_lists(&mut out, now);
+                    self.read_session_plan(&mut out, &sid, now);
+                    self.read_session_workspace(&mut out, &sid, now);
+                } else if let Screen::Work(w) = &mut self.screen {
+                    w.tab = WorkTab::Handover;
+                    if let Some(t) = tool {
+                        w.cont = Continue::Picking { tool: Some(t) };
+                    }
+                }
+                if let Some(t) = tool {
+                    self.start_local_continue(&mut out, Some(t), now);
+                }
+            }
+            Msg::TerminalOpened => {
+                self.move_continue(ContinueMove::TerminalOpened);
+            }
+            Msg::SetContinueWith { choice, now } => {
+                self.now = now;
+                if self.connection.may_write() && !self.settings_save_busy {
+                    let (seen_version, team_features, share_counts) =
+                        match self.machine_settings.data() {
+                            Some(s) => (
+                                s.version,
+                                s.team_features.known().unwrap_or(TeamFeatures::Off),
+                                s.share_counts.known().unwrap_or(ShareCounts::Off),
+                            ),
+                            None => (0, TeamFeatures::Off, ShareCounts::Off),
+                        };
+                    self.settings_save_busy = true;
+                    self.settings_save_error = None;
+                    let body = MachineSettingsChange {
+                        seen_version,
+                        continue_with: choice.into(),
+                        team_features: team_features.into(),
+                        share_counts: share_counts.into(),
+                    };
+                    self.ask(
+                        &mut out,
+                        Target::MachineSettingsChange,
+                        "local_settings_change",
+                        &[],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
+            Msg::DismissStop { stop, now } => {
+                self.now = now;
+                if self.connection.may_write() {
+                    self.ask(
+                        &mut out,
+                        Target::StopDrop(stop.clone()),
+                        "local_stop_drop",
+                        &[stop.as_str()],
+                        None,
+                    );
+                }
+            }
+            Msg::OpenTerminal => {
+                if let Screen::Work(w) = &self.screen {
+                    match &w.cont {
+                        Continue::Waiting { tool, takeover, .. } => {
+                            let folder = self
+                                .repo_of(&w.session)
+                                .and_then(|r| self.folder(&r).map(str::to_owned))
+                                .unwrap_or_else(|| "~".into());
+                            out.push(Out::OpenTerminal {
+                                folder,
+                                command: continue_command(&takeover.item, *tool),
+                            });
+                            self.move_continue(ContinueMove::TerminalOpened);
+                        }
+                        Continue::Launched { script, folder, .. } => {
+                            out.push(Out::OpenTerminal {
+                                folder: folder.clone(),
+                                command: launch_script_command(script),
+                            });
+                            self.move_continue(ContinueMove::TerminalOpened);
+                        }
+                        _ => {}
+                    }
                 }
             }
             Msg::CancelContinue { now: _ } => {
                 if let Screen::Work(w) = &self.screen {
                     match &w.cont {
-                        Continue::Picking { .. } => {
+                        Continue::Picking { .. }
+                        | Continue::Launched { .. }
+                        | Continue::Failed { .. } => {
                             self.move_continue(ContinueMove::Close);
                         }
                         Continue::Waiting { takeover, .. } => {
@@ -2758,6 +3014,45 @@ impl AppModel {
         });
     }
 
+    fn start_local_continue(
+        &mut self,
+        out: &mut Vec<Out>,
+        explicit_tool: Option<Agent>,
+        _now: Millis,
+    ) {
+        let Screen::Work(w) = &self.screen else {
+            return;
+        };
+        if !self.connection.may_write() || w.cont.busy() {
+            return;
+        }
+        let Some(tool) = explicit_tool.or_else(|| w.cont.tool()) else {
+            return;
+        };
+        let session = w.session.clone();
+        let req = match self.open_stop_for(&session) {
+            Some(stop) => ContinueStart::Stop {
+                stop: stop.id.clone(),
+                with: tool.into(),
+            },
+            None => ContinueStart::Session {
+                session,
+                with: tool.into(),
+            },
+        };
+        let g = self.ask(
+            out,
+            Target::ContinueStart,
+            "local_continue_start",
+            &[],
+            Some(serde_json::to_value(req).expect("JSON")),
+        );
+        self.move_continue(ContinueMove::StartLocal {
+            tool,
+            generation: g,
+        });
+    }
+
     /// An answer (or a lost request) reaches what asked for it.
     fn settle(
         &mut self,
@@ -2783,14 +3078,25 @@ impl AppModel {
             Target::Board(repo) => {
                 let r = parse::<Board>(result).map_err(|(f, _)| f);
                 let load = self.boards.remove(&repo).unwrap_or_default();
-                let first = load.data().is_none();
                 let load = load.answer(id, r, now);
-                if load.generation() == id
+                let taken_over_at = if load.generation() == id
                     && let Some(board) = load.data()
-                {
-                    self.notice(out, board, first);
-                }
+                    && let Screen::Work(w) = &self.screen
+                    && matches!(
+                        w.cont,
+                        Continue::Launched { .. } | Continue::StartingLocal { .. }
+                    )
+                    && board.sessions.iter().any(|s| {
+                        s.id == w.session && s.word.known() == Some(SessionWord::TakenOver)
+                    }) {
+                    Some(board.server_time)
+                } else {
+                    None
+                };
                 self.boards.insert(repo, load);
+                if let Some(at) = taken_over_at {
+                    self.move_continue(ContinueMove::SessionContinued { at });
+                }
             }
             Target::Preview => {
                 let r = parse::<One<SetupPreviewView>>(result)
@@ -3227,31 +3533,193 @@ impl AppModel {
                     self.repo_manage_error = Some(f.message);
                 }
             },
+            Target::Stops => {
+                let r = parse::<LocalStops>(result).map_err(|(f, _)| f);
+                self.stops = std::mem::take(&mut self.stops).answer(id, r, now);
+                if self.stops.generation() == id {
+                    let continued_at = self.stops.data().and_then(|list| {
+                        let Screen::Work(w) = &self.screen else {
+                            return None;
+                        };
+                        if !matches!(
+                            w.cont,
+                            Continue::Launched { .. } | Continue::StartingLocal { .. }
+                        ) {
+                            return None;
+                        }
+                        list.stops
+                            .iter()
+                            .find(|s| {
+                                s.session == w.session
+                                    && s.state.known() == Some(StopState::Continued)
+                            })
+                            .map(|s| s.ended_at.unwrap_or(list.server_time))
+                    });
+                    if let Some(at) = continued_at {
+                        self.move_continue(ContinueMove::SessionContinued { at });
+                    }
+                    self.notify_stops(out);
+                }
+            }
+            Target::StopNotified(stop_id) => {
+                self.notifying_stops.remove(&stop_id);
+                if let Ok(one) = parse::<One<StopView>>(result)
+                    && let Some(stops) = self.stops.data_mut()
+                    && let Some(existing) = stops.stops.iter_mut().find(|s| s.id == stop_id)
+                {
+                    *existing = one.view;
+                }
+            }
+            Target::StopDrop(_) => {
+                if result.is_ok() && self.connection.may_write() {
+                    self.read_stops(out, now);
+                }
+            }
+            Target::MachineSettings => {
+                let r = parse::<MachineSettings>(result).map_err(|(f, _)| f);
+                self.machine_settings =
+                    std::mem::take(&mut self.machine_settings).answer(id, r, now);
+                if self.machine_settings.generation() == id {
+                    self.notify_stops(out);
+                }
+            }
+            Target::MachineSettingsChange => {
+                self.settings_save_busy = false;
+                match parse::<MachineSettings>(result) {
+                    Ok(saved) => {
+                        self.settings_save_error = None;
+                        self.machine_settings = Load::Shown(crate::load::Shown {
+                            data: saved,
+                            at: now,
+                            generation: id,
+                        });
+                    }
+                    Err((f, current)) => {
+                        if let Some(Current::MachineSettings(fresh)) = current {
+                            self.machine_settings = Load::Shown(crate::load::Shown {
+                                data: fresh,
+                                at: now,
+                                generation: id,
+                            });
+                        }
+                        self.settings_save_error = Some(f.message);
+                    }
+                }
+            }
+            Target::ContinueStart => match parse::<ContinueStarted>(result) {
+                Ok(started) => {
+                    let folder = started.folder.clone();
+                    let command = launch_script_command(&started.script);
+                    self.move_continue(ContinueMove::LocalStarted {
+                        generation: id,
+                        result: Ok(started),
+                    });
+                    out.push(Out::OpenTerminal { folder, command });
+                    if self.connection.may_write() {
+                        self.read_stops(out, now);
+                        if let Screen::Work(w) = &self.screen
+                            && let Some(repo) = self.repo_of(&w.session)
+                        {
+                            self.read_board(out, repo, now);
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.move_continue(ContinueMove::LocalStarted {
+                        generation: id,
+                        result: Err(refused(err)),
+                    });
+                }
+            },
         }
     }
 
-    /// A notification when a session stops or goes quiet while the app runs. Not for normal
-    /// turns, and not for what was already so when the board was first read.
-    fn notice(&mut self, out: &mut Vec<Out>, board: &Board, first: bool) {
-        for s in &board.sessions {
-            let word = s.word.as_str().to_owned();
-            let before = self.seen_words.insert(s.id.clone(), word.clone());
-            let alarming = matches!(
-                s.word.known(),
-                Some(SessionWord::Stopped | SessionWord::Quiet)
-            );
-            if first || !alarming || before.as_deref() == Some(word.as_str()) {
+    /// Emits one system notification per open unnotified stop reported by the core, then records
+    /// `notified_at` in the core via `local_stop_notified` so restarts never notify twice.
+    fn notify_stops(&mut self, out: &mut Vec<Out>) {
+        if self.machine_settings.is_waiting() {
+            return;
+        }
+        let Some(stops) = self.stops.data().map(|l| l.stops.clone()) else {
+            return;
+        };
+        let pref = self.continue_with_setting();
+        let all_rows = self.rows();
+        let names = self.project_names();
+        for stop in stops {
+            let Some(state) = stop.state.known() else {
+                continue;
+            };
+            if !should_notify(state, stop.notified_at.map(Into::into)) {
                 continue;
             }
-            let row = rows([board], self.offset, &self.project_names())
-                .into_iter()
-                .find(|r| r.session == s.id)
-                .expect("the session's row");
+            if !self.notifying_stops.insert(stop.id.clone()) {
+                continue;
+            }
+            let agent = crate::now::agent_name(&stop.agent);
+            let place = names
+                .get(&stop.repository)
+                .cloned()
+                .or_else(|| {
+                    all_rows
+                        .iter()
+                        .find(|r| r.session == stop.session)
+                        .map(|r| r.project.clone())
+                })
+                .or_else(|| {
+                    self.repositories.data().and_then(|list| {
+                        list.repositories
+                            .iter()
+                            .find(|r| r.repository.id == stop.repository)
+                            .map(|r| r.repository.name.clone())
+                    })
+                })
+                .unwrap_or_else(|| "your project".into());
+            let at = hh_mm(stop.stopped_at.into(), self.offset);
+            let (title, body) = match stop.kind.known() {
+                Some(StopKind::Limit) => (
+                    format!("{agent} stopped at its usage limit"),
+                    format!("{agent} stopped at its usage limit at {at} in {place}."),
+                ),
+                Some(StopKind::Billing) => (
+                    format!("{agent} stopped for billing"),
+                    format!("{agent} stopped for billing at {at} in {place}."),
+                ),
+                Some(StopKind::Error) => (
+                    format!("{agent} stopped with an error"),
+                    format!("{agent} stopped with an error at {at} in {place}."),
+                ),
+                Some(StopKind::LeaseRanOut) => (
+                    format!("{agent} went quiet"),
+                    format!("{agent} went quiet at {at} in {place}."),
+                ),
+                None => (
+                    format!("{agent} stopped"),
+                    format!("{agent} stopped at {at} in {place}."),
+                ),
+            };
+            let action = match pref.agent() {
+                Some(target) if Some(target) != stop.agent.known() => Some((
+                    format!("continue:{}", target.as_str()),
+                    format!("Continue in {}", target.label()),
+                )),
+                _ => Some(("continue:ask".into(), "Continue…".into())),
+            };
             out.push(Out::Notify {
-                title: format!("{}: {}", row.tool, row.style.word),
-                body: row.title.clone(),
-                tag: s.id.0.clone(),
+                title,
+                body,
+                tag: stop.session.0.clone(),
+                action,
             });
+            if self.connection.may_write() {
+                self.ask(
+                    out,
+                    Target::StopNotified(stop.id.clone()),
+                    "local_stop_notified",
+                    &[stop.id.as_str()],
+                    None,
+                );
+            }
         }
     }
 }

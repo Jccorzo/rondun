@@ -205,6 +205,13 @@ pub fn avatar_well(dark: bool) -> Hsla {
     c
 }
 
+/// Restrained stop-accent border for Hero Stopped callout cards.
+pub fn stop_rim(pal: &Palette) -> Hsla {
+    let mut c = color(pal.stop);
+    c.a = if pal.dark { 0.42 } else { 0.30 };
+    c
+}
+
 /// Translucent modal backdrop over the window.
 pub fn backdrop(dark: bool) -> Hsla {
     let mut bg = color(if dark { 0x040507 } else { 0x0f141c });
