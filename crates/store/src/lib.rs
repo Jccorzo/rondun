@@ -524,6 +524,11 @@ mod stop_tests {
         db.apply_event(&e, T0).unwrap();
         assert_eq!(db.open_stops(T0).unwrap().len(), 1);
         db.apply_event(&event(HookEvent::End, 4), T0).unwrap();
+        let open = db.open_stops(T0).unwrap();
+        assert_eq!(open.len(), 1);
+        assert!(db.drop_stop(open[0].id.as_str(), T0).unwrap());
+        db.apply_event(&event(HookEvent::End, 5), T0).unwrap();
+        db.sweep_stops(T0).unwrap();
         assert!(db.open_stops(T0).unwrap().is_empty());
     }
 }
