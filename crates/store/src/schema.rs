@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 9;
+pub const VERSION: i64 = 10;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -36,7 +36,96 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (7, version_plan_items),
     (8, version_teams_and_workspace_access),
     (9, version_tool_heartbeats),
+    (10, version_continue),
 ];
+
+/// Version 10 adds stops and settings without rewriting session or takeover history.
+pub fn version_continue() -> String {
+    use rules::{fence, launch, ledger, settings, stop};
+    format!(
+        r#"
+ALTER TABLE takeovers ADD COLUMN stop_old TEXT NOT NULL DEFAULT 'none' {old};
+ALTER TABLE takeovers ADD COLUMN tests_seen_at INTEGER;
+
+CREATE TABLE stops (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions ON DELETE CASCADE,
+  source_seq INTEGER NOT NULL,
+  kind TEXT NOT NULL {kind},
+  state TEXT NOT NULL {state},
+  stopped_at INTEGER NOT NULL,
+  notified_at INTEGER,
+  ended_at INTEGER,
+  takeover_id TEXT REFERENCES takeovers,
+  CHECK ((state = 'open') = (ended_at IS NULL)),
+  CHECK ((state = 'continued') = (takeover_id IS NOT NULL)),
+  UNIQUE(session_id, source_seq)
+) STRICT;
+CREATE UNIQUE INDEX stops_one_open ON stops(session_id) WHERE state = 'open';
+
+CREATE TABLE launches (
+  id TEXT PRIMARY KEY,
+  takeover_id TEXT NOT NULL REFERENCES takeovers ON DELETE CASCADE,
+  agent TEXT NOT NULL {agent},
+  folder TEXT NOT NULL,
+  fenced INTEGER NOT NULL CHECK (fenced IN (0,1)),
+  state TEXT NOT NULL {launch},
+  session_id TEXT REFERENCES sessions,
+  socket TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  first_tool_at INTEGER,
+  ended_at INTEGER,
+  CHECK ((state = 'ended') = (ended_at IS NOT NULL)),
+  CHECK (first_tool_at IS NULL OR session_id IS NOT NULL)
+) STRICT;
+CREATE UNIQUE INDEX launches_one_active ON launches(takeover_id) WHERE state != 'ended';
+
+CREATE TABLE tallies (
+  week TEXT NOT NULL,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  kind TEXT NOT NULL {tally},
+  n INTEGER NOT NULL CHECK(n >= 0),
+  PRIMARY KEY(week, repository_id, kind)
+) STRICT;
+
+CREATE TABLE machine_settings (
+  id INTEGER PRIMARY KEY CHECK (id=1),
+  continue_with TEXT NOT NULL {tool},
+  team_features TEXT NOT NULL {team},
+  share_counts TEXT NOT NULL {share},
+  pilot_phase TEXT NOT NULL {phase},
+  version INTEGER NOT NULL CHECK(version>=0)
+) STRICT;
+INSERT INTO machine_settings VALUES (1,'{with}','{features}','{counts}','{pilot}',0);
+
+CREATE TABLE fence_probes (
+  agent TEXT PRIMARY KEY {agent},
+  tool_version TEXT NOT NULL,
+  os TEXT NOT NULL,
+  result TEXT NOT NULL {support},
+  refusal TEXT {refusal},
+  checked_at INTEGER NOT NULL,
+  CHECK ((result = 'refused') = (refusal IS NOT NULL))
+) STRICT;
+"#,
+        old = check_in::<launch::StopOld>("stop_old"),
+        kind = check_in::<stop::StopKind>("kind"),
+        state = check_in::<stop::StopState>("state"),
+        agent = check_in::<Agent>("agent"),
+        launch = check_in::<launch::LaunchState>("state"),
+        tally = check_in::<ledger::TallyKind>("kind"),
+        tool = check_in::<settings::ContinueWith>("continue_with"),
+        team = check_in::<settings::TeamFeatures>("team_features"),
+        share = check_in::<settings::ShareCounts>("share_counts"),
+        phase = check_in::<settings::PilotPhase>("pilot_phase"),
+        with = settings::ContinueWith::default(),
+        features = settings::TeamFeatures::default(),
+        counts = settings::ShareCounts::default(),
+        pilot = settings::PilotPhase::default(),
+        support = check_in::<fence::FenceSupport>("result"),
+        refusal = check_in_or_null::<fence::FenceRefusal>("refusal")
+    )
+}
 
 /// The SQL that makes version 9 from version 8: last seen hook event per provider, recorded even
 /// when a hook fires outside a tracked repository.
@@ -1223,6 +1312,17 @@ INSERT INTO session_project_access (session_id, project_id, path, access, source
             r#"
 INSERT INTO tool_heartbeats (agent, last_event_at)
   VALUES ('antigravity', 500);
+"#,
+        ),
+        (
+            10,
+            r#"
+INSERT INTO stops (id, session_id, source_seq, kind, state, stopped_at)
+  VALUES ('stop-1', 'sess-paused', 1, 'limit', 'open', 500);
+INSERT INTO launches (id,takeover_id,agent,folder,fenced,state,socket,started_at)
+  VALUES ('launch-1','take-1','codex','/work',1,'preparing','socket',500);
+INSERT INTO tallies VALUES ('2026-W53','repo-team','edit_warning',2);
+INSERT INTO fence_probes VALUES ('codex','1','test','refused','probe_failed',500);
 "#,
         ),
     ];
