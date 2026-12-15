@@ -218,11 +218,7 @@ fn claude_like(
         "Stop" => Ok(HookEvent::TurnDone),
         "StopFailure" => {
             let error = text(v, &["error"]).unwrap_or_default();
-            ev.pause = Some(match error {
-                "rate_limit" => PauseReason::RateLimit,
-                "billing_error" => PauseReason::Billing,
-                _ => PauseReason::Error,
-            });
+            ev.pause = Some(failure(error));
             Ok(HookEvent::TurnFailed)
         }
         // Codex: a model request that failed for a limit or billing ends the turn. Other
@@ -479,4 +475,50 @@ fn first<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
         .first()?
         .as_str()
         .filter(|s| !s.is_empty())
+}
+
+fn failure(error: &str) -> PauseReason {
+    match error {
+        "rate_limit" => PauseReason::RateLimit,
+        "billing_error" => PauseReason::Billing,
+        _ => PauseReason::Error,
+    }
+}
+
+/// Headless Claude Code can exit before its StopFailure hook finishes. Only
+/// the last main-thread message in this session can supply the missed failure.
+pub fn claude_shutdown(session: &str, tail: &str) -> Option<(String, PauseReason)> {
+    for line in tail.lines().rev().filter(|l| !l.trim().is_empty()) {
+        let v: serde_json::Value = serde_json::from_str(line).ok()?;
+        if v["isSidechain"] == true {
+            continue;
+        }
+        match v["type"].as_str()? {
+            "assistant" if v["sessionId"] == session && v["isApiErrorMessage"] == true => {
+                let reason = failure(v["error"].as_str()?);
+                return (reason != PauseReason::Error)
+                    .then_some((v["uuid"].as_str()?.to_owned(), reason));
+            }
+            "user" | "assistant" => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+#[test]
+fn shutdown_reads_only_the_last_structured_error_in_this_session() {
+    let error = r#"{"type":"assistant","sessionId":"s","uuid":"u","isApiErrorMessage":true,"error":"rate_limit"}"#;
+    assert_eq!(
+        claude_shutdown("s", error),
+        Some(("u".into(), PauseReason::RateLimit))
+    );
+    assert_eq!(claude_shutdown("other", error), None);
+    for last in [
+        r#"{"type":"user","text":"rate_limit"}"#,
+        r#"{"type":"assistant","error":"rate_limit"}"#,
+        "{",
+    ] {
+        assert_eq!(claude_shutdown("s", &format!("{error}\n{last}")), None);
+    }
 }

@@ -18,7 +18,7 @@ pub mod redact;
 
 pub use answer::{Output, Reply, answer, carries_context, quiet};
 pub use detect::{Dialect, real_agent};
-pub use parse::{Parsed, parse};
+pub use parse::{Parsed, claude_shutdown, parse};
 pub use path::{PathStyle, ToolPath};
 pub use rules::session::Agent;
 
