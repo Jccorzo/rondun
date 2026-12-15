@@ -104,6 +104,12 @@ closed_list! {
     }
 }
 
+/// Some tools send an end hook immediately after a usage or billing failure.
+/// The process ended, but the person can still continue this session.
+pub fn ends_process_only(event: HookEvent, paused: Option<PauseReason>) -> bool {
+    event == HookEvent::End && matches!(paused, Some(PauseReason::RateLimit | PauseReason::Billing))
+}
+
 /// The session move a hook event makes, if any. `before_edit` changes nothing; it only asks
 /// for a verdict. `turn_failed` needs the reason the adapter read (unknown reasons are `error`).
 pub fn hook_move(event: HookEvent, reason: Option<PauseReason>) -> Option<SessionMove> {
@@ -401,6 +407,16 @@ mod handle_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_limit_or_billing_pause_outlives_the_tool() {
+        for reason in [PauseReason::RateLimit, PauseReason::Billing] {
+            assert!(ends_process_only(HookEvent::End, Some(reason)));
+            assert!(!ends_process_only(HookEvent::Prompt, Some(reason)));
+        }
+        assert!(!ends_process_only(HookEvent::End, Some(PauseReason::Error)));
+        assert!(!ends_process_only(HookEvent::End, None));
+    }
+
     use super::*;
     use crate::ClosedList;
 
