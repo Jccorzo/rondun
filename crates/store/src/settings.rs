@@ -1,0 +1,79 @@
+//! A stale save returns the current choices read inside the same transaction.
+use crate::{Result, Store};
+use api::local::{MachineSettings, MachineSettingsChange};
+use rules::{ClosedList, Code, Millis, Refusal, settings::*};
+use rusqlite::{Transaction, params};
+
+fn read(tx: &Transaction<'_>) -> Result<MachineSettings> {
+    let mut stmt=tx.prepare("SELECT version, continue_with, team_features, share_counts, pilot_phase FROM machine_settings WHERE id=1")?;
+    let mut rows = stmt.query([])?;
+    let r = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    Ok(MachineSettings {
+        version: r.get(0)?,
+        continue_with: r.get::<_, String>(1)?.parse::<ContinueWith>()?.into(),
+        team_features: r.get::<_, String>(2)?.parse::<TeamFeatures>()?.into(),
+        share_counts: r.get::<_, String>(3)?.parse::<ShareCounts>()?.into(),
+        pilot_phase: r.get::<_, String>(4)?.parse::<PilotPhase>()?.into(),
+    })
+}
+
+impl Store {
+    pub fn settings(&mut self, now: Millis) -> Result<MachineSettings> {
+        self.read(now, read)
+    }
+
+    pub fn change_settings(
+        &mut self,
+        change: &MachineSettingsChange,
+        now: Millis,
+    ) -> Result<std::result::Result<MachineSettings, Box<api::ErrorBody>>> {
+        self.write(now, |tx| {
+            let n = tx.execute(
+                "UPDATE machine_settings SET continue_with=?1,team_features=?2,
+                share_counts=?3,version=version+1 WHERE id=1 AND version=?4",
+                params![
+                    change.continue_with.0.as_str(),
+                    change.team_features.0.as_str(),
+                    change.share_counts.0.as_str(),
+                    change.seen_version
+                ],
+            )?;
+            let current = read(tx)?;
+            if n == 1 {
+                Ok(Ok(current))
+            } else {
+                Ok(Err(Box::new(api::ErrorBody::from_refusal(
+                    &Refusal::new(Code::Stale),
+                    Some(api::Current::MachineSettings(current)),
+                ))))
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+    #[test]
+    fn a_stale_settings_change_gets_409_with_the_current_row() {
+        let mut s = store();
+        let first = s.settings(T0).unwrap();
+        assert_eq!(first.share_counts.known(), Some(ShareCounts::Off));
+        let mut change = MachineSettingsChange {
+            seen_version: first.version,
+            continue_with: ContinueWith::Codex.into(),
+            team_features: TeamFeatures::Off.into(),
+            share_counts: ShareCounts::Off.into(),
+        };
+        let saved = s.change_settings(&change, T0).unwrap().unwrap();
+        change.share_counts = ShareCounts::On.into();
+        let err = s.change_settings(&change, T0).unwrap().unwrap_err();
+        assert_eq!(err.http_status(), 409);
+        assert_eq!(
+            err.current,
+            Some(api::Current::MachineSettings(saved.clone()))
+        );
+        assert_eq!(s.settings(T0).unwrap(), saved);
+    }
+}

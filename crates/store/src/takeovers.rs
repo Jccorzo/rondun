@@ -260,6 +260,12 @@ impl Store {
                     params![next.as_str(), now.0, old.id, old.state.as_str()],
                 )?;
             }
+            crate::stops::close(
+                tx,
+                &t.from_session,
+                rules::stop::StopMove::Continue { takeover: id },
+                now,
+            )?;
             // Its claim ends as `taken_over`; the new session gets the item with the same paths.
             let mut old_claim = None;
             if let Some((claim, holder_session, _)) = held
@@ -447,6 +453,31 @@ mod tests {
         n.agent = api::Word(Agent::Codex);
         let new = s.apply_event(&n, T0).unwrap().session.unwrap().id;
         (old, new, item)
+    }
+
+    #[test]
+    fn accepting_a_takeover_moves_the_open_stop_to_continued_in_the_same_write() {
+        let mut s = store();
+        let (old, new, item) = setup(&mut s);
+        let mut pause = event("old", HookEvent::TurnFailed, 5);
+        pause.reason = Some(api::Word(rules::session::PauseReason::RateLimit));
+        s.apply_event(&pause, T0).unwrap();
+        let offer = s
+            .offer_takeover(&item, &old, TakeoverReason::Limit, T0)
+            .unwrap();
+        assert_eq!(s.open_stops(T0).unwrap().len(), 1);
+        assert!(s.accept_takeover(&offer.id, &old, None, T0).is_err());
+        assert_eq!(s.open_stops(T0).unwrap().len(), 1);
+        s.accept_takeover(&offer.id, &new, None, T0).unwrap();
+        let row: (String, String, i64) = s
+            .conn()
+            .query_row(
+                "SELECT state,takeover_id,ended_at FROM stops WHERE session_id=?1",
+                [old],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("continued".into(), offer.id, T0.0));
     }
 
     #[test]

@@ -27,6 +27,8 @@ pub mod github;
 pub mod handoff;
 pub mod item;
 pub mod job;
+pub mod launch;
+pub mod ledger;
 pub mod message;
 pub mod note;
 pub mod people;
@@ -204,6 +206,9 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<note::NoteWord>(),
         info::<handoff::HandoffState>(),
         info::<job::JobState>(),
+        info::<launch::LaunchState>(),
+        info::<launch::StopOld>(),
+        info::<ledger::TallyKind>(),
         info::<github::GateVerdict>(),
         info::<github::InstallationState>(),
         info::<github::GateSetup>(),

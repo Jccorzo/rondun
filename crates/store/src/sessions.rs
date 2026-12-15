@@ -533,9 +533,11 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         }
     }
 
+    let session = get(tx, &id)?;
+    crate::stops::observe(tx, &session, now)?;
     Ok(EventAnswer {
         outcome: EventOutcome::Applied,
-        session: Some(get(tx, &id)?),
+        session: Some(session),
         item,
         verdict,
         context,
