@@ -529,7 +529,7 @@ pub fn utc_minute(at: Millis) -> String {
 }
 
 /// `2026-12-13T15:02:00.123Z` (or with an offset such as `+01:00`) as milliseconds.
-fn parse_time(text: &str) -> Option<Millis> {
+pub(crate) fn parse_time(text: &str) -> Option<Millis> {
     let b = text.as_bytes();
     if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b' ') {
         return None;

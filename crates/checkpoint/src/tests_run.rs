@@ -231,12 +231,121 @@ pub fn last_test<'a>(
         })
 }
 
+/// Read at most the last MiB, never before the accepted session's initial byte offset.
+/// When there is no offset, require a timestamp on the command itself.
+pub fn after_accept(
+    agent: rules::session::Agent,
+    path: &std::path::Path,
+    offset: Option<u64>,
+    accepted: rules::Millis,
+    now: rules::Millis,
+) -> Option<TestRun> {
+    use rules::session::Agent;
+    use std::io::{Read, Seek, SeekFrom};
+    const LIMIT: u64 = 1024 * 1024;
+    if !path.is_absolute() || !path.is_file() {
+        return None;
+    }
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = offset.unwrap_or(0).max(len.saturating_sub(LIMIT));
+    if start >= len {
+        return None;
+    }
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    f.take(LIMIT).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let transcript = match agent {
+        Agent::ClaudeCode => crate::transcript::claude_code(&text),
+        Agent::Codex => crate::transcript::codex(&text),
+        Agent::Cursor => crate::transcript::grok(&text),
+        Agent::Antigravity => return None,
+    };
+    let commands = transcript.commands();
+    let valid = commands.iter().filter(|c| {
+        match c.at.as_deref().and_then(crate::session_plan::parse_time) {
+            Some(t) => {
+                // Grok records whole seconds. Its offset distinguishes earlier calls in that second.
+                let since = if agent == Agent::Cursor && offset.is_some() {
+                    rules::Millis(accepted.0.div_euclid(1000) * 1000)
+                } else {
+                    accepted
+                };
+                t >= since && t <= now
+            }
+            None => offset.is_some() && c.at.is_none(),
+        }
+    });
+    last_test(valid.map(|c| {
+        (
+            c.command.as_str(),
+            c.exit,
+            c.output.as_str(),
+            c.at.as_deref(),
+        )
+    }))
+    .filter(|run| run.verdict != Verdict::Unknown)
+}
+
+/// Require the failing names as well as the verdict. Zero failures is a passing summary.
+pub fn check_restatement(run: &TestRun, tests: &str) -> Result<(), String> {
+    let lower = tests.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mentions = |terms: &[&str]| {
+        words.iter().enumerate().any(|(i, w)| {
+            terms.contains(w) && (i == 0 || !matches!(words[i - 1], "0" | "no" | "not"))
+        })
+    };
+    let failed = mentions(&[
+        "fail", "failed", "failure", "failures", "failing", "fails", "error", "errors",
+    ]);
+    let passed = mentions(&[
+        "ok",
+        "pass",
+        "passed",
+        "passes",
+        "passing",
+        "green",
+        "successful",
+    ]);
+    match run.verdict {
+        Verdict::Failed if failed && run.failing.iter().all(|name| tests.contains(name)) => Ok(()),
+        Verdict::Passed if passed && !failed => Ok(()),
+        Verdict::Failed => {
+            let names = if run.failing.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " Failing tests include {}.",
+                    run.failing
+                        .iter()
+                        .take(8)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            Err(format!(
+                "The tests failed.{names} Correct the Tests section of restated.md before editing."
+            ))
+        }
+        Verdict::Passed => {
+            Err("The tests passed. Correct the Tests section of restated.md before editing.".into())
+        }
+        Verdict::Unknown => Err("Run the tests again with a visible result.".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_piped_run_with_exit_zero_still_fails() {
+    fn tests_piped_through_grep_are_read_from_output_not_exit_code() {
         // The takeover test's case: tests piped through grep, so the exit code was 0.
         let out = "test stats::json_output ... FAILED\n\u{1b}[31mtest stats::text_output ... FAILED\u{1b}[0m\ntest result: FAILED. 0 passed; 2 failed; 0 ignored";
         let run = last_test(
@@ -252,6 +361,26 @@ mod tests {
         assert_eq!(run.verdict, Verdict::Failed);
         assert_eq!(run.failing, ["stats::json_output", "stats::text_output"]);
         assert_eq!(run.exit, Some(0));
+    }
+
+    #[test]
+    fn a_restated_tests_part_that_says_passed_when_tests_failed_is_refused_once() {
+        let run =
+            last_test([("cargo test", Some(0), "test foo::count ... FAILED", None)].into_iter())
+                .unwrap();
+        for bad in [
+            "Pass.",
+            "all passed, 0 failed",
+            "failed elsewhere",
+            "not failed foo::count",
+        ] {
+            assert!(
+                check_restatement(&run, bad)
+                    .unwrap_err()
+                    .contains("foo::count")
+            );
+        }
+        assert!(check_restatement(&run, "2 passed, 1 failed (foo::count)").is_ok());
     }
 
     #[test]

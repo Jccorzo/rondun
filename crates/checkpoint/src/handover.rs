@@ -344,12 +344,12 @@ pub fn prompt(old_tool: &str, new_worktree: bool) -> String {
     format!(
         "Another coding agent ({old_tool}) started this work in this directory and was stopped before it finished. You are continuing it. {place} What it left for you is in `{DIR}/`: read every file there first (summary.md, then commands.md and conversation.md). Read {PLAN_FILE} before anything else, if it is there.
 
-When started with `{DIR}/start.sh`, other tools' folders are closed.
+Use the tool's usual permissions. Work in this checkout and leave other tools' private folders alone.
 
 Before you change any file:
 1. Write `{DIR}/{RESTATED}` with these headings: `## Goal`, `## Plan`, `## Done`, `## Failed`, `## Next`, `## Tests`. Under them put the goal, which steps of the plan are left, in your words, and what you would change (only when {PLAN_FILE} is there), what is done, what failed, and what is next, with every requirement you know of, including each one from the person's messages.
 2. Run the tests, and under `## Tests` write the result as their output shows it (not the exit code).
-Edits to other files are refused until that file is complete.
+Give the verdict and name each failing test. The edit hook checks the new session's test output. For Antigravity and the Grok Build desktop app, only the restatement can be checked.
 
 Then finish the work. Don't commit and don't push unless the person's messages say to. Don't look for the stopped agent's own files or settings outside this folder: what it left for you is in `{DIR}/`. At the end, say what you did, and name anything you were unsure about or had to guess."
     )
