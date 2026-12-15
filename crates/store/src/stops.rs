@@ -87,6 +87,37 @@ impl Store {
         })
     }
 
+    pub fn stop(&mut self, id: &str, now: Millis) -> Result<api::views::StopView> {
+        self.read(now, |tx| {
+            let mut q = tx.prepare(
+                "SELECT s.id,s.session_id,a.repository_id,a.agent,s.kind,s.state,
+                        s.stopped_at,s.notified_at,s.ended_at,s.takeover_id
+                 FROM stops s JOIN sessions a ON a.id=s.session_id WHERE s.id=?1",
+            )?;
+            let mut rows = q.query([id])?;
+            let Some(r) = rows.next()? else {
+                return Err(
+                    rules::Refusal::with_message(rules::Code::NotFound, "No such stop.").into(),
+                );
+            };
+            Ok(api::views::StopView {
+                id: api::StopId(r.get(0)?),
+                session: api::SessionId(r.get(1)?),
+                repository: api::RepositoryId(r.get(2)?),
+                agent: r
+                    .get::<_, String>(3)?
+                    .parse::<rules::session::Agent>()?
+                    .into(),
+                kind: r.get::<_, String>(4)?.parse::<stop::StopKind>()?.into(),
+                state: r.get::<_, String>(5)?.parse::<StopState>()?.into(),
+                stopped_at: api::Time(r.get(6)?),
+                notified_at: r.get::<_, Option<i64>>(7)?.map(api::Time),
+                ended_at: r.get::<_, Option<i64>>(8)?.map(api::Time),
+                takeover: r.get::<_, Option<String>>(9)?.map(api::TakeoverId),
+            })
+        })
+    }
+
     pub fn open_stops(&mut self, now: Millis) -> Result<Vec<api::views::StopView>> {
         self.read(now,|tx|{
             let mut q=tx.prepare("SELECT s.id,s.session_id,a.repository_id,a.agent,s.kind,s.state,s.stopped_at,s.notified_at

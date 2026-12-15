@@ -170,10 +170,27 @@ mod unix {
             .args(cmd.get_args())
             .current_dir(&work);
         outer.env_clear();
-        for name in ["PATH", "LANG", "TERM", "USER", "SHELL"] {
+        for name in ["LANG", "TERM", "USER", "SHELL"] {
             if let Some(value) = std::env::var_os(name) {
                 outer.env(name, value);
             }
+        }
+        let mut path_entries: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|v| std::env::split_paths(&v).collect())
+            .unwrap_or_default();
+        for p in &s.allow_ro {
+            if p.metadata()
+                .is_ok_and(|m| m.is_file() && crate::is_executable(&m) == Some(true))
+                && let Some(parent) = p.parent()
+            {
+                let parent = parent.to_path_buf();
+                if !path_entries.contains(&parent) {
+                    path_entries.insert(0, parent);
+                }
+            }
+        }
+        if let Ok(joined) = std::env::join_paths(&path_entries) {
+            outer.env("PATH", joined);
         }
         for (k, v) in cmd.get_envs() {
             if let Some(v) = v {

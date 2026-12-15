@@ -100,6 +100,28 @@ impl Store {
         })
     }
 
+    /// An active (`preparing` or `running`) fenced launch for a takeover from `from_session`, if
+    /// one already exists.
+    pub fn active_launch_for_session(
+        &mut self,
+        from_session: &str,
+        now: Millis,
+    ) -> Result<Option<Launch>> {
+        self.read(now, |tx| {
+            let mut q = tx.prepare(
+                "SELECT l.id FROM launches l
+                 JOIN takeovers t ON t.id = l.takeover_id
+                 WHERE t.from_session = ?1 AND l.state != 'ended' AND l.fenced = 1
+                 ORDER BY l.started_at DESC LIMIT 1",
+            )?;
+            let mut rows = q.query([from_session])?;
+            match rows.next()? {
+                Some(r) => Ok(Some(get(tx, &r.get::<_, String>(0)?)?)),
+                None => Ok(None),
+            }
+        })
+    }
+
     /// The first start, session binding and takeover acceptance commit together.
     pub fn fenced_event(
         &mut self,

@@ -70,6 +70,35 @@ pub fn tool_process() -> Option<ProcessInfo> {
         .find(|p| !is_shell(&p.name))
 }
 
+/// Signal to deliver to a running process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessSignal {
+    Interrupt,
+    Terminate,
+}
+
+/// Outcome of [`stop_process`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// A running process matched `(pid, started)` and received the signal.
+    Signalled,
+    /// No running process matched `(pid, started)` (already exited or pid reused).
+    Gone,
+}
+
+/// Sends `signal` to `pid` only if it is still running with the exact start time `started`.
+pub fn stop_process(pid: u32, started: u64, signal: ProcessSignal) -> io::Result<StopOutcome> {
+    match process_info(pid) {
+        Some(p) if p.started == started => {}
+        _ => return Ok(StopOutcome::Gone),
+    }
+    match signal {
+        ProcessSignal::Interrupt => crate::sys::interrupt(pid)?,
+        ProcessSignal::Terminate => crate::sys::terminate(pid)?,
+    }
+    Ok(StopOutcome::Signalled)
+}
+
 /// Starts `cmd` detached, with no input or output, and returns its process id at once. Nothing
 /// waits for it.
 pub fn spawn_detached(cmd: &mut Command) -> io::Result<u32> {

@@ -50,7 +50,7 @@ pub use projects::{ProjectRow, ShortcutRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
 pub use setup::SetupChangeRow;
-pub use takeovers::{Restated, TakeoverRow};
+pub use takeovers::{PendingOldStop, Restated, TakeoverRow};
 pub use team::TeamCopy;
 pub use team_cache::{SessionAccessRow, TeamCacheRow};
 pub use tool_process::ToolProcess;

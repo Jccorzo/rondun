@@ -791,7 +791,6 @@ fn a_failed_probe_refuses_continue_with_its_reason() {
     std::fs::remove_dir_all(&w.sync_home).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn a_symlinked_tool_chain_and_tool_inside_own_home_pass_the_probe() {
     if platform::Os::current() != platform::Os::MacOs {
@@ -808,8 +807,8 @@ fn a_symlinked_tool_chain_and_tool_inside_own_home_pass_the_probe() {
     std::fs::write(&real_claude, "#!/bin/sh\necho 2.1.347\n").unwrap();
     platform::set_executable(&real_claude, true).unwrap();
     let mid = w.home.join(".local/share/claude/versions/2.1.347");
-    std::os::unix::fs::symlink("bundles/v1/claude", &mid).unwrap();
-    std::os::unix::fs::symlink(&mid, bin_dir.join("claude")).unwrap();
+    platform::make_link(Path::new("bundles/v1/claude"), &mid).unwrap();
+    platform::make_link(&mid, &bin_dir.join("claude")).unwrap();
 
     // 2. Symlink into the tool's own allow_rw folder (like Codex's ~/.local/bin/codex -> ~/.codex/...).
     let codex_bin = w.home.join(".codex/packages/bin");
@@ -817,7 +816,7 @@ fn a_symlinked_tool_chain_and_tool_inside_own_home_pass_the_probe() {
     let real_codex = codex_bin.join("codex");
     std::fs::write(&real_codex, "#!/bin/sh\necho codex-cli 0.177.4\n").unwrap();
     platform::set_executable(&real_codex, true).unwrap();
-    std::os::unix::fs::symlink(&real_codex, bin_dir.join("codex")).unwrap();
+    platform::make_link(&real_codex, &bin_dir.join("codex")).unwrap();
 
     let path = format!("{}:/usr/bin:/bin", bin_dir.display());
     for name in ["claude", "codex"] {
@@ -833,4 +832,115 @@ fn a_symlinked_tool_chain_and_tool_inside_own_home_pass_the_probe() {
         );
     }
     std::fs::remove_dir_all(&w.sync_home).unwrap();
+}
+
+#[tokio::test]
+async fn local_continue_start_restores_hands_over_and_reuses_running_launch() {
+    if platform::Os::current() != platform::Os::MacOs {
+        return;
+    }
+    let mut w = World::new("c3-start");
+    w.sync_home = short_home();
+    let old = FakeAgent::new(&w.home.join(".codex/sessions/work"), "codex-old");
+    let key = format!("path:{}", w.work.display());
+    let mut s = w.store();
+    let mut start_ev = event(&old, HookEvent::Start, 1, &key);
+    start_ev.agent = api::Word(Agent::Codex);
+    start_ev.folder = Some(w.work.to_string_lossy().into_owned());
+    let started = s.apply_event(&start_ev, now()).unwrap();
+    let old_id = started.session.unwrap().id;
+    let mut prompt_ev = event(&old, HookEvent::Prompt, 2, &key);
+    prompt_ev.agent = api::Word(Agent::Codex);
+    prompt_ev.prompt = Some("Implement the C3 handover plan".into());
+    prompt_ev.title = Some("Implement the C3 handover plan".into());
+    prompt_ev.folder = Some(w.work.to_string_lossy().into_owned());
+    let prompt_ans = s.apply_event(&prompt_ev, now()).unwrap();
+    // Session has NO item yet (never emitted edit paths).
+    assert!(prompt_ans.item.is_none());
+    let save = w.rondun(
+        &w.work,
+        &[
+            "checkpoint",
+            "save",
+            "--session",
+            &old_id,
+            "--agent",
+            "codex",
+        ],
+        &[],
+    );
+    assert!(save.status.success(), "{}", text(&save));
+
+    // Put a fake `claude` binary inside temp HOME/.local/bin so find_executable finds it.
+    let bin_dir = w.home.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let fake_claude = bin_dir.join("claude");
+    std::fs::write(&fake_claude, "#!/bin/sh\necho '2.1.347 (Claude Code)'\n").unwrap();
+    platform::set_executable(&fake_claude, true).unwrap();
+
+    // Point RONDUN_HOME and HOME to our test dirs via Folders.
+    let folders = platform::Folders::resolve(
+        platform::Os::current(),
+        &platform::Vars {
+            home: Some(w.home.clone()),
+            rondun_home: Some(w.sync_home.clone()),
+            user_id: Some("test".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    folders.create().unwrap();
+    // Copy the built rondun binary to folders.command() so verify_fence_for_launch finds it.
+    std::fs::create_dir_all(folders.command().parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_rondun"), folders.command()).unwrap();
+    platform::set_executable(&folders.command(), true).unwrap();
+
+    // Verify local_continue_start works for the item-less paused Codex session!
+    // Pre-seed a valid cached probe for fake claude in store so the test doesn't depend on outer HOME env.
+    s.record_probe(&store::probes::Probe {
+        agent: Agent::ClaudeCode,
+        version: "2.1.347 (Claude Code)".into(),
+        system: platform::fence::system_build(),
+        checked_at: now(),
+        result: Ok(()),
+    })
+    .unwrap();
+    let local = std::sync::Arc::new(local_core::stored::StoreLocal::new(s, now));
+    local.keep_files_in(folders.clone());
+
+    let req = api::local::ContinueStart::Session {
+        session: api::SessionId::new(&old_id),
+        with: api::Word(Agent::ClaudeCode),
+    };
+    let prev_home = std::env::var_os("HOME");
+    let prev_path = std::env::var_os("PATH");
+    // SAFETY: single-process nextest test binary runs each test in its own process.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("HOME", &w.home);
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()));
+    }
+    let first = local_core::continue_work::start_local(local.clone(), &folders, &req, now())
+        .expect("local_continue_start succeeds");
+    assert!(Path::new(&first.script).is_file());
+    assert!(
+        Path::new(&first.folder)
+            .join(".rondun/handoff/summary.md")
+            .is_file()
+    );
+    let second = local_core::continue_work::start_local(local.clone(), &folders, &req, now())
+        .expect("second click reuses running launch");
+    assert_eq!(first.launch, second.launch);
+    assert_eq!(first.folder, second.folder);
+    #[allow(unsafe_code)]
+    unsafe {
+        if let Some(h) = prev_home {
+            std::env::set_var("HOME", h);
+        }
+        if let Some(p) = prev_path {
+            std::env::set_var("PATH", p);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&first.folder);
+    let _ = std::fs::remove_dir_all(&w.sync_home);
 }

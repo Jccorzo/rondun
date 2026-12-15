@@ -514,23 +514,28 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         // A session that edits files gets a work item by itself (plan 01, "Work without a
         // ticket").
         if item.is_none() {
-            let stored: Option<String> =
-                tx.query_row("SELECT title FROM sessions WHERE id = ?1", [&id], |r| {
-                    r.get(0)
-                })?;
-            let title = stored.unwrap_or_else(|| format!("Work in {}", repo.name));
-            let new_item = crate::items::create_local(tx, &repo.id, &title, Some(&id), now)?;
-            if repo.home != Home::Machine {
-                // The team learns of the item before the claim that names it.
-                let body = api::requests::ChangeBody::ItemCreated {
-                    item: api::ItemId::new(&new_item),
-                    title: title.clone(),
-                };
-                outbox::enqueue_change(tx, &repo.id, &new_item, body, e.seq, Millis(e.at))?;
-            }
-            claims::take(tx, &new_item, &id, None, Surface::Agent, now)?;
-            item = Some(new_item);
+            item = Some(create_local_work_item(
+                tx,
+                &repo,
+                &id,
+                e.seq,
+                Millis(e.at),
+                now,
+            )?);
         }
+    }
+
+    // A session that stops (rate limit, billing, error) before editing also needs a work item
+    // so the person can continue it right away.
+    if to == SessionState::Paused && item.is_none() {
+        item = Some(create_local_work_item(
+            tx,
+            &repo,
+            &id,
+            e.seq,
+            Millis(e.at),
+            now,
+        )?);
     }
 
     let session = get(tx, &id)?;
@@ -544,6 +549,60 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
     })
 }
 
+fn create_local_work_item(
+    tx: &Transaction<'_>,
+    repo: &repositories::RepositoryRow,
+    session_id: &str,
+    seq: i64,
+    at: Millis,
+    now: Millis,
+) -> Result<String> {
+    let s = get(tx, session_id)?;
+    if !s.state.is_open() {
+        return Err(Refusal::new(Code::SessionOver).into());
+    }
+    let title = s
+        .title
+        .clone()
+        .unwrap_or_else(|| format!("Work in {}", repo.name));
+    let new_item = crate::items::create_local(tx, &repo.id, &title, Some(session_id), now)?;
+    if repo.home != Home::Machine {
+        let body = api::requests::ChangeBody::ItemCreated {
+            item: api::ItemId::new(&new_item),
+            title,
+        };
+        outbox::enqueue_change(tx, &repo.id, &new_item, body, seq, at)?;
+    }
+    if s.status.may_write() {
+        claims::take(tx, &new_item, session_id, None, Surface::Agent, now)?;
+    } else {
+        let claim_id = new_id();
+        let length = lease_length(s.state, s.attended, repo.lease, repo.idle_lease);
+        tx.execute(
+            "INSERT INTO claims (id, item_id, session_id, lease_until, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![claim_id, new_item, session_id, (now + length).0, now.0],
+        )?;
+        if repo.home != Home::Machine {
+            let body = serde_json::json!({
+                "item": new_item,
+                "session": session_id,
+            });
+            outbox::enqueue_request(
+                tx,
+                &repo.id,
+                "claim",
+                &[&claim_id],
+                &body,
+                &new_item,
+                Surface::Agent,
+                now,
+            )?;
+        }
+    }
+    Ok(new_item)
+}
+
 impl Store {
     /// Applies one hook event in one write transaction. [`crate::StoreError::Busy`] when the
     /// write lock isn't free within [`crate::LOCK_WAIT`]: the hook then spools the event
@@ -555,6 +614,20 @@ impl Store {
     /// A session by its id or its handle.
     pub fn session(&mut self, id_or_handle: &str, now: Millis) -> Result<SessionRow> {
         self.read(now, |tx| find(tx, id_or_handle))
+    }
+
+    /// Ensures an open (working, idle, or paused) session holds a work item so a handover can
+    /// offer a takeover even if the session never triggered an edit-path hook.
+    pub fn ensure_session_item(&mut self, session_id: &str, now: Millis) -> Result<String> {
+        self.write(now, |tx| {
+            let s = find(tx, session_id)?;
+            if let Some(existing) = claims::held_item(tx, &s.id)? {
+                return Ok(existing);
+            }
+            let repo = repositories::get(tx, &s.repository_id)?;
+            let seq = s.last_event_seq.saturating_add(1);
+            create_local_work_item(tx, &repo, &s.id, seq, now, now)
+        })
     }
 
     /// The open sessions of a repository on this machine, newest first.

@@ -423,7 +423,8 @@ fn continue_work(
         Some(wanted) => list
             .into_iter()
             .find(|s| {
-                item_matches(s, wanted)
+                s.facts.session == *wanted
+                    || item_matches(s, wanted)
                     || held_item(&mut store, &s.facts.session, now).is_some_and(|i| {
                         i.id == *wanted
                             || i.number
@@ -432,7 +433,7 @@ fn continue_work(
             })
             .ok_or_else(|| {
                 wrong(format!(
-                    "no saved work for item {wanted} in this repository"
+                    "no saved work for item or session {wanted} in this repository"
                 ))
             })?,
         None => list
@@ -445,7 +446,15 @@ fn continue_work(
     let item_ref = f
         .item
         .clone()
-        .or_else(|| held_item(&mut store, &f.session, now));
+        .or_else(|| held_item(&mut store, &f.session, now))
+        .or_else(|| {
+            let id = store.ensure_session_item(&f.session, now).ok()?;
+            store.item(&id, now).ok().map(|i| ItemRef {
+                id: i.id,
+                number: i.number,
+                title: Some(i.title),
+            })
+        });
 
     // The offer. The old agent keeps its claim until the new session's start hook accepts.
     // Nobody holding the item any more (its claim ended) leaves nothing to take over: the new

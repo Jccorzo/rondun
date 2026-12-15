@@ -15,16 +15,17 @@ use api::views::{ClaimView, PathView};
 use api::{ErrorBody, MachineId, RepositoryId, TeamId};
 use rules::repository::{Home, UploadState};
 use rules::{Code, Millis, Refusal};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use store::{ClaimRow, OutboxKind, RepositoryRow, Store, StoreError};
 
 /// The store, shared by the core's tasks.
+#[derive(Clone)]
 pub struct StoreLocal {
-    store: Mutex<Store>,
+    store: Arc<Mutex<Store>>,
     now: fn() -> Millis,
     /// This machine's folders, for project files: set once by the program that opened the store
     /// (the core, the MCP server). Without them the file tools answer `unavailable`.
-    folders: std::sync::OnceLock<platform::Folders>,
+    folders: Arc<std::sync::OnceLock<platform::Folders>>,
 }
 
 fn local_err(e: StoreError) -> LocalError {
@@ -84,9 +85,9 @@ fn claim_view(c: &ClaimRow, paths: Vec<PathView>) -> ClaimView {
 impl StoreLocal {
     pub fn new(store: Store, now: fn() -> Millis) -> StoreLocal {
         StoreLocal {
-            store: Mutex::new(store),
+            store: Arc::new(Mutex::new(store)),
             now,
-            folders: std::sync::OnceLock::new(),
+            folders: Arc::new(std::sync::OnceLock::new()),
         }
     }
 
@@ -100,15 +101,17 @@ impl StoreLocal {
         self.folders.get()
     }
 
-    /// Reads back what hooks spooled while the store was busy, and ends claims whose lease ran
-    /// out. Whether anything moved, so the core sends it.
+    /// Reads back what hooks spooled while the store was busy, ends claims whose lease ran
+    /// out, sweeps stops, and stops old agent processes after a takeover. Whether anything moved.
     pub fn tidy(&self, spool: &std::path::Path) -> bool {
-        self.with(|s, now| {
+        let store_moved = self.with(|s, now| {
             let drained = s.drain_spool(spool, now).map(|d| d.done).unwrap_or(0);
             let swept = s.sweep_claims(now).unwrap_or(0);
             let _ = s.sweep_stops(now);
             drained + swept > 0
-        })
+        });
+        let stopped = crate::continue_work::sweep_old_processes(self);
+        store_moved || stopped
     }
 
     /// Runs `f` on the store with the core's clock.

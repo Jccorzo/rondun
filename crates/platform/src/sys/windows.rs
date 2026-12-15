@@ -885,3 +885,11 @@ pub(crate) fn interrupt(_pid: u32) -> io::Result<()> {
         "stopping the core isn't built on Windows",
     ))
 }
+
+/// Stopping another process by signal isn't built on Windows.
+pub(crate) fn terminate(_pid: u32) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "stopping processes isn't built on Windows",
+    ))
+}

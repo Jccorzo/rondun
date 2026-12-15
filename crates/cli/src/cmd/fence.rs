@@ -166,13 +166,7 @@ pub fn doctor(folders: &Folders) {
 }
 
 fn executable(agent: Agent) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join(launch::program(agent)))
-        .find(|p| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && platform::is_executable(&m) == Some(true))
-        })
+    local_core::continue_work::find_executable(agent)
 }
 
 /// Only remove files created by this invocation.

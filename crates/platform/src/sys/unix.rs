@@ -250,9 +250,20 @@ pub(crate) mod socket {
 /// Asks `pid` to stop as Ctrl-C would (`SIGINT`).
 #[allow(unsafe_code)]
 pub(crate) fn interrupt(pid: u32) -> io::Result<()> {
+    signal_pid(pid, libc::SIGINT)
+}
+
+/// Asks `pid` to terminate (`SIGTERM`).
+#[allow(unsafe_code)]
+pub(crate) fn terminate(pid: u32) -> io::Result<()> {
+    signal_pid(pid, libc::SIGTERM)
+}
+
+#[allow(unsafe_code)]
+fn signal_pid(pid: u32, sig: libc::c_int) -> io::Result<()> {
     let pid = i32::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     // SAFETY: kill(2) with a positive pid and a signal number; no memory is passed.
-    if unsafe { libc::kill(pid, libc::SIGINT) } == 0 {
+    if unsafe { libc::kill(pid, sig) } == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())

@@ -17,8 +17,9 @@ use crate::local::{ApiAnswer, ApiCall};
 use crate::setup_journal::{StoreJournal, import_old_journal};
 use crate::stored::StoreLocal;
 use api::local::{
-    DiffLine, LocalRepository, LocalRepositoryAdd, LocalRepositoryJoin, RepositoriesAnswer,
-    ScanRepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView,
+    ContinueStart, DiffLine, LocalRepository, LocalRepositoryAdd, LocalRepositoryJoin, LocalStops,
+    MachineSettingsChange, RepositoriesAnswer, ScanRepositoriesAnswer, SetupApply,
+    SetupPreviewRequest, SetupPreviewView,
 };
 use api::requests::{One, ToolsAnswer};
 use api::views::{RepositoryRef, TeamView, ToolView};
@@ -77,6 +78,11 @@ pub trait MachineFacts: Send + Sync {
 
     /// Session plan, workspace access, and batch session summary routes.
     fn session_route(&self, _call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        None
+    }
+
+    /// Local stops, machine settings, and one-click fenced continue routes (`C1`/`C3`).
+    fn continue_route(&self, _call: &ApiCall<'_>) -> Option<ApiAnswer> {
         None
     }
 
@@ -430,6 +436,108 @@ impl MachineFacts for StoreLocal {
     fn session_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
         let folders = self.files_folders()?.clone();
         Some(self.with(|s, now| session_answer(s, &folders, call, now)))
+    }
+
+    fn continue_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
+        let matched = api::routes::find(call.method, call.path)?;
+        let param = |name: &str| matched.param(name).unwrap_or_default().to_owned();
+        Some(match matched.route.name {
+            "local_stops" => self.with(|s, now| match s.open_stops(now) {
+                Ok(stops) => ok(&LocalStops {
+                    server_time: now.into(),
+                    stops,
+                }),
+                Err(e) => broken(&e.to_string()),
+            }),
+            "local_stop_notified" => {
+                let id = param("stop");
+                self.with(|s, now| {
+                    let _ = s.stop_notified(&id, now);
+                    match s.stop(&id, now) {
+                        Ok(view) => ok(&One {
+                            server_time: now.into(),
+                            view,
+                        }),
+                        Err(store::StoreError::Refused(r)) => {
+                            let body = ErrorBody::from_refusal(&r, None);
+                            json(body.http_status(), &body)
+                        }
+                        Err(e) => broken(&e.to_string()),
+                    }
+                })
+            }
+            "local_stop_drop" => {
+                let id = param("stop");
+                self.with(|s, now| {
+                    let _ = s.drop_stop(&id, now);
+                    match s.stop(&id, now) {
+                        Ok(view) => ok(&One {
+                            server_time: now.into(),
+                            view,
+                        }),
+                        Err(store::StoreError::Refused(r)) => {
+                            let body = ErrorBody::from_refusal(&r, None);
+                            json(body.http_status(), &body)
+                        }
+                        Err(e) => broken(&e.to_string()),
+                    }
+                })
+            }
+            "local_settings" => self.with(|s, now| match s.settings(now) {
+                Ok(v) => ok(&v),
+                Err(e) => broken(&e.to_string()),
+            }),
+            "local_settings_change" => {
+                if !call.surface.is_person() {
+                    return Some(refuse(
+                        Code::NotAllowed,
+                        "Only a person changes machine settings.",
+                        None,
+                    ));
+                }
+                let Some(req) = body::<MachineSettingsChange>(call) else {
+                    return Some(refuse(
+                        Code::BadInput,
+                        "Not a machine settings change request.",
+                        None,
+                    ));
+                };
+                self.with(|s, now| match s.change_settings(&req, now) {
+                    Ok(Ok(saved)) => ok(&saved),
+                    Ok(Err(stale_body)) => json(stale_body.http_status(), &stale_body),
+                    Err(e) => broken(&e.to_string()),
+                })
+            }
+            "local_continue_start" => {
+                if !call.surface.is_person() {
+                    return Some(refuse(
+                        Code::NotAllowed,
+                        "Only a person starts a handover.",
+                        None,
+                    ));
+                }
+                let Some(req) = body::<ContinueStart>(call) else {
+                    return Some(refuse(Code::BadInput, "Not a continue request.", None));
+                };
+                let Some(folders) = self.files_folders().cloned() else {
+                    return Some(refuse(
+                        Code::Unavailable,
+                        "This core keeps no local folders.",
+                        None,
+                    ));
+                };
+                let now = self.with(|_, t| t);
+                match crate::continue_work::start_local(Arc::new(self.clone()), &folders, &req, now)
+                {
+                    Ok(started) => ok(&started),
+                    Err((r, current)) => {
+                        let body = ErrorBody::from_refusal(&r, current.map(|c| *c));
+                        json(body.http_status(), &body)
+                    }
+                }
+            }
+            _ => return None,
+        })
     }
 
     fn cache_team(&self, team: &TeamView) {
@@ -794,6 +902,15 @@ impl LocalRoutes {
                     refuse(Code::Unavailable, "This core keeps no project files.", None)
                 })
             }
+            "local_stops"
+            | "local_stop_notified"
+            | "local_stop_drop"
+            | "local_settings"
+            | "local_settings_change"
+            | "local_continue_start" => self
+                .facts
+                .continue_route(call)
+                .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None)),
             "local_tool_preview" => {
                 let Some(agent) = tool() else {
                     return Some(refuse(Code::NotFound, "No such tool.", None));

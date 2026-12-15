@@ -177,6 +177,21 @@ pub(crate) fn accept_in(
         rules::stop::StopMove::Continue { takeover: id },
         now,
     )?;
+    let has_process: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tool_processes WHERE session_id = ?1)",
+        [&t.from_session],
+        |r| r.get(0),
+    )?;
+    if has_process {
+        let next = rules::launch::stop_old_step(
+            rules::launch::StopOld::None,
+            rules::launch::StopOldMove::Request,
+        )?;
+        tx.execute(
+            "UPDATE takeovers SET stop_old = ?1 WHERE id = ?2 AND stop_old = 'none'",
+            params![next.as_str(), id],
+        )?;
+    }
     // Its claim ends as `taken_over`; the new session gets the item with the same paths.
     let mut old_claim = None;
     if let Some((claim, holder_session, _)) = held
@@ -225,7 +240,61 @@ pub(crate) fn accept_in(
     get(tx, id)
 }
 
+/// A takeover whose old tool process still needs to be stopped by the core's tidy pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingOldStop {
+    pub takeover_id: String,
+    pub session_id: String,
+    pub pid: u32,
+    pub started: u64,
+    pub offered_at: Millis,
+}
+
 impl Store {
+    /// Takeovers accepted on this machine whose old tool process is still marked `pending`.
+    pub fn pending_old_stops(&mut self, now: Millis) -> Result<Vec<PendingOldStop>> {
+        self.read(now, |tx| {
+            let mut stmt = tx.prepare(
+                "SELECT t.id, t.from_session, p.pid, p.started, t.offered_at
+                 FROM takeovers t
+                 JOIN tool_processes p ON p.session_id = t.from_session
+                 WHERE t.stop_old = 'pending'",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                let pid: i64 = r.get(2)?;
+                let started: i64 = r.get(3)?;
+                if let (Ok(pid), Ok(started)) = (u32::try_from(pid), u64::try_from(started)) {
+                    out.push(PendingOldStop {
+                        takeover_id: r.get(0)?,
+                        session_id: r.get(1)?,
+                        pid,
+                        started,
+                        offered_at: Millis(r.get(4)?),
+                    });
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Moves a takeover's `stop_old` column from `pending` to `done` or `gone`.
+    pub fn finish_stop_old(
+        &mut self,
+        takeover_id: &str,
+        mv: rules::launch::StopOldMove,
+        now: Millis,
+    ) -> Result<bool> {
+        self.write(now, |tx| {
+            let next = rules::launch::stop_old_step(rules::launch::StopOld::Pending, mv)?;
+            Ok(tx.execute(
+                "UPDATE takeovers SET stop_old = ?1 WHERE id = ?2 AND stop_old = 'pending'",
+                params![next.as_str(), takeover_id],
+            )? == 1)
+        })
+    }
+
     /// Offers an item's work to the next session, from the person at this machine
     /// (`rondun continue`). An open offer of the same item, made here before, is replaced.
     pub fn offer_takeover(

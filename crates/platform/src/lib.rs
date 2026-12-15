@@ -43,7 +43,10 @@ pub use files::{
 };
 pub use folders::{Folders, Os, Vars};
 pub use machine::hardware_id;
-pub use process::{ProcessInfo, ancestors, process_info, spawn_detached, tool_process};
+pub use process::{
+    ProcessInfo, ProcessSignal, StopOutcome, ancestors, process_info, spawn_detached, stop_process,
+    tool_process,
+};
 pub use program::{ProgramUpdate, finish_update, replace_program};
 pub use socket::CoreAddress;
 pub use time::utc_offset_minutes;
