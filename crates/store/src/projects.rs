@@ -523,6 +523,23 @@ impl Store {
         })
     }
 
+    /// Removes a project from this computer, unlinking any repositories attached to it without
+    /// deleting those repositories or their sessions.
+    pub fn delete_project(&mut self, id: &str) -> Result<ProjectRow> {
+        self.write(Millis::ZERO, |tx| {
+            let current = get(tx, id)?;
+            tx.execute(
+                "DELETE FROM project_shortcuts WHERE source_project_id = ?1",
+                [id],
+            )?;
+            let changed = tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+            if changed == 0 {
+                return Err(Refusal::new(Code::NotFound).into());
+            }
+            Ok(current)
+        })
+    }
+
     /// Turns following a project on or off (plan 07, 3.9), as `actor` asks: `follow_step`
     /// decides, with the home and the state read in this write, and the UPDATE checks both.
     pub fn set_follow(&mut self, id: &str, to: Follow, actor: &Actor) -> Result<ProjectRow> {
@@ -851,5 +868,18 @@ mod tests {
         assert_eq!(after.id, p.id);
         assert!(s.project_repositories(&p.id).unwrap().is_empty());
         assert!(s.project_of(&r.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn delete_project_removes_project_and_unlinks_repos_safely() {
+        let mut s = store();
+        let r = repo(&mut s);
+        let p = s.ensure_project(&r.id, &folder, "p-del", T0).unwrap();
+        let removed = s.delete_project(&p.id).unwrap();
+        assert_eq!(removed.id, p.id);
+        assert!(s.project(&p.id).is_err());
+        assert!(s.project_of(&r.id).unwrap().is_none());
+        // The repository itself stays tracked on this computer.
+        assert!(s.repository(&r.id, T0).is_ok());
     }
 }
