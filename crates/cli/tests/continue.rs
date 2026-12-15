@@ -955,3 +955,115 @@ fn after_start(agent: &FakeAgent) {
     }
     std::fs::write(&agent.transcript, out).unwrap();
 }
+
+#[test]
+fn the_command_and_the_route_produce_the_same_handover() {
+    use local_core::{
+        local::{ApiCall, Surface},
+        local_routes::MachineFacts,
+        stored::StoreLocal,
+    };
+    if platform::Os::current() == platform::Os::Windows {
+        return;
+    }
+    let w = World::new("parity");
+    let old = FakeAgent::new(&w.home.join(".claude/projects/work"), "before");
+    let mut db = w.store();
+    let mut e = event(
+        &old,
+        HookEvent::TurnFailed,
+        1,
+        &format!("path:{}", w.work.display()),
+    );
+    e.folder = Some(w.work.to_string_lossy().into_owned());
+    e.reason = Some(api::Word(rules::session::PauseReason::RateLimit));
+    let id = db.apply_event(&e, now()).unwrap().session.unwrap().id;
+    let saved = w.rondun(
+        &w.work,
+        &[
+            "checkpoint",
+            "save",
+            "--session",
+            &id,
+            "--agent",
+            "claude-code",
+        ],
+        &[],
+    );
+    assert!(saved.status.success(), "{}", text(&saved));
+    let bin = w.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("codex");
+    std::fs::write(&fake, "#!/bin/sh\necho \"$RONDUN_TAKEOVER\" > started\ni=0\nwhile [ ! -e done ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done\n").unwrap();
+    platform::set_executable(&fake, true).unwrap();
+    std::thread::scope(|scope| {
+        let app = scope.spawn(|| {
+            w.rondun(
+                &w.work,
+                &["continue", "--worktree", "--with", "codex"],
+                &[("PATH", &format!("{}:/usr/bin:/bin", bin.display()))],
+            )
+        });
+        let start = std::time::Instant::now();
+        let launch = loop {
+            if let Some(row) = db.active_launch_for_session(&id, now()).unwrap()
+                && Path::new(&row.folder).join("started").exists()
+            {
+                break row;
+            }
+            assert!(
+                !app.is_finished() && start.elapsed().as_secs() < 15,
+                "CLI launch is visible to the app"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        };
+        let folder = Path::new(&launch.folder);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("started"))
+                .unwrap()
+                .trim(),
+            launch.takeover
+        );
+        let local = StoreLocal::new(db, now);
+        local.keep_files_in(
+            platform::Folders::resolve(
+                platform::Os::current(),
+                &platform::Vars {
+                    home: Some(w.home.clone()),
+                    rondun_home: Some(w.sync_home.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        let body = serde_json::to_value(api::local::ContinueStart::Session {
+            session: api::SessionId::new(id),
+            with: api::Word(Agent::Codex),
+        })
+        .unwrap();
+        let answer = local
+            .continue_route(&ApiCall {
+                method: api::Method::Post,
+                path: "/v0/local/continue/start",
+                body: Some(&body),
+                surface: Surface::App,
+            })
+            .unwrap();
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let started: api::local::ContinueStarted = serde_json::from_value(answer.body).unwrap();
+        assert_eq!(started.launch.as_str(), launch.id);
+        assert_eq!(started.folder, launch.folder);
+        assert!(folder.join(".rondun/handoff/summary.md").is_file());
+        assert_eq!(
+            Path::new(&started.script),
+            folder.join(".rondun/handoff/start.sh")
+        );
+        std::fs::write(folder.join("done"), "").unwrap();
+        let output = app.join().unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        assert_eq!(
+            local.with(|s, t| s.launch(&launch.id, t).unwrap().state),
+            rules::launch::LaunchState::Ended
+        );
+    });
+}

@@ -10,11 +10,11 @@
 use super::Exit;
 use checkpoint::facts::ItemRef;
 use checkpoint::git::Repo;
-use checkpoint::handover::{self, Handover, TAKEOVER_VAR};
+use checkpoint::handover::{self, TAKEOVER_VAR};
 use checkpoint::redact::Redactor;
-use checkpoint::{Saved, Shelf, Take, TakeError, restore, session_plan, transcript};
-use rules::session::{Agent, SessionWord};
-use rules::takeover::TakeoverReason;
+use checkpoint::{Shelf, Take, TakeError, session_plan};
+use local_core::continue_work::{self, held_item, of_this_repository};
+use rules::session::Agent;
 use rules::{ClosedList, Millis};
 use std::path::{Path, PathBuf};
 
@@ -145,27 +145,6 @@ fn open_store() -> Result<store::Store, Failure> {
 fn here_repo() -> Result<Repo, Failure> {
     let cwd = std::env::current_dir().map_err(unexpected)?;
     Repo::discover(&cwd).map_err(|_| wrong("this folder is not inside a git repository"))
-}
-
-/// The checkpoints of this repository, any of its worktrees, newest first.
-fn of_this_repository(shelf: &Shelf, repo: &Repo, now: Millis) -> Vec<Saved> {
-    shelf
-        .newest_of_each(now)
-        .into_iter()
-        .filter(|s| {
-            Repo::discover(Path::new(&s.facts.folder))
-                .map(|r| r.common_dir == repo.common_dir)
-                .unwrap_or(false)
-        })
-        .collect()
-}
-
-fn item_matches(saved: &Saved, wanted: &str) -> bool {
-    let Some(item) = &saved.facts.item else {
-        return false;
-    };
-    let number = wanted.trim_start_matches('#');
-    item.id == wanted || item.number.is_some_and(|n| n.to_string() == number)
 }
 
 fn show(json: bool) -> Done {
@@ -368,21 +347,6 @@ fn parse_tool(name: &str) -> Result<Agent, Failure> {
     })
 }
 
-/// Whether the old session may still be running: its tool reported a turn or a wait within its
-/// lease. A stopped session (usage limit, error) and a quiet one are not.
-fn may_still_run(word: SessionWord) -> bool {
-    matches!(word, SessionWord::Working | SessionWord::Waiting)
-}
-
-fn default_worktree(top: &Path, saved: &Saved) -> PathBuf {
-    let name = top
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "work".into());
-    let short: String = saved.facts.session.chars().take(8).collect();
-    top.with_file_name(format!("{name}.continue-{short}-{}", saved.seq()))
-}
-
 fn continue_work(
     item: Option<String>,
     with: Option<String>,
@@ -390,157 +354,112 @@ fn continue_work(
     worktree: Option<String>,
     print: bool,
 ) -> Done {
-    let now = now();
     let tool = with.as_deref().map(parse_tool).transpose()?;
     let repo = here_repo()?;
-    let shelf = shelf()?;
-    let list = of_this_repository(&shelf, &repo, now);
+    let folders = folders()?;
     let mut store = open_store()?;
-    // A team's repository: the team server decides the takeover, and the work may come from
-    // another machine.
-    if let Some(row) = team_repository(&mut store, &repo, now)? {
-        let wanted = match item.clone().or_else(|| {
-            list.first()
-                .and_then(|s| s.facts.item.as_ref().map(|i| i.id.clone()))
-        }) {
-            Some(w) => w,
-            None => return Err(wrong("name the item to continue, such as 42")),
-        };
-        return continue_from_team(
-            &mut store,
-            &row,
-            &repo,
-            &wanted,
-            Launch {
-                tool,
-                here,
-                worktree,
-                print,
+    let team = team_repository(&mut store, &repo, now())?;
+    let runtime = team
+        .as_ref()
+        .map(|_| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+        })
+        .transpose()
+        .map_err(unexpected)?;
+    let _entered = runtime.as_ref().map(|rt| rt.enter());
+    let server = if team.is_some() {
+        let secrets = platform::secrets::system(&folders).map_err(unexpected)?;
+        let net = local_core::net::NetConfig::from_env().map_err(unexpected)?;
+        let http = local_core::net::http_client(&net).map_err(unexpected)?;
+        local_core::config::signed_in_server(&folders, secrets.as_ref(), &http)
+            .map_err(unexpected)?
+    } else {
+        None
+    };
+    let local = local_core::stored::StoreLocal::new(store, now);
+    let work = continue_work::prepare(
+        &local,
+        &folders,
+        server.as_ref(),
+        continue_work::Request {
+            source: continue_work::Source::Command {
+                repo: &repo,
+                team: team.as_ref(),
+                item,
             },
-        );
-    }
-    let saved = match &item {
-        Some(wanted) => list
-            .into_iter()
-            .find(|s| {
-                s.facts.session == *wanted
-                    || item_matches(s, wanted)
-                    || held_item(&mut store, &s.facts.session, now).is_some_and(|i| {
-                        i.id == *wanted
-                            || i.number
-                                .is_some_and(|n| n.to_string() == wanted.trim_start_matches('#'))
-                    })
-            })
-            .ok_or_else(|| {
-                wrong(format!(
-                    "no saved work for item or session {wanted} in this repository"
-                ))
-            })?,
-        None => list
-            .into_iter()
-            .next()
-            .ok_or_else(|| wrong("no saved work in this repository"))?,
-    };
-    let f = &saved.facts;
-    let old = store.session(&f.session, now).ok();
-    let item_ref = f
-        .item
-        .clone()
-        .or_else(|| held_item(&mut store, &f.session, now))
-        .or_else(|| {
-            let id = store.ensure_session_item(&f.session, now).ok()?;
-            store.item(&id, now).ok().map(|i| ItemRef {
-                id: i.id,
-                number: i.number,
-                title: Some(i.title),
-            })
-        });
-
-    // The offer. The old agent keeps its claim until the new session's start hook accepts.
-    // Nobody holding the item any more (its claim ended) leaves nothing to take over: the new
-    // session takes the item by itself when it edits.
-    let takeover = match &item_ref {
-        Some(i) => match store.offer_takeover(&i.id, &f.session, TakeoverReason::Person, now) {
-            Ok(t) => Some(t),
-            Err(e) if e.code() == Some(rules::Code::WrongState) => None,
-            Err(e) => return Err(store_failure(e)),
+            here,
+            worktree,
+            start: tool.filter(|_| !print),
         },
-        None => None,
-    };
-
-    // Where the new agent works.
-    let old_folder = PathBuf::from(&f.folder);
-    let may_run = old.as_ref().is_some_and(|s| may_still_run(s.word));
-    let new_worktree = worktree.is_some() || (!here && (may_run || !old_folder.exists()));
-    let (folder, drift) = if new_worktree {
-        let path = worktree
-            .filter(|w| !w.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| default_worktree(&repo.top, &saved));
-        let base = f
-            .code
-            .base
-            .as_deref()
-            .ok_or_else(|| wrong("the saved work has no base commit; continue with --here"))?;
-        let short: String = f.session.chars().take(8).collect();
-        let branch = format!("rondun/continue-{short}-{}", saved.seq());
-        restore::into_worktree(&old_folder, &saved.bundle(), base, &path, &branch)
-            .or_else(|_| restore::into_worktree(&repo.top, &saved.bundle(), base, &path, &branch))
-            .map_err(unexpected)?;
-        (path, None)
-    } else {
-        let scratch = shelf
-            .root()
-            .join(format!(".continue-{}", std::process::id()));
-        let drift = restore::drift(&old_folder, &scratch, &saved.bundle()).map_err(unexpected)?;
-        (old_folder.clone(), Some(drift))
-    };
-
-    let agent = Agent::parse(&f.agent);
-    let conversation = match (&f.transcript, agent) {
-        (Some(path), Some(agent)) => transcript::read(agent, Path::new(path)),
-        _ => Err(f
-            .conversation_note
-            .clone()
-            .unwrap_or_else(|| "no conversation file was recorded".into())),
-    };
-    let h: Handover = handover::build(
-        &handover::Context {
-            facts: f,
-            conversation,
-            drift,
-            folder: &folder,
-            plan: saved.plan().as_deref(),
-        },
-        &redactor_for(&folder),
+        now(),
+    )
+    .map_err(|r| Failure(Exit::for_refusal(r.code), r.message))?;
+    let folder = &work.folder;
+    let suffix = if work.team { ", from the team" } else { "" };
+    println!(
+        "Saved work: checkpoint {} of session {}{suffix}.",
+        work.seq, work.session
     );
-    let dir = handover::write(&folder, &h).map_err(unexpected)?;
-    let takeover_id = takeover.as_ref().map(|t| t.id.clone()).unwrap_or_default();
-
-    println!("Saved work: checkpoint {} of session {}.", f.seq, f.session);
-    if new_worktree {
-        println!("Code restored into a new worktree: {}", folder.display());
-    } else {
-        println!("Continuing in {}", folder.display());
+    match (work.restored, here) {
+        (true, false) => println!("Code restored into a new worktree: {}", folder.display()),
+        (true, true) => println!("Code restored into this folder: {}", folder.display()),
+        _ => println!("Continuing in {}", folder.display()),
     }
-    println!("Handover: {}", dir.display());
-    match &takeover {
-        Some(t) => println!(
-            "Takeover {} offered; the new session takes the item when it starts.",
-            t.id
-        ),
+    println!("Handover: {}", folder.join(handover::DIR).display());
+    match &work.takeover {
+        Some(id) => {
+            println!("Takeover {id} offered. The new session takes the item when it starts.")
+        }
         None => println!("Nobody holds the work now: nothing to take over."),
     }
-
-    start_tool(tool, print, &folder, &h, &takeover_id)
-}
-
-/// How the next tool is started, as `continue` was asked.
-struct Launch {
-    tool: Option<Agent>,
-    here: bool,
-    worktree: Option<String>,
-    print: bool,
+    let Some(l) = work.command else {
+        for &t in Agent::ALL
+            .iter()
+            .filter(|&&a| tool.is_none_or(|wanted| wanted == a))
+        {
+            let manual = checkpoint::launch::manual(
+                t,
+                folder,
+                &work.prompt,
+                work.takeover.as_deref().unwrap_or_default(),
+            );
+            if let Some(note) = manual.note.as_ref() {
+                println!("  {note}");
+            }
+            println!(
+                "  {}: cd {} && {}",
+                t.label(),
+                shell_quote(folder),
+                manual.line()
+            );
+        }
+        return Ok(Exit::Done);
+    };
+    if let Some(note) = l.note {
+        println!("{note}");
+    }
+    let result = std::process::Command::new("/bin/sh")
+        .arg(l.script)
+        .current_dir(folder)
+        .status();
+    if let Some(id) = work.launch {
+        local.with(|s, t| {
+            let _ = s.move_launch(id.as_str(), rules::launch::LaunchMove::End, t);
+        });
+    }
+    let status = result.map_err(unexpected)?;
+    if status.success() {
+        Ok(Exit::Done)
+    } else {
+        Err(unexpected(format!(
+            "{} exited with status {}.",
+            l.program,
+            status.code().unwrap_or(1)
+        )))
+    }
 }
 
 /// This folder's repository in the store, when its home is a team's.
@@ -558,249 +477,6 @@ fn team_repository(
     Ok(row.filter(|r| r.home == rules::repository::Home::Team))
 }
 
-/// `continue` in a team's repository (plan 01, 3.7): the takeover is offered on the team
-/// server and recorded here for the hooks; the newest checkpoint is read from the server
-/// (from this machine or another) and opened; the code goes into a new worktree, or into this
-/// folder with `--here`; the handover is written and the tool starts with the takeover's id.
-/// Its start hook accepts; the accept and the confirm reach the server through the outbox.
-fn continue_from_team(
-    store: &mut store::Store,
-    row: &store::RepositoryRow,
-    repo: &Repo,
-    wanted: &str,
-    launch: Launch,
-) -> Done {
-    use api::requests::{One, TakeoverOffer};
-    use api::views::TakeoverView;
-    use local_core::net::Reply;
-    let now = now();
-    // An item this machine never saw comes from the copy of the team's board.
-    let item = store
-        .team_item(&row.id, wanted, now)
-        .map_err(|_| wrong(format!("no item {wanted} in this repository")))?;
-    let shared = store
-        .shared_id(&row.id, &item.id, now)
-        .map_err(store_failure)?
-        .unwrap_or_else(|| item.id.clone());
-    let (Some(team), Some(team_repo)) = (&row.team_id, &row.team_repository_id) else {
-        return Err(wrong("this repository's join isn't finished yet"));
-    };
-    let folders = folders()?;
-    let secrets = platform::secrets::system(&folders).map_err(unexpected)?;
-    let net = local_core::net::NetConfig::from_env().map_err(unexpected)?;
-    let http = local_core::net::http_client(&net).map_err(unexpected)?;
-    let server = local_core::config::signed_in_server(&folders, secrets.as_ref(), &http)
-        .map_err(unexpected)?
-        .ok_or_else(|| wrong("this machine isn't signed in: run `rondun sign-in` first"))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(unexpected)?;
-
-    // The offer. Nobody holding the item leaves nothing to take over: the code still comes.
-    let id = store::new_id();
-    let offer = TakeoverOffer {
-        item: api::ItemId::new(&shared),
-        reason: api::Word(TakeoverReason::Person),
-    };
-    let params = [team.as_str(), team_repo.as_str(), id.as_str()];
-    let offered: Option<TakeoverView> = match runtime.block_on(
-        server.route::<_, One<TakeoverView>>("takeover_offer", &params, None, Some(&offer)),
-    ) {
-        Reply::Done { answer, .. } => Some(answer.view),
-        Reply::Refused { body, .. } if body.error.code.known() == Some(rules::Code::WrongState) => {
-            None
-        }
-        Reply::Refused { body, .. } | Reply::NotMember(body) | Reply::UpdateRequired(body) => {
-            let code = body.error.code.known();
-            return Err(Failure(
-                code.map(Exit::for_refusal).unwrap_or(Exit::Unexpected),
-                format!("the team refused the takeover: {}", body.error.message),
-            ));
-        }
-        Reply::SignedOut => return Err(wrong("this machine was signed out: sign in again")),
-        Reply::NoAnswer(why) => {
-            return Err(unexpected(format!("the team server didn't answer: {why}")));
-        }
-    };
-
-    // The newest saved work of the item, opened.
-    let incoming = runtime
-        .block_on(local_core::upload::download(
-            &server,
-            team,
-            team_repo,
-            &api::ItemId::new(&shared),
-        ))
-        .map_err(|e| unexpected(format!("the saved work couldn't be read: {e:?}")))?
-        .ok_or_else(|| wrong(format!("the team has no saved work for item {wanted}")))?;
-    let mut facts: checkpoint::facts::Facts = serde_json::from_value(incoming.facts.clone())
-        .map_err(|e| unexpected(format!("the saved work's facts: {e}")))?;
-    // The facts name the item by the team's id; this machine knows it by its own.
-    if let Some(i) = &mut facts.item {
-        i.id = item.id.clone();
-        i.number = item.number;
-        i.title = Some(item.title.clone());
-    }
-    let session = incoming.checkpoint.session.as_str().to_owned();
-    let seq = incoming.checkpoint.seq;
-    let file = |name: &str| incoming.files.iter().find(|f| f.name == name);
-    let bundle = file(checkpoint::capture::BUNDLE_FILE)
-        .ok_or_else(|| unexpected("the saved work has no code bundle"))?;
-    let shelf = shelf()?;
-    let dir = shelf
-        .root()
-        .join(".incoming")
-        .join(format!("{}-{seq}", short(&session)));
-    std::fs::create_dir_all(&dir).map_err(unexpected)?;
-    let bundle_path = dir.join(checkpoint::capture::BUNDLE_FILE);
-    platform::replace_file(&bundle_path, &bundle.bytes).map_err(unexpected)?;
-    // The plan travels in every sharing mode.
-    let plan =
-        file(checkpoint::shelf::PLAN_FILE).map(|f| String::from_utf8_lossy(&f.bytes).into_owned());
-    let conversation = match file(checkpoint::shelf::CONVERSATION_FILE) {
-        Some(f) => transcript::from_team(&f.bytes),
-        None => Err(facts
-            .conversation_note
-            .clone()
-            .unwrap_or_else(|| "this team stores code only, not conversations".into())),
-    };
-
-    // Where the new agent works.
-    let base = facts
-        .code
-        .base
-        .clone()
-        .ok_or_else(|| wrong("the saved work has no base commit"))?;
-    let branch = format!("rondun/continue-{}-{seq}", short(&session));
-    let folder = if launch.here {
-        restore::into_folder(&repo.top, &bundle_path, &base, &branch).map_err(wrong)?;
-        repo.top.clone()
-    } else {
-        let path = launch
-            .worktree
-            .filter(|w| !w.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let name = repo
-                    .top
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "work".into());
-                repo.top
-                    .with_file_name(format!("{name}.continue-{}-{seq}", short(&session)))
-            });
-        restore::into_worktree(&repo.top, &bundle_path, &base, &path, &branch)
-            .map_err(|e| unexpected(format!("{e} (fetch the base commit {base} first)")))?;
-        path
-    };
-
-    // The offer, recorded for this machine's hooks.
-    if let Some(t) = &offered {
-        store
-            .record_team_offer(
-                t.id.as_str(),
-                &item.id,
-                t.from_session.as_str(),
-                t.reason.known().unwrap_or(TakeoverReason::Person),
-                Millis(t.offered_until.0),
-                now,
-            )
-            .map_err(store_failure)?;
-    }
-
-    let h: Handover = handover::build(
-        &handover::Context {
-            facts: &facts,
-            conversation,
-            // Restored just now: in this folder it is as it was at the checkpoint.
-            drift: launch.here.then(Vec::new),
-            folder: &folder,
-            plan: plan.as_deref(),
-        },
-        &redactor_for(&folder),
-    );
-    let written = handover::write(&folder, &h).map_err(unexpected)?;
-    println!("Saved work: checkpoint {seq} of session {session}, from the team.");
-    if launch.here {
-        println!("Code restored into this folder: {}", folder.display());
-    } else {
-        println!("Code restored into a new worktree: {}", folder.display());
-    }
-    println!("Handover: {}", written.display());
-    match &offered {
-        Some(t) => println!(
-            "Takeover {} offered; the new session takes the item when it starts.",
-            t.id.as_str()
-        ),
-        None => println!("Nobody holds the work now: nothing to take over."),
-    }
-    let takeover_id = offered
-        .as_ref()
-        .map(|t| t.id.as_str().to_owned())
-        .unwrap_or_default();
-    start_tool(launch.tool, launch.print, &folder, &h, &takeover_id)
-}
-
-fn short(session: &str) -> String {
-    session.chars().take(8).collect()
-}
-
-/// Prints how to start the next tool, or starts it directly using its own sandbox and flags.
-fn start_tool(
-    tool: Option<Agent>,
-    print: bool,
-    folder: &Path,
-    h: &Handover,
-    takeover_id: &str,
-) -> Done {
-    let tools: Vec<Agent> = match tool {
-        Some(t) => vec![t],
-        None => Agent::ALL.to_vec(),
-    };
-    if tool.is_none() || print {
-        for t in tools {
-            let l = checkpoint::launch::manual(t, folder, &h.prompt, takeover_id);
-            if let Some(note) = &l.note {
-                println!("  {note}");
-            }
-            println!(
-                "  {}: cd {} && {}",
-                t.label(),
-                shell_quote(folder),
-                l.line()
-            );
-        }
-        return Ok(Exit::Done);
-    }
-    let t = tools[0];
-    let exe = local_core::continue_work::find_executable(t).ok_or_else(|| {
-        wrong(format!(
-            "{} was not found on this computer. Use --print for manual instructions.",
-            t.label()
-        ))
-    })?;
-    let l = checkpoint::launch::direct(t, folder, &h.prompt, takeover_id, exe.parent())
-        .map_err(|e| unexpected(format!("Could not write the launch script: {e}")))?;
-    if let Some(note) = &l.note {
-        println!("{note}");
-    }
-    let status = std::process::Command::new("/bin/sh")
-        .arg(&l.script)
-        .current_dir(folder)
-        .status()
-        .map_err(|e| unexpected(format!("Could not start {}: {e}", t.label())))?;
-    if status.success() {
-        Ok(Exit::Done)
-    } else {
-        Err(unexpected(format!(
-            "{} exited with status {}.",
-            t.label(),
-            status.code().unwrap_or(1)
-        )))
-    }
-}
-
 fn shell_quote(p: &Path) -> String {
     let s = p.to_string_lossy();
     if s.chars()
@@ -810,17 +486,6 @@ fn shell_quote(p: &Path) -> String {
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
-}
-
-/// The item the session holds in the store, if any.
-fn held_item(store: &mut store::Store, session: &str, now: Millis) -> Option<ItemRef> {
-    let claim = store.held_claim(session, now).ok()??;
-    let item = store.item(&claim.item_id, now).ok()?;
-    Some(ItemRef {
-        id: item.id,
-        number: item.number,
-        title: Some(item.title),
-    })
 }
 
 fn confirm() -> Done {
