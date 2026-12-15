@@ -18,6 +18,7 @@ pub struct Launch {
     pub socket: String,
     pub session: Option<String>,
     pub state: LaunchState,
+    pub first_tool_at: Option<Millis>,
 }
 
 fn denied() -> crate::StoreError {
@@ -34,9 +35,9 @@ fn get_any(tx: &Transaction<'_>, id: &str) -> Result<Launch> {
 
 fn get_filtered(tx: &Transaction<'_>, id: &str, fenced_only: bool) -> Result<Launch> {
     let sql = if fenced_only {
-        "SELECT takeover_id,agent,folder,socket,session_id,state FROM launches WHERE id=?1 AND fenced=1"
+        "SELECT takeover_id,agent,folder,socket,session_id,state,first_tool_at FROM launches WHERE id=?1 AND fenced=1"
     } else {
-        "SELECT takeover_id,agent,folder,socket,session_id,state FROM launches WHERE id=?1"
+        "SELECT takeover_id,agent,folder,socket,session_id,state,first_tool_at FROM launches WHERE id=?1"
     };
     let mut q = tx.prepare(sql)?;
     let mut rows = q.query([id])?;
@@ -49,6 +50,7 @@ fn get_filtered(tx: &Transaction<'_>, id: &str, fenced_only: bool) -> Result<Lau
         socket: row.get(3)?,
         session: row.get(4)?,
         state: row.get::<_, String>(5)?.parse()?,
+        first_tool_at: row.get::<_, Option<i64>>(6)?.map(Millis),
     })
 }
 

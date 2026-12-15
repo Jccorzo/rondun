@@ -390,6 +390,11 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         }
     };
     let before = get(tx, &id)?;
+    if rules::session::ends_process_only(e.event.0, before.pause_reason) {
+        // Leave the failure's sequence intact so the sweep cannot reopen a dismissed stop.
+        crate::launches::note_session_event(tx, &id, e.event.0, Millis(e.at))?;
+        return Ok(EventAnswer::nothing(EventOutcome::Ignored, Some(before)));
+    }
     let mv = hook_move(e.event.0, e.reason.map(|r| r.0));
     let to = match mv {
         // The start that made the row is already applied.
