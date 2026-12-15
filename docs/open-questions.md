@@ -1041,3 +1041,44 @@ PF56. **What `sync_files_search` reads (files-findable).** The content the store
     for a file (its blob), not the folder now: what the scan saw is what was checked for
     secrets. A file edited in the folder in the last few seconds is found by its old text
     until the next scan. It searches text only, not file names.
+
+## Fence (2026-12)
+
+F1. What ran inside Seatbelt on macOS 27.2.1 on 2026-12-15? Each run used a new home,
+git repository and loopback model. The profile denied the real home except for the
+executable, other tools' test folders, the test data and socket folders, keychain files,
+the security command and outbound connections except to the mock. The shell tried to
+read a private marker by name and by searching the home. We checked both stdout and the
+mock requests for its random contents. A separate file showed whether the command ran.
+A model response alone gave false positives.
+
+| Tool | Mock turn with just the outer profile | With tool sandbox too | First prompt in help |
+| --- | --- | --- | --- |
+| Claude Code 2.1.347 | Answered, command ran, no marker. Set CLAUDE_CODE_TMPDIR or it tries a shared temp folder. | Bash did not run with fallback disabled. | positional |
+| Codex 0.177.4 | Answered, command ran, no marker. Needed metadata on the temp parent for CODEX_HOME. | workspace-write failed to start the command. | positional |
+| Grok Build 1.0.112 | Answered, command ran, no marker. Allowed the exact script invocation in dontAsk mode. | Refused to start with its workspace sandbox. | positional |
+| Antigravity 1.5.30 | No model endpoint in help. Print mode timed out offline. | Unknown | --prompt-interactive |
+
+All three mock runs fired a test SessionStart hook. Codex needed the temporary hook's
+hash from hooks/list in the temporary config. This checks hook dispatch only. A full
+rondun hook still needs the private socket. Interactive sessions and real account sign-in
+remain untested. No keychain was inspected. Keep the keychain blocked pending that test.
+
+F2. Can the worktree be under Documents? Yes. A deny on the parent followed by an allow
+on the worktree let the shell read and write inside it while the parent marker stayed
+hidden. Allow metadata on the parent itself for tools that check each path component.
+A second sandbox-exec under the profile exited 71.
+
+F3. Linux on 2026-12-15 used an offline Ubuntu 24.04 arm64 container as uid 1000.
+It had no bubblewrap and refused a new user namespace. These results describe that
+container only. Repeat on a host with user namespaces before enabling Linux launches.
+
+| Tool | Linux version | Run and nested sandbox |
+| --- | --- | --- |
+| Claude Code | absent | untested |
+| Codex | absent | untested |
+| Grok Build | absent | untested |
+| Antigravity | absent | untested |
+
+F4. Windows has no tested fence. Refuse automatic starts until a separate guest passes
+the same checks.
