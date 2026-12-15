@@ -206,7 +206,7 @@ async fn exercise(from: Agent, to: Agent) {
     )
     .unwrap();
     let folder = Path::new(&started.folder);
-    assert_ne!(folder, repo);
+    assert_eq!(folder, repo.canonicalize().unwrap());
     let target = ModelServer::completing().await;
     fs::write(
         folder.join("limit-test.sh"),

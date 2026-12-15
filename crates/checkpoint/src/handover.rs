@@ -60,6 +60,9 @@ pub struct Context<'a> {
     pub folder: &'a Path,
     /// The checkpoint's `plan.md`, if it has one.
     pub plan: Option<&'a str>,
+    /// Repo-local path to the live mirrored plan file (e.g. `.rondun/files/<project>/personal/plans/...md`)
+    /// so the continuing agent can read and check off `[x]` steps directly in place.
+    pub live_plan_path: Option<&'a str>,
 }
 
 /// The handover's copy of the stopped session's plan.
@@ -123,6 +126,12 @@ pub fn build(cx: &Context<'_>, redactor: &Redactor) -> Handover {
     }
     if let Some(first) = f.user_messages.first() {
         let _ = writeln!(s, "**Task, as the person first asked:** {first}\n");
+    }
+    if let Some(live_plan) = cx.live_plan_path.filter(|p| !p.trim().is_empty()) {
+        let _ = writeln!(
+            s,
+            "**Live plan file (mark steps `[x]` here):** `{live_plan}`\n"
+        );
     }
     if let Some(plan) = cx.plan.filter(|p| !p.trim().is_empty()) {
         let (part, cut) = plan_summary(plan);
@@ -325,8 +334,9 @@ pub fn build(cx: &Context<'_>, redactor: &Redactor) -> Handover {
         .plan
         .filter(|p| !p.trim().is_empty())
         .map(|p| redactor.redact(p).0);
+    let has_plan = plan.is_some();
     Handover {
-        prompt: prompt(tool, cx.drift.is_none()),
+        prompt: prompt(tool, cx.drift.is_none(), cx.live_plan_path, has_plan),
         summary,
         commands,
         conversation,
@@ -334,24 +344,32 @@ pub fn build(cx: &Context<'_>, redactor: &Redactor) -> Handover {
     }
 }
 
-/// The first message for the new agent.
-pub fn prompt(old_tool: &str, new_worktree: bool) -> String {
+/// The first message for the new agent: concise, direct, and pointing to the handover summary
+/// and live plan file so the new provider picks up immediately.
+pub fn prompt(
+    old_tool: &str,
+    new_worktree: bool,
+    live_plan_path: Option<&str>,
+    has_snapshot_plan: bool,
+) -> String {
     let place = if new_worktree {
         "This is a new git worktree made from its last checkpoint; its uncommitted changes are in the working tree."
     } else {
-        "Its uncommitted changes are in the working tree."
+        "You are continuing in the same folder with its current files and uncommitted changes intact."
+    };
+    let plan_note = if let Some(path) = live_plan_path.filter(|p| !p.trim().is_empty()) {
+        format!(
+            " The live plan is at `{path}` — read it and mark steps `[x]` there as you finish them."
+        )
+    } else if has_snapshot_plan {
+        format!(" Read `{DIR}/{PLAN_FILE}` for the plan.")
+    } else {
+        String::new()
     };
     format!(
-        "Another coding agent ({old_tool}) started this work in this directory and was stopped before it finished. You are continuing it. {place} What it left for you is in `{DIR}/`: read every file there first (summary.md, then commands.md and conversation.md). Read {PLAN_FILE} before anything else, if it is there.
-
-Use the tool's usual permissions. Work in this checkout and leave other tools' private folders alone.
-
-Before you change any file:
-1. Write `{DIR}/{RESTATED}` with these headings: `## Goal`, `## Plan`, `## Done`, `## Failed`, `## Next`, `## Tests`. Under them put the goal, which steps of the plan are left, in your words, and what you would change (only when {PLAN_FILE} is there), what is done, what failed, and what is next, with every requirement you know of, including each one from the person's messages.
-2. Run the tests, and under `## Tests` write the result as their output shows it (not the exit code).
-Give the verdict and name each failing test. The edit hook checks the new session's test output. For Antigravity and the Grok Build desktop app, only the restatement can be checked.
-
-Then finish the work. Don't commit and don't push unless the person's messages say to. Don't look for the stopped agent's own files or settings outside this folder: what it left for you is in `{DIR}/`. At the end, say what you did, and name anything you were unsure about or had to guess."
+        "Continue this work from {old_tool}. {place}\n\n\
+Read `{DIR}/summary.md` first (details in `commands.md` and `conversation.md`).{plan_note}\n\n\
+Pick up where {old_tool} left off. Don't commit or push unless the person's messages ask to."
     )
 }
 
@@ -568,6 +586,7 @@ mod tests {
                 }]),
                 folder: Path::new("/w"),
                 plan: None,
+                live_plan_path: None,
             },
             &Redactor::new(),
         );
@@ -579,7 +598,9 @@ mod tests {
         assert!(h.summary.contains("after the checkpoint"));
         assert!(h.summary.contains("Edit: src/cmd/stats.rs (at 20:31)"));
         assert!(h.summary.contains("`cargo`"));
-        assert!(h.prompt.contains("## Goal"));
+        assert!(h.prompt.contains("Continue this work from Claude Code."));
+        assert!(h.prompt.contains("same folder"));
+        assert!(!h.prompt.contains("restated.md"));
         assert!(h.conversation.contains("Not available: not read."));
     }
 
@@ -610,6 +631,7 @@ mod tests {
                 drift: None,
                 folder: Path::new("/w"),
                 plan: None,
+                live_plan_path: None,
             },
             &Redactor::new(),
         );
@@ -642,7 +664,7 @@ mod tests {
         let work = crate::testutil::clone_with_work(t.path());
         let plan = "# Plan\n\nSession s1, Claude Code. Last changed 2026-12-13 15:02 UTC.\n\n## Plan (approved by the person)\n\nWrite the CSV writer.\n\n## Steps\n\n- [x] Read the exporter\n- [ ] Add tests\n";
         let mut f = facts();
-        let build_with = |f: &Facts, plan: Option<&str>| {
+        let build_with = |f: &Facts, plan: Option<&str>, live_plan_path: Option<&str>| {
             build(
                 &Context {
                     facts: f,
@@ -650,11 +672,16 @@ mod tests {
                     drift: Some(Vec::new()),
                     folder: &work,
                     plan,
+                    live_plan_path,
                 },
                 &Redactor::new(),
             )
         };
-        let h = build_with(&f, Some(plan));
+        let h = build_with(
+            &f,
+            Some(plan),
+            Some(".rondun/files/shop/personal/plans/csv.md"),
+        );
         let at = |needle: &str| {
             h.summary
                 .find(needle)
@@ -664,29 +691,40 @@ mod tests {
         assert!(at("## Plan of the stopped agent") < at("**Stopped agent:**"));
         assert!(
             h.summary
+                .contains(".rondun/files/shop/personal/plans/csv.md")
+        );
+        assert!(
+            h.summary
                 .contains("### Plan (approved by the person)\n\nWrite the CSV writer.")
         );
         assert!(h.summary.contains("- [ ] Add tests"));
         assert!(!h.summary.contains("The rest is in plan.md"));
         assert!(
             h.prompt
-                .contains("Read plan.md before anything else, if it is there.")
+                .contains("The live plan is at `.rondun/files/shop/personal/plans/csv.md`")
         );
-        assert!(h.prompt.contains("## Plan"));
         let dir = write(&work, &h).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join(PLAN_FILE)).unwrap(), plan);
         assert!(has_plan(&work));
 
+        // Without a live mirror path, prompt falls back to `.rondun/handoff/plan.md`.
+        let h_snap = build_with(&f, Some(plan), None);
+        assert!(
+            h_snap
+                .prompt
+                .contains("Read `.rondun/handoff/plan.md` for the plan.")
+        );
+
         // In "code only" mode the person's messages aren't there: the plan comes first.
         f.user_messages.clear();
-        let h = build_with(&f, Some(plan));
+        let h = build_with(&f, Some(plan), None);
         assert!(
             h.summary.find("## Plan of the stopped agent") < h.summary.find("**Stopped agent:**")
         );
 
         // A long plan: its first 150 lines, and where the rest is.
         let long: String = (0..400).map(|i| format!("- [ ] step {i}\n")).collect();
-        let h = build_with(&f, Some(&long));
+        let h = build_with(&f, Some(&long), None);
         assert!(h.summary.contains("- [ ] step 149\n"));
         assert!(!h.summary.contains("- [ ] step 150\n"));
         assert!(
@@ -696,7 +734,7 @@ mod tests {
         assert_eq!(h.plan.as_deref(), Some(long.as_str()));
 
         // No plan: no part, no file.
-        let h = build_with(&f, None);
+        let h = build_with(&f, None, None);
         assert!(!h.summary.contains("Plan of the stopped agent"));
         assert_eq!(h.plan, None);
         write(&work, &h).unwrap();

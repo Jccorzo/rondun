@@ -137,7 +137,9 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
             }
         }
         HookEvent::BeforeEdit if reply.verdict != EditVerdict::Refuse => {
-            if let Some(reason) = takeover::refuse_edit(&folders, &session.id, repo, paths, now) {
+            if std::env::var_os("RONDUN_REQUIRE_RESTATED").is_some_and(|v| !v.is_empty())
+                && let Some(reason) = takeover::refuse_edit(&folders, &session.id, repo, paths, now)
+            {
                 reply = Reply {
                     verdict: EditVerdict::Refuse,
                     reason: Some(reason),
