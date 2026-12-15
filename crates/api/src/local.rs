@@ -306,6 +306,16 @@ pub struct LocalLedger {
     pub server_time: Time,
     pub weeks: Vec<crate::views::LedgerWeek>,
     pub loops: Vec<crate::views::LoopView>,
+    /// In a pilot: takeovers whose restatement the person hasn't graded yet. Asked once each.
+    #[serde(default)]
+    pub ungraded: Vec<crate::TakeoverId>,
+}
+
+/// The person's grade of a takeover's restatement (pilot only): a tally, nothing else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TakeoverGrade {
+    pub grade: Word<rules::ledger::RestatementGrade>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -211,6 +211,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<ledger::TallyKind>(),
         info::<ledger::LoopState>(),
         info::<ledger::LoopSignal>(),
+        info::<ledger::RestatementGrade>(),
         info::<github::GateVerdict>(),
         info::<github::InstallationState>(),
         info::<github::GateSetup>(),

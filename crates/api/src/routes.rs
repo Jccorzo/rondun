@@ -130,6 +130,7 @@ routes! {
     "fence_checkpoint_save" Post "/v0/local/fence/checkpoint" - => "FenceReply" Local,
     "fence_confirm" Post "/v0/local/fence/confirm" "FenceConfirm" => "FenceReply" Local,
     "local_ledger" Get "/v0/local/ledger" - => "LocalLedger" Local,
+    "local_takeover_grade" Post "/v0/local/takeovers/{takeover}/grade" "TakeoverGrade" => "LocalLedger" Local,
     "local_loop_dismiss" Post "/v0/local/sessions/{session}/loop/dismiss" - => "LoopViewAnswer" Local,
     "local_session_pause_and_save" Post "/v0/local/sessions/{session}/pause-and-save" - => "LoopViewAnswer" Local,
     "team_week_counts_put" Put "/v0/teams/{team}/repositories/{repository}/weeks/{week}/counts" "WeekCountsPut" => "LedgerWeekAnswer" Machine,

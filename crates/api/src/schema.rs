@@ -77,6 +77,7 @@ pub fn document() -> Value {
         FenceView,
         LocalStops,
         LocalLedger,
+        TakeoverGrade,
         One<LoopView>,
         WeekCountsPut,
         One<LedgerWeek>,

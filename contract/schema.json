@@ -4663,6 +4663,14 @@
         "server_time": {
           "$ref": "#/$defs/Time"
         },
+        "ungraded": {
+          "default": [],
+          "description": "In a pilot: takeovers whose restatement the person hasn't graded yet. Asked once each.",
+          "items": {
+            "$ref": "#/$defs/TakeoverId"
+          },
+          "type": "array"
+        },
         "weeks": {
           "items": {
             "$ref": "#/$defs/LedgerWeek"
@@ -8134,6 +8142,19 @@
       ],
       "type": "object"
     },
+    "RestatementGrade": {
+      "enum": [
+        "right",
+        "partly",
+        "wrong"
+      ],
+      "type": "string",
+      "x-labels": {
+        "partly": "Partly",
+        "right": "Right",
+        "wrong": "Wrong"
+      }
+    },
     "Role": {
       "enum": [
         "owner",
@@ -9791,6 +9812,19 @@
         "failed",
         "next",
         "test_result"
+      ],
+      "type": "object"
+    },
+    "TakeoverGrade": {
+      "additionalProperties": false,
+      "description": "The person's grade of a takeover's restatement (pilot only): a tally, nothing else.",
+      "properties": {
+        "grade": {
+          "$ref": "#/$defs/RestatementGrade"
+        }
+      },
+      "required": [
+        "grade"
       ],
       "type": "object"
     },
@@ -11555,6 +11589,24 @@
       ]
     },
     {
+      "list": "restatement_grade",
+      "type": "RestatementGrade",
+      "words": [
+        {
+          "label": "Right",
+          "word": "right"
+        },
+        {
+          "label": "Partly",
+          "word": "partly"
+        },
+        {
+          "label": "Wrong",
+          "word": "wrong"
+        }
+      ]
+    },
+    {
       "list": "gate_verdict",
       "type": "GateVerdict",
       "words": [
@@ -12817,6 +12869,14 @@
       "name": "local_ledger",
       "path": "/v0/local/ledger",
       "request": null
+    },
+    {
+      "answer": "LocalLedger",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_takeover_grade",
+      "path": "/v0/local/takeovers/{takeover}/grade",
+      "request": "TakeoverGrade"
     },
     {
       "answer": "LoopViewAnswer",

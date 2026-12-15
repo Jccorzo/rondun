@@ -13,6 +13,26 @@ closed_list! {
     }
 }
 
+closed_list! {
+    /// After a takeover, in a pilot: did the restatement list what the person said?
+    pub enum RestatementGrade("restatement_grade") {
+        Right = "right", "Right",
+        Partly = "partly", "Partly",
+        Wrong = "wrong", "Wrong",
+    }
+}
+
+impl RestatementGrade {
+    /// The tally an answer adds.
+    pub fn tally(self) -> TallyKind {
+        match self {
+            RestatementGrade::Right => TallyKind::RestatedRight,
+            RestatementGrade::Partly => TallyKind::RestatedPartly,
+            RestatementGrade::Wrong => TallyKind::RestatedWrong,
+        }
+    }
+}
+
 /// The ISO year of a week is the calendar year of its Thursday.
 pub fn week_of(at: Millis) -> String {
     fn january(year: i64) -> i64 {
