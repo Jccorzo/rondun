@@ -494,6 +494,61 @@ impl MachineFacts for StoreLocal {
                     }
                 })
             }
+            "local_ledger" => {
+                match crate::ledger::local_ledger(self, crate::ledger::weeks_param(call.path)) {
+                    Ok(l) => ok(&l),
+                    Err(r) => {
+                        let body = ErrorBody::from_refusal(&r, None);
+                        json(body.http_status(), &body)
+                    }
+                }
+            }
+            "local_loop_dismiss" | "local_session_pause_and_save" => {
+                if !call.surface.is_person() {
+                    return Some(refuse(
+                        Code::NotAllowed,
+                        "Only a person dismisses a loop warning or pauses a session.",
+                        None,
+                    ));
+                }
+                let id = param("session");
+                let id = self
+                    .with(|s, now| s.session(&id, now))
+                    .map(|s| s.id)
+                    .unwrap_or(id);
+                let moved = if matched.route.name == "local_loop_dismiss" {
+                    self.with(|s, now| s.dismiss_loop(&id, now))
+                        .map_err(|e| match e {
+                            store::StoreError::Refused(r) => r,
+                            other => Refusal::with_message(Code::LocalStore, other.to_string()),
+                        })
+                } else {
+                    let Some(folders) = self.files_folders().cloned() else {
+                        return Some(refuse(
+                            Code::Unavailable,
+                            "This core keeps no local folders.",
+                            None,
+                        ));
+                    };
+                    let Some(rondun) = crate::continue_work::rondun_executable(&folders) else {
+                        return Some(refuse(Code::Unavailable, "rondun isn't installed.", None));
+                    };
+                    crate::loops::pause_and_save(self, &crate::loops::CommandSave { rondun }, &id)
+                };
+                match moved {
+                    Ok(w) => {
+                        let now = self.with(|_, t| t);
+                        ok(&One {
+                            server_time: now.into(),
+                            view: crate::loops::view(&w, now),
+                        })
+                    }
+                    Err(r) => {
+                        let body = ErrorBody::from_refusal(&r, None);
+                        json(body.http_status(), &body)
+                    }
+                }
+            }
             "local_settings" => self.with(|s, now| match s.settings(now) {
                 Ok(v) => ok(&v),
                 Err(e) => broken(&e.to_string()),
@@ -915,6 +970,9 @@ impl LocalRoutes {
             "local_stops"
             | "local_stop_notified"
             | "local_stop_drop"
+            | "local_ledger"
+            | "local_loop_dismiss"
+            | "local_session_pause_and_save"
             | "local_settings"
             | "local_settings_change"
             | "local_continue_start" => self

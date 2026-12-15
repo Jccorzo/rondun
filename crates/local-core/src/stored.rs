@@ -111,7 +111,8 @@ impl StoreLocal {
             drained + swept > 0
         });
         let stopped = crate::continue_work::sweep_old_processes(self);
-        store_moved || stopped
+        let looped = crate::loops::pass(self);
+        store_moved || stopped || looped
     }
 
     /// Runs `f` on the store with the core's clock.
