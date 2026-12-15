@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 12;
+pub const VERSION: i64 = 13;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -39,7 +39,15 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (10, version_continue),
     (11, version_tests),
     (12, version_loops),
+    (13, version_loop_folder),
 ];
+
+/// The checkout folder a watched session works in, from its hook events: "Pause and save"
+/// takes its checkpoint there.
+fn version_loop_folder() -> String {
+    "ALTER TABLE loop_watch ADD COLUMN folder TEXT CHECK (folder IS NULL OR length(folder) > 0);"
+        .to_owned()
+}
 
 /// SQLite needs a table rebuild to accept the new personal pause reason.
 /// Preserve both project file columns added after the original rebuild.
@@ -1382,6 +1390,10 @@ INSERT INTO fence_probes VALUES ('codex','1','test','refused','probe_failed',500
         (
             12,
             "INSERT INTO loop_watch(session_id,last_change_at) VALUES ('sess-working', 500);",
+        ),
+        (
+            13,
+            "UPDATE loop_watch SET folder='/work/app' WHERE session_id='sess-working';",
         ),
     ];
 

@@ -22,6 +22,11 @@ pub struct Watch {
     pub warned_at: Option<Millis>,
     /// The tool process "Pause and save" interrupted: pid and start time.
     pub paused_process: Option<(i64, i64)>,
+    /// The checkout folder the session works in, from its hooks.
+    pub folder: Option<String>,
+    pub agent: rules::session::Agent,
+    /// The conversation file the session's hooks named.
+    pub transcript: Option<String>,
 }
 
 impl Watch {
@@ -36,7 +41,7 @@ pub(crate) fn find(tx: &Transaction<'_>, session: &str) -> Result<Option<Watch>>
         "SELECT w.transcript_offset, w.failing_fingerprint, w.failing_repeats,
            w.command_fingerprint, w.command_repeats, w.tool_calls_since_change,
            w.last_change_at, w.last_tool_at, w.state, w.warned_at, w.pause_pid,
-           w.pause_started, s.repository_id
+           w.pause_started, s.repository_id, w.folder, s.agent, s.transcript_path
          FROM loop_watch w JOIN sessions s ON s.id = w.session_id WHERE w.session_id = ?1",
         [session],
         |row| {
@@ -59,14 +64,19 @@ pub(crate) fn find(tx: &Transaction<'_>, session: &str) -> Result<Option<Watch>>
                     state: LoopState::Clear,
                     warned_at: row.get::<_, Option<i64>>(9)?.map(Millis),
                     paused_process: pid.zip(started),
+                    folder: row.get(13)?,
+                    agent: rules::session::Agent::ClaudeCode,
+                    transcript: row.get(15)?,
                 },
                 row.get::<_, String>(8)?,
+                row.get::<_, String>(14)?,
             ))
         },
     )
     .optional()?
-    .map(|(mut w, state)| {
+    .map(|(mut w, state, agent)| {
         w.state = state.parse()?;
+        w.agent = agent.parse()?;
         Ok(w)
     })
     .transpose()
@@ -82,6 +92,7 @@ pub(crate) fn after_tools(
     s: &SessionRow,
     at: Millis,
     edited: bool,
+    folder: Option<&str>,
 ) -> Result<()> {
     tx.execute(
         "INSERT INTO loop_watch (session_id, last_change_at) VALUES (?1, ?2)
@@ -89,19 +100,34 @@ pub(crate) fn after_tools(
         params![s.id, s.started_at.0],
     )?;
     let old = get(tx, &s.id)?;
-    // An edit ends a warning; a pause in progress finishes first.
+    // An edit ends a warning; a pause in progress finishes first. A warned loop that ends
+    // with an edit starts its repeats over, so the same old runs don't warn again at once.
     let next = if edited {
         loop_step(old.state, LoopMove::Changed).unwrap_or(old.state)
     } else {
         old.state
     };
+    let restart = next == LoopState::Clear && old.state != LoopState::Clear;
     let changed = tx.execute(
         "UPDATE loop_watch SET last_tool_at = max(coalesce(last_tool_at, ?2), ?2),
            last_change_at = CASE WHEN ?3 THEN max(last_change_at, ?2) ELSE last_change_at END,
            tool_calls_since_change = CASE WHEN ?3 THEN 0 ELSE tool_calls_since_change + 1 END,
-           state = ?4, warned_at = CASE WHEN ?4 = 'clear' THEN NULL ELSE warned_at END
+           state = ?4, warned_at = CASE WHEN ?4 = 'clear' THEN NULL ELSE warned_at END,
+           failing_fingerprint = CASE WHEN ?6 THEN NULL ELSE failing_fingerprint END,
+           failing_repeats = CASE WHEN ?6 THEN 0 ELSE failing_repeats END,
+           command_fingerprint = CASE WHEN ?6 THEN NULL ELSE command_fingerprint END,
+           command_repeats = CASE WHEN ?6 THEN 0 ELSE command_repeats END,
+           folder = coalesce(?7, folder)
          WHERE session_id = ?1 AND state = ?5",
-        params![s.id, at.0, edited, next.as_str(), old.state.as_str()],
+        params![
+            s.id,
+            at.0,
+            edited,
+            next.as_str(),
+            old.state.as_str(),
+            restart,
+            folder.filter(|f| !f.is_empty())
+        ],
     )?;
     if changed != 1 {
         return Err(Refusal::new(Code::Stale).into());
@@ -421,5 +447,41 @@ mod tests {
         assert!(db.save_scan(&old, &new, T0).unwrap());
         let saved = db.loop_watch(&id, T0).unwrap().unwrap();
         assert_eq!((saved.offset, saved.facts.failing_repeats), (900, 2));
+    }
+
+    #[test]
+    fn an_edit_after_a_warning_starts_the_repeats_over_and_the_folder_is_kept() {
+        let mut db = store();
+        let (id, now) = looping(&mut db);
+        let old = db.loop_watch(&id, now).unwrap().unwrap();
+        let mut new = old.clone();
+        new.facts.failing_repeats = 3;
+        new.facts.failing_fingerprint = Some([1; 32]);
+        assert!(db.save_scan(&old, &new, now).unwrap());
+        db.warn_loop(&id, now).unwrap().unwrap();
+        let mut edit = event(HookEvent::AfterTools, 100);
+        edit.at = now.0;
+        edit.folder = Some("/work/app".into());
+        edit.paths.push("src/lib.rs".into());
+        db.apply_event(&edit, now).unwrap();
+        let w = db.loop_watch(&id, now).unwrap().unwrap();
+        assert_eq!(w.state, LoopState::Clear);
+        assert_eq!(w.facts.failing_repeats, 0);
+        assert_eq!(w.facts.failing_fingerprint, None);
+        assert_eq!(w.folder.as_deref(), Some("/work/app"));
+    }
+
+    #[test]
+    fn a_warning_said_to_the_tool_is_counted() {
+        let mut db = store();
+        let mut other = event(HookEvent::AfterTools, 1);
+        other.external_id = "conv-2".into();
+        other.paths.push("src/lib.rs".into());
+        db.apply_event(&other, T0).unwrap();
+        let mut before = event(HookEvent::BeforeEdit, 2);
+        before.paths.push("src/lib.rs".into());
+        let answer = db.apply_event(&before, T0).unwrap();
+        assert_eq!(answer.context.is_some(), tally(&db, "edit_warning") == 1);
+        assert!(answer.context.is_some());
     }
 }

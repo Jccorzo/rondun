@@ -510,7 +510,13 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
     }
 
     if e.event.0 == HookEvent::AfterTools {
-        crate::loops::after_tools(tx, &before, Millis(e.at), !e.paths.is_empty())?;
+        crate::loops::after_tools(
+            tx,
+            &before,
+            Millis(e.at),
+            !e.paths.is_empty(),
+            e.folder.as_deref(),
+        )?;
     }
     if before.pause_reason == Some(PauseReason::Person)
         && to != SessionState::Paused
@@ -562,6 +568,15 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         )?);
     }
 
+    if context.is_some() {
+        // A warning the tool shows now, counted for the weekly view.
+        crate::tallies::add(
+            tx,
+            &repo.id,
+            rules::ledger::TallyKind::EditWarning,
+            Millis(e.at),
+        )?;
+    }
     let session = get(tx, &id)?;
     crate::stops::observe(tx, &session, now)?;
     Ok(EventAnswer {
