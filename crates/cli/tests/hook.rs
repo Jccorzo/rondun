@@ -707,3 +707,40 @@ fn only_the_two_tools_without_readable_transcripts_use_just_the_restatement() {
         assert!(t.tests_seen_at.is_none());
     }
 }
+
+#[test]
+fn a_limit_stays_visible_after_the_tool_shuts_down() {
+    use rules::{
+        session::{PauseReason, SessionWord},
+        stop::StopKind,
+    };
+    for (provider, event, shutdown) in [
+        (
+            "codex",
+            "post-model-request-rate-limited",
+            Some("session-end"),
+        ),
+        ("grok", "stop-failure", Some("session-end")),
+        (
+            "claude-code",
+            "stop-failure-rate-limit",
+            Some("session-end"),
+        ),
+        ("antigravity", "stop-error-quota", None),
+    ] {
+        let w = World::new(&format!("limit-{provider}"));
+        w.send(&format!("{provider}/session-start"), "one");
+        w.send(&format!("{provider}/{event}"), "one");
+        if let Some(name) = shutdown {
+            w.send(&format!("{provider}/{name}"), "one");
+        }
+        let (mut db, _, now) = w.store();
+        db.sweep_stops(now).unwrap();
+        let stops = db.open_stops(now).unwrap();
+        assert_eq!(stops.len(), 1, "{provider}");
+        assert_eq!(stops[0].kind.known(), Some(StopKind::Limit), "{provider}");
+        let session = db.session(stops[0].session.as_str(), now).unwrap();
+        assert_eq!(session.word, SessionWord::Stopped);
+        assert_eq!(session.pause_reason, Some(PauseReason::RateLimit));
+    }
+}
