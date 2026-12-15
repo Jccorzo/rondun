@@ -1523,6 +1523,38 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "ContinueCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "antigravity": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "claude_code": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "codex": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "grok": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "claude_code",
+        "codex",
+        "antigravity",
+        "grok"
+      ],
+      "type": "object"
+    },
     "ContinueStart": {
       "anyOf": [
         {
@@ -4188,6 +4220,102 @@
       ],
       "type": "object"
     },
+    "LedgerWeek": {
+      "additionalProperties": false,
+      "properties": {
+        "continues_by_tool": {
+          "$ref": "#/$defs/ContinueCounts"
+        },
+        "kept_uncommitted": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "loops_paused": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "median_minutes_to_work": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stops_by_kind": {
+          "$ref": "#/$defs/StopCounts"
+        },
+        "warnings": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "week": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "week",
+        "stops_by_kind",
+        "continues_by_tool",
+        "kept_uncommitted",
+        "warnings",
+        "loops_paused"
+      ],
+      "type": "object"
+    },
+    "LedgerWeekAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "continues_by_tool": {
+          "$ref": "#/$defs/ContinueCounts"
+        },
+        "kept_uncommitted": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "loops_paused": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "median_minutes_to_work": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "stops_by_kind": {
+          "$ref": "#/$defs/StopCounts"
+        },
+        "warnings": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "week": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "server_time",
+        "week",
+        "stops_by_kind",
+        "continues_by_tool",
+        "kept_uncommitted",
+        "warnings",
+        "loops_paused"
+      ],
+      "type": "object"
+    },
     "LocalFileContentAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
@@ -4521,6 +4649,31 @@
         "visibility",
         "word",
         "changed_at"
+      ],
+      "type": "object"
+    },
+    "LocalLedger": {
+      "properties": {
+        "loops": {
+          "items": {
+            "$ref": "#/$defs/LoopView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "weeks": {
+          "items": {
+            "$ref": "#/$defs/LedgerWeek"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "weeks",
+        "loops"
       ],
       "type": "object"
     },
@@ -5187,6 +5340,113 @@
       "required": [
         "source",
         "text"
+      ],
+      "type": "object"
+    },
+    "LoopSignal": {
+      "enum": [
+        "same_test_failing",
+        "no_change",
+        "same_command"
+      ],
+      "type": "string",
+      "x-labels": {
+        "no_change": "Tools keep running without an edit",
+        "same_command": "The same command keeps running",
+        "same_test_failing": "The same test keeps failing"
+      }
+    },
+    "LoopSignalOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LoopSignal"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "LoopState": {
+      "enum": [
+        "clear",
+        "warned",
+        "dismissed",
+        "pausing",
+        "paused"
+      ],
+      "type": "string",
+      "x-labels": {
+        "clear": "No warning",
+        "dismissed": "Dismissed",
+        "paused": "Paused",
+        "pausing": "Pausing",
+        "warned": "Warned"
+      }
+    },
+    "LoopStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LoopState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "LoopView": {
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "signal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoopSignalOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/LoopStateOrUnknown"
+        }
+      },
+      "required": [
+        "session",
+        "state"
+      ],
+      "type": "object"
+    },
+    "LoopViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "signal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoopSignalOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/LoopStateOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "session",
+        "state"
       ],
       "type": "object"
     },
@@ -5931,6 +6191,26 @@
       ],
       "type": "string"
     },
+    "MinuteCount": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minutes": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "minutes",
+        "count"
+      ],
+      "type": "object"
+    },
     "MissingFiles": {
       "description": "For a folder at `many_missing`: how many files are gone, and up to 20 of their paths.",
       "properties": {
@@ -6378,12 +6658,14 @@
       "enum": [
         "rate_limit",
         "billing",
-        "error"
+        "error",
+        "person"
       ],
       "type": "string",
       "x-labels": {
         "billing": "billing",
         "error": "error",
+        "person": "paused by you",
         "rate_limit": "usage limit"
       }
     },
@@ -7723,6 +8005,31 @@
       },
       "required": [
         "session"
+      ],
+      "type": "object"
+    },
+    "ReportRow": {
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/LedgerWeek"
+        },
+        "member": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UserId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        }
+      },
+      "required": [
+        "repository",
+        "counts"
       ],
       "type": "object"
     },
@@ -9132,6 +9439,39 @@
       ],
       "type": "object"
     },
+    "StopCounts": {
+      "additionalProperties": false,
+      "description": "Fixed keys keep paths, prompts and arbitrary tool names out of weekly reports.",
+      "properties": {
+        "billing": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lease": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "limit",
+        "billing",
+        "error",
+        "lease"
+      ],
+      "type": "object"
+    },
     "StopKind": {
       "enum": [
         "limit",
@@ -9686,6 +10026,24 @@
       ],
       "type": "object"
     },
+    "TeamReport": {
+      "properties": {
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/ReportRow"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "rows"
+      ],
+      "type": "object"
+    },
     "TeamView": {
       "description": "A team the reader belongs to, with the reader's role and the team's repositories.",
       "properties": {
@@ -9891,6 +10249,34 @@
       "required": [
         "share",
         "outbox"
+      ],
+      "type": "object"
+    },
+    "WeekCountsPut": {
+      "additionalProperties": false,
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/LedgerWeek"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "minutes": {
+          "description": "Counts at each duration in whole minutes, to merge medians across machines.",
+          "items": {
+            "$ref": "#/$defs/MinuteCount"
+          },
+          "type": "array"
+        },
+        "sent_at": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "machine",
+        "sent_at",
+        "counts",
+        "minutes"
       ],
       "type": "object"
     }
@@ -10359,6 +10745,10 @@
         {
           "label": "error",
           "word": "error"
+        },
+        {
+          "label": "paused by you",
+          "word": "person"
         }
       ]
     },
@@ -11117,6 +11507,50 @@
         {
           "label": "Wrong",
           "word": "restated_wrong"
+        }
+      ]
+    },
+    {
+      "list": "loop_state",
+      "type": "LoopState",
+      "words": [
+        {
+          "label": "No warning",
+          "word": "clear"
+        },
+        {
+          "label": "Warned",
+          "word": "warned"
+        },
+        {
+          "label": "Dismissed",
+          "word": "dismissed"
+        },
+        {
+          "label": "Pausing",
+          "word": "pausing"
+        },
+        {
+          "label": "Paused",
+          "word": "paused"
+        }
+      ]
+    },
+    {
+      "list": "loop_signal",
+      "type": "LoopSignal",
+      "words": [
+        {
+          "label": "The same test keeps failing",
+          "word": "same_test_failing"
+        },
+        {
+          "label": "Tools keep running without an edit",
+          "word": "no_change"
+        },
+        {
+          "label": "The same command keeps running",
+          "word": "same_command"
         }
       ]
     },
@@ -12375,6 +12809,46 @@
       "name": "fence_confirm",
       "path": "/v0/local/fence/confirm",
       "request": "FenceConfirm"
+    },
+    {
+      "answer": "LocalLedger",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_ledger",
+      "path": "/v0/local/ledger",
+      "request": null
+    },
+    {
+      "answer": "LoopViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_loop_dismiss",
+      "path": "/v0/local/sessions/{session}/loop/dismiss",
+      "request": null
+    },
+    {
+      "answer": "LoopViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_session_pause_and_save",
+      "path": "/v0/local/sessions/{session}/pause-and-save",
+      "request": null
+    },
+    {
+      "answer": "LedgerWeekAnswer",
+      "caller": "machine",
+      "method": "PUT",
+      "name": "team_week_counts_put",
+      "path": "/v0/teams/{team}/repositories/{repository}/weeks/{week}/counts",
+      "request": "WeekCountsPut"
+    },
+    {
+      "answer": "TeamReport",
+      "caller": "browser",
+      "method": "GET",
+      "name": "team_report",
+      "path": "/v0/teams/{team}/report",
+      "request": null
     },
     {
       "answer": "LocalStops",

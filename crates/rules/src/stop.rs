@@ -47,6 +47,8 @@ pub fn stop_of(word: SessionWord, pause: Option<PauseReason>) -> Option<StopKind
             PauseReason::RateLimit => StopKind::Limit,
             PauseReason::Billing => StopKind::Billing,
             PauseReason::Error => StopKind::Error,
+            // A deliberate pause is counted once in the ledger, without a stop notification.
+            PauseReason::Person => return None,
         }),
         SessionWord::Quiet => Some(StopKind::LeaseRanOut),
         SessionWord::Working
@@ -94,6 +96,7 @@ mod tests {
                 (Some(PauseReason::RateLimit), Some(StopKind::Limit)),
                 (Some(PauseReason::Billing), Some(StopKind::Billing)),
                 (Some(PauseReason::Error), Some(StopKind::Error)),
+                (Some(PauseReason::Person), None),
             ] {
                 let expected = match word {
                     SessionWord::Stopped => kind,

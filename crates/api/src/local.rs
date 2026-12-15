@@ -302,6 +302,13 @@ pub enum AccountAnswer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalLedger {
+    pub server_time: Time,
+    pub weeks: Vec<crate::views::LedgerWeek>,
+    pub loops: Vec<crate::views::LoopView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocalStops {
     pub server_time: Time,
     pub stops: Vec<crate::views::StopView>,

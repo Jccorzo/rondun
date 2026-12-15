@@ -460,3 +460,48 @@ pub struct FenceView {
     pub refusal: Option<OpenWord<rules::fence::FenceRefusal>>,
     pub checked_at: Option<Time>,
 }
+
+/// Fixed keys keep paths, prompts and arbitrary tool names out of weekly reports.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StopCounts {
+    pub limit: u32,
+    pub billing: u32,
+    pub error: u32,
+    pub lease: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContinueCounts {
+    pub claude_code: u32,
+    pub codex: u32,
+    pub antigravity: u32,
+    pub grok: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LedgerWeek {
+    pub week: String,
+    pub stops_by_kind: StopCounts,
+    pub median_minutes_to_work: Option<u32>,
+    pub continues_by_tool: ContinueCounts,
+    pub kept_uncommitted: u32,
+    pub warnings: u32,
+    pub loops_paused: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LoopView {
+    pub session: SessionId,
+    pub state: OpenWord<rules::ledger::LoopState>,
+    pub signal: Option<OpenWord<rules::ledger::LoopSignal>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReportRow {
+    pub repository: RepositoryId,
+    pub member: Option<UserId>,
+    pub counts: LedgerWeek,
+}

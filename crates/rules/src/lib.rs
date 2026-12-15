@@ -209,6 +209,8 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<launch::LaunchState>(),
         info::<launch::StopOld>(),
         info::<ledger::TallyKind>(),
+        info::<ledger::LoopState>(),
+        info::<ledger::LoopSignal>(),
         info::<github::GateVerdict>(),
         info::<github::InstallationState>(),
         info::<github::GateSetup>(),

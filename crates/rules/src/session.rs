@@ -43,6 +43,7 @@ closed_list! {
         RateLimit = "rate_limit", "usage limit",
         Billing = "billing", "billing",
         Error = "error", "error",
+        Person = "person", "paused by you",
     }
 }
 
@@ -107,7 +108,11 @@ closed_list! {
 /// Some tools send an end hook immediately after a usage or billing failure.
 /// The process ended, but the person can still continue this session.
 pub fn ends_process_only(event: HookEvent, paused: Option<PauseReason>) -> bool {
-    event == HookEvent::End && matches!(paused, Some(PauseReason::RateLimit | PauseReason::Billing))
+    event == HookEvent::End
+        && matches!(
+            paused,
+            Some(PauseReason::RateLimit | PauseReason::Billing | PauseReason::Person)
+        )
 }
 
 /// The session move a hook event makes, if any. `before_edit` changes nothing; it only asks
@@ -408,8 +413,12 @@ mod handle_tests {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn only_a_limit_or_billing_pause_outlives_the_tool() {
-        for reason in [PauseReason::RateLimit, PauseReason::Billing] {
+    fn limits_billing_and_personal_pauses_outlive_the_tool() {
+        for reason in [
+            PauseReason::RateLimit,
+            PauseReason::Billing,
+            PauseReason::Person,
+        ] {
             assert!(ends_process_only(HookEvent::End, Some(reason)));
             assert!(!ends_process_only(HookEvent::Prompt, Some(reason)));
         }

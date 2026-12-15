@@ -570,3 +570,26 @@ pub struct One<T> {
     #[serde(flatten)]
     pub view: T,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WeekCountsPut {
+    pub machine: MachineId,
+    pub sent_at: Time,
+    pub counts: LedgerWeek,
+    /// Counts at each duration in whole minutes, to merge medians across machines.
+    pub minutes: Vec<MinuteCount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MinuteCount {
+    pub minutes: u32,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamReport {
+    pub server_time: Time,
+    pub rows: Vec<ReportRow>,
+}
