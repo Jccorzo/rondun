@@ -2343,6 +2343,9 @@ impl AppModel {
                     Some(rules::session::PauseReason::Error) => {
                         format!("{} stopped with an error", r.tool)
                     }
+                    Some(reason @ rules::session::PauseReason::Person) => {
+                        format!("{} was {}", r.tool, reason.label())
+                    }
                     None => format!("{} stopped", r.tool),
                 },
             ),
