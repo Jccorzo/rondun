@@ -91,6 +91,67 @@ pub fn manual(agent: Agent, folder: &Path, prompt: &str, takeover: &str) -> Laun
     }
 }
 
+/// Builds a direct launch using the tool's own sandbox and isolation flags (no Seatbelt/bwrap
+/// outer fence, so existing macOS Keychain logins and tool settings keep working) and writes
+/// executable `.rondun/handoff/start.sh`.
+pub fn direct(
+    agent: Agent,
+    folder: &Path,
+    prompt: &str,
+    takeover: &str,
+    extra_bin_dir: Option<&Path>,
+) -> std::io::Result<Launch> {
+    let handoff = folder.join(DIR);
+    std::fs::create_dir_all(&handoff)?;
+    let l = manual(agent, folder, prompt, takeover);
+    let folder_str = folder.to_string_lossy();
+    let mut path_extras: Vec<String> = Vec::new();
+    if let Some(dir) = extra_bin_dir {
+        let s = dir.to_string_lossy();
+        if !s.is_empty() {
+            path_extras.push(s.into_owned());
+        }
+    }
+    for d in [
+        "$HOME/.local/bin",
+        "$HOME/.grok/bin",
+        "$HOME/.rondun/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ] {
+        if !path_extras.iter().any(|x| x == d) {
+            path_extras.push(d.to_owned());
+        }
+    }
+    let mut script = String::from("#!/bin/sh\nset -eu\n");
+    // Append user/system bin dirs without shadowing anything already on PATH.
+    let extra_joined: Vec<String> = path_extras
+        .iter()
+        .map(|d| {
+            if d.starts_with("$HOME/") {
+                format!("\"{d}\"")
+            } else {
+                quote(d)
+            }
+        })
+        .collect();
+    script.push_str(&format!(
+        "PATH=\"${{PATH:+${{PATH}}:}}\"{}\nexport PATH\n",
+        extra_joined.join(":")
+    ));
+    for (k, v) in &l.env {
+        script.push_str(&format!("export {k}={}\n", quote(v)));
+    }
+    script.push_str(&format!("cd {}\n", quote(&folder_str)));
+    let mut exec_parts = Vec::with_capacity(1 + l.args.len());
+    exec_parts.push(quote(&l.program));
+    exec_parts.extend(l.args.iter().map(|s| quote(s)));
+    script.push_str(&format!("exec {}\n", exec_parts.join(" ")));
+    platform::replace_private_file(&l.script, script.as_bytes())?;
+    platform::set_executable(&l.script, true)?;
+    Ok(l)
+}
+
 fn text(path: &Path) -> Result<&str, FenceRefusal> {
     path.to_str().ok_or(ProbeFailed)
 }
@@ -281,5 +342,49 @@ mod launch_regressions {
         let l = manual(Agent::Antigravity, Path::new("/w"), "continue", "id");
         assert!(l.starts);
         assert!(l.args.contains(&"--prompt-interactive".to_owned()));
+    }
+    #[test]
+    fn direct_launch_writes_executable_script_without_fence() {
+        let dir = std::env::temp_dir().join(format!("rondun-direct-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prompt = "continue, don't run $(exit 1)";
+        for agent in [
+            Agent::ClaudeCode,
+            Agent::Codex,
+            Agent::Cursor,
+            Agent::Antigravity,
+        ] {
+            let l = direct(agent, &dir, prompt, "takeover-1", None).unwrap();
+            assert!(!l.fenced);
+            let script = std::fs::read_to_string(&l.script).unwrap();
+            assert!(!script.contains("sandbox-exec"));
+            assert!(!script.contains("/usr/bin/env -i"));
+            assert!(script.contains("export RONDUN_TAKEOVER=takeover-1"));
+            assert!(script.contains(&format!("exec {}", program(agent))));
+            // Stand-in verifies quoting & env preservation.
+            let fake = dir.join("fake");
+            std::fs::write(
+                &fake,
+                "#!/bin/sh\nfor last do :; done\nprintf '%s|%s' \"$RONDUN_TAKEOVER\" \"$last\" > received\n",
+            )
+            .unwrap();
+            platform::set_executable(&fake, true).unwrap();
+            let rewritten = script.replacen(&format!("exec {}", program(agent)), "exec ./fake", 1);
+            let out = Command::new("/bin/sh")
+                .args(["-c", &rewritten])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("received")).unwrap(),
+                format!("takeover-1|{prompt}")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,8 +1,7 @@
 //! Check a launch from inside the same kernel profile the tool will use.
 use super::Exit;
 use FenceRefusal::{ProbeFailed, ToolMissing};
-use checkpoint::launch;
-use local_core::{daemon::system_now, stored::StoreLocal};
+use local_core::daemon::system_now;
 use platform::{
     CoreAddress, Folders, Os,
     fence::{FenceSpec, wrap},
@@ -11,14 +10,12 @@ use platform::{
 use rules::{
     ClosedList, Millis,
     fence::{self, FenceRefusal},
-    launch::LaunchMove,
     session::Agent,
 };
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command as Process, Stdio},
-    sync::Arc,
     time::{Duration, Instant},
 };
 use store::{Store, probes::Probe};
@@ -181,10 +178,8 @@ impl Drop for Scratch {
     }
 }
 struct Checked {
-    id: String,
-    spec: FenceSpec,
-    listener: CoreListener,
     checked_at: Millis,
+    _listener: CoreListener,
     _scratch: Scratch,
     _runtime: tokio::runtime::Runtime,
 }
@@ -372,56 +367,11 @@ fn prepare(
             p.checked_at,
         )?;
     }
+    let _ = id;
     Ok(Checked {
-        id,
-        spec,
-        listener,
         checked_at,
+        _listener: listener,
         _scratch: scratch,
         _runtime: runtime,
     })
-}
-
-pub fn start(
-    agent: Agent,
-    folder: &Path,
-    prompt: &str,
-    takeover: &str,
-    allowed: &[String],
-) -> Result<(), FenceRefusal> {
-    let folders = Folders::from_env().map_err(|_| ProbeFailed)?;
-    folders.create().map_err(|_| ProbeFailed)?;
-    let repo = checkpoint::git::Repo::discover(folder).map_err(|_| ProbeFailed)?;
-    let mut db = Store::open(&folders.data().join(store::FILE_NAME)).map_err(|_| ProbeFailed)?;
-    let c = check(&mut db, &folders, agent, Some(&repo), false)?;
-    let command = launch::fenced(agent, &repo.top, prompt, takeover, allowed, &c.spec)?;
-    db.prepare_launch(
-        &c.id,
-        takeover,
-        agent,
-        repo.top.to_str().ok_or(ProbeFailed)?,
-        c.spec.socket.to_str().ok_or(ProbeFailed)?,
-        system_now(),
-    )
-    .map_err(|_| ProbeFailed)?;
-    let launch = db
-        .move_launch(&c.id, LaunchMove::Start, system_now())
-        .map_err(|_| ProbeFailed)?;
-    let local = Arc::new(StoreLocal::new(db, system_now));
-    let _entered = c._runtime.enter();
-    local_core::fence::serve_bound(local.clone(), &folders, &launch, c.listener);
-    if let Some(note) = command.note {
-        println!("{note}");
-    }
-    // Execute the exact arguments in memory. A workspace edit cannot replace the script between the check and exec.
-    let result = Process::new(command.program)
-        .args(command.args)
-        .env_clear()
-        .envs(command.env)
-        .current_dir(&repo.top)
-        .status();
-    local.with(|s, t| {
-        let _ = s.move_launch(&c.id, LaunchMove::End, t);
-    });
-    result.map(|_| ()).map_err(|_| ProbeFailed)
 }

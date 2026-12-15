@@ -532,7 +532,7 @@ fn continue_work(
         None => println!("Nobody holds the work now: nothing to take over."),
     }
 
-    start_tool(tool, print, &folder, &h, &takeover_id, &f.allowed_commands)
+    start_tool(tool, print, &folder, &h, &takeover_id)
 }
 
 /// How the next tool is started, as `continue` was asked.
@@ -739,37 +739,26 @@ fn continue_from_team(
         .as_ref()
         .map(|t| t.id.as_str().to_owned())
         .unwrap_or_default();
-    start_tool(
-        launch.tool,
-        launch.print,
-        &folder,
-        &h,
-        &takeover_id,
-        &facts.allowed_commands,
-    )
+    start_tool(launch.tool, launch.print, &folder, &h, &takeover_id)
 }
 
 fn short(session: &str) -> String {
     session.chars().take(8).collect()
 }
 
-/// Prints how to start the next tool, or starts it.
+/// Prints how to start the next tool, or starts it directly using its own sandbox and flags.
 fn start_tool(
     tool: Option<Agent>,
     print: bool,
     folder: &Path,
     h: &Handover,
     takeover_id: &str,
-    allowed: &[String],
 ) -> Done {
     let tools: Vec<Agent> = match tool {
         Some(t) => vec![t],
         None => Agent::ALL.to_vec(),
     };
     if tool.is_none() || print {
-        println!(
-            "\nThese manual commands run without the rondun fence. Other tools may see private files."
-        );
         for t in tools {
             let l = checkpoint::launch::manual(t, folder, &h.prompt, takeover_id);
             if let Some(note) = &l.note {
@@ -785,15 +774,31 @@ fn start_tool(
         return Ok(Exit::Done);
     }
     let t = tools[0];
-    super::fence::start(t, folder, &h.prompt, takeover_id, allowed)
-        .map(|()| Exit::Done)
-        .map_err(|r| {
-            wrong(format!(
-                "{} is not fenced. {} Use --print for manual instructions.",
-                t.label(),
-                r.message(t, None)
-            ))
-        })
+    let exe = local_core::continue_work::find_executable(t).ok_or_else(|| {
+        wrong(format!(
+            "{} was not found on this computer. Use --print for manual instructions.",
+            t.label()
+        ))
+    })?;
+    let l = checkpoint::launch::direct(t, folder, &h.prompt, takeover_id, exe.parent())
+        .map_err(|e| unexpected(format!("Could not write the launch script: {e}")))?;
+    if let Some(note) = &l.note {
+        println!("{note}");
+    }
+    let status = std::process::Command::new("/bin/sh")
+        .arg(&l.script)
+        .current_dir(folder)
+        .status()
+        .map_err(|e| unexpected(format!("Could not start {}: {e}", t.label())))?;
+    if status.success() {
+        Ok(Exit::Done)
+    } else {
+        Err(unexpected(format!(
+            "{} exited with status {}.",
+            t.label(),
+            status.code().unwrap_or(1)
+        )))
+    }
 }
 
 fn shell_quote(p: &Path) -> String {

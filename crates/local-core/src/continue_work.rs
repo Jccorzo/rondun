@@ -1,10 +1,10 @@
-//! Shared continue & fence-probe engine used by `local_continue_start` (desktop app) and
+//! Shared continue engine used by `local_continue_start` (desktop app) and
 //! `rondun continue` / `rondun fence probe` (CLI).
 //!
 //! One path prepares a takeover from a stop or session (creating a local work item if the session
 //! never triggered an edit-path hook), restores the checkpoint into a fresh git worktree, writes
-//! `.rondun/handoff/` (including any linked project plan), verifies the kernel fence, binds the
-//! per-launch private socket, writes `.rondun/handoff/start.sh`, and starts serving the socket.
+//! `.rondun/handoff/` (including any linked project plan), and writes `.rondun/handoff/start.sh`
+//! using each tool's own sandbox and isolation flags so existing logins stay intact.
 
 use crate::stored::StoreLocal;
 use api::error::Current;
@@ -435,8 +435,8 @@ fn fallback_checkpoint(
 /// Runs `POST /v0/local/continue/start` inside the core's Tokio runtime:
 /// resolves the stop/session, reuses an active running launch if present, ensures an item &
 /// takeover offer exist, restores the checkpoint into a fresh git worktree, writes
-/// `.rondun/handoff/` (including any linked project plan), verifies the fence, writes
-/// `start.sh`, binds the private fence socket, and returns `{ launch, script, folder }`.
+/// `.rondun/handoff/` (including any linked project plan), writes `start.sh` using the target
+/// provider's own sandbox and flags, and returns `{ launch, script, folder }`.
 pub fn start_local(
     local: Arc<StoreLocal>,
     folders: &Folders,
@@ -575,12 +575,6 @@ pub fn start_local(
             None,
         )
     })?;
-    let worktree_repo = Repo::discover(&folder).map_err(|e| {
-        (
-            Refusal::with_message(Code::Unavailable, format!("Worktree git error: {e}.")),
-            None,
-        )
-    })?;
 
     // Build and write the handover files (including any linked project plan file).
     let old_agent = Agent::parse(&saved.facts.agent);
@@ -620,69 +614,40 @@ pub fn start_local(
         )
     })?;
 
-    // Verify the kernel fence (using cached verdict or running a fresh probe). Even if refused,
-    // the handover files remain in the worktree for manual use.
-    let verified = local
-        .with(|s, t| verify_fence_for_launch(s, folders, agent, &worktree_repo, t))
-        .map_err(|(refusal, view)| {
-            (
-                Refusal::with_message(
-                    Code::NotAllowed,
-                    format!(
-                        "{} is not fenced. {}",
-                        agent.label(),
-                        refusal.message(agent, None)
-                    ),
-                ),
-                Some(Box::new(Current::Fence(view))),
-            )
-        })?;
-
-    let command = launch::fenced(
-        agent,
-        &folder,
-        &h.prompt,
-        &takeover.id,
-        &saved.facts.allowed_commands,
-        &verified.spec,
-    )
-    .map_err(|r| {
-        let _ = fs::remove_file(&verified.spec.socket);
-        let _ = fs::remove_dir_all(&verified.spec.tmpdir);
+    // Verify the target provider is installed, then write a direct start.sh using the tool's own
+    // sandbox and flags (no outer Seatbelt/bwrap fence, so existing logins stay intact).
+    let exe = find_executable(agent).ok_or_else(|| {
         (
             Refusal::with_message(
                 Code::NotAllowed,
                 format!(
-                    "{} could not be prepared in a fence: {}",
-                    agent.label(),
-                    r.message(agent, None)
+                    "{} was not found on this computer. Install it and try again.",
+                    agent.label()
                 ),
             ),
             None,
         )
     })?;
 
-    let folder_str = folder.to_string_lossy().into_owned();
-    let socket_str = verified.spec.socket.to_string_lossy().into_owned();
-    let launch_row = local
-        .with(|s, t| {
-            s.prepare_launch(
-                &verified.id,
-                &takeover.id,
-                agent,
-                &folder_str,
-                &socket_str,
-                t,
-            )?;
-            s.move_launch(&verified.id, LaunchMove::Start, t)
-        })
-        .map_err(|e| {
-            let _ = fs::remove_file(&verified.spec.socket);
-            let _ = fs::remove_dir_all(&verified.spec.tmpdir);
-            (store_refusal(e), None)
+    let command =
+        launch::direct(agent, &folder, &h.prompt, &takeover.id, exe.parent()).map_err(|e| {
+            (
+                Refusal::with_message(
+                    Code::Unavailable,
+                    format!("Could not write the launch script: {e}."),
+                ),
+                None,
+            )
         })?;
 
-    crate::fence::serve_bound(local, folders, &launch_row, verified.listener);
+    let launch_id = store::new_id();
+    let folder_str = folder.to_string_lossy().into_owned();
+    let launch_row = local
+        .with(|s, t| {
+            s.prepare_direct_launch(&launch_id, &takeover.id, agent, &folder_str, t)?;
+            s.move_launch(&launch_id, LaunchMove::Start, t)
+        })
+        .map_err(|e| (store_refusal(e), None))?;
 
     Ok(ContinueStarted {
         launch: LaunchId::new(launch_row.id),

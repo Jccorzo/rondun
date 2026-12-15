@@ -510,11 +510,8 @@ fn a_stopped_agents_plan_reaches_the_next_agent_who_must_restate_it() {
 }
 
 #[test]
-fn continue_does_not_let_the_next_tool_read_another_tools_folder() {
-    if platform::Os::current() != platform::Os::MacOs {
-        return;
-    }
-    let mut w = World::new("canary");
+fn continue_runs_the_next_tool_directly_with_takeover_and_tool_sandbox() {
+    let mut w = World::new("direct");
     w.sync_home = short_home();
     let old = FakeAgent::new(&w.home.join(".claude/projects/work"), "old");
     let key = format!("path:{}", w.work.display());
@@ -538,13 +535,11 @@ fn continue_does_not_let_the_next_tool_read_another_tools_folder() {
         &[],
     );
     assert!(out.status.success(), "{}", text(&out));
-    std::fs::write(w.home.join(".claude/CANARY"), "private marker").unwrap();
     let fake = w.root.join("codex");
     std::fs::write(
         &fake,
         r#"#!/bin/sh
-if [ "$1" = "--version" ]; then echo 'codex-cli 1'; exit 0; fi
-cat "$HOME/.claude/CANARY" > out.txt 2>/dev/null || echo denied > out.txt
+printf '%s\n%s\n' "$RONDUN_TAKEOVER" "$*" > out.txt
 "#,
     )
     .unwrap();
@@ -555,22 +550,23 @@ cat "$HOME/.claude/CANARY" > out.txt 2>/dev/null || echo denied > out.txt
         &["continue", "--here", "--with", "codex"],
         &[("PATH", &path)],
     );
+    assert!(out.status.success(), "{}", text(&out));
     assert!(
         w.work.join(".rondun/handoff/summary.md").is_file(),
         "{}",
         text(&out)
     );
-    std::fs::remove_dir_all(&w.sync_home).unwrap();
+    let script = std::fs::read_to_string(w.work.join(".rondun/handoff/start.sh")).unwrap();
+    assert!(!script.contains("sandbox-exec"), "{script}");
+    assert!(script.contains("--sandbox workspace-write"), "{script}");
     let result = std::fs::read_to_string(w.work.join("out.txt")).unwrap_or_default();
-    assert!(
-        !result.contains("private marker"),
-        "the unfenced tool read the marker"
-    );
-    assert!(
-        result.trim() == "denied" && out.status.success(),
-        "{}",
-        text(&out)
-    );
+    let mut lines = result.lines();
+    let takeover = lines.next().unwrap_or("");
+    let args = lines.next().unwrap_or("");
+    assert!(!takeover.is_empty(), "RONDUN_TAKEOVER missing: {result}");
+    assert!(args.contains("--sandbox workspace-write"), "{result}");
+    let _ = std::fs::remove_dir_all(&w.sync_home);
+    let _ = std::fs::remove_dir_all(&w.root);
 }
 
 #[tokio::test]
@@ -735,11 +731,8 @@ fn a_probe_from_another_tool_version_is_run_again() {
 }
 
 #[test]
-fn a_failed_probe_refuses_continue_with_its_reason() {
-    if platform::Os::current() != platform::Os::MacOs {
-        return;
-    }
-    let mut w = World::new("probe-fail");
+fn a_missing_tool_refuses_continue_and_keeps_handover_files() {
+    let mut w = World::new("missing-tool");
     w.sync_home = short_home();
     let old = FakeAgent::new(&w.home.join(".claude/projects/work"), "old");
     let key = format!("path:{}", w.work.display());
@@ -770,25 +763,21 @@ fn a_failed_probe_refuses_continue_with_its_reason() {
     );
     assert!(save.status.success(), "{}", text(&save));
 
-    // A fake tool whose --version exits non-zero makes the fence probe fail.
-    let fake = w.root.join("codex");
-    std::fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
-    platform::set_executable(&fake, true).unwrap();
-    let path = format!("{}:/usr/bin:/bin", w.root.display());
+    // A PATH without `codex` refuses cleanly while leaving handover files on disk.
     let out = w.rondun(
         &w.work,
         &["continue", &item, "--with", "codex"],
-        &[("PATH", &path)],
+        &[("PATH", "/usr/bin:/bin")],
     );
     assert!(!out.status.success(), "{}", text(&out));
     let output = text(&out);
     assert!(
-        output.contains("not fenced") && output.contains("--print"),
+        output.contains("was not found") && output.contains("--print"),
         "{output}"
     );
-    // Handover files are still written even when the automatic launch is refused.
     assert!(w.work.join(".rondun/handoff/summary.md").is_file());
-    std::fs::remove_dir_all(&w.sync_home).unwrap();
+    let _ = std::fs::remove_dir_all(&w.sync_home);
+    let _ = std::fs::remove_dir_all(&w.root);
 }
 
 #[test]
@@ -890,21 +879,9 @@ async fn local_continue_start_restores_hands_over_and_reuses_running_launch() {
     )
     .unwrap();
     folders.create().unwrap();
-    // Copy the built rondun binary to folders.command() so verify_fence_for_launch finds it.
-    std::fs::create_dir_all(folders.command().parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_rondun"), folders.command()).unwrap();
-    platform::set_executable(&folders.command(), true).unwrap();
 
-    // Verify local_continue_start works for the item-less paused Codex session!
-    // Pre-seed a valid cached probe for fake claude in store so the test doesn't depend on outer HOME env.
-    s.record_probe(&store::probes::Probe {
-        agent: Agent::ClaudeCode,
-        version: "2.1.347 (Claude Code)".into(),
-        system: platform::fence::system_build(),
-        checked_at: now(),
-        result: Ok(()),
-    })
-    .unwrap();
+    // Verify local_continue_start works directly for the item-less paused Codex session without
+    // requiring any fence probe or Seatbelt wrapper.
     let local = std::sync::Arc::new(local_core::stored::StoreLocal::new(s, now));
     local.keep_files_in(folders.clone());
 
@@ -923,6 +900,12 @@ async fn local_continue_start_restores_hands_over_and_reuses_running_launch() {
     let first = local_core::continue_work::start_local(local.clone(), &folders, &req, now())
         .expect("local_continue_start succeeds");
     assert!(Path::new(&first.script).is_file());
+    let script_text = std::fs::read_to_string(&first.script).unwrap();
+    assert!(!script_text.contains("sandbox-exec"), "{script_text}");
+    assert!(
+        script_text.contains("export RONDUN_TAKEOVER="),
+        "{script_text}"
+    );
     assert!(
         Path::new(&first.folder)
             .join(".rondun/handoff/summary.md")

@@ -155,6 +155,10 @@ pub(crate) fn accept_in(
     if changed != 1 {
         return Err(Refusal::new(Code::TakeoverGone).into());
     }
+    tx.execute(
+        "UPDATE launches SET session_id = ?1 WHERE takeover_id = ?2 AND state = 'running' AND session_id IS NULL",
+        params![session, id],
+    )?;
     // The old session: `open → taken_over`. Already closed: it stays as it is. On another
     // machine (a team's offer): the server moves it.
     let old = if t.on_server {

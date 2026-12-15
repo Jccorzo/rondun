@@ -25,7 +25,20 @@ fn denied() -> crate::StoreError {
 }
 
 fn get(tx: &Transaction<'_>, id: &str) -> Result<Launch> {
-    let mut q=tx.prepare("SELECT takeover_id,agent,folder,socket,session_id,state FROM launches WHERE id=?1 AND fenced=1")?;
+    get_filtered(tx, id, true)
+}
+
+fn get_any(tx: &Transaction<'_>, id: &str) -> Result<Launch> {
+    get_filtered(tx, id, false)
+}
+
+fn get_filtered(tx: &Transaction<'_>, id: &str, fenced_only: bool) -> Result<Launch> {
+    let sql = if fenced_only {
+        "SELECT takeover_id,agent,folder,socket,session_id,state FROM launches WHERE id=?1 AND fenced=1"
+    } else {
+        "SELECT takeover_id,agent,folder,socket,session_id,state FROM launches WHERE id=?1"
+    };
+    let mut q = tx.prepare(sql)?;
     let mut rows = q.query([id])?;
     let row = rows.next()?.ok_or_else(denied)?;
     Ok(Launch {
@@ -67,9 +80,37 @@ impl Store {
         })
     }
 
+    /// Prepares a direct (non-fenced) launch whose tool runs with its own sandbox and reports
+    /// back through normal hooks with `RONDUN_TAKEOVER`.
+    pub fn prepare_direct_launch(
+        &mut self,
+        id: &str,
+        takeover: &str,
+        agent: Agent,
+        folder: &str,
+        now: Millis,
+    ) -> Result<Launch> {
+        self.write(now, |tx| {
+            if !api::is_uuid(id) {
+                return Err(Refusal::new(Code::BadInput).into());
+            }
+            let n = tx.execute(
+                "INSERT INTO launches (id,takeover_id,agent,folder,fenced,state,socket,started_at)
+                SELECT ?1,id,?2,?3,0,'preparing','',?4 FROM takeovers
+                WHERE id=?5 AND state='offered' AND offered_until>?4
+                ON CONFLICT(takeover_id) WHERE state!='ended' DO NOTHING",
+                params![id, agent.as_str(), folder, now.0, takeover],
+            )?;
+            if n != 1 {
+                return Err(Refusal::new(Code::WrongState).into());
+            }
+            get_any(tx, id)
+        })
+    }
+
     pub fn move_launch(&mut self, id: &str, action: LaunchMove, now: Millis) -> Result<Launch> {
         self.write(now, |tx| {
-            let old = get(tx, id)?.state;
+            let old = get_any(tx, id)?.state;
             let next = launch_step(old, action)?;
             if tx.execute(
                 "UPDATE launches SET state=?1, ended_at=?2 WHERE id=?3 AND state=?4",
@@ -83,12 +124,12 @@ impl Store {
             {
                 return Err(denied());
             }
-            get(tx, id)
+            get_any(tx, id)
         })
     }
 
     pub fn launch(&mut self, id: &str, now: Millis) -> Result<Launch> {
-        self.read(now, |tx| get(tx, id))
+        self.read(now, |tx| get_any(tx, id))
     }
 
     pub fn running_launches(&mut self, now: Millis) -> Result<Vec<Launch>> {
@@ -100,8 +141,8 @@ impl Store {
         })
     }
 
-    /// An active (`preparing` or `running`) fenced launch for a takeover from `from_session`, if
-    /// one already exists.
+    /// An active (`preparing` or `running`) launch for a takeover from `from_session`, if one
+    /// already exists.
     pub fn active_launch_for_session(
         &mut self,
         from_session: &str,
@@ -111,12 +152,12 @@ impl Store {
             let mut q = tx.prepare(
                 "SELECT l.id FROM launches l
                  JOIN takeovers t ON t.id = l.takeover_id
-                 WHERE t.from_session = ?1 AND l.state != 'ended' AND l.fenced = 1
+                 WHERE t.from_session = ?1 AND l.state != 'ended'
                  ORDER BY l.started_at DESC LIMIT 1",
             )?;
             let mut rows = q.query([from_session])?;
             match rows.next()? {
-                Some(r) => Ok(Some(get(tx, &r.get::<_, String>(0)?)?)),
+                Some(r) => Ok(Some(get_any(tx, &r.get::<_, String>(0)?)?)),
                 None => Ok(None),
             }
         })
