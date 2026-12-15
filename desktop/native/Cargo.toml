@@ -12,8 +12,11 @@ desktop-model.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-foundation.workspace = true
+objc2-foundation = { workspace = true, features = ["NSError"] }
 objc2-app-kit.workspace = true
+# The same versions and a subset of the features GPUI turns on, so nothing compiles twice.
+block2 = "0.6"
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
