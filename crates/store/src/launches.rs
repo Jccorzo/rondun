@@ -1,0 +1,234 @@
+//! Fenced launches. A socket names a launch. A caller cannot select another
+//! repository or bind an existing session by supplying its external id.
+use crate::{Result, Store, sessions, takeovers};
+use api::local::FenceHook;
+use rules::{
+    ClosedList, Code, Millis, Refusal,
+    launch::{LaunchMove, LaunchState, launch_step},
+    session::{Agent, HookEvent},
+};
+use rusqlite::{Transaction, params};
+
+#[derive(Clone, Debug)]
+pub struct Launch {
+    pub id: String,
+    pub takeover: String,
+    pub agent: Agent,
+    pub folder: String,
+    pub socket: String,
+    pub session: Option<String>,
+    pub state: LaunchState,
+}
+
+fn denied() -> crate::StoreError {
+    Refusal::new(Code::NotAllowed).into()
+}
+
+fn get(tx: &Transaction<'_>, id: &str) -> Result<Launch> {
+    let mut q=tx.prepare("SELECT takeover_id,agent,folder,socket,session_id,state FROM launches WHERE id=?1 AND fenced=1")?;
+    let mut rows = q.query([id])?;
+    let row = rows.next()?.ok_or_else(denied)?;
+    Ok(Launch {
+        id: id.into(),
+        takeover: row.get(0)?,
+        agent: row.get::<_, String>(1)?.parse()?,
+        folder: row.get(2)?,
+        socket: row.get(3)?,
+        session: row.get(4)?,
+        state: row.get::<_, String>(5)?.parse()?,
+    })
+}
+
+impl Store {
+    pub fn prepare_launch(
+        &mut self,
+        id: &str,
+        takeover: &str,
+        agent: Agent,
+        folder: &str,
+        socket: &str,
+        now: Millis,
+    ) -> Result<Launch> {
+        self.write(now, |tx| {
+            if !api::is_uuid(id) {
+                return Err(Refusal::new(Code::BadInput).into());
+            }
+            let n = tx.execute(
+                "INSERT INTO launches (id,takeover_id,agent,folder,fenced,state,socket,started_at)
+                SELECT ?1,id,?2,?3,1,'preparing',?4,?5 FROM takeovers
+                WHERE id=?6 AND state='offered' AND offered_until>?5
+                ON CONFLICT(takeover_id) WHERE state!='ended' DO NOTHING",
+                params![id, agent.as_str(), folder, socket, now.0, takeover],
+            )?;
+            if n != 1 {
+                return Err(Refusal::new(Code::WrongState).into());
+            }
+            get(tx, id)
+        })
+    }
+
+    pub fn move_launch(&mut self, id: &str, action: LaunchMove, now: Millis) -> Result<Launch> {
+        self.write(now, |tx| {
+            let old = get(tx, id)?.state;
+            let next = launch_step(old, action)?;
+            if tx.execute(
+                "UPDATE launches SET state=?1, ended_at=?2 WHERE id=?3 AND state=?4",
+                params![
+                    next.as_str(),
+                    (next == LaunchState::Ended).then_some(now.0),
+                    id,
+                    old.as_str()
+                ],
+            )? != 1
+            {
+                return Err(denied());
+            }
+            get(tx, id)
+        })
+    }
+
+    pub fn launch(&mut self, id: &str, now: Millis) -> Result<Launch> {
+        self.read(now, |tx| get(tx, id))
+    }
+
+    pub fn running_launches(&mut self, now: Millis) -> Result<Vec<Launch>> {
+        self.read(now, |tx| {
+            let mut q = tx.prepare("SELECT id FROM launches WHERE state='running' AND fenced=1")?;
+            q.query_map([], |r| r.get::<_, String>(0))?
+                .map(|id| get(tx, &id?))
+                .collect()
+        })
+    }
+
+    /// The first start, session binding and takeover acceptance commit together.
+    pub fn fenced_event(
+        &mut self,
+        id: &str,
+        hook: &FenceHook,
+        from_seq: Option<i64>,
+        now: Millis,
+    ) -> Result<sessions::EventAnswer> {
+        self.write(now,|tx|{
+            let launch=get(tx,id)?;
+            if launch.state!=LaunchState::Running || launch.agent!=hook.agent.0 || hook.external_id.is_empty(){
+                return Err(denied());
+            }
+            let (repo,name,key):(String,String,String)=tx.query_row(
+                "SELECT r.id,r.name,r.root_key FROM repositories r JOIN items i ON i.repository_id=r.id
+                JOIN takeovers t ON t.item_id=i.id WHERE t.id=?1",[&launch.takeover],
+                |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            let mut seq=now.0.saturating_mul(1_000_000);
+            if let Some(bound)=&launch.session {
+                let session=sessions::get(tx,bound)?;
+                if session.external_id!=hook.external_id || !session.state.is_open(){return Err(denied());}
+                seq=seq.max(session.last_event_seq.saturating_add(1));
+            } else if hook.event.0!=HookEvent::Start || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE repository_id=?1 AND agent=?2 AND external_id=?3)",
+                params![repo,launch.agent.as_str(),hook.external_id],|r|r.get::<_,bool>(0))? {
+                return Err(denied());
+            }
+            let event=sessions::Event{
+                root_key:key,repository_name:name,agent:hook.agent,external_id:hook.external_id.clone(),
+                parent_id:None,event:hook.event,reason:hook.reason,attended:hook.attended,at:now.0,seq,
+                paths:hook.paths.clone(),title:hook.title.clone(),repeat_key:hook.repeat_key.as_ref().map(|k|format!("{id}:{k}")),
+                ran_shell:hook.ran_shell,carries_context:hook.carries_context,transcript_path:None,
+                prompt:hook.prompt.clone(),folder:Some(launch.folder),
+            };
+            let mut answer=sessions::apply(tx,&event,now)?;
+            let Some(s)=answer.session.as_ref() else {
+                if launch.session.is_some() && answer.outcome==sessions::EventOutcome::Repeated && hook.event.0!=HookEvent::BeforeEdit { return Ok(answer); }
+                return Err(denied());
+            };
+            if let Some(bound)=&launch.session{
+                if s.id!=*bound {return Err(denied());}
+            }else{
+                if tx.execute("UPDATE launches SET session_id=?1 WHERE id=?2 AND state='running' AND session_id IS NULL",params![s.id,id])?!=1{return Err(denied());}
+                answer.item=Some(takeovers::accept_in(tx,&launch.takeover,&s.id,from_seq,now)?.item_id);
+            }
+            if hook.event.0==HookEvent::AfterTools {
+                tx.execute("UPDATE launches SET first_tool_at=?1 WHERE id=?2 AND state='running'
+                    AND session_id=?3 AND first_tool_at IS NULL",params![now.0,id,s.id])?;
+            }
+            if hook.event.0==HookEvent::End {
+                let next=launch_step(launch.state,LaunchMove::End)?;
+                tx.execute("UPDATE launches SET state=?1,ended_at=?2 WHERE id=?3 AND state='running'",params![next.as_str(),now.0,id])?;
+            }
+            Ok(answer)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+    use rules::takeover::TakeoverReason;
+    #[test]
+    fn the_fence_socket_applies_only_its_own_session() {
+        let mut store = store();
+        let (old, other, item) = crate::takeovers::tests::setup(&mut store);
+        let offer = store
+            .offer_takeover(&item, &old, TakeoverReason::Person, T0)
+            .unwrap();
+        let launch = store
+            .prepare_launch(
+                &crate::new_id(),
+                &offer.id,
+                Agent::Codex,
+                "work",
+                "private",
+                T0,
+            )
+            .unwrap();
+        let mut e = FenceHook {
+            agent: Agent::Codex.into(),
+            external_id: "new".into(),
+            event: HookEvent::Start.into(),
+            reason: None,
+            attended: None,
+            paths: vec![],
+            title: None,
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: true,
+            prompt: None,
+        };
+        assert!(store.fenced_event(&launch.id, &e, None, T0).is_err());
+        store
+            .move_launch(&launch.id, LaunchMove::Start, T0)
+            .unwrap();
+        assert!(store.fenced_event(&launch.id, &e, None, T0).is_err());
+        e.external_id = "own".into();
+        let own = store
+            .fenced_event(&launch.id, &e, None, T0)
+            .unwrap()
+            .session
+            .unwrap();
+        assert_ne!(own.id, other);
+        assert_eq!(
+            store.takeover(&offer.id, T0).unwrap().to_session.as_deref(),
+            Some(own.id.as_str())
+        );
+        e.external_id = "wrong".into();
+        assert_eq!(
+            store
+                .fenced_event(&launch.id, &e, None, T0)
+                .unwrap_err()
+                .code(),
+            Some(Code::NotAllowed)
+        );
+        e.external_id = "own".into();
+        e.event = HookEvent::AfterTools.into();
+        store.fenced_event(&launch.id, &e, None, T0).unwrap();
+        store
+            .fenced_event(&launch.id, &e, None, T0 + Millis::SECOND)
+            .unwrap();
+        let first: i64 = store
+            .conn()
+            .query_row("SELECT first_tool_at FROM launches", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(first, T0.0);
+        store.move_launch(&launch.id, LaunchMove::End, T0).unwrap();
+        assert!(store.fenced_event(&launch.id, &e, None, T0).is_err());
+    }
+}

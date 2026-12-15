@@ -124,6 +124,107 @@ fn cancel_open(tx: &Transaction<'_>, item: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn accept_in(
+    tx: &Transaction<'_>,
+    id: &str,
+    session: &str,
+    from_seq: Option<i64>,
+    now: Millis,
+) -> Result<TakeoverRow> {
+    let t = get(tx, id)?;
+    if t.state != TakeoverState::Offered && t.to_session.as_deref() == Some(session) {
+        return Ok(t);
+    }
+    let me = sessions::get(tx, session)?;
+    let held = holder(tx, &t.item_id)?;
+    let facts = AcceptFacts {
+        offered_until: t.offered_until,
+        now,
+        same_session_as_offer: session == t.from_session,
+        session_may_write: me.status.may_write(),
+        held_by_third_session: held
+            .as_ref()
+            .is_some_and(|(_, s, _)| *s != t.from_session && *s != session),
+    };
+    let to = takeover_step(t.state, TakeoverMove::Accept(facts))?;
+    let changed = tx.execute(
+        "UPDATE takeovers SET state = ?1, to_session = ?2, from_seq = ?3
+                 WHERE id = ?4 AND state = 'offered' AND offered_until > ?5",
+        params![to.as_str(), session, from_seq, id, now.0],
+    )?;
+    if changed != 1 {
+        return Err(Refusal::new(Code::TakeoverGone).into());
+    }
+    // The old session: `open → taken_over`. Already closed: it stays as it is. On another
+    // machine (a team's offer): the server moves it.
+    let old = if t.on_server {
+        sessions::get(tx, &t.from_session).ok()
+    } else {
+        Some(sessions::get(tx, &t.from_session)?)
+    };
+    if let Some(old) = old.filter(|o| o.state.is_open()) {
+        let next = session_step(Some(old.state), SessionMove::TakenOver)?;
+        tx.execute(
+            "UPDATE sessions SET state = ?1, pause_reason = NULL, ended_at = ?2,
+                       pending_warning = NULL
+                     WHERE id = ?3 AND state = ?4",
+            params![next.as_str(), now.0, old.id, old.state.as_str()],
+        )?;
+    }
+    crate::stops::close(
+        tx,
+        &t.from_session,
+        rules::stop::StopMove::Continue { takeover: id },
+        now,
+    )?;
+    // Its claim ends as `taken_over`; the new session gets the item with the same paths.
+    let mut old_claim = None;
+    if let Some((claim, holder_session, _)) = held
+        && holder_session == t.from_session
+    {
+        let next = claim_step(ClaimState::Held, ClaimMove::TakeOver)?;
+        tx.execute(
+            "UPDATE claims SET state = ?1, ended_at = ?2 WHERE id = ?3 AND state = 'held'",
+            params![next.as_str(), now.0, claim],
+        )?;
+        old_claim = Some(claim);
+    }
+    let sent = if t.on_server {
+        claims::Sent::ByTakeover
+    } else {
+        claims::Sent::AsClaim
+    };
+    let taken = claims::take_as(tx, &t.item_id, session, None, Surface::Agent, now, sent)?;
+    if let Some(old) = old_claim {
+        tx.execute(
+            "INSERT INTO claim_paths (claim_id, path, mode)
+                     SELECT ?1, path, mode FROM claim_paths WHERE claim_id = ?2
+                     ON CONFLICT (claim_id, path) DO NOTHING",
+            params![taken.claim().id, old],
+        )?;
+    }
+    if t.on_server {
+        let repository: String = tx.query_row(
+            "SELECT repository_id FROM items WHERE id = ?1",
+            [&t.item_id],
+            |r| r.get(0),
+        )?;
+        let body = serde_json::json!({"session": session, "claim": taken.claim().id});
+        outbox::enqueue_request(
+            tx,
+            &repository,
+            "takeover_accept",
+            &[id],
+            &body,
+            &t.item_id,
+            // Asked by the session that continues the work, through its hooks.
+            Surface::Agent,
+            now,
+        )?;
+    }
+    get(tx, id)
+}
+
 impl Store {
     /// Offers an item's work to the next session, from the person at this machine
     /// (`rondun continue`). An open offer of the same item, made here before, is replaced.
@@ -219,100 +320,7 @@ impl Store {
         from_seq: Option<i64>,
         now: Millis,
     ) -> Result<TakeoverRow> {
-        self.write(now, |tx| {
-            let t = get(tx, id)?;
-            if t.state != TakeoverState::Offered && t.to_session.as_deref() == Some(session) {
-                return Ok(t);
-            }
-            let me = sessions::get(tx, session)?;
-            let held = holder(tx, &t.item_id)?;
-            let facts = AcceptFacts {
-                offered_until: t.offered_until,
-                now,
-                same_session_as_offer: session == t.from_session,
-                session_may_write: me.status.may_write(),
-                held_by_third_session: held
-                    .as_ref()
-                    .is_some_and(|(_, s, _)| *s != t.from_session && *s != session),
-            };
-            let to = takeover_step(t.state, TakeoverMove::Accept(facts))?;
-            let changed = tx.execute(
-                "UPDATE takeovers SET state = ?1, to_session = ?2, from_seq = ?3
-                 WHERE id = ?4 AND state = 'offered' AND offered_until > ?5",
-                params![to.as_str(), session, from_seq, id, now.0],
-            )?;
-            if changed != 1 {
-                return Err(Refusal::new(Code::TakeoverGone).into());
-            }
-            // The old session: `open → taken_over`. Already closed: it stays as it is. On another
-            // machine (a team's offer): the server moves it.
-            let old = if t.on_server {
-                sessions::get(tx, &t.from_session).ok()
-            } else {
-                Some(sessions::get(tx, &t.from_session)?)
-            };
-            if let Some(old) = old.filter(|o| o.state.is_open()) {
-                let next = session_step(Some(old.state), SessionMove::TakenOver)?;
-                tx.execute(
-                    "UPDATE sessions SET state = ?1, pause_reason = NULL, ended_at = ?2,
-                       pending_warning = NULL
-                     WHERE id = ?3 AND state = ?4",
-                    params![next.as_str(), now.0, old.id, old.state.as_str()],
-                )?;
-            }
-            crate::stops::close(
-                tx,
-                &t.from_session,
-                rules::stop::StopMove::Continue { takeover: id },
-                now,
-            )?;
-            // Its claim ends as `taken_over`; the new session gets the item with the same paths.
-            let mut old_claim = None;
-            if let Some((claim, holder_session, _)) = held
-                && holder_session == t.from_session
-            {
-                let next = claim_step(ClaimState::Held, ClaimMove::TakeOver)?;
-                tx.execute(
-                    "UPDATE claims SET state = ?1, ended_at = ?2 WHERE id = ?3 AND state = 'held'",
-                    params![next.as_str(), now.0, claim],
-                )?;
-                old_claim = Some(claim);
-            }
-            let sent = if t.on_server {
-                claims::Sent::ByTakeover
-            } else {
-                claims::Sent::AsClaim
-            };
-            let taken = claims::take_as(tx, &t.item_id, session, None, Surface::Agent, now, sent)?;
-            if let Some(old) = old_claim {
-                tx.execute(
-                    "INSERT INTO claim_paths (claim_id, path, mode)
-                     SELECT ?1, path, mode FROM claim_paths WHERE claim_id = ?2
-                     ON CONFLICT (claim_id, path) DO NOTHING",
-                    params![taken.claim().id, old],
-                )?;
-            }
-            if t.on_server {
-                let repository: String = tx.query_row(
-                    "SELECT repository_id FROM items WHERE id = ?1",
-                    [&t.item_id],
-                    |r| r.get(0),
-                )?;
-                let body = serde_json::json!({"session": session, "claim": taken.claim().id});
-                outbox::enqueue_request(
-                    tx,
-                    &repository,
-                    "takeover_accept",
-                    &[id],
-                    &body,
-                    &t.item_id,
-                    // Asked by the session that continues the work, through its hooks.
-                    Surface::Agent,
-                    now,
-                )?;
-            }
-            get(tx, id)
-        })
+        self.write(now, |tx| accept_in(tx, id, session, from_seq, now))
     }
 
     /// The new session restated the goal, what is done, what failed, what is next and the test
@@ -423,7 +431,7 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sessions::{Event, EventOutcome};
     use crate::test_support::{T0, repo, store};
@@ -438,7 +446,7 @@ mod tests {
     }
 
     /// An old session that edited a file (so it holds an item), and a new one that started.
-    fn setup(s: &mut Store) -> (String, String, String) {
+    pub(crate) fn setup(s: &mut Store) -> (String, String, String) {
         repo(s);
         let mut e = event("old", HookEvent::Start, 1);
         e.agent = api::Word(Agent::ClaudeCode);

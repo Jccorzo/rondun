@@ -16,6 +16,7 @@ mod cloud_projects;
 pub mod copies;
 mod error;
 mod items;
+mod launches;
 mod machine;
 mod outbox;
 mod project_files;
@@ -38,6 +39,7 @@ pub use claims::{ClaimRow, Taken};
 pub use cloud_projects::CloudProjects;
 pub use error::StoreError;
 pub use items::ItemRow;
+pub use launches::Launch;
 pub use machine::MachineCheck;
 pub use outbox::{OutboxKind, OutboxRow};
 pub use project_files::{
