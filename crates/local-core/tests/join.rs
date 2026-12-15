@@ -48,6 +48,7 @@ fn session_event(session: &SessionId, event: HookEvent) -> ChangeBody {
         attended: true,
         event: Word(event),
         reason: None,
+        title: None,
     }
 }
 

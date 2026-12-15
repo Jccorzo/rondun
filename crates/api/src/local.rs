@@ -35,6 +35,15 @@ pub struct LocalRepository {
     /// The project paired with this folder, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
+    /// Every checkout folder seen for this repository on this machine (newest first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checkouts: Vec<String>,
+    /// Cleaned git remote or GitHub slug (`None` for plain folders or local-only git repos).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// Cloud sandbox providers configured under `.rondun/cloud/` in a local checkout.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cloud_agents: Vec<String>,
 }
 
 /// `GET /v0/local/repositories`.

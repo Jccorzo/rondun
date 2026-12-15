@@ -656,6 +656,7 @@ impl World {
             word: rules::session::session_word(status, fresh).into(),
             pause_reason: s.pause_reason.map(Into::into),
             item: self.session_claim(id).map(|(_, c)| c.item.clone()),
+            title: None,
             last_event_at: s.last_event_at.into(),
             ended_at: s.ended_at.map(Into::into),
             share: ShareStatus::Shared.into(),

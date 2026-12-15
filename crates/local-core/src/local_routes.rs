@@ -99,6 +99,9 @@ fn local_repo_view(
         is_git: !r.root_key.starts_with("folder:"),
         team: r.team_id.map(api::TeamId::new),
         project,
+        checkouts: Vec::new(),
+        remote: None,
+        cloud_agents: Vec::new(),
         repository: RepositoryRef {
             id: RepositoryId::new(r.id),
             name: r.name,

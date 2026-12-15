@@ -94,6 +94,8 @@ pub enum ChangeBody {
         event: Word<HookEvent>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<Word<PauseReason>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     /// Paths the session really edited (`touches`), never confused with what it claimed.
     Touched {

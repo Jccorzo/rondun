@@ -211,6 +211,7 @@ async fn a_question_follows_the_item_after_a_takeover() {
             attended: true,
             event: Word(HookEvent::TurnFailed),
             reason: Some(Word(PauseReason::RateLimit)),
+            title: None,
         },
         testkit::NOW.into(),
     );

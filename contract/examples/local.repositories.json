@@ -1,6 +1,9 @@
 {
   "repositories": [
     {
+      "checkouts": [
+        "/Users/ana/code/shop"
+      ],
       "folder": "/Users/ana/code/shop",
       "is_git": true,
       "repository": {

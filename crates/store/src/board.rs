@@ -47,6 +47,7 @@ fn session_view(
             .flatten()
             .map(Into::into),
         item: item.map(ItemId::new),
+        title: None,
         last_event_at: s.last_event_at.into(),
         ended_at: s.ended_at.map(Into::into),
         share: s.share.into(),

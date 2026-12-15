@@ -482,6 +482,12 @@
             },
             "session": {
               "$ref": "#/$defs/SessionId"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -4268,6 +4274,13 @@
           },
           "type": "array"
         },
+        "repository_details": {
+          "description": "Repository-level details (git vs plain folder, remote, checkouts, cloud hooks).",
+          "items": {
+            "$ref": "#/$defs/ProjectRepositoryDetail"
+          },
+          "type": "array"
+        },
         "share_to": {
           "anyOf": [
             {
@@ -4381,6 +4394,13 @@
           },
           "type": "array"
         },
+        "repository_details": {
+          "description": "Repository-level details (git vs plain folder, remote, checkouts, cloud hooks).",
+          "items": {
+            "$ref": "#/$defs/ProjectRepositoryDetail"
+          },
+          "type": "array"
+        },
         "server_time": {
           "$ref": "#/$defs/Time"
         },
@@ -4466,6 +4486,20 @@
     "LocalRepository": {
       "description": "A repository or linked folder this machine watches, with its folder.",
       "properties": {
+        "checkouts": {
+          "description": "Every checkout folder seen for this repository on this machine (newest first).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cloud_agents": {
+          "description": "Cloud sandbox providers configured under `.rondun/cloud/` in a local checkout.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "folder": {
           "description": "The folder of its main checkout (or plain folder), as the system writes it.",
           "type": "string"
@@ -4485,6 +4519,13 @@
             }
           ],
           "description": "The project paired with this folder, if any."
+        },
+        "remote": {
+          "description": "Cleaned git remote or GitHub slug (`None` for plain folders or local-only git repos).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "repository": {
           "$ref": "#/$defs/RepositoryRef"
@@ -4549,6 +4590,20 @@
     "LocalRepositoryAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
+        "checkouts": {
+          "description": "Every checkout folder seen for this repository on this machine (newest first).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cloud_agents": {
+          "description": "Cloud sandbox providers configured under `.rondun/cloud/` in a local checkout.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "folder": {
           "description": "The folder of its main checkout (or plain folder), as the system writes it.",
           "type": "string"
@@ -4568,6 +4623,13 @@
             }
           ],
           "description": "The project paired with this folder, if any."
+        },
+        "remote": {
+          "description": "Cleaned git remote or GitHub slug (`None` for plain folders or local-only git repos).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "repository": {
           "$ref": "#/$defs/RepositoryRef"
@@ -6880,6 +6942,48 @@
       ],
       "type": "object"
     },
+    "ProjectRepositoryDetail": {
+      "description": "Repository-level detail for a repository linked to a project (git remote, checkouts, cloud).",
+      "properties": {
+        "checkouts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cloud_agents": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "home": {
+          "$ref": "#/$defs/HomeOrUnknown"
+        },
+        "id": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "is_git": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "remote": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "home",
+        "is_git"
+      ],
+      "type": "object"
+    },
     "ProjectShare": {
       "description": "`POST /v0/local/projects/{project}/share`.",
       "properties": {
@@ -7566,6 +7670,13 @@
         "share": {
           "$ref": "#/$defs/ShareStatusOrUnknown"
         },
+        "title": {
+          "description": "The session's title (from its first prompt, secrets hidden), even before it edits files.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "touched": {
           "default": [],
           "description": "The paths an open session really edited, each with when it last did, newest first; empty\nfor a closed session. A teammate's edit check reads them to warn before an edit; how\nrecent counts is decided by `rules`, when read. Missing in copies saved before it\nexisted: read as none.",
@@ -7662,6 +7773,13 @@
         },
         "share": {
           "$ref": "#/$defs/ShareStatusOrUnknown"
+        },
+        "title": {
+          "description": "The session's title (from its first prompt, secrets hidden), even before it edits files.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "touched": {
           "default": [],

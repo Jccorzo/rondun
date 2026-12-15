@@ -314,6 +314,21 @@ pub struct MissingFiles {
     pub paths: Vec<String>,
 }
 
+/// Repository-level detail for a repository linked to a project (git remote, checkouts, cloud).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectRepositoryDetail {
+    pub id: RepositoryId,
+    pub name: String,
+    pub home: OpenWord<Home>,
+    pub is_git: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checkouts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cloud_agents: Vec<String>,
+}
+
 /// A project as this machine keeps it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocalProjectView {
@@ -329,6 +344,9 @@ pub struct LocalProjectView {
     pub folder_state: OpenWord<FolderState>,
     pub missing: Option<MissingFiles>,
     pub repositories: Vec<RepositoryRef>,
+    /// Repository-level details (git vs plain folder, remote, checkouts, cloud hooks).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repository_details: Vec<ProjectRepositoryDetail>,
     pub shortcuts: Vec<ShortcutView>,
     pub counts: FileCounts,
     pub last_sync_at: Option<Time>,

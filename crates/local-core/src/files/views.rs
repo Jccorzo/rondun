@@ -166,6 +166,7 @@ pub fn project_view(
         folder_state: p.folder_state.into(),
         missing,
         repositories,
+        repository_details: Vec::new(),
         shortcuts,
         counts,
         last_sync_at: p.last_sync_at.map(|m| Time(m.0)),

@@ -849,6 +849,7 @@ mod tests {
             word: word.into(),
             pause_reason: None,
             item: None,
+            title: None,
             last_event_at: api::Time(T0.0),
             ended_at: None,
             share: rules::repository::ShareStatus::Shared.into(),

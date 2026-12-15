@@ -487,6 +487,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             attended: e.attended(),
             event: e.event,
             reason: e.reason,
+            title: None,
         };
         outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
     }

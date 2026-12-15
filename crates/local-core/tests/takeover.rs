@@ -98,6 +98,7 @@ impl Machine {
                 attended: true,
                 event: Word(event),
                 reason: reason.map(Word),
+                title: None,
             },
             testkit::NOW.into(),
         )

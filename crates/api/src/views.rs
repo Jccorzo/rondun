@@ -67,6 +67,9 @@ pub struct SessionView {
     pub pause_reason: Option<OpenWord<PauseReason>>,
     /// The item it holds, if any.
     pub item: Option<ItemId>,
+    /// The session's title (from its first prompt, secrets hidden), even before it edits files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub last_event_at: Time,
     pub ended_at: Option<Time>,
     pub share: OpenWord<ShareStatus>,

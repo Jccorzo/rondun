@@ -110,6 +110,7 @@ pub fn session(word: SessionWord) -> SessionView {
         word: computed.into(),
         pause_reason: (status == SessionStatus::Paused).then(|| PauseReason::RateLimit.into()),
         item: (!closed).then(|| ItemId::new(ITEM)),
+        title: None,
         last_event_at: if fresh { at(-2) } else { at(-31) },
         ended_at: closed.then(|| at(-1)),
         share: ShareStatus::Shared.into(),
@@ -362,6 +363,9 @@ fn local_repositories() -> crate::local::RepositoriesAnswer {
             is_git: true,
             team: None,
             project: None,
+            checkouts: vec!["/Users/ana/code/shop".into()],
+            remote: None,
+            cloud_agents: Vec::new(),
         }],
     }
 }
@@ -848,6 +852,7 @@ fn local_project(folder: rules::project::FolderState) -> LocalProjectView {
             paths: vec!["notes/rollout.md".into(), "scripts/deploy.sh".into()],
         }),
         repositories: vec![repository()],
+        repository_details: Vec::new(),
         shortcuts: vec![shortcut(rules::project::ShortcutStatus::Active)],
         counts: FileCounts {
             files: 12,

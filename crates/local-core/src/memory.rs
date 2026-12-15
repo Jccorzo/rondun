@@ -502,6 +502,7 @@ impl MemoryLocal {
                 attended: true,
                 event: api::Word(rules::session::HookEvent::Start),
                 reason: None,
+                title: None,
             },
             at,
         );
