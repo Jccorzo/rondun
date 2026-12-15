@@ -242,13 +242,24 @@ pub fn listen(
         return Err(io::Error::other("Invalid fence socket."));
     }
     let listener = CoreListener::bind(&CoreAddress::Socket(path.clone()), lock)?;
+    serve_bound(local, folders, launch, listener);
+    Ok(())
+}
+
+/// The command has already bound this launch's unique socket for its probe.
+pub fn serve_bound(
+    local: Arc<StoreLocal>,
+    folders: &Folders,
+    launch: &Launch,
+    listener: CoreListener,
+) {
+    let path = address(folders, &launch.id);
     let endpoint = Arc::new(Endpoint {
         local,
         shelf: Shelf::new(folders.checkpoints()),
         id: launch.id.clone(),
     });
     tokio::spawn(serve(endpoint, listener, path));
-    Ok(())
 }
 
 pub(crate) fn restart(
@@ -267,13 +278,17 @@ pub(crate) fn restart(
             .and_then(|n| n.strip_prefix("fence-"))
             .and_then(|n| n.strip_suffix(".sock"))
             && api::is_uuid(id)
+            && platform::socket::stale_socket(&path)
             && !launches.iter().any(|l| l.id == id)
         {
             std::fs::remove_file(path)?;
         }
     }
     for launch in launches {
-        listen(local.clone(), folders, lock, &launch)?;
+        let path = address(folders, &launch.id);
+        if !path.exists() || platform::socket::stale_socket(&path) {
+            listen(local.clone(), folders, lock, &launch)?;
+        }
     }
     Ok(())
 }
@@ -296,7 +311,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_core_restart_removes_sockets_of_ended_launches() {
-        let root = std::env::temp_dir().join(store::new_id());
+        if platform::Os::current() == platform::Os::Windows {
+            return;
+        }
+        let root = Path::new("/tmp").join(format!("rn-{}", &store::new_id()[..12]));
+        fs::create_dir(&root).unwrap();
         let vars = platform::Vars {
             rondun_home: Some(root.clone()),
             user_id: Some("test".into()),
@@ -310,8 +329,8 @@ mod tests {
         ));
         let lock = CoreLock::try_acquire(&folders).unwrap().unwrap();
         let path = address(&folders, &store::new_id());
-        fs::write(&path, []).unwrap();
-        let other = folders.run().join("other.sock");
+        drop(CoreListener::bind_new(&path).unwrap());
+        let other = address(&folders, &store::new_id());
         fs::write(&other, []).unwrap();
         restart(local, &folders, &lock).unwrap();
         assert!(!path.exists() && other.exists());

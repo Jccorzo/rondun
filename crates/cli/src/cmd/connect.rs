@@ -535,6 +535,7 @@ fn uninstall(env: &Env, yes: bool) -> Exit {
 }
 
 fn doctor(env: &Env) -> Exit {
+    super::fence::doctor(&env.folders);
     let w = env.writer();
     let mut problems = 0;
     if let Err(e) = w.settle(now()) {

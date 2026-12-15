@@ -170,6 +170,10 @@ pub(crate) mod socket {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
+        bind_new(path)
+    }
+
+    pub(crate) fn bind_new(path: &Path) -> io::Result<Listener> {
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         Ok(Listener(listener))

@@ -19,6 +19,7 @@ mod items;
 mod launches;
 mod machine;
 mod outbox;
+pub mod probes;
 mod project_files;
 mod projects;
 mod repositories;

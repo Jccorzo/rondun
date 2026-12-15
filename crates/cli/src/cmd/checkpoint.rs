@@ -352,6 +352,9 @@ fn save_plan_in_project(session: &str, text: &str, now: Millis) {
 
 /// The tool for `--with`: an agent's word, or a name people use for it.
 fn parse_tool(name: &str) -> Result<Agent, Failure> {
+    if name == "grok-desktop" {
+        return Err(wrong("Continue opens Grok Build's terminal, not its app."));
+    }
     let word = match name {
         "claude" => "claude-code",
         "agy" | "gemini" => "antigravity",
@@ -520,7 +523,7 @@ fn continue_work(
         None => println!("Nobody holds the work now: nothing to take over."),
     }
 
-    start_tool(tool, print, &folder, &h, &takeover_id)
+    start_tool(tool, print, &folder, &h, &takeover_id, &f.allowed_commands)
 }
 
 /// How the next tool is started, as `continue` was asked.
@@ -727,7 +730,14 @@ fn continue_from_team(
         .as_ref()
         .map(|t| t.id.as_str().to_owned())
         .unwrap_or_default();
-    start_tool(launch.tool, launch.print, &folder, &h, &takeover_id)
+    start_tool(
+        launch.tool,
+        launch.print,
+        &folder,
+        &h,
+        &takeover_id,
+        &facts.allowed_commands,
+    )
 }
 
 fn short(session: &str) -> String {
@@ -741,6 +751,7 @@ fn start_tool(
     folder: &Path,
     h: &Handover,
     takeover_id: &str,
+    allowed: &[String],
 ) -> Done {
     let tools: Vec<Agent> = match tool {
         Some(t) => vec![t],
@@ -765,15 +776,15 @@ fn start_tool(
         return Ok(Exit::Done);
     }
     let t = tools[0];
-    let reason = match platform::Os::current() {
-        platform::Os::Windows => rules::fence::FenceRefusal::Windows,
-        _ => rules::fence::FenceRefusal::ProbeRequired,
-    };
-    Err(wrong(format!(
-        "{} is not fenced. {} Use --print for manual instructions.",
-        t.label(),
-        reason.message(t, None)
-    )))
+    super::fence::start(t, folder, &h.prompt, takeover_id, allowed)
+        .map(|()| Exit::Done)
+        .map_err(|r| {
+            wrong(format!(
+                "{} is not fenced. {} Use --print for manual instructions.",
+                t.label(),
+                r.message(t, None)
+            ))
+        })
 }
 
 fn shell_quote(p: &Path) -> String {

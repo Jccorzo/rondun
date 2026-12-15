@@ -90,11 +90,32 @@ mod unix {
         for p in &s.allow_rw {
             rw.push(resolve(p)?);
         }
-        let ro = s
-            .allow_ro
-            .iter()
-            .map(|p| resolve(p))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut ro = Vec::new();
+        let mut ro_links = Vec::new();
+        for p in &s.allow_ro {
+            let target = resolve(p)?;
+            let mut cur = p.to_path_buf();
+            for _ in 0..16 {
+                if !fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
+                    break;
+                }
+                let parent = resolve(cur.parent().ok_or(ProbeFailed)?)?;
+                let name = cur.file_name().ok_or(ProbeFailed)?;
+                let link = parent.join(name);
+                if link != target {
+                    ro_links.push(link);
+                }
+                let next = fs::read_link(&cur).map_err(|_| ProbeFailed)?;
+                cur = if next.is_absolute() {
+                    next
+                } else {
+                    parent.join(next)
+                };
+            }
+            if !rw.iter().any(|w| target.starts_with(w)) {
+                ro.push(target);
+            }
+        }
         let mut deny = s
             .deny
             .iter()
@@ -117,12 +138,18 @@ mod unix {
             if rw
                 .iter()
                 .chain(&ro)
+                .chain(&ro_links)
                 .any(|a| p.starts_with(a) || (a.starts_with(p) && !container))
             {
                 return Err(ProbeFailed);
             }
         }
-        if rw.iter().chain(&ro).any(|a| home.starts_with(a)) {
+        if rw
+            .iter()
+            .chain(&ro)
+            .chain(&ro_links)
+            .any(|a| home.starts_with(a))
+        {
             return Err(ProbeFailed);
         }
         if ro
@@ -133,7 +160,11 @@ mod unix {
         }
         rw.sort();
         rw.dedup();
-        let mut outer = profile(&home, &tmp, &deny, &rw, &ro, &socket)?;
+        ro.sort();
+        ro.dedup();
+        ro_links.sort();
+        ro_links.dedup();
+        let mut outer = profile(&home, &tmp, &deny, &rw, &ro, &ro_links, &socket)?;
         outer
             .arg(cmd.get_program())
             .args(cmd.get_args())
@@ -174,6 +205,7 @@ mod unix {
         deny: &[PathBuf],
         rw: &[PathBuf],
         ro: &[PathBuf],
+        ro_links: &[PathBuf],
         socket: &Path,
     ) -> Result<Command, FenceRefusal> {
         let program = "/usr/bin/sandbox-exec";
@@ -202,6 +234,15 @@ mod unix {
             };
             sb.push_str(&format!("(allow {ops} (subpath {}))\n", quoted(p)?));
         }
+        for link in ro_links {
+            for a in link.ancestors().skip(1) {
+                sb.push_str(&format!(
+                    "(allow file-read-metadata (literal {}))\n",
+                    quoted(a)?
+                ));
+            }
+            sb.push_str(&format!("(allow file-read* (literal {}))\n", quoted(link)?));
+        }
         let q = quoted(socket)?;
         sb.push_str(&format!("(allow file-read* (literal {q}))\n(allow network-outbound (remote unix-socket (literal {q})))\n"));
         let path = tmp.join("fence.sb");
@@ -218,6 +259,7 @@ mod unix {
         deny: &[PathBuf],
         rw: &[PathBuf],
         ro: &[PathBuf],
+        ro_links: &[PathBuf],
         socket: &Path,
     ) -> Result<Command, FenceRefusal> {
         let bwrap = std::env::split_paths(&std::env::var_os("PATH").ok_or(NoSandboxTool)?)
@@ -257,7 +299,7 @@ mod unix {
         for p in rw {
             outer.arg("--bind").arg(p).arg(p);
         }
-        for p in ro {
+        for p in ro.iter().chain(ro_links) {
             outer.arg("--ro-bind").arg(p).arg(p);
         }
         outer.arg("--ro-bind").arg(socket).arg(socket);
@@ -282,6 +324,23 @@ pub fn wrap(spec: &FenceSpec, cmd: Command) -> Result<Command, FenceRefusal> {
         let _ = (spec, cmd);
         Err(FenceRefusal::Windows)
     }
+}
+
+/// Version string used to invalidate saved fence checks on a system update.
+pub fn system_build() -> String {
+    let (os, program, arg) = match crate::Os::current() {
+        crate::Os::MacOs => ("macos", "/usr/bin/sw_vers", "-buildVersion"),
+        crate::Os::Linux => ("linux", "/usr/bin/uname", "-r"),
+        crate::Os::Windows => return "windows".into(),
+    };
+    let build = Command::new(program)
+        .arg(arg)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .unwrap_or_default();
+    format!("{os}:{}", build.trim())
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]

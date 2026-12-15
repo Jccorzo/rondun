@@ -571,6 +571,10 @@ pub(crate) mod socket {
         })
     }
 
+    pub(crate) fn bind_new(path: &Path) -> io::Result<Listener> {
+        bind(path)
+    }
+
     pub(crate) fn bind(path: &Path) -> io::Result<Listener> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

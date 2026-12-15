@@ -33,6 +33,12 @@ impl std::fmt::Display for CoreAddress {
 pub struct CoreListener(crate::sys::socket::Listener);
 
 impl CoreListener {
+    /// A fresh launch may bind a unique name without holding the daemon lock.
+    /// Never unlink an existing file or change the parent directory.
+    pub fn bind_new(path: &std::path::Path) -> io::Result<Self> {
+        crate::sys::socket::bind_new(path).map(Self)
+    }
+
     /// Starts listening at `address`. Only the core that holds the [`CoreLock`] may: so a socket
     /// file left at the path belongs to a core that died, and is replaced.
     pub fn bind(address: &CoreAddress, _held: &CoreLock) -> io::Result<CoreListener> {
@@ -127,6 +133,23 @@ impl AsyncWrite for CoreStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.get_mut().0).poll_shutdown(cx)
+    }
+}
+
+/// A sweep may only remove an abandoned socket. The CLI can still be serving one.
+pub fn stale_socket(path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::{fs::FileTypeExt, net::UnixStream};
+        path.symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_socket())
+            && UnixStream::connect(path)
+                .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
     }
 }
 

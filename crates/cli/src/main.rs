@@ -40,6 +40,8 @@ enum Command {
     Update(cmd::update::Command),
     #[command(flatten)]
     Files(cmd::files::Command),
+    #[command(flatten)]
+    Fence(cmd::fence::Command),
 }
 
 fn main() -> ExitCode {
@@ -57,6 +59,7 @@ fn main() -> ExitCode {
         Command::Mcp(c) => cmd::mcp::run(c),
         Command::Core(c) => cmd::core::run(c),
         Command::Update(c) => cmd::update::run(c),
+        Command::Fence(c) => cmd::fence::run(c),
         Command::Files(c) => cmd::files::run(c),
     };
     exit.into()

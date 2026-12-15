@@ -86,7 +86,10 @@ impl World {
             .env("HOME", &self.home)
             .env("RONDUN_HOME", &self.sync_home)
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("RONDUN_TAKEOVER");
+            .env_remove("RONDUN_TAKEOVER")
+            .env_remove("CODEX_HOME")
+            .env_remove("GROK_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR");
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -511,7 +514,8 @@ fn continue_does_not_let_the_next_tool_read_another_tools_folder() {
     if platform::Os::current() != platform::Os::MacOs {
         return;
     }
-    let w = World::new("canary");
+    let mut w = World::new("canary");
+    w.sync_home = short_home();
     let old = FakeAgent::new(&w.home.join(".claude/projects/work"), "old");
     let key = format!("path:{}", w.work.display());
     let mut s = w.store();
@@ -556,13 +560,14 @@ cat "$HOME/.claude/CANARY" > out.txt 2>/dev/null || echo denied > out.txt
         "{}",
         text(&out)
     );
+    std::fs::remove_dir_all(&w.sync_home).unwrap();
     let result = std::fs::read_to_string(w.work.join("out.txt")).unwrap_or_default();
     assert!(
         !result.contains("private marker"),
         "the unfenced tool read the marker"
     );
     assert!(
-        result.trim() == "denied" || text(&out).contains("not fenced"),
+        result.trim() == "denied" && out.status.success(),
         "{}",
         text(&out)
     );
@@ -681,4 +686,151 @@ async fn start_sh_is_written_whole_and_runs_the_wrapped_command() {
         assert_eq!(fs::read_to_string(work.join("received")).unwrap(), saved);
     }
     fs::remove_file(socket).unwrap();
+}
+
+fn short_home() -> PathBuf {
+    let path = Path::new("/tmp")
+        .canonicalize()
+        .unwrap()
+        .join(format!("rf-{}", &store::new_id()[..12]));
+    std::fs::create_dir(&path).unwrap();
+    path
+}
+
+#[test]
+fn a_probe_from_another_tool_version_is_run_again() {
+    if platform::Os::current() != platform::Os::MacOs {
+        return;
+    }
+    let mut w = World::new("probe");
+    w.sync_home = short_home();
+    let path = format!("{}:/usr/bin:/bin", w.root.display());
+    for agent in [
+        Agent::ClaudeCode,
+        Agent::Codex,
+        Agent::Cursor,
+        Agent::Antigravity,
+    ] {
+        let name = checkpoint::launch::program(agent);
+        let fake = w.root.join(name);
+        for v in ["1", "2"] {
+            std::fs::write(&fake, format!("#!/bin/sh\necho {v}\n")).unwrap();
+            platform::set_executable(&fake, true).unwrap();
+            let out = w.rondun(
+                &w.work,
+                &["fence", "probe", "--tool", name],
+                &[("PATH", &path)],
+            );
+            assert!(
+                out.status.success() && text(&out).contains("fenced (checked "),
+                "{}",
+                text(&out)
+            );
+            let stored = w.store().probe(agent, now()).unwrap().unwrap();
+            assert_eq!(stored.version, v);
+            assert!(stored.result.is_ok());
+        }
+    }
+    std::fs::remove_dir_all(&w.sync_home).unwrap();
+}
+
+#[test]
+fn a_failed_probe_refuses_continue_with_its_reason() {
+    if platform::Os::current() != platform::Os::MacOs {
+        return;
+    }
+    let mut w = World::new("probe-fail");
+    w.sync_home = short_home();
+    let old = FakeAgent::new(&w.home.join(".claude/projects/work"), "old");
+    let key = format!("path:{}", w.work.display());
+    let mut s = w.store();
+    let start = s
+        .apply_event(&event(&old, HookEvent::Start, 1, &key), now())
+        .unwrap();
+    let old_id = start.session.unwrap().id;
+    let mut ed = event(&old, HookEvent::AfterTools, 2, &key);
+    ed.paths = vec!["src/main.rs".into()];
+    let item = s.apply_event(&ed, now()).unwrap().item.unwrap();
+    let mut stop = event(&old, HookEvent::TurnFailed, 3, &key);
+    stop.reason = Some(api::Word(rules::session::PauseReason::RateLimit));
+    s.apply_event(&stop, now()).unwrap();
+    let save = w.rondun(
+        &w.work,
+        &[
+            "checkpoint",
+            "save",
+            "--session",
+            &old_id,
+            "--agent",
+            "claude-code",
+            "--item",
+            &item,
+        ],
+        &[],
+    );
+    assert!(save.status.success(), "{}", text(&save));
+
+    // A fake tool whose --version exits non-zero makes the fence probe fail.
+    let fake = w.root.join("codex");
+    std::fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
+    platform::set_executable(&fake, true).unwrap();
+    let path = format!("{}:/usr/bin:/bin", w.root.display());
+    let out = w.rondun(
+        &w.work,
+        &["continue", &item, "--with", "codex"],
+        &[("PATH", &path)],
+    );
+    assert!(!out.status.success(), "{}", text(&out));
+    let output = text(&out);
+    assert!(
+        output.contains("not fenced") && output.contains("--print"),
+        "{output}"
+    );
+    // Handover files are still written even when the automatic launch is refused.
+    assert!(w.work.join(".rondun/handoff/summary.md").is_file());
+    std::fs::remove_dir_all(&w.sync_home).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_tool_chain_and_tool_inside_own_home_pass_the_probe() {
+    if platform::Os::current() != platform::Os::MacOs {
+        return;
+    }
+    let mut w = World::new("symlink-probe");
+    w.sync_home = short_home();
+    // 1. Two-hop symlink chain (like Claude Code's ~/.local/bin/claude -> versions/X -> bundle).
+    let bin_dir = w.home.join(".local/bin");
+    let bundle_dir = w.home.join(".local/share/claude/versions/bundles/v1");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::create_dir_all(&bundle_dir).unwrap();
+    let real_claude = bundle_dir.join("claude");
+    std::fs::write(&real_claude, "#!/bin/sh\necho 2.1.347\n").unwrap();
+    platform::set_executable(&real_claude, true).unwrap();
+    let mid = w.home.join(".local/share/claude/versions/2.1.347");
+    std::os::unix::fs::symlink("bundles/v1/claude", &mid).unwrap();
+    std::os::unix::fs::symlink(&mid, bin_dir.join("claude")).unwrap();
+
+    // 2. Symlink into the tool's own allow_rw folder (like Codex's ~/.local/bin/codex -> ~/.codex/...).
+    let codex_bin = w.home.join(".codex/packages/bin");
+    std::fs::create_dir_all(&codex_bin).unwrap();
+    let real_codex = codex_bin.join("codex");
+    std::fs::write(&real_codex, "#!/bin/sh\necho codex-cli 0.177.4\n").unwrap();
+    platform::set_executable(&real_codex, true).unwrap();
+    std::os::unix::fs::symlink(&real_codex, bin_dir.join("codex")).unwrap();
+
+    let path = format!("{}:/usr/bin:/bin", bin_dir.display());
+    for name in ["claude", "codex"] {
+        let out = w.rondun(
+            &w.work,
+            &["fence", "probe", "--tool", name],
+            &[("PATH", &path)],
+        );
+        assert!(
+            out.status.success() && text(&out).contains("fenced (checked "),
+            "{name}: {}",
+            text(&out)
+        );
+    }
+    std::fs::remove_dir_all(&w.sync_home).unwrap();
 }
