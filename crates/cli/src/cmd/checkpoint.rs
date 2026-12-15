@@ -297,6 +297,9 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
     match saved {
         Ok(s) => {
             println!("Saved checkpoint {} of session {session}.", s.seq());
+            if !s.facts.code.changed.is_empty() {
+                count_kept_uncommitted(session, now);
+            }
             if let Some(text) = &plan {
                 save_plan_in_project(session, text, now);
             }
@@ -307,6 +310,20 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
             Ok(Exit::Done)
         }
         Err(e) => Err(unexpected(e)),
+    }
+}
+
+/// A turn whose uncommitted changes a checkpoint kept, for the weekly counts. A store that
+/// can't be opened only misses the count.
+fn count_kept_uncommitted(session: &str, now: Millis) {
+    if let Ok(mut store) = open_store()
+        && let Ok(s) = store.session(session, now)
+    {
+        let _ = store.tally(
+            &s.repository_id,
+            rules::ledger::TallyKind::KeptUncommitted,
+            now,
+        );
     }
 }
 
