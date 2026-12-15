@@ -698,7 +698,10 @@ pub(crate) mod tests {
             plan: None,
         };
         s.confirm_takeover(&offer.id, &r, T0).unwrap();
-        assert_eq!(s.ungraded_takeovers(T0).unwrap(), [offer.id.clone()]);
+        assert_eq!(
+            s.ungraded_takeovers(T0).unwrap(),
+            std::slice::from_ref(&offer.id)
+        );
         assert!(
             s.grade_takeover(&offer.id, RestatementGrade::Partly, T0)
                 .unwrap()
