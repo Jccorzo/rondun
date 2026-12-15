@@ -10,6 +10,7 @@ pub mod fence;
 pub mod files;
 pub mod hook;
 pub mod mcp;
+pub mod pilot;
 pub mod team;
 pub mod update;
 

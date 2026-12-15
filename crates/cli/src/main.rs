@@ -42,6 +42,8 @@ enum Command {
     Files(cmd::files::Command),
     #[command(flatten)]
     Fence(cmd::fence::Command),
+    #[command(flatten)]
+    Pilot(cmd::pilot::Command),
 }
 
 fn main() -> ExitCode {
@@ -61,6 +63,7 @@ fn main() -> ExitCode {
         Command::Update(c) => cmd::update::run(c),
         Command::Fence(c) => cmd::fence::run(c),
         Command::Files(c) => cmd::files::run(c),
+        Command::Pilot(c) => cmd::pilot::run(c),
     };
     exit.into()
 }
