@@ -27,6 +27,7 @@
 //! record `waiting`: the next pass, or the first pass after the core starts again, sends it
 //! again. That is the startup pass that finishes a half-done upload.
 
+use crate::cloud_wait::CloudWaits;
 use crate::local::{Local, LocalError};
 use crate::net::{Reply, Server};
 use crate::sync::Stop;
@@ -60,6 +61,19 @@ pub async fn pass<L: Local>(
     server: &Server,
     shelf: &Shelf,
     now: Millis,
+) -> Result<Pass, Stop> {
+    pass_waiting(local, server, shelf, now, &CloudWaits::default()).await
+}
+
+/// [`pass`], with the core's teams whose cloud ended: their uploads wait, neither sent nor
+/// settled, until the team may send again; a 402 `cloud_ended` adds the team to them. A session
+/// a join left behind (`Local::left_behind`) is never sent: the server does not know it.
+pub async fn pass_waiting<L: Local>(
+    local: &L,
+    server: &Server,
+    shelf: &Shelf,
+    now: Millis,
+    waits: &CloudWaits,
 ) -> Result<Pass, Stop> {
     let mut done = Pass::default();
     let repos: HashMap<RepositoryId, crate::local::Repo> = local
@@ -121,6 +135,10 @@ pub async fn pass<L: Local>(
         let Some((team, team_repo)) = repo.server_segments() else {
             continue;
         };
+        let team_id = api::TeamId::new(team);
+        if !waits.may_send(&team_id, now) || local.left_behind(&SessionId::new(&session))? {
+            continue;
+        }
         if *busy
             .entry(repo_id.clone())
             .or_insert(!local.pending(&repo_id, 1)?.is_empty())
@@ -184,9 +202,14 @@ pub async fn pass<L: Local>(
         };
         match upload::upload(server, team, team_repo, &out).await {
             Ok(_) => {
+                waits.ended_wait(&team_id);
                 if settle(shelf, &session, seq, UploadMove::Stored, None, now)? {
                     done.sent.push((session.clone(), seq));
                 }
+            }
+            Err(TransferError::Refused(body)) if crate::cloud_wait::is_cloud_ended(&body) => {
+                // Not settled: it waits with its team, and the other teams' uploads go on.
+                waits.ended(&team_id, *body, now);
             }
             Err(TransferError::Refused(body)) => {
                 let code = body.error.code.known();

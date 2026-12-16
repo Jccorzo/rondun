@@ -89,6 +89,9 @@ pub struct Core<L: Local + LocalApi + 'static> {
     /// Project files (plan 07, 5): each round runs one pass per followed project. Unset in tests
     /// that don't need it.
     pub files: std::sync::OnceLock<FilesCtx>,
+    /// The teams whose cloud ended (402): what this machine has for them waits, team by team
+    /// (`crate::cloud_wait`).
+    pub cloud_waits: Arc<crate::cloud_wait::CloudWaits>,
 }
 
 /// What the core's passes over project files use: their own connection to the store, held
@@ -151,6 +154,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             health: watch::Sender::new(Health::default()),
             shelf: std::sync::OnceLock::new(),
             files: std::sync::OnceLock::new(),
+            cloud_waits: Arc::default(),
         })
     }
 
@@ -206,6 +210,8 @@ impl<L: Local + LocalApi + 'static> Core<L> {
     /// One round, with its effect on the wait and the health.
     pub async fn round(&self, backoff: &mut Backoff) -> Option<Stop> {
         let Some(server) = self.server() else {
+            // Signed out: a repository seen for the first time stays on this machine.
+            let _ = crate::homes::place_signed_out(self.local.as_ref());
             self.health.send_modify(|h| {
                 h.rounds += 1;
                 h.stopped = Some(Stop::SignedOut);
@@ -213,12 +219,29 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             return Some(Stop::SignedOut);
         };
         let now = (self.now)();
-        let mut result = Sync::new(self.local.clone(), server.clone()).round().await;
+        // New repositories and moves first, so a join to the workspace started here is sent in
+        // the same round.
+        let homes = crate::homes::pass(self.local.as_ref(), &server, &self.cloud_waits, now).await;
+        let mut result = match homes {
+            Err(stop) => Err(stop),
+            Ok(_) => {
+                Sync::new(self.local.clone(), server.clone())
+                    .waiting(self.cloud_waits.clone(), now)
+                    .round()
+                    .await
+            }
+        };
         // After the outbox, so a checkpoint never reaches the server before the session's
         // events saved before it.
         if let (Ok(_), Some(shelf)) = (&result, self.shelf.get())
-            && let Err(stop) =
-                crate::transfer::pass(self.local.as_ref(), &server, shelf, (self.now)()).await
+            && let Err(stop) = crate::transfer::pass_waiting(
+                self.local.as_ref(),
+                &server,
+                shelf,
+                (self.now)(),
+                &self.cloud_waits,
+            )
+            .await
         {
             result = Err(stop);
         }
@@ -275,9 +298,27 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         {
             let pre_mirror =
                 crate::files::mirror::sync_project_mirrors(&mut store, &ctx.folders, &p.id).ok();
-            let options = crate::files::PassOptions::core(FILES_PASS_BUDGET);
+            let mut options = crate::files::PassOptions::core(FILES_PASS_BUDGET);
+            let team = p.team_id.as_deref().map(api::TeamId::new);
+            if let Some(team) = &team
+                && !self.cloud_waits.may_send(team, (self.now)())
+            {
+                // The team's cloud ended: its files are read, not sent, until it is on again.
+                options.push = false;
+            }
             let r = crate::files::pass(&mut store, &ctx.folders, &p.id, server.as_ref(), &options)
                 .await;
+            if let (Some(team), Some(why)) = (&team, &r.stopped)
+                && why.code == rules::Code::CloudEnded
+            {
+                self.cloud_waits
+                    .ended(team, api::ErrorBody::from_refusal(why, None), (self.now)());
+            } else if let Some(team) = &team
+                && options.push
+                && r.sent > 0
+            {
+                self.cloud_waits.ended_wait(team);
+            }
             if r.stopped.as_ref().map(|s| s.code) == Some(rules::Code::SignedOut) {
                 self.told_signed_out();
             }

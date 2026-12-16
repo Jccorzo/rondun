@@ -13,8 +13,17 @@
 //!
 //! 401 stops every repository until the machine signs in again. 403 `not_member` moves the
 //! repository to `leaving`, then back to `machine` with its own records. 426 stops until an
-//! update. A crash at any point loses nothing: the rows are still `pending`.
+//! update. 402 `cloud_ended` settles nothing: the team's rows wait ([`crate::cloud_wait`]),
+//! the other teams' go on, and the feed is still read. A crash at any point loses nothing: the
+//! rows are still `pending`.
+//!
+//! The board names the team the repository is in (`RepositoryRef::team`). When it is another
+//! than the one this machine keeps, the repository moved from another of the person's machines
+//! or the browser: the store takes `Rehome` with the old team in its `WHERE`. Rows queued before
+//! are left as they are: they carry no team, so they go under the new team from the next send,
+//! and one sent under the old path meanwhile is sent on by the server.
 
+use crate::cloud_wait::{CloudWaits, is_cloud_ended};
 use crate::local::Surface;
 use crate::local::{Local, LocalError, Outgoing, Pending, Repo, Settled};
 use crate::net::{Reply, Server};
@@ -22,6 +31,7 @@ use api::feed::FeedAnswer;
 use api::requests::{BATCH_MAX, BatchAnswer, BatchRequest, Board, JoinAnswer};
 use api::socket::SocketEvent;
 use api::{ErrorBody, RepositoryId};
+use rules::Millis;
 use rules::repository::Home;
 use std::sync::Arc;
 
@@ -63,6 +73,11 @@ pub struct Sync<L: Local> {
     server: Server,
     /// For tests that stop a machine half way: at most this many rows are sent per round.
     pub row_limit: Option<usize>,
+    /// The teams whose cloud ended, kept by the core across rounds; a round of its own
+    /// otherwise.
+    waits: Arc<CloudWaits>,
+    /// The time of the round, for the waits.
+    now: Millis,
 }
 
 impl<L: Local> Sync<L> {
@@ -71,7 +86,16 @@ impl<L: Local> Sync<L> {
             local,
             server,
             row_limit: None,
+            waits: Arc::new(CloudWaits::default()),
+            now: Millis::ZERO,
         }
+    }
+
+    /// The same, with the core's teams that wait for their cloud, at `now`.
+    pub fn waiting(mut self, waits: Arc<CloudWaits>, now: Millis) -> Sync<L> {
+        self.waits = waits;
+        self.now = now;
+        self
     }
 
     pub fn local(&self) -> &Arc<L> {
@@ -82,7 +106,16 @@ impl<L: Local> Sync<L> {
     pub async fn round(&self) -> Result<Round, Stop> {
         let mut round = Round::default();
         for repo in self.local.team_repositories()? {
-            match self.send(&repo, &mut round).await? {
+            let waits = repo
+                .team
+                .as_ref()
+                .is_some_and(|t| !self.waits.may_send(t, self.now));
+            let sent = if waits {
+                Sent::All
+            } else {
+                self.send(&repo, &mut round).await?
+            };
+            match sent {
                 Sent::All | Sent::Limit => {}
                 Sent::Left => {
                     round.left.push(repo.id.clone());
@@ -124,8 +157,15 @@ impl<L: Local> Sync<L> {
                 }
                 Outgoing::Request { .. } => (self.send_request(&repo, first, round).await?, 1),
             };
-            if step == Step::Left {
-                return Ok(Sent::Left);
+            match step {
+                Step::Left => return Ok(Sent::Left),
+                // The team's cloud ended: its rows wait, the feed is still read.
+                Step::Wait => return Ok(Sent::All),
+                Step::Next => {
+                    if let Some(team) = &repo.team {
+                        self.waits.ended_wait(team);
+                    }
+                }
             }
             budget = budget.saturating_sub(used);
             if matches!(first.send, Outgoing::Join(_)) {
@@ -211,6 +251,22 @@ impl<L: Local> Sync<L> {
                         self.local
                             .settle(row.seq, Settled::Accepted(serde_json::Value::Null))?;
                         round.accepted += 1;
+                    } else if result.status == 402
+                        || result
+                            .error
+                            .as_ref()
+                            .is_some_and(|e| e.code.known() == Some(rules::Code::CloudEnded))
+                    {
+                        // The team's cloud ended: this change and every later row wait.
+                        if let (Some(team), Some(error)) = (&repo.team, &result.error) {
+                            let body = ErrorBody {
+                                error: error.clone(),
+                                current: None,
+                                team_copy: None,
+                            };
+                            self.waits.ended(team, body, self.now);
+                        }
+                        return Ok(Step::Wait);
                     } else if crate::net::try_later(result.status) {
                         // Not a refusal: this change and every later row wait and are sent
                         // again, like after a batch that failed whole.
@@ -283,6 +339,13 @@ impl<L: Local> Sync<L> {
     ) -> Result<Step, Stop> {
         match reply {
             Reply::Done { .. } => Ok(Step::Next),
+            // Not a refusal of the row: it waits until the team's cloud is on again.
+            Reply::Refused { body, .. } if is_cloud_ended(&body) => {
+                if let Some(team) = &repo.team {
+                    self.waits.ended(team, body, self.now);
+                }
+                Ok(Step::Wait)
+            }
             Reply::Refused { body, .. } => match seq {
                 Some(seq) => {
                     self.local.settle(seq, Settled::Refused(body))?;
@@ -320,7 +383,7 @@ impl<L: Local> Sync<L> {
             other => {
                 return match self.react(repo, None, other, round)? {
                     Step::Left => Ok(Pulled::Left),
-                    Step::Next => Ok(Pulled::Same),
+                    Step::Next | Step::Wait => Ok(Pulled::Same),
                 };
             }
         };
@@ -333,6 +396,11 @@ impl<L: Local> Sync<L> {
             .await;
         match board {
             Reply::Done { answer, .. } => {
+                if let (Some(now_in), Some(kept)) = (&answer.repository.team, &repo.team)
+                    && now_in != kept
+                {
+                    self.local.rehome(&repo.id, kept, now_in)?;
+                }
                 self.local.save_copy(
                     &repo.id,
                     &answer,
@@ -350,7 +418,7 @@ impl<L: Local> Sync<L> {
             }
             other => match self.react(repo, None, other, round)? {
                 Step::Left => Ok(Pulled::Left),
-                Step::Next => Ok(Pulled::Same),
+                Step::Next | Step::Wait => Ok(Pulled::Same),
             },
         }
     }
@@ -360,6 +428,8 @@ impl<L: Local> Sync<L> {
 enum Step {
     Next,
     Left,
+    /// The team's cloud ended: stop sending its rows this round.
+    Wait,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

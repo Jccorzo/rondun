@@ -234,9 +234,11 @@ pub(crate) fn stat_of(
 
 /// Whether an answer to a share will never be another on a retry: every refusal (the 4xx that
 /// are not "not now") and "not a member". A share that waits (no answer, a 5xx, 401 or 426)
-/// is asked again at the next pass.
+/// is asked again at the next pass, as is one refused because the team's cloud ended.
 fn share_refusal<T>(reply: Reply<T>) -> Option<Refusal> {
     match reply {
+        // The team's cloud ended: the share waits until it is on again.
+        Reply::Refused { body, .. } if crate::cloud_wait::is_cloud_ended(&body) => None,
         Reply::Refused { body, .. } | Reply::NotMember(body) => Some(refusal_of(&body)),
         Reply::Done { .. } | Reply::SignedOut | Reply::UpdateRequired(_) | Reply::NoAnswer(_) => {
             None
@@ -252,7 +254,7 @@ fn refusal_of(body: &ErrorBody) -> Refusal {
 fn wait_refusal(w: &Wait) -> Refusal {
     match w {
         Wait::SignedOut => Refusal::new(Code::SignedOut),
-        Wait::UpdateRequired(b) => refusal_of(b),
+        Wait::UpdateRequired(b) | Wait::CloudEnded(b) => refusal_of(b),
         Wait::NoAnswer(m) => Refusal::with_message(Code::NoAnswer, m.clone()),
     }
 }

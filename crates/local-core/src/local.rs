@@ -150,6 +150,84 @@ pub trait Local: Send + Sync {
     /// The team's id of an item of a repository: the join's mapping, or its own id when it was
     /// made after the join (the server got it under that id).
     fn shared_item(&self, repo: &RepositoryId, item: &ItemId) -> LocalResult<ItemId>;
+
+    // ---- Homes: new repositories and moves (`crate::homes`). A store that keeps none says so
+    // with these defaults. ----
+
+    /// Repositories rondun saw for the first time, waiting for their first step.
+    fn to_place(&self) -> LocalResult<Vec<NewRepository>> {
+        Ok(Vec::new())
+    }
+
+    /// Takes a new repository's first step (`rules::moves::new_repository_step`) in one write,
+    /// guarded by the repository still waiting for it. `workspace`: the person's own workspace,
+    /// for `JoinWorkspace`; `copy`: the team's copy, for `AskTeam`.
+    fn place(
+        &self,
+        _repo: &RepositoryId,
+        _step: rules::moves::NewRepositoryStep,
+        _workspace: Option<&TeamId>,
+        _copy: Option<&api::views::TeamCopy>,
+    ) -> LocalResult<()> {
+        Ok(())
+    }
+
+    /// Where new repositories go once signed in (the machine setting).
+    fn new_repositories(&self) -> LocalResult<rules::settings::NewRepositories> {
+        Ok(rules::settings::NewRepositories::default())
+    }
+
+    /// Keeps the person's teams, with their clouds, as `GET /v0/me` said them.
+    fn cache_me(&self, _me: &api::requests::MeAnswer) -> LocalResult<()> {
+        Ok(())
+    }
+
+    /// The moves that wait for the server, oldest first.
+    fn pending_moves(&self) -> LocalResult<Vec<PendingMove>> {
+        Ok(Vec::new())
+    }
+
+    /// The server accepted a move: `Rehome` for its repositories and their projects.
+    fn move_answered(
+        &self,
+        _id: &api::MoveId,
+        _answer: &api::requests::MoveAnswer,
+    ) -> LocalResult<()> {
+        Ok(())
+    }
+
+    /// The server refused a move: the answer is kept, with the team's copy when it has one.
+    fn move_refused(&self, _id: &api::MoveId, _body: &ErrorBody) -> LocalResult<()> {
+        Ok(())
+    }
+
+    /// The server says a repository is in another team now (`RepositoryRef::team`): `Rehome`
+    /// with the old team in the `WHERE`.
+    fn rehome(&self, _repo: &RepositoryId, _from: &TeamId, _to: &TeamId) -> LocalResult<()> {
+        Ok(())
+    }
+
+    /// Whether a join left this session behind: its checkpoints are never sent.
+    fn left_behind(&self, _session: &SessionId) -> LocalResult<bool> {
+        Ok(false)
+    }
+}
+
+/// A repository rondun saw for the first time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewRepository {
+    pub id: RepositoryId,
+    /// The address the teams that have it are found by.
+    pub root_key: String,
+}
+
+/// A move that waits for the server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingMove {
+    pub id: api::MoveId,
+    /// The team the repositories leave: the path's `{team}`.
+    pub from: TeamId,
+    pub request: api::requests::MoveRequest,
 }
 
 // ---- The local API: what the socket and the MCP tools ask the store ----
