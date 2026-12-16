@@ -5297,6 +5297,17 @@
           },
           "type": "array"
         },
+        "share_refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the team refused the project's last share, while it is on this machine only again.\nKept until the next share."
+        },
         "share_to": {
           "anyOf": [
             {
@@ -5420,6 +5431,17 @@
         "server_time": {
           "$ref": "#/$defs/Time"
         },
+        "share_refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the team refused the project's last share, while it is on this machine only again.\nKept until the next share."
+        },
         "share_to": {
           "anyOf": [
             {
@@ -5536,6 +5558,17 @@
           ],
           "description": "The project paired with this folder, if any."
         },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the team refused this repository's last join, or its project's last share, while it\nis on this machine only again. Kept until the next join or share."
+        },
         "remote": {
           "description": "Cleaned git remote or GitHub slug (`None` for plain folders or local-only git repos).",
           "type": [
@@ -5639,6 +5672,17 @@
             }
           ],
           "description": "The project paired with this folder, if any."
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the team refused this repository's last join, or its project's last share, while it\nis on this machine only again. Kept until the next join or share."
         },
         "remote": {
           "description": "Cleaned git remote or GitHub slug (`None` for plain folders or local-only git repos).",
@@ -8294,6 +8338,17 @@
         },
         "name": {
           "type": "string"
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the team refused this repository's last join, while it is on this machine only\nagain."
         },
         "remote": {
           "type": [

@@ -277,6 +277,7 @@ impl FakeCore {
                     checkouts: vec!["/Users/ana/code/shop".into()],
                     remote: None,
                     cloud_agents: Vec::new(),
+                    refused: None,
                 }],
                 boards,
                 takeovers: BTreeMap::new(),

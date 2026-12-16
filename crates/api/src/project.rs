@@ -327,6 +327,10 @@ pub struct ProjectRepositoryDetail {
     pub checkouts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloud_agents: Vec<String>,
+    /// Why the team refused this repository's last join, while it is on this machine only
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<ErrorDetail>,
 }
 
 /// A project as this machine keeps it.
@@ -356,6 +360,10 @@ pub struct LocalProjectView {
     /// would go to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_to: Option<TeamRef>,
+    /// Why the team refused the project's last share, while it is on this machine only again.
+    /// Kept until the next share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_refused: Option<ErrorDetail>,
     pub actions: Vec<ActionView>,
 }
 

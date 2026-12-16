@@ -7,6 +7,7 @@
 //! `400 bad_input`; in both nothing is written.
 
 use crate::common::*;
+use crate::error::ErrorDetail;
 use crate::project::ProjectRef;
 use crate::views::RepositoryRef;
 use crate::word::{OpenWord, Word};
@@ -46,6 +47,10 @@ pub struct LocalRepository {
     /// Cloud sandbox providers configured under `.rondun/cloud/` in a local checkout.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloud_agents: Vec<String>,
+    /// Why the team refused this repository's last join, or its project's last share, while it
+    /// is on this machine only again. Kept until the next join or share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<ErrorDetail>,
 }
 
 /// `GET /v0/local/repositories`.
