@@ -12,6 +12,7 @@
 //! - [`tools`]: the MCP tools that list, read, write and show history;
 //! - [`find`]: what the line at a session's start names, and the search tool;
 //! - [`views`]: the local socket's project routes, for the desktop app;
+//! - [`resolve`]: a person's answer to the two versions of a file, asked of the team server;
 //! - [`cloud`]: the files of a cloud sandbox, beside its checkout.
 //! - [`mirror`]: two-way repo-local mirror (`.rondun/files/<project>/`) hidden via git exclude.
 
@@ -22,6 +23,7 @@ pub mod local;
 pub mod marker;
 pub mod mirror;
 pub mod push;
+pub mod resolve;
 pub mod scan;
 pub mod sync;
 pub mod tools;

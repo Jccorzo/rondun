@@ -676,6 +676,41 @@ impl MachineFacts for StoreLocal {
                     }
                 }
             }
+            "local_project_file_resolve" => {
+                let Some(req) = body::<api::project::LocalFileResolve>(call) else {
+                    return Some(refuse(
+                        Code::BadInput,
+                        "Not an answer to two versions.",
+                        None,
+                    ));
+                };
+                let Some(folders) = self.files_folders().cloned() else {
+                    return Some(refuse(
+                        Code::Unavailable,
+                        "This core keeps no project files.",
+                        None,
+                    ));
+                };
+                let (project, copy) = (param("project"), param("file"));
+                match crate::files::resolve::resolve(
+                    self,
+                    &folders,
+                    server,
+                    &project,
+                    &copy,
+                    &req,
+                    call.surface,
+                ) {
+                    crate::files::resolve::Answered::File(view) => {
+                        let now = self.with(|_, t| t);
+                        ok(&One {
+                            server_time: now.into(),
+                            view,
+                        })
+                    }
+                    crate::files::resolve::Answered::Refused(status, body) => json(status, &body),
+                }
+            }
             _ => return None,
         })
     }
@@ -1057,7 +1092,8 @@ impl LocalRoutes {
             | "local_card_aside"
             | "local_card_back"
             | "local_settings_change"
-            | "local_continue_start" => self
+            | "local_continue_start"
+            | "local_project_file_resolve" => self
                 .facts
                 .continue_route(call)
                 .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None)),

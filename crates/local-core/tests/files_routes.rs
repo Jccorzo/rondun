@@ -224,6 +224,16 @@ fn each_local_files_route_answers() {
     );
     answered.push("local_project_file_restore");
 
+    // A file that isn't a conflict copy has no two versions to answer.
+    let (status, body) = s.ask(
+        "local_project_file_resolve",
+        &[p, &file],
+        Some(json!({"answer": "keep_both"})),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "wrong_state");
+    answered.push("local_project_file_resolve");
+
     let (status, body) = s.ask("local_project_sync", &[p], None);
     assert_eq!(status, 200, "{body}");
     answered.push("local_project_sync");

@@ -204,12 +204,12 @@ fn now() -> Millis {
 }
 
 /// The file at `path` in `folder`, as the system wants it.
-fn disk_path(folder: &Path, path: &str) -> PathBuf {
+pub(crate) fn disk_path(folder: &Path, path: &str) -> PathBuf {
     platform::long_path(&folder.join(path))
 }
 
 /// The SHA-256 of a plain file on disk, `None` when there is none.
-fn disk_sha(path: &Path) -> std::io::Result<Option<String>> {
+pub(crate) fn disk_sha(path: &Path) -> std::io::Result<Option<String>> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => Ok(Some(sha256_hex(&std::fs::read(path)?))),
         Ok(_) => Ok(None),
@@ -218,7 +218,11 @@ fn disk_sha(path: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
-fn stat_of(path: &Path, sha: Option<String>, executable: bool) -> std::io::Result<DiskStat> {
+pub(crate) fn stat_of(
+    path: &Path,
+    sha: Option<String>,
+    executable: bool,
+) -> std::io::Result<DiskStat> {
     let m = std::fs::symlink_metadata(path)?;
     Ok(DiskStat {
         sha256: sha,
@@ -1426,7 +1430,7 @@ pub(crate) fn write_whole(at: &Path, bytes: &[u8], executable: bool) -> std::io:
 }
 
 /// Removes the folders above `file` that are empty now, up to the project folder.
-fn remove_empty_parents(folder: &Path, file: &Path) {
+pub(crate) fn remove_empty_parents(folder: &Path, file: &Path) {
     let mut dir = file.parent();
     while let Some(d) = dir {
         if d == folder || !d.starts_with(folder) || std::fs::remove_dir(d).is_err() {

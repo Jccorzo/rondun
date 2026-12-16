@@ -172,12 +172,15 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
             if matched.as_ref().is_some_and(|m| {
                 matches!(
                     m.route.name,
-                    "local_continue_start" | "local_session_pause_and_save"
+                    "local_continue_start"
+                        | "local_session_pause_and_save"
+                        | "local_project_file_resolve"
                 )
             }) =>
         {
-            // Git and checkpoint I/O can take seconds. Leave the socket runtime free
-            // to handle hooks and drive the existing client during a team download.
+            // Git and checkpoint I/O can take seconds, and an answer to two versions of a file
+            // waits for the team server. Leave the socket runtime free to handle hooks and
+            // drive the existing client during a team download.
             let facts = routes.facts.clone();
             let server = c.server.clone();
             let body = req.body.clone();
