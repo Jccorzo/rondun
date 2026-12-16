@@ -7,7 +7,13 @@ scenes `desktop-views/tests/screens.rs` checks. To draw every screen in light an
 cargo run -p desktop-views --features test-support,hot-ui --example screens -- target/screens
 ```
 
-The `real-*.png` pictures are the app against the real core: `rondun core` with a
+`plans-*.png` are the Plans screen (every plan from every provider, by status and by provider),
+`now-by-person-light.png` is Sessions in a team grouped by person, `work-stop-hero-*.png` a
+session stopped at its usage limit, and `continue-picking-light.png` the choice of the provider
+that continues it. The marketing site's pictures are made from these.
+
+The `real-*.png` pictures were drawn before the sidebar and the Plans screen, and show the older
+layout until `real_core.rs` is run again on a Mac. They are the app against the real core: `rondun core` with a
 temporary `RONDUN_HOME` and `HOME`, two recorded Claude Code sessions from testkit's hook
 samples, and the app's own link, model and wiring, drawn by `desktop/app/examples/real_core.rs`:
 
