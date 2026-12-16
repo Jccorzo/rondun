@@ -616,7 +616,25 @@ fn settle_write(
                 rename_file(tx, &r.id, view.id.as_str())?;
                 r = get(tx, view.id.as_str())?;
             }
-            let (version, deleted, sha) = head_of(view);
+            let (head, head_deleted, head_sha) = head_of(view);
+            // A write sent again is answered with the file as it is now. When that isn't what
+            // this write made (a teammate wrote or deleted it since), the base is what was
+            // sent, one version after the base it was sent on, and the head is still to fetch.
+            let made_this = if head_deleted {
+                r.write_sha256.is_none()
+            } else {
+                head_sha == r.write_sha256
+            };
+            let (version, deleted, sha) = if made_this {
+                (head, head_deleted, head_sha.clone())
+            } else {
+                let sent_on = r.write_base.unwrap_or(r.base_version);
+                (
+                    (sent_on + 1).min(head - 1),
+                    r.write_sha256.is_none(),
+                    r.write_sha256.clone(),
+                )
+            };
             tx.execute(
                 "UPDATE project_file_versions SET server_version = ?3
                  WHERE file_id = ?1 AND server_version IS NULL AND n = (
@@ -632,18 +650,35 @@ fn settle_write(
                 r.write_sha256.is_none()
             };
             let set = "base_version = ?2, base_sha256 = ?3, base_deleted = ?4,
-                 head_deleted = CASE WHEN ?2 >= head_version THEN ?4 ELSE head_deleted END,
-                 head_sha256 = CASE WHEN ?2 >= head_version THEN ?3 ELSE head_sha256 END,
-                 head_version = max(head_version, ?2),
+                 head_deleted = CASE WHEN ?6 >= head_version THEN ?7 ELSE head_deleted END,
+                 head_sha256 = CASE WHEN ?6 >= head_version THEN ?8 ELSE head_sha256 END,
+                 head_version = max(head_version, ?6),
                  write_id = NULL, write_sha256 = NULL, write_base = NULL,
                  write_executable = NULL, answer = NULL";
-            let args: [&dyn rusqlite::ToSql; 4] = [&version, &sha, &i64::from(deleted), &write_id];
+            let args: [&dyn rusqlite::ToSql; 7] = [
+                &version,
+                &sha,
+                &i64::from(deleted),
+                &write_id,
+                &head,
+                &i64::from(head_deleted),
+                &head_sha,
+            ];
             if r.sync == FileSync::HeldBack {
                 // Newer content was held back while this write was on its way: the team's facts
                 // are kept, and the file stays held.
                 tx.execute(
                     &format!("UPDATE project_files SET {set} WHERE id = ?1 AND write_id = ?5"),
-                    params![r.id, version, sha, i64::from(deleted), write_id],
+                    params![
+                        r.id,
+                        version,
+                        sha,
+                        i64::from(deleted),
+                        write_id,
+                        head,
+                        i64::from(head_deleted),
+                        head_sha
+                    ],
                 )?;
             } else {
                 move_sync(
@@ -1709,6 +1744,42 @@ mod tests {
         let versions = s.versions(&f.id).unwrap();
         assert_eq!(versions.last().unwrap().server_version, Some(1));
         assert_eq!(versions.first().unwrap().server_version, None);
+    }
+
+    /// A write whose answer was lost is sent again, and the server answers with the file as it
+    /// is now. When a teammate wrote or deleted it meanwhile, that is not the version this
+    /// write made: the base is what was sent, and the newer head is still to fetch.
+    #[test]
+    fn a_write_answered_again_with_a_newer_head_keeps_what_was_sent_as_its_base() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        for (path, newer) in [("a.md", Some("zz")), ("b.md", None)] {
+            let f = s
+                .record_change(&change(&p, path, None, Some("aa")), T0)
+                .unwrap();
+            let w1 = format!("w1-{path}");
+            s.claim_write(&f.id, &w1).unwrap().unwrap();
+            accepted(&mut s, &w1, &view(&f.id, path, 1, Some("aa"))).unwrap();
+            // An edit, sent as version 2. The answer is lost; a teammate makes version 3.
+            s.record_change(&change(&p, path, Some("aa"), Some("bb")), T0)
+                .unwrap();
+            let w2 = format!("w2-{path}");
+            let sent = s.claim_write(&f.id, &w2).unwrap().unwrap();
+            assert_eq!((sent.base_version, sent.sha256.as_deref()), (1, Some("bb")));
+            let after = accepted(&mut s, &w2, &view(&f.id, path, 3, newer)).unwrap();
+            assert_eq!(after.sync, FileSync::Synced, "{path}");
+            assert_eq!(after.base_version, 2, "{path}");
+            assert_eq!(after.base_sha256.as_deref(), Some("bb"), "{path}");
+            assert!(!after.base_deleted, "{path}");
+            assert_eq!(after.head_version, 3, "{path}");
+            assert_eq!(after.head_deleted, newer.is_none(), "{path}");
+            // The teammate's version is what the fetch does next.
+            let todo = s.record_head(&p, &view(&f.id, path, 3, newer)).unwrap();
+            match newer {
+                Some(_) => assert!(matches!(todo, HeadSeen::Fetch(_)), "{todo:?}"),
+                None => assert!(matches!(todo, HeadSeen::Remove(_)), "{todo:?}"),
+            }
+        }
     }
 
     #[test]
