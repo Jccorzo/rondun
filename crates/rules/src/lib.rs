@@ -202,6 +202,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<settings::NewRepositories>(),
         info::<moves::MoveHistory>(),
         info::<moves::PastKind>(),
+        info::<moves::JoinAllOutcome>(),
         info::<item::Source>(),
         info::<item::TrackerState>(),
         info::<item::Intake>(),

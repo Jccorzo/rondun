@@ -297,6 +297,25 @@ pub fn join_takes_session(state: SessionState, last_event_at: Millis, now: Milli
     !state.is_open() && (last_event_at + JOIN_SESSIONS_WITHIN).is_after(now)
 }
 
+// ---- Moving every local repository at once ----
+
+closed_list! {
+    /// What asking to move many repositories at once (`local_repositories_join_all`) did with
+    /// each one. The answer is given at once; the work goes on in the background (a join's
+    /// uploads, a move's request), and each repository's home and its pending move say how it
+    /// stands later.
+    pub enum JoinAllOutcome("join_all_outcome") {
+        /// On this machine: its join to the place started (`HomeMove::ConfirmJoin`).
+        Joining = "joining", "Joining",
+        /// In the person's own workspace: its move to the team was asked (a pending move).
+        Moving = "moving", "Moving",
+        /// It is in that place already, or on its way there: nothing new was started.
+        AlreadyThere = "already_there", "Already there",
+        /// Not started, with the reason (the words of `move_check` or `repository::join_ask`).
+        Refused = "refused", "Not moved",
+    }
+}
+
 // ---- A new repository ----
 
 /// Where a repository rondun sees for the first time goes.
@@ -456,6 +475,7 @@ mod tests {
         assert_eq!(MoveHistory::default(), MoveHistory::FromNow);
         assert_eq!(MoveHistory::FromNow.label(), "Only from now on");
         assert_eq!(MoveHistory::All.label(), "Past sessions too");
+        assert_eq!(JoinAllOutcome::Refused.label(), "Not moved");
     }
 
     #[test]

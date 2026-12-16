@@ -47,6 +47,7 @@ pub fn screen_words() -> Vec<ListInfo> {
         info::<crate::settings::PilotPhase>(),
         info::<crate::settings::NewRepositories>(),
         info::<crate::moves::MoveHistory>(),
+        info::<crate::moves::JoinAllOutcome>(),
         info::<crate::people::CloudAccess>(),
         info::<ItemStatus>(),
         info::<ClaimStatus>(),
@@ -209,7 +210,7 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 33);
+        assert_eq!(screen_words().len(), 34);
     }
 
     #[test]

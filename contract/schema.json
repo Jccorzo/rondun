@@ -12438,6 +12438,28 @@
       ]
     },
     {
+      "list": "join_all_outcome",
+      "type": "JoinAllOutcome",
+      "words": [
+        {
+          "label": "Joining",
+          "word": "joining"
+        },
+        {
+          "label": "Moving",
+          "word": "moving"
+        },
+        {
+          "label": "Already there",
+          "word": "already_there"
+        },
+        {
+          "label": "Not moved",
+          "word": "refused"
+        }
+      ]
+    },
+    {
       "list": "item_source",
       "type": "ItemSource",
       "words": [
@@ -14886,6 +14908,7 @@
     "pilot_phase",
     "new_repositories",
     "move_history",
+    "join_all_outcome",
     "cloud_access",
     "item_status",
     "claim_status",
