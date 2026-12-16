@@ -1109,7 +1109,11 @@ fn aside_heading(a: &AsideListProps, pal: &Palette, on_action: &UiCallback<Actio
 }
 
 /// What the last answer from a card did, with [Undo], at the bottom of the screen.
-fn undo_line(u: &UndoLineProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+pub(crate) fn undo_line(
+    u: &UndoLineProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
     let cb = on_action.clone();
     h_flex()
         .id("undo-line")

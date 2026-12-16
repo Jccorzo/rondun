@@ -437,7 +437,8 @@ pub enum Msg {
     },
     /// "N put aside · Show": the cards put aside, shown (`true`) or not.
     ShowAside(bool),
-    /// [Share with <team>] on a card: held, and sent when the time to undo it is over.
+    /// [Share with <team>], on a card of Sessions or on Projects: held, and sent when the time
+    /// to undo it is over.
     HoldShare {
         project: ProjectId,
         team: TeamId,
@@ -522,12 +523,6 @@ pub enum Msg {
     SetFollow {
         project: ProjectId,
         follow: Follow,
-        now: Millis,
-    },
-    /// [Share with <team>]: the team the person saw offered.
-    ShareProject {
-        project: ProjectId,
-        team: api::TeamId,
         now: Millis,
     },
     RestoreVersion {
@@ -2702,11 +2697,6 @@ impl AppModel {
                     );
                 }
             }
-            Msg::ShareProject {
-                project,
-                team,
-                now: _,
-            } => self.share_project(&mut out, project, team),
             Msg::SetFollow {
                 project,
                 follow,
@@ -3423,19 +3413,18 @@ impl AppModel {
     }
 
     /// A project's button was pressed: send it unless that button is busy or writes are off.
-    /// Sends [Share with <team>] for a project this computer has.
+    /// Sends [Share with <team>] once its time to undo it is over. Only the undo calls it, so
+    /// every share is held first.
     pub(crate) fn share_project(&mut self, out: &mut Vec<Out>, project: ProjectId, team: TeamId) {
-        if self.files.project(&project).is_some() {
-            let body = ProjectShare { team: team.clone() };
-            self.press(
-                out,
-                project,
-                Button::Share,
-                ProjectAsk::Share(team),
-                "local_project_share",
-                serde_json::to_value(body).expect("JSON"),
-            );
-        }
+        let body = ProjectShare { team: team.clone() };
+        self.press(
+            out,
+            project,
+            Button::Share,
+            ProjectAsk::Share(team),
+            "local_project_share",
+            serde_json::to_value(body).expect("JSON"),
+        );
     }
 
     /// Sends a held answer to the two versions of a file, if the copy is still there.
@@ -4092,7 +4081,7 @@ impl AppModel {
             } => {
                 self.new_project.busy = false;
                 match parse::<serde_json::Value>(result) {
-                    Ok(_) => {
+                    Ok(made) => {
                         for (repo, seen) in remaining_repos {
                             let body = RepositoryProjectSet {
                                 project: project.clone(),
@@ -4107,15 +4096,12 @@ impl AppModel {
                                 Some(serde_json::to_value(body).expect("JSON")),
                             );
                         }
+                        // Shared like every other share: held for the undo, then sent.
                         if let Some(team) = share_team {
-                            let body = ProjectShare { team };
-                            self.ask(
-                                out,
-                                Target::RepoManage,
-                                "local_project_share",
-                                &[project.as_str()],
-                                Some(serde_json::to_value(body).expect("JSON")),
-                            );
+                            let name = made["project"]["name"]
+                                .as_str()
+                                .map_or_else(|| self.new_project.name.clone(), str::to_owned);
+                            self.hold_share_named(out, project.clone(), &name, team, now);
                         }
                         self.new_project.open = false;
                         self.new_project.name.clear();

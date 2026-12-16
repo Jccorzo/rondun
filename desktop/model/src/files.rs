@@ -1166,6 +1166,7 @@ impl Files {
                 }
             }),
             look,
+            undo: None,
         }
     }
 }
@@ -1583,6 +1584,8 @@ pub struct FilesProps {
     pub open: Option<OpenProjectProps>,
     pub empty: Option<EmptyProps>,
     pub look: LookProps,
+    /// The line at the bottom after a share held for its undo: "Sharing shop with Acme · Undo".
+    pub undo: Option<crate::sessions::UndoLineProps>,
 }
 
 #[cfg(test)]

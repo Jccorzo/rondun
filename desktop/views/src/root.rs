@@ -550,6 +550,8 @@ impl Render for Root {
         // The keys of Sessions go nowhere else: a text field that has the focus keeps its own
         // keys (the model checks `typing`, and that no dialog is open).
         let on_sessions = matches!(self.screen, ScreenProps::Now(_));
+        // Projects draws the undo line too: Cmd+Z works there.
+        let on_projects = matches!(self.screen, ScreenProps::Files(_));
         let text_fields: Vec<FocusHandle> = self.inputs.as_ref().map_or(Vec::new(), |i| {
             vec![
                 i.file_search.read(cx).focus_handle(cx),
@@ -573,7 +575,9 @@ impl Render for Root {
             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     key_cb.emit(Action::DismissOverlay, window, cx);
-                } else if on_sessions && let Some(key) = sessions_key(&ev.keystroke) {
+                } else if let Some(key) = sessions_key(&ev.keystroke)
+                    && (on_sessions || (on_projects && key == SessionsKey::Undo))
+                {
                     let typing = text_fields.iter().any(|h| h.contains_focused(window, cx));
                     key_cb.emit(Action::SessionsKey { key, typing }, window, cx);
                 } else if new_plan_can_submit

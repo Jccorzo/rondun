@@ -11,7 +11,7 @@ use rules::project_file::{COPY_NO_ANSWER, COPY_SIGNED_OUT, CopyAnswer};
 
 use crate::app::{AppModel, Msg, Out, Screen, Section, Target};
 use crate::props::Action;
-use crate::sessions::{AnswerProps, CardProps, Entry, SessionsKey};
+use crate::sessions::{AnswerProps, CardProps, Entry, SessionsKey, UndoLineProps};
 use crate::undo::{Done, Held, UndoEffect, UndoEvent, undo_step};
 
 /// An aside or a bring-back sent and not answered yet.
@@ -107,10 +107,7 @@ impl AppModel {
     /// The entry's answer is held for an undo, or on its way: the card is out of the list.
     pub fn is_held(&self, e: &Entry) -> bool {
         match (e.card, &e.need) {
-            (Some(Card::ShareOffer), Some(n)) => {
-                matches!(self.undo.held(), Some(Held::Share { project, .. }) if project == &n.project)
-                    || self.files.share_busy(&n.project)
-            }
+            (Some(Card::ShareOffer), Some(n)) => self.share_held(&n.project),
             (Some(Card::TwoVersions), Some(n)) => n.copy.as_ref().is_some_and(|c| {
                 matches!(self.undo.held(), Some(Held::Resolve { copy, .. }) if copy == &c.id)
                     || self.files.resolve_busy(&n.project, &c.id)
@@ -185,8 +182,8 @@ impl AppModel {
         self.aside_sent.insert(g, AsideSent::Back(card, subject));
     }
 
-    /// [Share with <team>] from a card: the card leaves at once and the share waits for the
-    /// time to undo it.
+    /// [Share with <team>], from a card of Sessions or from Projects: the offer leaves at once
+    /// and the share waits for the time to undo it. The one way a button shares a project.
     pub(crate) fn hold_share(
         &mut self,
         out: &mut Vec<Out>,
@@ -194,23 +191,60 @@ impl AppModel {
         team: TeamId,
         now: Millis,
     ) {
+        let Some(name) = self.files.project(&project).map(|v| v.project.name.clone()) else {
+            return;
+        };
+        self.hold_share_named(out, project, &name, team, now);
+    }
+
+    /// [`Self::hold_share`] for a project named `name`, which the list may not show yet (one
+    /// just made).
+    pub(crate) fn hold_share_named(
+        &mut self,
+        out: &mut Vec<Out>,
+        project: ProjectId,
+        name: &str,
+        team: TeamId,
+        now: Millis,
+    ) {
         if !self.connection.may_write() {
             return;
         }
-        let Some(view) = self.files.project(&project) else {
-            return;
-        };
-        let team_name = view
-            .share_to
-            .as_ref()
+        let offered = self
+            .files
+            .project(&project)
+            .and_then(|v| v.share_to.as_ref())
             .filter(|t| t.id == team)
-            .map_or_else(|| team.as_str().to_owned(), |t| t.name.clone());
-        let line = sharing_line(&view.project.name, &team_name);
+            .map(|t| t.name.clone());
+        let team_name = offered
+            .or_else(|| {
+                let me = self.account.signed_in()?;
+                me.teams
+                    .iter()
+                    .find(|t| t.id == team)
+                    .map(|t| t.name.clone())
+            })
+            .unwrap_or_else(|| team.as_str().to_owned());
+        let line = sharing_line(name, &team_name);
         self.step_undo(
             out,
             UndoEvent::Hold(Held::Share { project, team }, line),
             now,
         );
+    }
+
+    /// The share of `project` is held for the undo, or on its way: its offer is out of view.
+    pub fn share_held(&self, project: &ProjectId) -> bool {
+        matches!(self.undo.held(), Some(Held::Share { project: p, .. }) if p == project)
+            || self.files.share_busy(project)
+    }
+
+    /// The line at the bottom of a screen after an answer that can be undone.
+    pub fn undo_line_props(&self, now: Millis) -> Option<UndoLineProps> {
+        self.undo.line(now).map(|text| UndoLineProps {
+            text: text.to_owned(),
+            button: rules::ClosedList::label(rules::attention::AsideWord::Undo).into(),
+        })
     }
 
     /// [Keep mine], [Keep theirs] or [Keep both] from the card of two versions: the card leaves
@@ -366,7 +400,17 @@ impl AppModel {
         typing: bool,
         now: Millis,
     ) {
-        if typing || self.screen != Screen::Section(Section::Now) || self.dialog_open() {
+        if typing || self.dialog_open() {
+            return;
+        }
+        // The undo line shows on Sessions and on Projects: Cmd+Z works on both.
+        if key == SessionsKey::Undo
+            && matches!(self.screen, Screen::Section(Section::Now | Section::Files))
+        {
+            self.step_undo(out, UndoEvent::Undo, now);
+            return;
+        }
+        if self.screen != Screen::Section(Section::Now) {
             return;
         }
         let msg = match key {

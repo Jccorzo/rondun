@@ -616,30 +616,44 @@ fn the_share_offer_names_the_team_and_shares_there_once_the_core_says_so() {
     let n = &files_props(&m).needs[0];
     assert!(n.text.contains("Acme"), "{}", n.text);
     assert_eq!(n.share, Some(("t1".into(), "Share with Acme".into())));
-    let out = m.update(Msg::ShareProject {
+    // Held for the undo, as on Sessions: nothing is sent yet, the offer leaves, and the line
+    // says so on Projects too.
+    let out = m.update(Msg::HoldShare {
         project: api::ProjectId::new("p1"),
         team: api::TeamId::new("t1"),
         now: T0,
     });
+    assert!(asks(&out).iter().all(|a| !a.path.ends_with("/share")));
+    assert!(files_props(&m).needs.is_empty());
+    assert_eq!(files_props(&m).undo.unwrap().text, "Sharing shop with Acme");
+    let out = m.update(Msg::Tick {
+        now: T0 + crate::undo::UNDO_FOR,
+    });
     let ask = ask_for(&out, "/local/projects/p1/share");
     assert_eq!(ask.body, Some(json!({"team": "t1"})));
-    assert!(files_props(&m).needs[0].busy);
-    // Pressed again while busy: nothing more is sent.
-    assert!(
-        m.update(Msg::ShareProject {
-            project: api::ProjectId::new("p1"),
-            team: api::TeamId::new("t1"),
-            now: T0,
+    assert!(files_props(&m).undo.is_none());
+    assert!(files_props(&m).needs.is_empty(), "on its way: still out");
+    // Pressed again while it is on its way: nothing more is sent.
+    let again = m.update(Msg::HoldShare {
+        project: api::ProjectId::new("p1"),
+        team: api::TeamId::new("t1"),
+        now: T0 + crate::undo::UNDO_FOR,
+    });
+    let again = m
+        .update(Msg::Tick {
+            now: T0 + crate::undo::UNDO_FOR + crate::undo::UNDO_FOR,
         })
-        .is_empty()
-    );
+        .into_iter()
+        .chain(again)
+        .collect::<Vec<_>>();
+    assert!(asks(&again).iter().all(|a| !a.path.ends_with("/share")));
     let mut shared = only_here(false);
     shared["home"] = "team".into();
     shared["team"] = "t1".into();
     let out = answer(&mut m, &ask, json!({"server_time": T0.0}));
     assert!(
-        files_props(&m).needs[0].busy,
-        "busy until the new list is read"
+        files_props(&m).needs.is_empty(),
+        "out until the new list is read"
     );
     answer(
         &mut m,
@@ -647,6 +661,54 @@ fn the_share_offer_names_the_team_and_shares_there_once_the_core_says_so() {
         projects(&[shared]),
     );
     assert!(files_props(&m).needs.is_empty());
+}
+
+#[test]
+fn a_share_held_on_projects_is_undone_with_the_button_or_the_key() {
+    let mut p = project("p1", "shop", &["r1"], "ok");
+    p["home"] = "machine".into();
+    p["team"] = Value::Null;
+    p["share_to"] = json!({"id": "t1", "name": "Acme"});
+    let mut m = with_projects(&[], &[p]);
+    m.update(Msg::Show {
+        section: Section::Files,
+        now: T0,
+    });
+    for undo in [
+        Msg::Undo { now: T0 },
+        Msg::SessionsKey {
+            key: crate::sessions::SessionsKey::Undo,
+            typing: false,
+            now: T0,
+        },
+    ] {
+        m.update(Msg::HoldShare {
+            project: api::ProjectId::new("p1"),
+            team: api::TeamId::new("t1"),
+            now: T0,
+        });
+        assert!(files_props(&m).undo.is_some());
+        let out = m.update(undo);
+        assert!(asks(&out).is_empty());
+        assert!(files_props(&m).undo.is_none());
+        assert_eq!(files_props(&m).needs.len(), 1, "the offer is back");
+        let out = m.update(Msg::Tick {
+            now: T0 + crate::undo::UNDO_FOR,
+        });
+        assert!(asks(&out).iter().all(|a| !a.path.ends_with("/share")));
+    }
+    // Typing in a field, Cmd+Z is the field's own.
+    m.update(Msg::HoldShare {
+        project: api::ProjectId::new("p1"),
+        team: api::TeamId::new("t1"),
+        now: T0,
+    });
+    m.update(Msg::SessionsKey {
+        key: crate::sessions::SessionsKey::Undo,
+        typing: true,
+        now: T0,
+    });
+    assert!(files_props(&m).undo.is_some());
 }
 
 #[test]

@@ -702,6 +702,20 @@ fn files_share_offer() {
     );
 }
 
+/// Share with Acme on Projects is held as on Sessions: the offer left, and the line says so.
+fn files_sharing() {
+    let scene = scenes::files_sharing();
+    let p = scene.model.files_props(scene.now);
+    assert!(p.needs.is_empty(), "{:?}", p.needs);
+    assert_eq!(p.undo.unwrap().text, "Sharing shop with Acme");
+    check_without(
+        "files-sharing",
+        scene,
+        &["Sharing shop with Acme", "Undo"],
+        &["Share with Acme"],
+    );
+}
+
 fn files_history() {
     check(
         "files-history",
@@ -1085,6 +1099,7 @@ const TESTS: &[(&str, fn())] = &[
     ("files_many_missing", files_many_missing),
     ("files_offline", files_offline),
     ("files_share_offer", files_share_offer),
+    ("files_sharing", files_sharing),
     ("files_history", files_history),
     ("files_fullscreen", files_fullscreen),
     (

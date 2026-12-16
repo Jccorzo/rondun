@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use desktop_model::app::{Ask, Section};
 use desktop_model::clock::Offset;
-use desktop_model::props::{ScreenProps, ShellProps};
+use desktop_model::props::{Action, ScreenProps, ShellProps};
 use desktop_model::{AppModel, Msg, Out};
 use rules::Millis;
 use rules::session::{Agent, PauseReason};
@@ -1108,6 +1108,23 @@ pub fn files_share_offer() -> Scene {
     files_with(vec![p], synced_files(), false)
 }
 
+/// [`files_share_offer`] after Share with Acme: the offer leaves at once and the share waits for
+/// the time to undo it, with the same line as on Sessions ("Sharing shop with Acme · Undo").
+pub fn files_sharing() -> Scene {
+    let mut s = files_share_offer();
+    let action = s
+        .model
+        .files_props(s.now)
+        .needs
+        .iter()
+        .find_map(|n| n.share.clone().map(|(team, _)| (n.project.clone(), team)))
+        .map(|(p, t)| Action::HoldShare(p, t))
+        .expect("an offer to share");
+    let msg = action.msg(s.now, String::new).expect("a message");
+    s.send(msg);
+    s
+}
+
 /// A file's local history, opened.
 pub fn files_history() -> Scene {
     let mut s = files_up_to_date();
@@ -1334,6 +1351,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("files-many-missing", files_many_missing()),
         ("files-offline", files_offline()),
         ("files-share-offer", files_share_offer()),
+        ("files-sharing", files_sharing()),
         ("files-history", files_history()),
         ("files-fullscreen", files_fullscreen()),
         ("work-with-plan", work_with_plan()),

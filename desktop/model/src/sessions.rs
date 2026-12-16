@@ -1058,10 +1058,7 @@ impl AppModel {
         });
         SessionsScreen {
             aside,
-            undo: self.undo.line(now).map(|text| UndoLineProps {
-                text: text.to_owned(),
-                button: AsideWord::Undo.label().into(),
-            }),
+            undo: self.undo_line_props(now),
             summary,
             person: self.person_filter.as_ref().map(|p| match p {
                 Whose::Mine => "You".to_owned(),

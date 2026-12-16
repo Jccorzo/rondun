@@ -1442,6 +1442,26 @@ fn new_project_modal_creates_project_links_multiple_repos_and_shares() {
         "expected second repo to be attached: {:?}",
         asks(&out)
     );
+    // The share is held for its undo, as every share is, and sent when the time is over.
+    assert!(
+        asks(&out)
+            .iter()
+            .all(|a| !a.path.ends_with("/local/projects/p-billing/share")),
+        "{:?}",
+        asks(&out)
+    );
+    let line = m
+        .files_props(T0)
+        .undo
+        .expect("the line says the share waits");
+    assert!(
+        line.text.starts_with("Sharing billing-core with "),
+        "{}",
+        line.text
+    );
+    let out = m.update(Msg::Tick {
+        now: T0 + crate::undo::UNDO_FOR,
+    });
     assert!(
         asks(&out)
             .iter()

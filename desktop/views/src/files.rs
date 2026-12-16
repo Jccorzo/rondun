@@ -62,7 +62,8 @@ fn need(n: &NeedProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElem
             parts::primary(
                 SharedString::from(format!("share-{}", n.id)),
                 label.clone(),
-                Action::ShareProject(n.project.clone(), team.clone()),
+                // Held for the undo, as on Sessions.
+                Action::HoldShare(n.project.clone(), team.clone()),
                 on_action,
             )
             .loading(n.busy)
@@ -2474,6 +2475,9 @@ pub fn render_files(
                     .min_h_0()
                     .child(opened(o, pal, slots, &on_action)),
             )
+            .when_some(props.undo.as_ref(), |el, u| {
+                el.child(crate::now::undo_line(u, pal, &on_action))
+            })
             .into_any_element();
     }
 
@@ -2614,5 +2618,8 @@ pub fn render_files(
                         .child(content),
                 ),
         )
+        .when_some(props.undo.as_ref(), |el, u| {
+            el.child(crate::now::undo_line(u, pal, &on_action))
+        })
         .into_any_element()
 }

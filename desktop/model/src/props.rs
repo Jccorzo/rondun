@@ -105,9 +105,8 @@ pub enum Action {
     FolderDecision(String, String),
     /// A project's id; kept on this machine (`true`) or not.
     SetFollow(String, bool),
-    /// A project's id and the team's id.
-    ShareProject(String, String),
-    /// [Share with <team>] on a card of Sessions: held until the time to undo it is over.
+    /// [Share with <team>] on a card of Sessions or on Projects (the project's id and the team's
+    /// id): held until the time to undo it is over.
     HoldShare(String, String),
     /// An answer to the two versions of a file on a card of Sessions (the project's id, the
     /// copy's id, the answer's word): held until the time to undo it is over.
@@ -409,11 +408,6 @@ impl Action {
             Action::ShowAside(on) => Msg::ShowAside(on),
             Action::Undo => Msg::Undo { now },
             Action::SessionsKey { key, typing } => Msg::SessionsKey { key, typing, now },
-            Action::ShareProject(p, t) => Msg::ShareProject {
-                project: api::ProjectId::new(p),
-                team: api::TeamId::new(t),
-                now,
-            },
             Action::SetFollow(p, on) => Msg::SetFollow {
                 project: api::ProjectId::new(p),
                 follow: if on {
@@ -2048,7 +2042,7 @@ impl AppModel {
             .open
             .as_ref()
             .is_some_and(|pid| self.confirm_delete_project.as_ref() == Some(pid));
-        self.files.props_with_context(
+        let mut p = self.files.props_with_context(
             now,
             self.offset,
             self.connection.may_write(),
@@ -2066,7 +2060,13 @@ impl AppModel {
             confirm_delete,
             self.delete_project_busy,
             self.delete_project_error.clone(),
-        )
+        );
+        // A share held for its undo, or on its way: its offer is out of view, as on Sessions.
+        p.needs.retain(|n| {
+            n.share.is_none() || !self.share_held(&api::ProjectId::new(n.project.clone()))
+        });
+        p.undo = self.undo_line_props(now);
+        p
     }
 
     pub fn history_props(&self, now: Millis) -> HistoryProps {

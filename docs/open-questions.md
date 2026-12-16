@@ -1340,10 +1340,13 @@ SE10. **The selection scrolls into view: built.** The model says which card or r
     The cards put aside are items of the same list and would scroll the same way, but the up
     and down keys don't go into them today: they move through the groups only.
 
-SE11. **Open: one share answers for a whole project.** While a share waits to be sent, the share
-    offer of that project leaves Sessions; the Projects screen still shows its own offer, and
-    pressing Share there sends at once, without the undo. Should the Projects screen hold its
-    share too?
+SE11. **Every share is held for the undo: built.** "Share with <team>" on Sessions, on Projects,
+    and the team chosen in New project all go through one model path (`hold_share`): the offer
+    leaves at once, the line "Sharing shop with Acme · Undo" shows for about 6 seconds on
+    Sessions and on Projects, Cmd+Z (Ctrl+Z off macOS) undoes it on both, and the share is sent
+    when the time is over. Settings has no share button. Joining a repository to a team
+    (Settings, Repositories) still shares its project in the same request; that is a join, not
+    a share button, and isn't held.
 
 SE12. **Open: what an aside's mark follows.** A your-turn card or a teammate's card comes back
     on any new event of its session (its word or last event time); a plan to approve comes back
