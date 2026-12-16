@@ -834,6 +834,9 @@ pub struct AppModel {
     /// Stops currently being acknowledged with `local_stop_notified` so polls don't double-notify.
     notifying_stops: BTreeSet<StopId>,
     pending: BTreeMap<u64, Target>,
+    /// Requests made while the core was away. The link couldn't send them, so they are sent
+    /// when it is back ([`Msg::Connected`]).
+    unsent: Vec<Ask>,
     next_generation: u64,
     /// The newest app clock reading.
     pub now: Millis,
@@ -895,6 +898,7 @@ impl AppModel {
             settings_save_error: None,
             notifying_stops: BTreeSet::new(),
             pending: BTreeMap::new(),
+            unsent: Vec::new(),
             next_generation: 1,
             now: Millis::ZERO,
             last_poll: Millis::ZERO,
@@ -1043,13 +1047,33 @@ impl AppModel {
         self.next_generation += 1;
         let r = routes::route(route).expect("a route of the contract");
         self.pending.insert(id, target);
-        out.push(Out::Ask(Ask {
+        let ask = Ask {
             id,
             method: r.method,
             path: routes::fill(r.path, values),
             body,
-        }));
+        };
+        if !self.connection.may_write() {
+            self.unsent.push(ask.clone());
+        }
+        out.push(Out::Ask(ask));
         id
+    }
+
+    /// Sends what was asked while the core was away, under the same generation, so nothing
+    /// waits forever for an answer to a request that never left. A request that a newer one
+    /// for the same thing replaced is dropped.
+    fn send_unsent(&mut self, out: &mut Vec<Out>) {
+        for ask in std::mem::take(&mut self.unsent) {
+            let Some(target) = self.pending.get(&ask.id) else {
+                continue;
+            };
+            if self.pending.range(ask.id + 1..).any(|(_, t)| t == target) {
+                self.pending.remove(&ask.id);
+            } else {
+                out.push(Out::Ask(ask));
+            }
+        }
     }
 
     /// A generation from the one counter, for an ask that isn't a socket request.
@@ -1824,6 +1848,12 @@ impl AppModel {
                 for r in repos {
                     self.read_board(&mut out, r, now);
                 }
+                if let Screen::Work(w) = &self.screen {
+                    let session = w.session.clone();
+                    self.read_session_plan(&mut out, &session, now);
+                    self.read_session_workspace(&mut out, &session, now);
+                }
+                self.send_unsent(&mut out);
                 self.last_poll = now;
             }
             Msg::Disconnected { now } => {
@@ -1837,6 +1867,7 @@ impl AppModel {
                 for (id, target) in pending {
                     self.settle(&mut out, id, target, Err((Failure::lost(), None)), now);
                 }
+                self.unsent.clear();
             }
             Msg::Answer {
                 id,

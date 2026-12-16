@@ -1792,3 +1792,98 @@ fn a_files_event_reads_the_plans_and_the_open_sessions_plan_again() {
     answer(&mut m, &read, session_plan("s1", "in_progress"));
     assert_eq!(open_step(&m).as_deref(), Some("in_progress"));
 }
+
+fn core_is_back(m: &mut AppModel) -> Vec<Out> {
+    m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    })
+}
+
+fn asks_ending(out: &[Out], path_end: &str) -> usize {
+    asks(out)
+        .iter()
+        .filter(|a| a.path.ends_with(path_end))
+        .count()
+}
+
+#[test]
+fn a_session_opened_while_the_core_was_away_is_read_when_it_is_back() {
+    let mut m = connected(&[("working", "s1")]);
+    m.update(Msg::Disconnected { now: T0 });
+    // The link can't send these: the core is away.
+    m.update(Msg::OpenWork {
+        session: SessionId::new("s1"),
+    });
+    let out = core_is_back(&mut m);
+    assert_eq!(asks_ending(&out, "/sessions/s1/plan"), 1);
+    assert_eq!(asks_ending(&out, "/sessions/s1/workspace"), 1);
+    answer(
+        &mut m,
+        &ask_for(&out, "/sessions/s1/plan"),
+        session_plan("s1", "done"),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/sessions/s1/workspace"),
+        session_workspace("s1"),
+    );
+    assert_eq!(open_step(&m).as_deref(), Some("done"));
+    let Screen::Work(w) = &m.screen else {
+        panic!("the session's screen")
+    };
+    assert!(w.workspace.data().is_some());
+    assert_eq!(m.pending(), asks(&out).len() - 2, "nothing waits unsent");
+}
+
+#[test]
+fn what_was_asked_while_the_core_was_away_is_sent_when_it_is_back() {
+    let mut m = connected(&[]);
+    m.update(Msg::Disconnected { now: T0 });
+    let away = m.update(Msg::OpenAddRepo { now: T0 });
+    let scan = ask_for(&away, "/repositories/scan");
+    m.update(Msg::Show {
+        section: Section::Plans,
+        now: T0,
+    });
+    assert!(m.add_repo.scanned.is_waiting() && m.plans.is_waiting());
+    let out = core_is_back(&mut m);
+    // The same request, under its generation: its answer lands where it was asked.
+    assert_eq!(ask_for(&out, "/repositories/scan"), scan);
+    assert_eq!(asks_ending(&out, "/local/plans"), 1);
+    answer(
+        &mut m,
+        &scan,
+        serde_json::json!({"server_time": T0.0, "folders": []}),
+    );
+    assert!(m.add_repo.scanned.data().is_some());
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/plans"),
+        serde_json::json!({"server_time": T0.0, "plans": []}),
+    );
+    assert!(!m.plans.is_waiting());
+    // A second return of the core sends nothing of it again.
+    m.update(Msg::Disconnected { now: T0 });
+    let again = core_is_back(&mut m);
+    assert_eq!(asks_ending(&again, "/repositories/scan"), 0);
+}
+
+#[test]
+fn what_was_asked_before_the_core_first_answered_is_sent_once() {
+    let mut m = AppModel::new(Offset(0));
+    m.update(Msg::Show {
+        section: Section::Tools,
+        now: T0,
+    });
+    m.update(Msg::Show {
+        section: Section::Plans,
+        now: T0,
+    });
+    let out = core_is_back(&mut m);
+    // Connecting reads the tools itself: the older request is dropped, not sent beside it.
+    assert_eq!(asks_ending(&out, "/local/tools"), 1);
+    assert_eq!(asks_ending(&out, "/local/plans"), 1);
+    assert_eq!(m.pending(), asks(&out).len());
+}
