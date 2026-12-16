@@ -159,6 +159,11 @@ pub fn review(
     Ok(l)
 }
 
+/// The command a terminal runs to start a written script: `sh <script>`, quoted for the shell.
+pub fn run_script(script: &Path) -> String {
+    format!("sh {}", quote(&script.to_string_lossy()))
+}
+
 /// Writes `l`'s start script: the usual bin folders added to `PATH`, its environment, `cd` to
 /// the folder, then `exec` the tool.
 fn write_script(l: &Launch, folder: &Path, extra_bin_dir: Option<&Path>) -> std::io::Result<()> {
@@ -488,6 +493,11 @@ mod launch_regressions {
             assert!(script.contains(&format!("exec {}", program(agent))));
         }
         assert!(!dir.join(DIR).exists());
+        assert_eq!(
+            run_script(Path::new("/my work/.rondun/review/start.sh")),
+            "sh '/my work/.rondun/review/start.sh'"
+        );
+        assert_eq!(run_script(Path::new("/w/start.sh")), "sh /w/start.sh");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
