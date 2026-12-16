@@ -144,6 +144,7 @@ routes! {
     "local_settings_change" Put "/v0/local/settings" "MachineSettingsChange" => "MachineSettings" Local,
     "local_continue_start" Post "/v0/local/continue/start" "ContinueStart" => "ContinueStarted" Local,
     "local_sessions_summary" Get "/v0/local/sessions/summary" - => "LocalSessionsSummary" Local,
+    "local_plans" Get "/v0/local/plans" - => "LocalPlans" Local,
     "local_session_plan" Get "/v0/local/sessions/{session}/plan" - => "LocalSessionPlanAnswer" Local,
     "local_session_workspace" Get "/v0/local/sessions/{session}/workspace" - => "LocalSessionWorkspaceAnswer" Local,
     "local_tool_preview" Post "/v0/local/tools/{tool}/preview" "SetupPreviewRequest" => "SetupPreviewViewAnswer" Local,

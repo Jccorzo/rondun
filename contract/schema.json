@@ -4907,6 +4907,89 @@
       ],
       "type": "object"
     },
+    "LocalPlanView": {
+      "description": "One plan this machine has: a Markdown project file under a `plans/` folder, or the file a\nsession's plan was saved to. The desktop app's Plans screen lists them.",
+      "properties": {
+        "agents": {
+          "default": [],
+          "description": "Every tool whose session wrote or carried the plan, the first one first.",
+          "items": {
+            "$ref": "#/$defs/AgentOrUnknown"
+          },
+          "type": "array"
+        },
+        "approved": {
+          "description": "`Some(true)`: the person approved it in its tool. `Some(false)`: refused.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "changed_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session that works on it now, or did last."
+        },
+        "summary": {
+          "$ref": "#/$defs/PlanSummary",
+          "description": "The steps' counts; all zero for a plan with no list of steps."
+        },
+        "title": {
+          "description": "What the list shows: `rules::project_file::plan_title`.",
+          "type": "string"
+        },
+        "visibility": {
+          "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
+        }
+      },
+      "required": [
+        "project",
+        "file",
+        "path",
+        "title",
+        "visibility",
+        "summary",
+        "changed_at"
+      ],
+      "type": "object"
+    },
+    "LocalPlans": {
+      "description": "`GET /v0/local/plans`, the plan changed last first.",
+      "properties": {
+        "plans": {
+          "items": {
+            "$ref": "#/$defs/LocalPlanView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "plans"
+      ],
+      "type": "object"
+    },
     "LocalProjectFilesAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
@@ -13597,6 +13680,14 @@
       "method": "GET",
       "name": "local_sessions_summary",
       "path": "/v0/local/sessions/summary",
+      "request": null
+    },
+    {
+      "answer": "LocalPlans",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_plans",
+      "path": "/v0/local/plans",
       "request": null
     },
     {

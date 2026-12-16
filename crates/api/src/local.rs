@@ -10,7 +10,7 @@ use crate::common::*;
 use crate::project::ProjectRef;
 use crate::views::RepositoryRef;
 use crate::word::{OpenWord, Word};
-use rules::project_file::PlanStep;
+use rules::project_file::{PlanStep, Visibility};
 use rules::session::Agent;
 use rules::settings::{ContinueWith, PilotPhase, ShareCounts, TeamFeatures};
 use rules::setup::{DiffSide, SetupChange};
@@ -192,6 +192,37 @@ pub struct SessionActivitySummary {
 pub struct LocalSessionsSummary {
     pub server_time: Time,
     pub sessions: Vec<SessionActivitySummary>,
+}
+
+/// One plan this machine has: a Markdown project file under a `plans/` folder, or the file a
+/// session's plan was saved to. The desktop app's Plans screen lists them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalPlanView {
+    pub project: ProjectRef,
+    pub file: ProjectFileId,
+    pub path: String,
+    /// What the list shows: `rules::project_file::plan_title`.
+    pub title: String,
+    pub visibility: OpenWord<Visibility>,
+    /// `Some(true)`: the person approved it in its tool. `Some(false)`: refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<bool>,
+    /// The steps' counts; all zero for a plan with no list of steps.
+    pub summary: PlanSummary,
+    /// The session that works on it now, or did last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// Every tool whose session wrote or carried the plan, the first one first.
+    #[serde(default)]
+    pub agents: Vec<OpenWord<Agent>>,
+    pub changed_at: Time,
+}
+
+/// `GET /v0/local/plans`, the plan changed last first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalPlans {
+    pub server_time: Time,
+    pub plans: Vec<LocalPlanView>,
 }
 
 /// `POST /v0/local/tools/{tool}/preview`: what connecting or disconnecting would write.

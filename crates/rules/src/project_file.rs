@@ -662,6 +662,79 @@ pub fn parse_plan_steps(markdown: &str) -> ParsedPlan {
     ParsedPlan { approved, steps }
 }
 
+/// The words a list of plans shows for one plan (the desktop app's Plans screen).
+///
+/// - A session's saved plan (`# Plan`, then `Session s_ab12cd, Claude Code. Item #42 "Add CSV
+///   export". …`): the item's title.
+/// - Else the text's first heading, unless it only says "Plan".
+/// - Else the file's name in words, without its date and item number:
+///   `personal/plans/2026-12-13-42-add-csv-export.md` reads "Add csv export".
+///
+/// `start`: the file's first bytes, when it is text. Never empty: a name with no letters reads
+/// "Plan".
+pub fn plan_title(path: &str, start: Option<&str>) -> String {
+    if let Some(text) = start {
+        let header = text.lines().take(5).find(|l| l.starts_with("Session "));
+        if let Some(title) = header.and_then(title_in_header) {
+            return title.to_owned();
+        }
+        if let Some(h) = first_heading(text)
+            && !h.eq_ignore_ascii_case("plan")
+            && header.is_none()
+        {
+            return h.to_owned();
+        }
+    }
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = match file.rfind('.') {
+        Some(dot) if dot > 0 => &file[..dot],
+        _ => file,
+    };
+    let mut parts: Vec<&str> = stem
+        .split(['-', '_', ' '])
+        .filter(|p| !p.is_empty())
+        .collect();
+    // `<yyyy>-<mm>-<dd>-` and the item's number after it.
+    let dated = parts.len() > 3
+        && parts[0].len() == 4
+        && parts[1].len() == 2
+        && parts[2].len() == 2
+        && parts[..3]
+            .iter()
+            .all(|p| p.bytes().all(|b| b.is_ascii_digit()));
+    if dated {
+        parts.drain(..3);
+        if parts.len() > 1 && parts[0].bytes().all(|b| b.is_ascii_digit()) {
+            parts.remove(0);
+        }
+    }
+    let words = parts.join(" ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => "Plan".to_owned(),
+    }
+}
+
+/// The item's title in `plan.md`'s line under its heading: ` Item #42 "Title".` or ` Item
+/// "Title".`. `None` when the line names no title.
+fn title_in_header(line: &str) -> Option<&str> {
+    let at = line.find(". Item ")? + ". Item ".len();
+    let rest = &line[at..];
+    let open = rest.find('"')?;
+    // Only a number and a space may stand before the title.
+    if !rest[..open]
+        .chars()
+        .all(|c| c == '#' || c == ' ' || c.is_ascii_digit())
+    {
+        return None;
+    }
+    let title = &rest[open + 1..];
+    let end = title.find("\". ").or_else(|| title.rfind("\"."))?;
+    let title = title[..end].trim();
+    (!title.is_empty()).then_some(title)
+}
+
 /// The shortest cleaned title that counts as a mention: shorter ones (`fix`, `docs`) are in
 /// too many names.
 pub const TITLE_MENTION_MIN: usize = 8;
@@ -2037,6 +2110,49 @@ mod tests {
             plan_item_of("personal/plans/old/2026-12-13-42-x.md", None),
             None
         );
+    }
+
+    #[test]
+    fn a_plan_is_titled_by_its_item_its_heading_or_its_name() {
+        let saved = "# Plan\n\nSession s_ab12cd, Claude Code. Item #42 \"Add CSV export\". Last changed 2026-12-13 15:02 UTC.\n";
+        assert_eq!(
+            plan_title(
+                "personal/plans/2026-12-13-42-add-csv-export.md",
+                Some(saved)
+            ),
+            "Add CSV export"
+        );
+        let no_number = "# Plan\n\nSession s_ab12cd, Codex. Item \"Fix the \"flaky\" test\". Last changed 2026-12-13 15:02 UTC.\n";
+        assert_eq!(
+            plan_title("personal/plans/x.md", Some(no_number)),
+            "Fix the \"flaky\" test"
+        );
+        // A saved plan with no item: its name, not the heading "Plan".
+        let no_item =
+            "# Plan\n\nSession s_ab12cd, Claude Code. Last changed 2026-12-13 15:02 UTC.\n";
+        assert_eq!(
+            plan_title("personal/plans/2026-12-13-s-ab12cd.md", Some(no_item)),
+            "S ab12cd"
+        );
+        assert_eq!(
+            plan_title(
+                "plans/rollout.md",
+                Some("\n# Stripe webhook retries\n\n- [ ] one\n")
+            ),
+            "Stripe webhook retries"
+        );
+        // No heading, unread or not text: the name, without the date and the item's number.
+        assert_eq!(
+            plan_title("personal/plans/2026-12-13-42-add-csv-export.md", None),
+            "Add csv export"
+        );
+        assert_eq!(
+            plan_title("plans/2026/checkout_flow.md", Some("- [ ] one")),
+            "Checkout flow"
+        );
+        assert_eq!(plan_title("plans/2026-12-13.md", None), "2026 12 13");
+        assert_eq!(plan_title("plans/---.md", None), "Plan");
+        assert_eq!(plan_title("plans/élan.md", None), "Élan");
     }
 
     #[test]

@@ -89,6 +89,7 @@ pub fn document() -> Value {
         ContinueStart,
         ContinueStarted,
         LocalSessionsSummary,
+        LocalPlans,
         One<LocalSessionPlan>,
         One<LocalSessionWorkspace>,
         SignInLine,
