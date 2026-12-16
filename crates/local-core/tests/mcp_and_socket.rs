@@ -125,6 +125,17 @@ async fn the_tools_are_listed_with_their_schemas() {
         init["result"]["protocolVersion"],
         api::mcp::PROTOCOL_VERSION
     );
+    // The first text an agent reads says when and where to save a project file.
+    assert_eq!(
+        init["result"]["instructions"],
+        api::mcp::instructions::LOCAL
+    );
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .is_some_and(|t| t.contains("sync_file_write before you say you are done")),
+        "{init}"
+    );
     assert!(
         mcp.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .is_none()
