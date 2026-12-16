@@ -142,6 +142,27 @@ closed_list! {
     }
 }
 
+closed_list! {
+    /// Whether the person approved a plan in its tool, as the plan's heading says
+    /// ([`parse_plan_steps`]: `## Plan (approved …)` or `## Plan (not approved)`).
+    pub enum PlanApproval("plan_approval") {
+        Approved = "approved", "Approved",
+        NotApproved = "not_approved", "Not approved yet",
+    }
+}
+
+/// The approval of a plan from [`ParsedPlan::approved`]; `None` when the heading says neither
+/// (the plan was not shown to the person yet, or it was written by hand).
+pub fn plan_approval(approved: Option<bool>) -> Option<PlanApproval> {
+    approved.map(|a| {
+        if a {
+            PlanApproval::Approved
+        } else {
+            PlanApproval::NotApproved
+        }
+    })
+}
+
 impl PlanStep {
     /// The step for a tool's own status word: `completed` is done; `deleted` and `cancelled` are
     /// dropped; the rest by name. `None` for a word no tool is known to use.

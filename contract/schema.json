@@ -11514,6 +11514,84 @@
       ]
     },
     {
+      "list": "session_group",
+      "type": "SessionGroup",
+      "words": [
+        {
+          "label": "Needs you",
+          "word": "needs_you"
+        },
+        {
+          "label": "Your turn",
+          "word": "your_turn"
+        },
+        {
+          "label": "Working",
+          "word": "working"
+        },
+        {
+          "label": "Quiet",
+          "word": "quiet"
+        }
+      ]
+    },
+    {
+      "list": "session_card",
+      "type": "SessionCard",
+      "words": [
+        {
+          "label": "Stopped",
+          "word": "stopped"
+        },
+        {
+          "label": "Can be taken over",
+          "word": "take_over"
+        },
+        {
+          "label": "Plan to approve",
+          "word": "plan_to_approve"
+        },
+        {
+          "label": "Two versions",
+          "word": "two_versions"
+        },
+        {
+          "label": "Share with the team?",
+          "word": "share_offer"
+        },
+        {
+          "label": "Your turn",
+          "word": "your_turn"
+        }
+      ]
+    },
+    {
+      "list": "session_dot",
+      "type": "SessionDot",
+      "words": [
+        {
+          "label": "Stopped",
+          "word": "stopped"
+        },
+        {
+          "label": "Needs an answer",
+          "word": "needs_answer"
+        },
+        {
+          "label": "Your turn",
+          "word": "your_turn"
+        },
+        {
+          "label": "Working",
+          "word": "working"
+        },
+        {
+          "label": "Quiet",
+          "word": "quiet"
+        }
+      ]
+    },
+    {
       "list": "fence_support",
       "type": "FenceSupport",
       "words": [
@@ -12948,6 +13026,20 @@
       ]
     },
     {
+      "list": "plan_approval",
+      "type": "PlanApproval",
+      "words": [
+        {
+          "label": "Approved",
+          "word": "approved"
+        },
+        {
+          "label": "Not approved yet",
+          "word": "not_approved"
+        }
+      ]
+    },
+    {
       "list": "project_file_version_source",
       "type": "ProjectFileVersionSource",
       "words": [
@@ -14032,6 +14124,10 @@
   ],
   "screen_lists": [
     "session_word",
+    "session_group",
+    "session_card",
+    "session_dot",
+    "plan_approval",
     "fence_support",
     "fence_refusal",
     "stop_kind",

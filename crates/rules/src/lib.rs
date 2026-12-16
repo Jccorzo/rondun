@@ -20,6 +20,7 @@
 //! The plan this follows is plan 01, sections 2 and 3.
 
 pub mod actions;
+pub mod attention;
 pub mod checkpoint;
 pub mod claim;
 pub mod connector;
@@ -182,6 +183,9 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<session::PauseReason>(),
         info::<session::SessionStatus>(),
         info::<session::SessionWord>(),
+        info::<attention::SessionGroup>(),
+        info::<attention::Card>(),
+        info::<attention::Dot>(),
         info::<fence::FenceSupport>(),
         info::<fence::FenceRefusal>(),
         info::<stop::StopKind>(),
@@ -241,6 +245,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<project_file::HeldBack>(),
         info::<project_file::ResolveAction>(),
         info::<project_file::PlanStep>(),
+        info::<project_file::PlanApproval>(),
         info::<project_file::VersionSource>(),
     ]
 }
