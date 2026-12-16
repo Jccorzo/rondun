@@ -632,6 +632,14 @@ fn body_natural_height(menu: &Menu) -> f64 {
     if waiting_count > 0 {
         h += 22.0 + waiting_count as f64 * 44.0 + 4.0;
     }
+    let theirs_count = menu
+        .rows
+        .iter()
+        .filter(|r| r.section == MenuSection::TheirTurn)
+        .count();
+    if theirs_count > 0 {
+        h += 22.0 + theirs_count as f64 * 44.0 + 4.0;
+    }
     let quiet_count = menu
         .rows
         .iter()
@@ -1295,7 +1303,39 @@ fn build_popover_view(
         y -= 4.0;
     }
 
-    // 3d. Quiet
+    // 3d. Their turn
+    let theirs: Vec<(usize, &MenuRow)> = indexed
+        .iter()
+        .copied()
+        .filter(|(_, r)| r.section == MenuSection::TheirTurn)
+        .collect();
+    if !theirs.is_empty() {
+        y -= 22.0;
+        let lbl = make_label(
+            Rect::new(14., y + 4., POPOVER_WIDTH - 60., 14.),
+            "THEIR TURN",
+            &font_system(10.0, 0.35),
+            &color_tertiary(),
+            None,
+        );
+        let cnt = make_label(
+            Rect::new(POPOVER_WIDTH - 46., y + 4., 32., 14.),
+            &theirs.len().to_string(),
+            &font_mono(10.0, 0.2),
+            &color_tertiary(),
+            Some(ALIGN_RIGHT),
+        );
+        add_subview(&doc, &lbl);
+        add_subview(&doc, &cnt);
+
+        for (idx, row) in theirs {
+            y -= 44.0;
+            add_session_row(mtm, &doc, &mut hovers, y, idx, row, target);
+        }
+        y -= 4.0;
+    }
+
+    // 3e. Quiet
     let quiet: Vec<(usize, &MenuRow)> = indexed
         .iter()
         .copied()
@@ -1327,7 +1367,7 @@ fn build_popover_view(
         y -= 4.0;
     }
 
-    // 3e. Info lines (empty state or "N ended today")
+    // 3f. Info lines (empty state or "N ended today")
     let info = visible_info_rows(menu);
     if !info.is_empty() {
         y -= 4.0;

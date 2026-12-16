@@ -792,6 +792,7 @@ impl AppModel {
                 .filter(|e| g.is_none_or(|g| e.group == g))
                 .count() as u32
         };
+        // Their turn gets a pill only when it has something in it (or is the one chosen).
         let pills = Filter::ALL
             .iter()
             .map(|f| PillProps {
@@ -800,6 +801,7 @@ impl AppModel {
                 count: count(f.group()),
                 selected: self.sessions_filter == *f,
             })
+            .filter(|p| p.filter != Filter::TheirTurn || p.count > 0 || p.selected)
             .collect();
         let needs = count(Some(Group::NeedsYou));
         let whose = match &self.person_filter {

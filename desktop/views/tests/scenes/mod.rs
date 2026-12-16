@@ -45,6 +45,8 @@ pub struct FakeFiles {
     pub plans: Vec<Value>,
     /// Sessions on the boards that are a teammate's: `(session, the person's name)`.
     pub people: Vec<(String, String)>,
+    /// Items on the boards the person may not take over (the server refuses `take_over`).
+    pub no_take_over: Vec<String>,
 }
 
 /// The project folder's path in the scenes.
@@ -425,6 +427,22 @@ impl Scene {
                         }
                     }
                 }
+                // Items the person may not take over.
+                if let Some(items) = body.get_mut("items").and_then(Value::as_array_mut) {
+                    let refused = self.files.lock().unwrap().no_take_over.clone();
+                    for i in items {
+                        if refused.iter().any(|id| i["id"] == **id)
+                            && let Some(actions) = i["actions"].as_array_mut()
+                        {
+                            for a in actions {
+                                if a["action"] == "take_over" {
+                                    a["allowed"] = false.into();
+                                    a["reason"] = "Ben's lease runs for 11 more minutes.".into();
+                                }
+                            }
+                        }
+                    }
+                }
                 queue.extend(self.model.update(Msg::Answer {
                     id,
                     status,
@@ -641,6 +659,25 @@ pub fn now_team() -> Scene {
         section: Section::Now,
         now,
     });
+    s
+}
+
+/// Their turn, with its pill on: Chloe's session waits for Chloe, and Ben's stopped one is
+/// not Ana's to take over.
+pub fn now_their_turn() -> Scene {
+    let mut s = now_team();
+    let ben = "5e55a1c0-0000-4000-8000-0000000000a3";
+    s.files
+        .lock()
+        .unwrap()
+        .no_take_over
+        .push("17e40000-0000-4000-8000-0000000000b3".into());
+    s.core
+        .set_word(ben, SessionWord::Stopped, Some(PauseReason::RateLimit));
+    s.feed(api::feed::FeedKind::Session, ben);
+    s.send(Msg::SetSessionsFilter(
+        desktop_model::now::Filter::TheirTurn,
+    ));
     s
 }
 
@@ -1128,6 +1165,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("first-steps", first_steps()),
         ("now", now()),
         ("now-team", now_team()),
+        ("now-their-turn", now_their_turn()),
         ("now-person", now_person()),
         ("now-pill", now_pill()),
         ("now-cards", now_cards()),

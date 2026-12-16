@@ -642,6 +642,7 @@ fn line(l: &LineProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>
 fn group_note(title: &str) -> Option<&'static str> {
     match title {
         "Your turn" => Some("The agent ended its turn and waits for you."),
+        "Their turn" => Some("Stopped or waiting for its own person."),
         "Quiet" => Some("Nothing here asks you for an answer now."),
         _ => None,
     }

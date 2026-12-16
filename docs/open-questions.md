@@ -1289,22 +1289,31 @@ SE3. **"Not now" on a share offer.** The card offers "Share with <team>" and "Op
 SE4. **A session's last message.** The design shows the agent's last message on a "Your turn"
     card. The core keeps no message text, so the card says how long ago the turn ended.
 
-SE5. **A teammate's waiting session.** It sits in Your turn, with the status "Your turn",
-    because `rules::attention::session_group` places every waiting session there. For a
-    teammate's session that reads oddly; should it go to Working or Quiet, or read "Ben's turn"?
+SE5. **A teammate's waiting session: decided and built.** A teammate's session that waits for
+    its own person, or that stopped and the reader may not take over, sits in its own group,
+    Their turn (`rules::attention::SessionGroup::TheirTurn`), after Working and before Quiet,
+    as compact rows with the note "Stopped or waiting for its own person." It has a pill only
+    when it holds something, and counts in neither "need you" nor "your turn". A teammate's
+    waiting session reads "Waiting for its person" (`rules::attention::OthersWord::Waiting`,
+    through `word_label`) everywhere in the app, never "Your turn"; it keeps the blue dot of a
+    turn that ended. The web app has the same group; it can show the same word once it takes
+    the new `rules`.
 
-SE6. **Counts.** The pills and the summary count the sessions the screen shows (a quiet session
-    that holds its work counts as needing you; a teammate's stopped session only when you may
-    take it over). The number beside Sessions in the left panel stays the core's
-    `needs_you`. They can differ (5 on the screen, 2 in the panel). Should the panel follow the
-    screen?
+SE6. **Counts: decided and built.** The number beside Sessions in the left panel and beside the
+    menu bar icon is the screen's Needs you count with no pill or person filter: sessions to
+    continue or take over, plans to approve and project files. The menu's first line says what
+    it counts: "2 sessions need you", or "2 sessions and 1 project file need you". The core's
+    own `needs_you` count is no longer shown. The menu's Needs you section lists the stopped
+    sessions; a session with a plan to approve is counted in the first line but listed under
+    Working.
 
 SE7. **Number keys.** The model numbers each card's answers 1, 2, 3, but no key answers them yet:
     the views have no per-card focus, and the brief asked for no window-wide key handler. The
     numbers are not drawn.
 
-SE8. **Appearance is not saved.** Settings has System / Light / Dark; the app now opens in Dark,
-    but the choice is not saved between runs (the core's settings have no field for it).
+SE8. **Appearance.** The app follows the system's light or dark when its window opens, as
+    before. Settings still has System / Light / Dark, which changes the open window but is not
+    saved between runs (the core's settings have no field for it); that is as it was.
 
 SE9. **Not built: the permission card ("Allow once / Deny") and "Tell an agent".** rondun does not
     see a provider's permission prompts, and has no way to send a message into a session.

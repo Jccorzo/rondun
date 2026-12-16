@@ -279,6 +279,22 @@ fn now_team() {
     check("now-team", scene, &["Agents now, 5", "Ben, 2 sessions"]);
 }
 
+fn now_their_turn() {
+    let scene = scenes::now_their_turn();
+    let p = scene.model.now_props(scene.now);
+    let theirs = p
+        .groups
+        .iter()
+        .find(|g| g.title == "Their turn")
+        .expect("the Their turn group");
+    let words: Vec<&str> = theirs.lines.iter().map(|l| l.status.as_str()).collect();
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!(words.contains(&"Waiting for its person"), "{words:?}");
+    assert!(words.iter().any(|w| w.starts_with("Stopped")), "{words:?}");
+    assert!(!p.summary.contains("your turn"), "{}", p.summary);
+    check("now-their-turn", scene, &["Their turn, 2"]);
+}
+
 fn now_person() {
     let scene = scenes::now_person();
     let p = scene.model.now_props(scene.now);
@@ -899,6 +915,7 @@ const TESTS: &[(&str, fn())] = &[
     ("first_steps", first_steps),
     ("now", now),
     ("now_team", now_team),
+    ("now_their_turn", now_their_turn),
     ("now_person", now_person),
     ("now_pill", now_pill),
     ("now_cards", now_cards),

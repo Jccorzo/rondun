@@ -524,7 +524,7 @@ fn refresh(cx: &mut App) {
         let m = with_update(
             menu_rich(
                 &desk.model.rows(),
-                desk.model.needs_you(),
+                desk.model.needs_you_parts(),
                 t,
                 desk.model.offset,
                 desk.model.files_need().is_some(),

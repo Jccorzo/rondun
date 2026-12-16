@@ -59,7 +59,7 @@ pub fn stage(summary: &PlanSummary, session: Option<Group>) -> PlanStage {
     }
     match session {
         Some(Group::NeedsYou) => PlanStage::NeedsYou,
-        Some(Group::Working | Group::YourTurn) => PlanStage::InProgress,
+        Some(Group::Working | Group::YourTurn | Group::TheirTurn) => PlanStage::InProgress,
         _ if summary.done > 0 || summary.in_progress > 0 => PlanStage::InProgress,
         _ => PlanStage::NotStarted,
     }

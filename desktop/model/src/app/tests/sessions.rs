@@ -191,10 +191,13 @@ fn a_teammates_session_is_a_take_over_card_only_when_the_server_allows_it() {
     let o = order(&m);
     assert!(o[0].starts_with("mine:Stopped"), "{o:?}");
     assert!(o[1].starts_with("ben-may:Stopped"), "{o:?}");
-    // The one Ana may not take over asks nothing of her: a row under Quiet.
+    // The one Ana may not take over asks nothing of her: a row under Their turn, with its
+    // own word.
     assert!(!o.iter().any(|x| x.starts_with("ben-may-not:")), "{o:?}");
-    assert_eq!(now.groups.last().unwrap().title, "Quiet");
-    assert_eq!(now.groups.last().unwrap().lines[0].session, "ben-may-not");
+    let theirs = now.groups.last().unwrap();
+    assert_eq!(theirs.title, "Their turn");
+    assert_eq!(theirs.lines[0].session, "ben-may-not");
+    assert!(theirs.lines[0].status.starts_with("Stopped"));
 
     let ben = card(&m, "ben-may");
     assert_eq!(ben.who.as_deref(), Some("Ben"));
@@ -305,4 +308,105 @@ fn selecting_a_session_reads_its_plan_and_files() {
         .find(|l| l.session == "w")
         .unwrap();
     assert!(line.selected);
+}
+
+#[test]
+fn a_teammates_waiting_session_is_their_turn_and_never_reads_your_turn() {
+    let mut m = team(&[
+        S("waiting", "mine", "Ana", None),
+        S("waiting", "ben", "Ben", Some(true)),
+        S("working", "chloe", "Chloe", None),
+    ]);
+    let now = m.now_props(T0);
+    let titles: Vec<&str> = now.groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(titles, ["Your turn", "Working", "Their turn"]);
+    let ben = &now.groups[2].lines[0];
+    assert_eq!(ben.session, "ben");
+    assert_eq!(ben.status, "Waiting for its person");
+    // Its real dot: the blue of a turn that ended.
+    assert_eq!(ben.tone, crate::style::Tone::Wait);
+    // It counts in neither "need you" nor "your turn".
+    assert_eq!(now.summary, "1 your turn · 1 working");
+    let pills: Vec<(&str, u32)> = now
+        .pills
+        .iter()
+        .map(|p| (p.label.as_str(), p.count))
+        .collect();
+    assert_eq!(
+        pills,
+        [
+            ("All", 3),
+            ("Needs you", 0),
+            ("Your turn", 1),
+            ("Working", 1),
+            ("Their turn", 1),
+            ("Quiet", 0),
+        ]
+    );
+    // In Agents now and the menu it keeps its dot and its own word.
+    let agents = m.shell_props().agents;
+    let line = agents
+        .people
+        .iter()
+        .flat_map(|p| &p.lines)
+        .find(|l| l.session == "ben")
+        .unwrap();
+    assert_eq!(line.meta, "Claude Code · Waiting for its person");
+    assert_eq!(line.tone, crate::style::Tone::Wait);
+    let menu = crate::menu::menu_rich(
+        &m.rows(),
+        m.needs_you_parts(),
+        T0,
+        Offset(0),
+        false,
+        None,
+        Vec::new(),
+        &Default::default(),
+        &Default::default(),
+    );
+    let row = menu
+        .rows
+        .iter()
+        .find(|r| r.action == crate::menu::MenuAction::OpenWork("ben".into()))
+        .unwrap();
+    assert_eq!(row.section, crate::menu::MenuSection::TheirTurn);
+    assert_eq!(row.tone, Some(crate::style::Tone::Wait));
+    assert!(row.detail.starts_with("Ben · "), "{}", row.detail);
+    assert!(
+        m.rows()
+            .iter()
+            .all(|r| r.person.is_none() || r.style.word != "Your turn")
+    );
+
+    m.update(Msg::SetSessionsFilter(Filter::TheirTurn));
+    assert_eq!(order(&m), ["ben"]);
+}
+
+#[test]
+fn without_a_teammate_waiting_or_stopped_there_is_no_their_turn_pill() {
+    let m = connected(&[("working", "w"), ("waiting", "y")]);
+    assert!(
+        m.now_props(T0)
+            .pills
+            .iter()
+            .all(|p| p.filter != Filter::TheirTurn)
+    );
+}
+
+#[test]
+fn the_number_beside_sessions_is_the_screens_need_you() {
+    let mut m = team(&[
+        S("stopped", "mine", "Ana", None),
+        S("quiet", "ben-held", "Ben", Some(true)),
+        S("stopped", "ben-not", "Ben", Some(false)),
+        S("waiting", "chloe", "Chloe", None),
+    ]);
+    let needs = m.now_props(T0).pills[1].count;
+    assert_eq!(needs, 2);
+    assert_eq!(m.shell_props().needs_you, needs);
+    assert_eq!(m.needs_you_parts(), (2, 0));
+    // A person filter changes the pills, not the number beside Sessions.
+    m.update(Msg::FilterPerson(Some(Whose::Mine)));
+    assert_eq!(m.now_props(T0).pills[1].count, 1);
+    assert_eq!(m.shell_props().needs_you, 2);
 }

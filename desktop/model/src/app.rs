@@ -1036,9 +1036,27 @@ impl AppModel {
         }
     }
 
-    /// The core's count of what needs the person, summed over the boards.
+    /// What needs the person: the count of Sessions' Needs you group with no pill or person
+    /// filter (sessions, plans to approve and project files). The number beside Sessions in
+    /// the left panel and beside the menu bar icon.
     pub fn needs_you(&self) -> u32 {
-        crate::now::needs_you(self.boards.values().filter_map(Load::data))
+        let (sessions, files) = self.needs_you_parts();
+        sessions + files
+    }
+
+    /// [`Self::needs_you`] split into sessions (with plans to approve) and project files.
+    pub fn needs_you_parts(&self) -> (u32, u32) {
+        let rows = self.filtered_rows();
+        self.session_entries(&rows)
+            .iter()
+            .filter(|e| e.group == crate::now::Group::NeedsYou)
+            .fold((0, 0), |(s, f), e| {
+                if e.row.is_some() {
+                    (s + 1, f)
+                } else {
+                    (s, f + 1)
+                }
+            })
     }
 
     /// The tool views, as the core sent them.

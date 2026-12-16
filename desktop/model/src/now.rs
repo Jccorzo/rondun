@@ -9,7 +9,7 @@ use api::{ItemId, RepositoryId, SessionId};
 use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
-use rules::attention::{SessionGroup, session_group};
+use rules::attention::{SessionGroup, session_group, word_label};
 use rules::words::SessionWord;
 
 use crate::clock::{Offset, hh_mm, length};
@@ -25,8 +25,10 @@ pub enum Group {
     /// The agent finished its turn and waits for the next message.
     YourTurn,
     Working,
-    /// Went quiet with no active item or claim (e.g. an older chat you finished or closed), or
-    /// a teammate's stop the person may not take over.
+    /// A teammate's session that waits for its own person, or that stopped and the person may
+    /// not take over.
+    TheirTurn,
+    /// Went quiet with no active item or claim (e.g. an older chat you finished or closed).
     Quiet,
     /// A word this version doesn't know.
     Other,
@@ -49,19 +51,21 @@ impl Group {
             Group::NeedsYou => Some(SessionGroup::NeedsYou),
             Group::YourTurn => Some(SessionGroup::YourTurn),
             Group::Working => Some(SessionGroup::Working),
+            Group::TheirTurn => Some(SessionGroup::TheirTurn),
             Group::Quiet => Some(SessionGroup::Quiet),
             Group::Other | Group::Ended => None,
         }
     }
 
-    fn of(word: Option<SessionWord>, has_work: bool, answerable: bool) -> Group {
+    fn of(word: Option<SessionWord>, has_work: bool, mine: bool, may_take_over: bool) -> Group {
         let Some(word) = word else {
             return Group::Other;
         };
-        match session_group(word, has_work, answerable) {
+        match session_group(word, has_work, mine, may_take_over) {
             Some(SessionGroup::NeedsYou) => Group::NeedsYou,
             Some(SessionGroup::YourTurn) => Group::YourTurn,
             Some(SessionGroup::Working) => Group::Working,
+            Some(SessionGroup::TheirTurn) => Group::TheirTurn,
             Some(SessionGroup::Quiet) => Group::Quiet,
             None => Group::Ended,
         }
@@ -76,15 +80,17 @@ pub enum Filter {
     NeedsYou,
     YourTurn,
     Working,
+    TheirTurn,
     Quiet,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 5] = [
+    pub const ALL: [Filter; 6] = [
         Filter::All,
         Filter::NeedsYou,
         Filter::YourTurn,
         Filter::Working,
+        Filter::TheirTurn,
         Filter::Quiet,
     ];
 
@@ -95,6 +101,7 @@ impl Filter {
             Filter::NeedsYou => Some(Group::NeedsYou),
             Filter::YourTurn => Some(Group::YourTurn),
             Filter::Working => Some(Group::Working),
+            Filter::TheirTurn => Some(Group::TheirTurn),
             Filter::Quiet => Some(Group::Quiet),
         }
     }
@@ -239,7 +246,7 @@ pub fn rows_for<'a>(
                         .as_ref()
                         .and_then(|id| board.items.iter().find(|i| &i.id == id))
                 });
-            let style = state_style(StateFacts {
+            let mut style = state_style(StateFacts {
                 word: &s.word,
                 pause_reason: s.pause_reason.as_ref(),
                 last_event_at: s.last_event_at.into(),
@@ -264,6 +271,10 @@ pub fn rows_for<'a>(
                     a.action.known() == Some(rules::actions::Action::TakeOver) && a.allowed
                 })
             });
+            // A teammate's waiting session waits for them, not for the reader.
+            if person.is_some() && s.word.known() == Some(SessionWord::Waiting) {
+                style.word = word_label(SessionWord::Waiting, false).to_owned();
+            }
             out.push(Row {
                 session: s.id.clone(),
                 repository: board.repository.id.clone(),
@@ -279,7 +290,8 @@ pub fn rows_for<'a>(
                 group: Group::of(
                     s.word.known(),
                     item.is_some(),
-                    person.is_none() || may_take_over,
+                    person.is_none(),
+                    may_take_over,
                 ),
                 style,
                 last_event_at: s.last_event_at.into(),
@@ -338,12 +350,6 @@ pub fn history_rows(mut rows: Vec<Row>) -> Vec<Row> {
     rows
 }
 
-/// The "needs you" count: the sum of the counts the core sent, one per board. The app never
-/// counts a list itself (plan 02, 2.2 rule 3).
-pub fn needs_you<'a>(boards: impl IntoIterator<Item = &'a Board>) -> u32 {
-    boards.into_iter().map(|b| b.counts.needs_you).sum()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,7 +402,6 @@ mod tests {
         assert!(g_row.can_continue());
         let hist: Vec<_> = history_rows(all).into_iter().map(|r| r.session.0).collect();
         assert_eq!(hist, ["d"]);
-        assert_eq!(needs_you([&b]), b.counts.needs_you);
     }
 
     #[test]

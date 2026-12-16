@@ -115,7 +115,8 @@ fn connecting_reads_tools_repositories_then_each_board() {
     assert_eq!(m.rows().len(), 2);
     // The first session of the list is selected and its plan and files are read.
     assert_eq!(m.pending(), 2);
-    assert_eq!(m.needs_you(), 2, "the core's count, not ours");
+    // The screen's Needs you: the stopped session (the core's count says 2).
+    assert_eq!(m.needs_you(), 1);
     assert!(!m.is_first_open());
 }
 
