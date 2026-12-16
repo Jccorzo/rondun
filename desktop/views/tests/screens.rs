@@ -443,6 +443,42 @@ fn now_keys() {
     check("now-keys", scene, &["Keep mine", "Show both in the folder"]);
 }
 
+/// The arrow keys moved the selection to a card that starts below the window: the list scrolled,
+/// and the whole card is on screen, above the bottom bar.
+fn now_keys_down() {
+    let scene = scenes::now_keys_down();
+    let id = scene
+        .model
+        .selected_file
+        .clone()
+        .expect("a card is selected");
+    assert!(id.contains("share_offer"), "{id}");
+    let (_, h) = scene.size();
+    let mut cx = context();
+    let window = open(&mut cx, &scene);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        shoot(&mut cx, window, "now-keys-down", mode);
+    }
+    let (card, list) = cx
+        .update_window(window, |_, window, _| {
+            (
+                window
+                    .try_find(format!("card-{id}"))
+                    .expect("the card is drawn")
+                    .bounds(),
+                window
+                    .try_find("now-list")
+                    .expect("the list is drawn")
+                    .bounds(),
+            )
+        })
+        .unwrap();
+    assert!(
+        card.top() >= list.top() && card.bottom() <= list.bottom() && list.bottom() <= px(h),
+        "the selected card is out of view: card {card:?}, list {list:?}"
+    );
+}
+
 fn now_offline() {
     check("now-offline", scenes::now_offline(), &[]);
 }
@@ -1022,6 +1058,7 @@ const TESTS: &[(&str, fn())] = &[
     ("now_two_versions_plain", now_two_versions_plain),
     ("now_keeping", now_keeping),
     ("now_keys", now_keys),
+    ("now_keys_down", now_keys_down),
     ("now_offline", now_offline),
     ("now_empty", now_empty),
     ("work_stopped", work_stopped),

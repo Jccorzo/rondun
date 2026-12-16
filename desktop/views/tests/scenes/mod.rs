@@ -845,13 +845,28 @@ pub fn now_keys() -> Scene {
     s
 }
 
+/// [`now_cards`] in a wide window with the selection moved down to the last card, the offer to
+/// share, which starts below the window: the list scrolls it into view.
+pub fn now_keys_down() -> Scene {
+    let mut s = now_cards();
+    s.wide = true;
+    select_down_to(&mut s, "share_offer");
+    s
+}
+
 /// Moves the selection down to the card of two versions, as the arrow keys do.
 fn select_two_versions(s: &mut Scene) {
+    select_down_to(s, "two_versions");
+}
+
+/// Moves the selection down, as the arrow keys do, until a card whose id holds `card` is
+/// selected.
+fn select_down_to(s: &mut Scene, card: &str) {
     for _ in 0..8 {
         if s.model
             .selected_file
             .as_deref()
-            .is_some_and(|f| f.contains("two_versions"))
+            .is_some_and(|f| f.contains(card))
         {
             break;
         }
@@ -1295,6 +1310,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-two-versions-plain", now_two_versions_plain()),
         ("now-keeping", now_keeping()),
         ("now-keys", now_keys()),
+        ("now-keys-down", now_keys_down()),
         ("now-offline", now_offline()),
         ("now-empty", now_empty()),
         ("work-stopped", work_stopped()),

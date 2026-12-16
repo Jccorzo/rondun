@@ -12,9 +12,11 @@ use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
-    TestSupportExt as _, Window, div, prelude::*, px,
+    AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, ScrollHandle, SharedString,
+    Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
 };
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
@@ -734,40 +736,118 @@ fn group_note(title: &str) -> Option<&'static str> {
     }
 }
 
-fn group(
-    g: &SessionGroupProps,
+/// A group's heading: its title, its count and its note.
+fn group_heading(g: &SessionGroupProps, pal: &Palette) -> AnyElement {
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(
+            div()
+                .text_size(brand::TEXT_13)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(pal.ink))
+                .child(g.title.clone()),
+        )
+        .child(
+            div()
+                .text_size(brand::TEXT_12)
+                .text_color(c(pal.ink_3))
+                .child(g.count.to_string()),
+        )
+        .when_some(group_note(&g.title), |el, n| {
+            el.child(div().text_size(px(11.)).text_color(c(pal.ink_3)).child(n))
+        })
+        .into_any_element()
+}
+
+/// The list's items, each a child of the scrolling list of its own, so the list can scroll the
+/// selected one into view: the groups' headings, cards and rows, then the cards put aside. Also
+/// the place of the selected card or row, and its id.
+fn list_items(
+    props: &NowProps,
     wide: bool,
     pal: &Palette,
     on_action: &UiCallback<Action>,
-) -> AnyElement {
-    v_flex()
-        .w_full()
-        .gap(px(8.))
-        .child(
-            h_flex()
-                .pt_3()
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .text_size(brand::TEXT_13)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(pal.ink))
-                        .child(g.title.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(brand::TEXT_12)
-                        .text_color(c(pal.ink_3))
-                        .child(g.count.to_string()),
-                )
-                .when_some(group_note(&g.title), |el, n| {
-                    el.child(div().text_size(px(11.)).text_color(c(pal.ink_3)).child(n))
-                }),
-        )
-        .children(g.cards.iter().map(|k| card(k, wide, pal, on_action)))
-        .children(g.lines.iter().map(|l| line(l, wide, pal, on_action)))
-        .into_any_element()
+) -> (Vec<AnyElement>, Option<(usize, String)>) {
+    let dim = props.look.stale_since.is_some();
+    let mut items = Vec::new();
+    let mut chosen = None;
+    // The spacing of a column of groups (gap 3) whose items are 8 apart under a heading.
+    let item = |el: AnyElement| {
+        v_flex()
+            .w_full()
+            .px_6()
+            .pt(px(8.))
+            .when(dim, |d| d.opacity(0.6))
+            .child(el)
+            .into_any_element()
+    };
+    for (i, g) in props.groups.iter().enumerate() {
+        items.push(
+            v_flex()
+                .w_full()
+                .px_6()
+                .when(i == 0, |d| d.pt_3())
+                .when(i > 0, |d| d.pt_6())
+                .when(dim, |d| d.opacity(0.6))
+                .child(group_heading(g, pal))
+                .into_any_element(),
+        );
+        for k in &g.cards {
+            if k.selected {
+                chosen = Some((items.len(), k.id.clone()));
+            }
+            items.push(item(card(k, wide, pal, on_action)));
+        }
+        for l in &g.lines {
+            if l.selected {
+                chosen = Some((items.len(), l.session.clone()));
+            }
+            items.push(item(line(l, wide, pal, on_action)));
+        }
+    }
+    items.push(div().h_6().into_any_element());
+    push_aside(&mut items, &mut chosen, props, wide, pal, on_action);
+    (items, chosen)
+}
+
+/// The cards put aside, after the list: their heading, and the cards while shown.
+fn push_aside(
+    items: &mut Vec<AnyElement>,
+    chosen: &mut Option<(usize, String)>,
+    props: &NowProps,
+    wide: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) {
+    if let Some(a) = &props.aside {
+        items.push(aside_heading(a, pal, on_action));
+        for k in &a.cards {
+            if k.selected {
+                *chosen = Some((items.len(), k.id.clone()));
+            }
+            items.push(
+                v_flex()
+                    .w_full()
+                    .px_6()
+                    .pt(px(8.))
+                    .child(
+                        div()
+                            .w_full()
+                            .opacity(0.8)
+                            .child(card(k, wide, pal, on_action)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        items.push(div().h_6().into_any_element());
+    }
+}
+
+/// What the list keeps between frames: its scroll, and the selection it last scrolled to.
+struct ListScroll {
+    handle: ScrollHandle,
+    shown: Rc<RefCell<Option<String>>>,
 }
 
 fn pill(p: &PillProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
@@ -995,19 +1075,13 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
 }
 
 /// "2 put aside · Show" at the end of the list, and the cards put aside once shown.
-fn aside_list(
-    a: &AsideListProps,
-    wide: bool,
-    pal: &Palette,
-    on_action: &UiCallback<Action>,
-) -> AnyElement {
+/// "2 put aside · Show": the heading of the cards put aside, which shows or hides them.
+fn aside_heading(a: &AsideListProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let cb = on_action.clone();
     let show = !a.shown;
     v_flex()
         .w_full()
         .px_6()
-        .pb_6()
-        .gap(px(8.))
         .child(
             h_flex()
                 .pt_1()
@@ -1031,12 +1105,6 @@ fn aside_list(
                         .child(a.toggle.clone()),
                 ),
         )
-        .children(a.cards.iter().map(|k| {
-            div()
-                .w_full()
-                .opacity(0.8)
-                .child(card(k, wide, pal, on_action))
-        }))
         .into_any_element()
 }
 
@@ -1094,10 +1162,9 @@ pub fn render_now(
     _slots: &mut UiSlots,
     on_action: UiCallback<Action>,
     window: &mut Window,
-    _cx: &mut App,
+    cx: &mut App,
 ) -> AnyElement {
     let wide = f32::from(window.viewport_size().width) >= WIDE;
-    let dim = props.look.stale_since.is_some();
     let empty_action = props
         .empty
         .as_ref()
@@ -1109,20 +1176,33 @@ pub fn render_now(
                 Action::ShowTools
             }
         });
-    let list: AnyElement = if props.look.loading {
-        parts::loading_rows(4, pal)
+    let (items, chosen) = if props.look.loading {
+        (vec![parts::loading_rows(4, pal)], None)
     } else if let Some(e) = &props.empty {
-        parts::empty(e, empty_action, pal, &on_action)
+        let mut items = vec![parts::empty(e, empty_action, pal, &on_action)];
+        let mut chosen = None;
+        push_aside(&mut items, &mut chosen, props, wide, pal, &on_action);
+        (items, chosen)
     } else {
-        v_flex()
-            .w_full()
-            .px_6()
-            .pb_6()
-            .gap_3()
-            .when(dim, |el| el.opacity(0.6))
-            .children(props.groups.iter().map(|g| group(g, wide, pal, &on_action)))
-            .into_any_element()
+        list_items(props, wide, pal, &on_action)
     };
+    // The model says which card or row is selected; the list scrolls it into view once, when the
+    // selection moves to it, and leaves the scroll to the person after that.
+    let scroll = window.use_keyed_state("now-list-scroll", cx, |_, _| ListScroll {
+        handle: ScrollHandle::new(),
+        shown: Rc::default(),
+    });
+    let (handle, shown) = {
+        let s = scroll.read(cx);
+        (s.handle.clone(), s.shown.clone())
+    };
+    let chosen_id = chosen.as_ref().map(|(_, id)| id.clone());
+    if *shown.borrow() != chosen_id {
+        if let Some((ix, _)) = &chosen {
+            handle.scroll_to_item(*ix);
+        }
+        *shown.borrow_mut() = chosen_id;
+    }
     let everyone_cb = on_action.clone();
     let main = v_flex()
         .flex_1()
@@ -1235,13 +1315,12 @@ pub fn render_now(
         .child(
             div()
                 .id("now-list")
+                .test_support()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .child(list)
-                .when_some(props.aside.as_ref(), |el, a| {
-                    el.child(aside_list(a, wide, pal, &on_action))
-                }),
+                .track_scroll(&handle)
+                .children(items),
         )
         .when_some(props.undo.as_ref(), |el, u| {
             el.child(undo_line(u, pal, &on_action))

@@ -1333,9 +1333,12 @@ SE7. **Number keys: built.** On Sessions, with no text field focused and no dial
     (`desktop_model::undo::UNDO_FOR`): a card put aside comes back; "Share with <team>" is held
     and sent only when the time is over, and dropped if the app quits first.
 
-SE10. **Open: the selection does not scroll into view.** Up and down move the selection, but the
-    list does not scroll to keep the selected card on screen: the views are pure functions of
-    the props and keep no scroll handle. Scroll it from `Root`, or leave it to the mouse?
+SE10. **The selection scrolls into view: built.** The model says which card or row is selected;
+    the Sessions view keeps a scroll handle for its list (GPUI's keyed element state) and,
+    when the selection moves to another card or row, scrolls the least that shows it whole.
+    It doesn't scroll again until the selection moves, so the person's own scrolling stays.
+    The cards put aside are items of the same list and would scroll the same way, but the up
+    and down keys don't go into them today: they move through the groups only.
 
 SE11. **Open: one share answers for a whole project.** While a share waits to be sent, the share
     offer of that project leaves Sessions; the Projects screen still shows its own offer, and
