@@ -34,7 +34,10 @@ Projects: held for its undo, with the same line as on Sessions. `files-share-ref
 offer to share once the team refused the last share: the line "Not shared: the team refused it."
 with the team's words. `settings-share-refused-*.png` is Settings, Repositories for a person in
 five teams: each repository only on this computer offers every team, the buttons wrap, and the
-one whose join was refused says why under them. `now-changed-*.png` is the selected
+one whose join was refused says why under them. `now-ask-review-*.png` is the session that
+waits for its next message, selected in a wide window: its card and its pane offer "Ask
+Antigravity to review" with the same number key; `now-ask-review-refused-*.png` the same after
+the review could not start, with the reason in one line on both. `now-changed-*.png` is the selected
 session's files in a wide window: "+31 −4" beside each file the newest checkpoint counted, a
 binary file and a file only the checkpoint lists, and the line that says the counts are the
 lines not committed yet at that checkpoint. `now-changed-plain-*.png` is the same pane for a

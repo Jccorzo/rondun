@@ -1408,6 +1408,29 @@ SE16. **Decided: joining and sharing say why they were refused (2026-12-16).** A
     offered there, not only the first two. Open: the line stays until the next share or join;
     should it have its own dismiss?
 
+SE17. **Decided: another provider reviews a session's work (2026-12-16).** A your-turn card,
+    and the pane of your own session that waits for you or stopped, offer "Ask <provider> to
+    review" for each provider ready on this computer that is not the session's own
+    (`rules::attention::offers_review`, `reviewers`, `review_label`). It runs at once, with no
+    undo. The core (`local_review_start`) saves a checkpoint of the session, writes the summary
+    and the brief into `.rondun/review/` with `start.sh`, and starts no takeover: no claim
+    moves, no launch row is made, `.rondun/handoff/` is left alone. The brief's first line is
+    "Review: <title>", and a session's title is the first line of its first prompt, so the
+    reviewer's session should show as "Review: <title>"; this was checked only in tests, not
+    with each tool. The reviewer is asked to write `reviews/<date>-<title>.md` with
+    sync_file_write, the most serious finding first, each with its file and line. Decided
+    here: the review is offered in the baseline week of a pilot too (Continue is not);
+    `reviews/` is a team folder, not `personal/`, as asked. Open, not checked on this machine:
+    - each tool's read-only start: Claude Code `--permission-mode plan`, Codex
+      `--sandbox read-only`, Antigravity `agy --mode plan --prompt-interactive`; Grok Build
+      has no read-only mode known here, so its brief says it could not be started read-only.
+      Whether each one, so started, may still call rondun's sync_file_write (an MCP tool) to
+      write its findings is not known: plan mode may ask the person first or refuse it;
+    - the real start in a terminal on a Mac (`sh .rondun/review/start.sh` through the same
+      terminal opener as Continue);
+    - whether the first prompt of Codex and Antigravity reaches rondun's prompt hook, so the
+      title "Review: <title>" is taken.
+
 SE8. **Appearance.** The app follows the system's light or dark when its window opens, as
     before. Settings still has System / Light / Dark, which changes the open window but is not
     saved between runs (the core's settings have no field for it); that is as it was.
