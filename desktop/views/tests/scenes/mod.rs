@@ -49,6 +49,10 @@ pub struct FakeFiles {
     pub no_take_over: Vec<String>,
     /// The cards put aside, as the core keeps them.
     pub asides: Vec<Value>,
+    /// The repository files a session changed, as the workspace answer lists them, and when
+    /// the checkpoint their counts come from was saved.
+    pub changed: Vec<Value>,
+    pub counted_at: Option<i64>,
 }
 
 /// The project folder's path in the scenes.
@@ -292,7 +296,9 @@ impl FakeFiles {
                             "activity": [
                                 {"project": {"id": PROJECT, "name": "shop"}, "path": "notes/rollout.md", "access": "write", "source": "MCP write", "at": now - 180_000},
                                 {"project": {"id": "9a0e0000-0000-4000-8000-000000000002", "name": "brand"}, "path": "design/tokens.md", "access": "read", "source": "Shortcut read", "at": now - 420_000}
-                            ]
+                            ],
+                            "changed": self.changed,
+                            "counted_at": self.counted_at
                         }),
                     ));
                 }
@@ -893,6 +899,53 @@ pub fn now_wide_mine() -> Scene {
     s
 }
 
+/// [`now_wide_mine`] with the files the selected session changed: each with the lines added
+/// and removed at its checkpoint, a binary file without, and a file only the checkpoint lists.
+pub fn now_changed() -> Scene {
+    let now = api::examples::NOW.0;
+    let ago = |m: i64| now - m * 60_000;
+    with_changed(
+        json!([
+            {"path": "src/checkout/cart.rs", "at": ago(3), "added": 31, "removed": 4},
+            {"path": "src/checkout/cart_test.rs", "at": ago(5), "added": 58, "removed": 0},
+            {"path": "src/checkout/totals.rs", "at": ago(12), "added": 6, "removed": 6},
+            {"path": "assets/empty-cart.png", "at": ago(14)},
+            {"path": "Cargo.lock", "added": 2, "removed": 2}
+        ]),
+        Some(ago(2)),
+    )
+}
+
+/// [`now_changed`] in a folder without git: the files the session edited, without counts.
+pub fn now_changed_plain() -> Scene {
+    let now = api::examples::NOW.0;
+    let ago = |m: i64| now - m * 60_000;
+    with_changed(
+        json!([
+            {"path": "notes/cart.md", "at": ago(3)},
+            {"path": "notes/totals.md", "at": ago(12)}
+        ]),
+        None,
+    )
+}
+
+fn with_changed(changed: Value, counted_at: Option<i64>) -> Scene {
+    let mut s = now_wide_mine();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.changed = changed.as_array().cloned().unwrap_or_default();
+        f.counted_at = counted_at;
+    }
+    // Select again, so the workspace is read with the files above.
+    s.model.selected = None;
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Now,
+        now,
+    });
+    s
+}
+
 /// Now with the core gone: the banner, and writes off.
 pub fn now_offline() -> Scene {
     let mut s = now();
@@ -1328,6 +1381,8 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-keeping", now_keeping()),
         ("now-keys", now_keys()),
         ("now-keys-down", now_keys_down()),
+        ("now-changed", now_changed()),
+        ("now-changed-plain", now_changed_plain()),
         ("now-offline", now_offline()),
         ("now-empty", now_empty()),
         ("work-stopped", work_stopped()),

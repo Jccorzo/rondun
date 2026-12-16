@@ -1014,10 +1014,28 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
         .when(sel.files.is_empty(), |el| {
             el.child(parts::quiet("No file edited yet.", pal))
         })
-        .children(sel.files.iter().map(|(path, when)| {
+        .children(sel.files.iter().enumerate().map(|(i, f)| {
+            // The counts are a quiet help beside the path: the tones' text colours, a little
+            // faded, in the small monospace of the paths.
+            let count = |text: &Option<String>, tone: Tone| {
+                text.clone().map(|t| {
+                    div()
+                        .flex_none()
+                        .font_family(brand::MONO)
+                        .text_size(px(10.))
+                        .opacity(0.8)
+                        .text_color(c(pal.signal(tone).text))
+                        .child(t)
+                })
+            };
             h_flex()
+                .id(("changed-file", i))
+                .test_support()
+                .role(Role::ListItem)
+                .aria_label(SharedString::from(f.spoken.clone()))
                 .py(px(2.))
                 .gap_2()
+                .items_center()
                 .child(
                     div()
                         .flex_1()
@@ -1026,16 +1044,29 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
                         .font_family(brand::MONO)
                         .text_size(px(11.))
                         .text_color(c(pal.ink_2))
-                        .child(path.clone()),
+                        .child(f.path.clone()),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.))
-                        .text_color(c(pal.ink_3))
-                        .child(when.clone()),
-                )
+                .children(count(&f.added, Tone::Ok))
+                .children(count(&f.removed, Tone::Stop))
+                .when(!f.when.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(c(pal.ink_3))
+                            .child(f.when.clone()),
+                    )
+                })
         }))
+        .when_some(sel.files_note.clone(), |el, note| {
+            el.child(
+                div()
+                    .pt_1()
+                    .text_size(px(11.))
+                    .text_color(c(pal.ink_3))
+                    .child(note),
+            )
+        })
         .child(pane_heading("What is saved", pal))
         .when(sel.saved.is_empty(), |el| {
             el.child(parts::quiet("Nothing saved yet.", pal))

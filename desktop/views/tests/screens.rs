@@ -479,6 +479,36 @@ fn now_keys_down() {
     );
 }
 
+/// The selected session's changed files, each with "+31 −4" where the checkpoint counted
+/// its lines, and the line that says what the counts are.
+fn now_changed() {
+    let scene = scenes::now_changed();
+    let sel = scene.model.now_props(scene.now).selected.expect("selected");
+    assert_eq!(sel.files[0].added.as_deref(), Some("+31"));
+    assert_eq!(sel.files[0].removed.as_deref(), Some("\u{2212}4"));
+    assert_eq!(sel.files[3].added, None, "a binary file has no counts");
+    assert_eq!(sel.files[4].when, "", "only the checkpoint lists it");
+    let note = sel.files_note.clone().expect("the counts are explained");
+    check(
+        "now-changed",
+        scene,
+        &["src/checkout/cart.rs, 31 lines added, 4 removed, edited 11:57"],
+    );
+    assert!(
+        note.starts_with("Lines not committed yet at the checkpoint of "),
+        "{note}"
+    );
+}
+
+/// No git: the files the session edited, with no counts, no line about them and no warning.
+fn now_changed_plain() {
+    let scene = scenes::now_changed_plain();
+    let sel = scene.model.now_props(scene.now).selected.expect("selected");
+    assert!(sel.files.iter().all(|f| f.added.is_none()));
+    assert_eq!(sel.files_note, None);
+    check("now-changed-plain", scene, &["notes/cart.md, edited 11:57"]);
+}
+
 fn now_offline() {
     check("now-offline", scenes::now_offline(), &[]);
 }
@@ -1073,6 +1103,8 @@ const TESTS: &[(&str, fn())] = &[
     ("now_keeping", now_keeping),
     ("now_keys", now_keys),
     ("now_keys_down", now_keys_down),
+    ("now_changed", now_changed),
+    ("now_changed_plain", now_changed_plain),
     ("now_offline", now_offline),
     ("now_empty", now_empty),
     ("work_stopped", work_stopped),

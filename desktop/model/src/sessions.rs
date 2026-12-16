@@ -23,6 +23,8 @@ use crate::work::WorkScreen;
 
 /// At most this many providers get a button on one card.
 const MAX_PROVIDERS: usize = 3;
+/// At most this many changed files are listed beside the list.
+const FILES_SHOWN: usize = 8;
 
 /// The tone of a dot: the theme token its colour comes from.
 pub fn dot_tone(dot: Option<Dot>) -> Tone {
@@ -227,6 +229,40 @@ pub struct PillProps {
     pub selected: bool,
 }
 
+/// One file the selected session changed.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct ChangedFileProps {
+    pub path: String,
+    /// "edited 14:02"; empty when only the checkpoint lists it.
+    pub when: String,
+    /// "+31", when the checkpoint counted its lines.
+    pub added: Option<String>,
+    /// "−0", beside `added`.
+    pub removed: Option<String>,
+    /// "src/cart.rs, 31 lines added, 0 removed, edited 14:02".
+    pub spoken: String,
+}
+
+impl ChangedFileProps {
+    fn new(path: &str, when: String, counts: Option<(Option<u32>, Option<u32>)>) -> Self {
+        let (added, removed) = counts.unwrap_or((None, None));
+        let mut spoken = vec![path.to_owned()];
+        if let (Some(a), Some(r)) = (added, removed) {
+            spoken.push(format!("{a} lines added, {r} removed"));
+        }
+        if !when.is_empty() {
+            spoken.push(when.clone());
+        }
+        ChangedFileProps {
+            path: path.to_owned(),
+            when,
+            added: added.map(|n| format!("+{n}")),
+            removed: removed.map(|n| format!("\u{2212}{n}")),
+            spoken: spoken.join(", "),
+        }
+    }
+}
+
 /// The selected session, beside the list in a wide window: its plan, the files it changed,
 /// what is saved, and the providers to hand over to.
 #[derive(Clone, Debug, PartialEq, HotValue)]
@@ -243,8 +279,11 @@ pub struct SelectedProps {
     pub plan_tone: Tone,
     pub steps: Vec<PlanStepProps>,
     pub loading: bool,
-    /// The files the session edited: the path and when.
-    pub files: Vec<(String, String)>,
+    /// The files the session changed, with their line counts where the checkpoint has them.
+    pub files: Vec<ChangedFileProps>,
+    /// What the counts are, when a file shown has them: "Lines not committed yet at the
+    /// checkpoint of 14:02."
+    pub files_note: Option<String>,
     /// What is saved: a label and its value.
     pub saved: Vec<(String, String)>,
     pub hand_over: Vec<AnswerProps>,
@@ -1080,28 +1119,54 @@ impl AppModel {
             .plan_view(&r.session)
             .and_then(|p| plan_approval(p.approved));
         let approval = approval.or_else(|| plan_approval(plan.approved));
-        let mut files: Vec<(String, String)> = r
-            .session_view
-            .touched
+        let edited = |at: Millis| format!("edited {}", hh_mm(at, self.offset));
+        // The core's list first: what the session edited and what its checkpoint holds, with
+        // counts. Then what the board says it edited, then the project files it wrote.
+        let changed = w
+            .workspace
+            .data()
+            .map(|ws| (ws.changed.as_slice(), ws.counted_at))
+            .unwrap_or((&[], None));
+        let mut files: Vec<ChangedFileProps> = changed
+            .0
             .iter()
-            .take(8)
-            .map(|t| {
-                (
-                    t.path.clone(),
-                    format!("edited {}", hh_mm(t.at.into(), self.offset)),
+            .take(FILES_SHOWN)
+            .map(|f| {
+                ChangedFileProps::new(
+                    &f.path,
+                    f.at.map(|at| edited(at.into())).unwrap_or_default(),
+                    Some((f.added, f.removed)),
                 )
             })
             .collect();
+        if files.is_empty() {
+            files = r
+                .session_view
+                .touched
+                .iter()
+                .take(FILES_SHOWN)
+                .map(|t| ChangedFileProps::new(&t.path, edited(t.at.into()), None))
+                .collect();
+        }
         if files.is_empty() {
             files = work
                 .workspace_detail
                 .activity
                 .iter()
                 .filter(|a| a.access == "write")
-                .take(8)
-                .map(|a| (a.path.clone(), format!("written {}", a.when)))
+                .take(FILES_SHOWN)
+                .map(|a| ChangedFileProps::new(&a.path, format!("written {}", a.when), None))
                 .collect();
         }
+        let files_note = changed
+            .1
+            .filter(|_| files.iter().any(|f| f.added.is_some()))
+            .map(|at| {
+                format!(
+                    "Lines not committed yet at the checkpoint of {}.",
+                    hh_mm(at.into(), self.offset)
+                )
+            });
         let mut saved = Vec::new();
         if let Some(at) = r.item_view.as_ref().and_then(|i| i.saved_work_at) {
             saved.push((
@@ -1166,6 +1231,7 @@ impl AppModel {
             steps: plan.steps.clone(),
             loading: plan.loading,
             files,
+            files_note,
             saved,
             hand_over,
             hand_over_note,

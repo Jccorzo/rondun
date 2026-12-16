@@ -294,6 +294,78 @@ fn your_turn_opens_the_session() {
     assert_eq!(c.answers[0].action, Action::OpenWork("y".into()));
 }
 
+/// The selected session's files: the core's list with "+31 −4" where the checkpoint counted
+/// lines and one line that says what the counts are; without counts, the plain paths and no
+/// line.
+#[test]
+fn the_selected_sessions_files_show_their_line_counts() {
+    let mut m = connected(&[("working", "w"), ("waiting", "y")]);
+    let at = T0.0 - 3 * 60_000;
+    // No git: the files the session edited, no counts, no line about them.
+    let out = m.update(Msg::SelectSession(SessionId::new("w")));
+    answer(
+        &mut m,
+        &ask_for(&out, "/w/workspace"),
+        json!({
+            "server_time": T0.0,
+            "session": "w",
+            "changed": [{"path": "notes.md", "at": at}]
+        }),
+    );
+    let sel = m.now_props(T0).selected.unwrap();
+    assert_eq!(sel.files.len(), 1);
+    assert_eq!(sel.files[0].added, None);
+    assert_eq!(sel.files_note, None);
+
+    // With a checkpoint: the counts, and what they are.
+    let out = m.update(Msg::SelectSession(SessionId::new("y")));
+    let ask = ask_for(&out, "/y/workspace");
+    answer(
+        &mut m,
+        &ask,
+        json!({
+            "server_time": T0.0,
+            "session": "y",
+            "changed": [
+                {"path": "src/cart.rs", "at": at, "added": 31, "removed": 4},
+                {"path": "logo.png", "at": at},
+                {"path": "Cargo.lock", "added": 2, "removed": 2}
+            ],
+            "counted_at": T0.0 - 60_000
+        }),
+    );
+    let sel = m.now_props(T0).selected.unwrap();
+    let files: Vec<(&str, Option<&str>, Option<&str>)> = sel
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.added.as_deref(), f.removed.as_deref()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("src/cart.rs", Some("+31"), Some("\u{2212}4")),
+            ("logo.png", None, None),
+            ("Cargo.lock", Some("+2"), Some("\u{2212}2")),
+        ]
+    );
+    assert!(sel.files[0].when.starts_with("edited "));
+    assert_eq!(sel.files[2].when, "");
+    assert_eq!(
+        sel.files[0].spoken,
+        format!(
+            "src/cart.rs, 31 lines added, 4 removed, {}",
+            sel.files[0].when
+        )
+    );
+    assert!(
+        sel.files_note
+            .as_deref()
+            .is_some_and(|n| n.starts_with("Lines not committed yet at the checkpoint of ")),
+        "{:?}",
+        sel.files_note
+    );
+}
+
 #[test]
 fn selecting_a_session_reads_its_plan_and_files() {
     let mut m = connected(&[("working", "w"), ("waiting", "y")]);
