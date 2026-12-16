@@ -132,6 +132,9 @@ closed_list! {
         LeaveIt = "leave_it", "Leave it",
         /// On a session that waits for the person's next message.
         Clear = "clear", "Clear",
+        /// On a stopped session whose usage limit resets at a known time: aside until then
+        /// ("Wait until 18:00", `stop::wait_until_label`).
+        WaitUntil = "wait_until", "Wait until",
         /// Shows the cards put aside, at the end of the list.
         Show = "show", "Show",
         /// Hides them again.
@@ -153,6 +156,13 @@ impl Card {
             Card::YourTurn => Some(AsideWord::Clear),
             Card::Stopped | Card::TwoVersions => None,
         }
+    }
+
+    /// Whether this card may be put aside: a card with its quiet word ([`Card::aside_word`]),
+    /// or a stopped session of the person's own until a time (its usage limit's reset), never
+    /// without one.
+    pub fn may_put_aside(self, until: Option<Millis>) -> bool {
+        self.aside_word().is_some() || (self == Card::Stopped && until.is_some())
     }
 }
 
@@ -277,6 +287,10 @@ mod tests {
             Some("Not now")
         );
         assert_eq!(Card::Stopped.aside_word(), None);
+        assert!(!Card::Stopped.may_put_aside(None));
+        assert!(Card::Stopped.may_put_aside(Some(Millis(1))));
+        assert!(Card::YourTurn.may_put_aside(None));
+        assert!(!Card::TwoVersions.may_put_aside(Some(Millis(1))));
         assert_eq!(Card::TwoVersions.aside_word(), None);
         assert_eq!(aside_count(2), "2 put aside");
     }

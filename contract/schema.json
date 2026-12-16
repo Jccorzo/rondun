@@ -11929,6 +11929,10 @@
           "word": "clear"
         },
         {
+          "label": "Wait until",
+          "word": "wait_until"
+        },
+        {
           "label": "Show",
           "word": "show"
         },
