@@ -267,11 +267,27 @@ pub fn check_path(path: &str) -> Result<(), Refusal> {
                 "a part is a Windows device name (CON, NUL, COM1…)",
             ));
         }
-    }
-    if parts.last() == Some(&MARKER) {
-        return Err(bad_path("the name .rondun-project is rondun's own"));
+        if part.eq_ignore_ascii_case(MARKER) {
+            return Err(bad_path("the name .rondun-project is rondun's own"));
+        }
+        if is_git_folder(part) {
+            return Err(bad_path("a part is named .git"));
+        }
     }
     Ok(())
+}
+
+/// Whether a file system may read `part` as `.git`: in any letter case, with characters HFS+
+/// leaves out of a name, or as the short name Windows gives it. A file below such a folder can
+/// run programs when git reads it (hooks, `config`), so a project never has one.
+fn is_git_folder(part: &str) -> bool {
+    const LEFT_OUT: &[char] = &[
+        '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}',
+        '\u{202d}', '\u{202e}', '\u{206a}', '\u{206b}', '\u{206c}', '\u{206d}', '\u{206e}',
+        '\u{206f}', '\u{feff}',
+    ];
+    let name: String = part.chars().filter(|c| !LEFT_OUT.contains(c)).collect();
+    name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1")
 }
 
 /// The path's key: two paths with the same key are one file. Lower case, from the standard
@@ -1712,6 +1728,17 @@ mod tests {
             ("x/Nul.txt", "device"),
             ("LPT9.tar.gz", "device"),
             ("x/.rondun-project", "rondun's own"),
+            // A file system that folds letter case reads these as the marker.
+            (".Rondun-Project", "rondun's own"),
+            ("x/.RONDUN-PROJECT", "rondun's own"),
+            (".rondun-project/x.md", "rondun's own"),
+            // Git runs what a `.git` folder holds.
+            (".git/config", "named .git"),
+            (".git", "named .git"),
+            ("notes/.Git/hooks/pre-commit", "named .git"),
+            (".GIT/config", "named .git"),
+            ("GIT~1/config", "named .git"),
+            (".g\u{200c}it/config", "named .git"),
         ];
         for (path, why) in cases {
             let r = check_path(path).expect_err(path);
@@ -1726,6 +1753,11 @@ mod tests {
             "COM10",
             "a b/c d.txt",
             "日本/メモ.md",
+            ".gitignore",
+            "notes/.github/x.yml",
+            "git/notes.md",
+            "x.git",
+            "rondun-project",
         ] {
             assert!(check_path(ok).is_ok(), "{ok}");
         }
