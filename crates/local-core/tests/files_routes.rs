@@ -741,3 +741,99 @@ fn cards_are_put_aside_and_brought_back() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["asides"].as_array().unwrap().len(), 1);
 }
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", dir)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// The files a session of this machine's repository edited are served with its workspace; once
+/// a checkpoint is saved, each one it lists has its lines added and removed, and the others it
+/// holds follow.
+#[test]
+fn a_sessions_changed_files_carry_the_line_counts_of_its_checkpoint() {
+    let s = Setup::new();
+    let session = s
+        .local
+        .with(|st, now| st.open_sessions(&s.repository, now).unwrap()[0].id.clone());
+    let edit = store::Event {
+        root_key: "path:/work/shop".into(),
+        repository_name: "shop".into(),
+        agent: Word(Agent::ClaudeCode),
+        external_id: "c1".into(),
+        parent_id: None,
+        event: Word(HookEvent::AfterTools),
+        reason: None,
+        attended: None,
+        at: T0.0 + 10,
+        seq: 2,
+        paths: vec!["src/login.rs".into(), "docs/a note.md".into()],
+        title: None,
+        repeat_key: None,
+        ran_shell: false,
+        carries_context: true,
+        transcript_path: None,
+        prompt: None,
+        folder: Some("/work/shop".into()),
+    };
+    s.local.with(|st, now| st.apply_event(&edit, now)).unwrap();
+
+    // No checkpoint (no git here): the edited files, without counts.
+    let (status, body) = s.ask("local_session_workspace", &[&session], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["changed"],
+        json!([
+            {"path": "docs/a note.md", "at": T0.0 + 10},
+            {"path": "src/login.rs", "at": T0.0 + 10}
+        ])
+    );
+    assert!(body.get("counted_at").is_none(), "{body}");
+
+    // A checkpoint of a real repository.
+    let work = s.folders.data().join("work");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("src/login.rs"), "fn login() {}\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "first"]);
+    std::fs::write(work.join("src/login.rs"), "fn login() { 1 }\nfn out() {}\n").unwrap();
+    std::fs::create_dir_all(work.join("docs")).unwrap();
+    std::fs::write(work.join("docs/a note.md"), "a\n").unwrap();
+    std::fs::write(work.join("logo.png"), [0u8, 1, 2, 0, 3]).unwrap();
+    checkpoint::Shelf::new(s.folders.checkpoints())
+        .take(checkpoint::Take {
+            session: &session,
+            agent: Agent::ClaudeCode,
+            item: None,
+            mode: rules::checkpoint::CheckpointMode::Code,
+            now: T0,
+            folder: &work,
+            transcript_path: None,
+            hook_prompts: vec![],
+            redactor: &checkpoint::redact::Redactor::new(),
+            plan: None,
+        })
+        .unwrap();
+    let (status, body) = s.ask("local_session_workspace", &[&session], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["changed"],
+        json!([
+            {"path": "docs/a note.md", "at": T0.0 + 10, "added": 1, "removed": 0},
+            {"path": "src/login.rs", "at": T0.0 + 10, "added": 2, "removed": 1},
+            {"path": "logo.png"}
+        ])
+    );
+    assert_eq!(body["counted_at"], T0.0);
+}

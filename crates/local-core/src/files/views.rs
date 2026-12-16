@@ -7,7 +7,7 @@ use super::{FilesError, folder_of, lock_project, make_folder, put_back};
 use api::local::{
     LocalFileCreate, LocalFileMove, LocalPlanView, LocalPlans, LocalSessionPlan,
     LocalSessionWorkspace, LocalSessionsSummary, PlanStepView, PlanSummary, SessionActivitySummary,
-    SessionFileTouch, SessionWorkspaceAccess,
+    SessionChangedFile, SessionFileTouch, SessionWorkspaceAccess,
 };
 use api::project::{
     FileCounts, FolderDecision, FollowSet, LocalFileContent, LocalFileRestore, LocalFileVersion,
@@ -1190,13 +1190,59 @@ pub fn session_workspace(
             at: Time(row.at.0),
         })
         .collect();
+    let touched = store.touched(&session.id, now)?;
+    let saved = checkpoint::Shelf::new(folders.checkpoints()).newest(&session.id, now);
+    let counted_at = saved.as_ref().map(|s| s.facts.saved_at);
+    let changed = changed_files(
+        touched,
+        saved.as_ref().map_or(&[][..], |s| &s.facts.code.changed),
+    );
     Ok(LocalSessionWorkspace {
         session: api::SessionId::new(&session.id),
         workspaces,
         activity,
-        changed: Vec::new(),
-        counted_at: None,
+        changed,
+        counted_at,
     })
+}
+
+/// The repository files a session changed: the ones it edited, newest first, then the others
+/// its newest checkpoint holds, in its order (by path). Each has the checkpoint's line counts
+/// when the checkpoint lists it. With no checkpoint (no git, or not a repository) the edited
+/// files come without counts.
+fn changed_files(
+    touched: Vec<(String, Millis)>,
+    saved: &[checkpoint::capture::Changed],
+) -> Vec<SessionChangedFile> {
+    let counts = |path: &str| {
+        saved
+            .iter()
+            .find(|c| c.path == path)
+            .map_or((None, None), |c| (c.added, c.removed))
+    };
+    let mut out: Vec<SessionChangedFile> = touched
+        .into_iter()
+        .map(|(path, at)| {
+            let (added, removed) = counts(&path);
+            SessionChangedFile {
+                path,
+                at: Some(at.into()),
+                added,
+                removed,
+            }
+        })
+        .collect();
+    for c in saved {
+        if !out.iter().any(|f| f.path == c.path) {
+            out.push(SessionChangedFile {
+                path: c.path.clone(),
+                at: None,
+                added: c.added,
+                removed: c.removed,
+            });
+        }
+    }
+    out
 }
 
 /// `local_plans`: every plan this machine has, the one changed last first. A plan is a Markdown
