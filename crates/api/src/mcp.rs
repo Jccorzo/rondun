@@ -23,11 +23,19 @@ pub struct Tool {
     pub answer: &'static str,
 }
 
+/// Descriptions shared by the local tools and the connector's ([`crate::connector::REMOTE_TOOLS`]).
+pub mod descriptions {
+    pub const BOARD: &str = "Ready items, live claims and your open questions.";
+    pub const MESSAGE: &str = "Tell or ask whoever holds an item, one session, or everyone.";
+    pub const ANSWER: &str = "Answer a question sent to you.";
+    pub const FILE_WRITE_REMOTE: &str = "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Save plans as personal/plans/<name>.md.";
+}
+
 /// Every tool.
 pub const TOOLS: &[Tool] = &[
     Tool {
         name: "sync_board",
-        description: "Ready items, live claims and your open questions.",
+        description: descriptions::BOARD,
         input: "BoardInput",
         answer: "Board",
     },
@@ -45,13 +53,13 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_message",
-        description: "Tell or ask whoever holds an item, one session, or everyone.",
+        description: descriptions::MESSAGE,
         input: "MessageInput",
         answer: "MessageViewAnswer",
     },
     Tool {
         name: "sync_answer",
-        description: "Answer a question sent to you.",
+        description: descriptions::ANSWER,
         input: "AnswerInput",
         answer: "MessageViewAnswer",
     },

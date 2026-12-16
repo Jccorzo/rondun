@@ -109,6 +109,8 @@ routes! {
     "sign_in_status"     Get  "/v0/sign-ins/{code}" - => "SignInStatusAnswer" Machine,
     "sign_in_use"        Post "/v0/sign-ins/{code}/use" "SignInUse" => "MachineToken" Machine,
     "me"                 Get  "/v0/me" - => "MeAnswer" Both,
+    "connector_grants"   Get  "/v0/connector/grants" - => "ConnectorGrantsAnswer" Browser,
+    "connector_grant_revoke" Post "/v0/connector/grants/{grant}/revoke" - => "ConnectorGrantViewAnswer" Browser,
     "team_create"        Put  "/v0/teams/{team}" "TeamCreate" => "TeamViewAnswer" Both,
     "members"            Get  "/v0/teams/{team}/members" - => "MembersAnswer" Browser,
     "member_change"      Put  "/v0/teams/{team}/members/{user}" "MemberChange" => "MemberViewAnswer" Browser,

@@ -451,6 +451,22 @@ fn cloud_key(status: CloudKeyStatus) -> CloudKeyView {
     }
 }
 
+fn connector_grant(status: rules::connector::GrantStatus) -> crate::connector::ConnectorGrantView {
+    use rules::connector::{GrantStatus, RevokedWhy};
+    let used = !matches!(status, GrantStatus::Issued);
+    crate::connector::ConnectorGrantView {
+        id: ConnectorGrantId::new("c0aa0000-0000-4000-8000-000000000001"),
+        client: "Claude".into(),
+        redirect_host: "claude.ai".into(),
+        status: status.into(),
+        revoked_why: (status == GrantStatus::Revoked).then(|| RevokedWhy::Person.into()),
+        created_at: NOW,
+        connected_at: used.then_some(NOW),
+        last_used_at: used.then_some(NOW),
+        actions: action_views(rules::connector::grant_actions(status, Surface::Browser)),
+    }
+}
+
 fn team() -> TeamView {
     TeamView {
         id: TeamId::new("7ea40000-0000-4000-8000-000000000001"),
@@ -1240,6 +1256,13 @@ pub fn all() -> Vec<Example> {
     }
     for s in CloudKeyStatus::ALL {
         push(&mut out, format!("cloud_key.{s}"), &one(cloud_key(*s)));
+    }
+    for s in rules::connector::GrantStatus::ALL {
+        push(
+            &mut out,
+            format!("connector_grant.{s}"),
+            &one(connector_grant(*s)),
+        );
     }
     for c in rules::Code::ALL {
         push(&mut out, format!("error.{c}"), &error(*c));

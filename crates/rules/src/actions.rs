@@ -58,6 +58,7 @@ closed_list! {
         RemoveMachine = "remove_machine", "Remove this machine",
         RevokeInvitation = "revoke_invitation", "Revoke",
         RevokeCloudKey = "revoke_cloud_key", "Revoke this key",
+        RevokeConnectorGrant = "revoke_connector_grant", "Disconnect",
         OverrideGate = "override_gate", "Let it merge",
         TieInstallation = "tie_installation", "Connect to this team",
         WriteFile = "write_file", "Save",

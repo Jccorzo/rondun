@@ -1,0 +1,17 @@
+{
+  "actions": [
+    {
+      "action": "revoke_connector_grant",
+      "allowed": false,
+      "reason": "It has expired already."
+    }
+  ],
+  "client": "Claude",
+  "connected_at": 1797163200000,
+  "created_at": 1797163200000,
+  "id": "c0aa0000-0000-4000-8000-000000000001",
+  "last_used_at": 1797163200000,
+  "redirect_host": "claude.ai",
+  "server_time": 1797163200000,
+  "status": "expired"
+}

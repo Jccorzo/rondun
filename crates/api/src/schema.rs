@@ -2,6 +2,7 @@
 //! every MCP tool, and the JSON Schema of every type they name. `cargo xtask gen` writes it to
 //! `contract/schema.json`; the private repository generates the web app's TypeScript from it.
 
+use crate::connector::*;
 use crate::error::ErrorBody;
 use crate::feed::{FeedAnswer, FeedEvent};
 use crate::local::*;
@@ -174,6 +175,18 @@ pub fn document() -> Value {
         FileHistory,
         FilesSearchInput,
         FilesSearch,
+        ConnectorGrantsAnswer,
+        One<ConnectorGrantView>,
+        PlacesInput,
+        RemoteBoardInput,
+        RemoteMessageInput,
+        RemoteAnswerInput,
+        ProjectsInput,
+        RemoteFilesListInput,
+        RemoteFileReadInput,
+        RemoteFileRead,
+        RemoteFileWriteInput,
+        RemoteFileHistoryInput,
     );
     let definitions = generator.take_definitions(true);
     let mut lists = rules::every_list();
@@ -201,6 +214,7 @@ pub fn document() -> Value {
         "screen_lists": rules::words::screen_words().iter().map(|l| l.list).collect::<Vec<_>>(),
         "routes": crate::routes::ROUTES,
         "tools": TOOLS,
+        "remote_tools": REMOTE_TOOLS,
         "definitions": definitions,
     })
 }
@@ -224,7 +238,7 @@ mod tests {
                 assert!(defs.contains_key(req), "route {}: no {}", r.name, req);
             }
         }
-        for t in TOOLS {
+        for t in TOOLS.iter().chain(REMOTE_TOOLS) {
             assert!(
                 defs.contains_key(t.input),
                 "tool {}: no {}",

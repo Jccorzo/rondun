@@ -100,6 +100,7 @@
         "remove_machine",
         "revoke_invitation",
         "revoke_cloud_key",
+        "revoke_connector_grant",
         "override_gate",
         "tie_installation",
         "write_file",
@@ -151,6 +152,7 @@
         "retire_note": "Retire",
         "revoke": "Stop this session",
         "revoke_cloud_key": "Revoke this key",
+        "revoke_connector_grant": "Disconnect",
         "revoke_invitation": "Revoke",
         "share_file": "Share with the team",
         "take_over": "Take over",
@@ -1516,6 +1518,226 @@
       "anyOf": [
         {
           "$ref": "#/$defs/ConnectionWord"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ConnectorGrantId": {
+      "description": "A Claude connector grant's id (a UUID, made by the server).",
+      "type": "string"
+    },
+    "ConnectorGrantStatus": {
+      "enum": [
+        "issued",
+        "active",
+        "expired",
+        "revoked"
+      ],
+      "type": "string",
+      "x-labels": {
+        "active": "Connected",
+        "expired": "Expired",
+        "issued": "Waiting for Claude",
+        "revoked": "Revoked"
+      }
+    },
+    "ConnectorGrantStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConnectorGrantStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ConnectorGrantView": {
+      "description": "One grant: the person's yes to one client, as the web app lists it.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "client": {
+          "description": "The client's name as the person saw it when they said yes, such as `Claude`.",
+          "type": "string"
+        },
+        "connected_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the client first used the grant's code."
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/ConnectorGrantId"
+        },
+        "last_used_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the client last called a tool (to the minute)."
+        },
+        "redirect_host": {
+          "description": "The host the client's sign-in returned to, such as `claude.ai`.",
+          "type": "string"
+        },
+        "revoked_why": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectorRevokedWhyOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ConnectorGrantStatusOrUnknown"
+        }
+      },
+      "required": [
+        "id",
+        "client",
+        "redirect_host",
+        "status",
+        "created_at",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ConnectorGrantViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "client": {
+          "description": "The client's name as the person saw it when they said yes, such as `Claude`.",
+          "type": "string"
+        },
+        "connected_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the client first used the grant's code."
+        },
+        "created_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/ConnectorGrantId"
+        },
+        "last_used_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the client last called a tool (to the minute)."
+        },
+        "redirect_host": {
+          "description": "The host the client's sign-in returned to, such as `claude.ai`.",
+          "type": "string"
+        },
+        "revoked_why": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectorRevokedWhyOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "status": {
+          "$ref": "#/$defs/ConnectorGrantStatusOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "client",
+        "redirect_host",
+        "status",
+        "created_at",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ConnectorGrantsAnswer": {
+      "description": "`GET /v0/connector/grants`: the signed-in person's grants, newest first.",
+      "properties": {
+        "connector_url": {
+          "description": "The URL to paste into claude.ai's \"Add custom connector\".",
+          "type": "string"
+        },
+        "grants": {
+          "items": {
+            "$ref": "#/$defs/ConnectorGrantView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "connector_url",
+        "grants"
+      ],
+      "type": "object"
+    },
+    "ConnectorRevokedWhy": {
+      "enum": [
+        "person",
+        "code_reused",
+        "refresh_reused"
+      ],
+      "type": "string",
+      "x-labels": {
+        "code_reused": "Its authorization code was used twice",
+        "person": "Revoked by its person",
+        "refresh_reused": "An old refresh token was used again"
+      }
+    },
+    "ConnectorRevokedWhyOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConnectorRevokedWhy"
         },
         {
           "type": "string"
@@ -6728,6 +6950,11 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "PlacesInput": {
+      "additionalProperties": false,
+      "description": "`sync_places`: no input.",
+      "type": "object"
+    },
     "PlanStepView": {
       "description": "One step of a session's saved plan.",
       "properties": {
@@ -7908,6 +8135,19 @@
       ],
       "type": "object"
     },
+    "ProjectsInput": {
+      "additionalProperties": false,
+      "description": "`sync_projects`.",
+      "properties": {
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "team"
+      ],
+      "type": "object"
+    },
     "ReadOnlyPlace": {
       "description": "One place of another project this session may read.",
       "properties": {
@@ -8013,6 +8253,231 @@
       },
       "required": [
         "session"
+      ],
+      "type": "object"
+    },
+    "RemoteAnswerInput": {
+      "additionalProperties": false,
+      "description": "`sync_answer`.",
+      "properties": {
+        "answer": {
+          "type": "string"
+        },
+        "message": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "team",
+        "repository",
+        "message",
+        "answer"
+      ],
+      "type": "object"
+    },
+    "RemoteBoardInput": {
+      "additionalProperties": false,
+      "description": "`sync_board` and `sync_notes`: one repository of one team.",
+      "properties": {
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "team",
+        "repository"
+      ],
+      "type": "object"
+    },
+    "RemoteFileHistoryInput": {
+      "additionalProperties": false,
+      "description": "`sync_file_history`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "team",
+        "project",
+        "path"
+      ],
+      "type": "object"
+    },
+    "RemoteFileRead": {
+      "description": "What `sync_file_read` answers.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ProjectFileView"
+        },
+        "text": {
+          "type": "string"
+        },
+        "version": {
+          "description": "The version read.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file",
+        "version",
+        "text"
+      ],
+      "type": "object"
+    },
+    "RemoteFileReadInput": {
+      "additionalProperties": false,
+      "description": "`sync_file_read`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        },
+        "version": {
+          "description": "A version from sync_file_history. Default: the newest.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "team",
+        "project",
+        "path"
+      ],
+      "type": "object"
+    },
+    "RemoteFileWriteInput": {
+      "additionalProperties": false,
+      "description": "`sync_file_write`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "seen_version": {
+          "description": "The `version` from your last read of this file. Leave out only for a new file.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "team",
+        "project",
+        "path",
+        "text"
+      ],
+      "type": "object"
+    },
+    "RemoteFilesListInput": {
+      "additionalProperties": false,
+      "description": "`sync_files_list`.",
+      "properties": {
+        "prefix": {
+          "description": "Only paths that start with this. Example: \"plans/\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "team",
+        "project"
+      ],
+      "type": "object"
+    },
+    "RemoteMessageInput": {
+      "additionalProperties": false,
+      "description": "`sync_message`. At most one of `to_item` and `to_session`; neither: everyone.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "due_in_minutes": {
+          "description": "For a question: how long the answer may take.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/MessageKind"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        },
+        "to_item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to_session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "team",
+        "repository",
+        "kind",
+        "body"
       ],
       "type": "object"
     },
@@ -10487,6 +10952,92 @@
       ]
     },
     {
+      "list": "connector_grant_state",
+      "type": "ConnectorGrantState",
+      "words": [
+        {
+          "label": "Waiting for Claude",
+          "word": "issued"
+        },
+        {
+          "label": "Connected",
+          "word": "active"
+        },
+        {
+          "label": "Revoked",
+          "word": "revoked"
+        }
+      ]
+    },
+    {
+      "list": "connector_revoked_why",
+      "type": "ConnectorRevokedWhy",
+      "words": [
+        {
+          "label": "Revoked by its person",
+          "word": "person"
+        },
+        {
+          "label": "Its authorization code was used twice",
+          "word": "code_reused"
+        },
+        {
+          "label": "An old refresh token was used again",
+          "word": "refresh_reused"
+        }
+      ]
+    },
+    {
+      "list": "connector_grant_status",
+      "type": "ConnectorGrantStatus",
+      "words": [
+        {
+          "label": "Waiting for Claude",
+          "word": "issued"
+        },
+        {
+          "label": "Connected",
+          "word": "active"
+        },
+        {
+          "label": "Expired",
+          "word": "expired"
+        },
+        {
+          "label": "Revoked",
+          "word": "revoked"
+        }
+      ]
+    },
+    {
+      "list": "connector_client_kind",
+      "type": "ConnectorClientKind",
+      "words": [
+        {
+          "label": "Registered",
+          "word": "registered"
+        },
+        {
+          "label": "Metadata document",
+          "word": "metadata_document"
+        }
+      ]
+    },
+    {
+      "list": "connector_token_kind",
+      "type": "ConnectorTokenKind",
+      "words": [
+        {
+          "label": "Access token",
+          "word": "access"
+        },
+        {
+          "label": "Refresh token",
+          "word": "refresh"
+        }
+      ]
+    },
+    {
       "list": "home",
       "type": "Home",
       "words": [
@@ -11757,6 +12308,10 @@
           "word": "revoke_cloud_key"
         },
         {
+          "label": "Disconnect",
+          "word": "revoke_connector_grant"
+        },
+        {
           "label": "Let it merge",
           "word": "override_gate"
         },
@@ -12349,6 +12904,68 @@
       ]
     }
   ],
+  "remote_tools": [
+    {
+      "answer": "MeAnswer",
+      "description": "Your teams and their repositories: the team and repository ids the other tools take.",
+      "input": "PlacesInput",
+      "name": "sync_places"
+    },
+    {
+      "answer": "Board",
+      "description": "Ready items, live claims and your open questions.",
+      "input": "RemoteBoardInput",
+      "name": "sync_board"
+    },
+    {
+      "answer": "MessageViewAnswer",
+      "description": "Tell or ask whoever holds an item, one session, or everyone.",
+      "input": "RemoteMessageInput",
+      "name": "sync_message"
+    },
+    {
+      "answer": "MessageViewAnswer",
+      "description": "Answer a question sent to you.",
+      "input": "RemoteAnswerInput",
+      "name": "sync_answer"
+    },
+    {
+      "answer": "NotesAnswer",
+      "description": "The repository's notes: accepted ones go into every briefing; suggested ones wait for a person.",
+      "input": "RemoteBoardInput",
+      "name": "sync_notes"
+    },
+    {
+      "answer": "ProjectsAnswer",
+      "description": "The team's projects: plans, documents and scripts kept outside git, and the repositories in each.",
+      "input": "ProjectsInput",
+      "name": "sync_projects"
+    },
+    {
+      "answer": "ProjectFilesAnswer",
+      "description": "List one project's files. Paths under personal/ are only yours.",
+      "input": "RemoteFilesListInput",
+      "name": "sync_files_list"
+    },
+    {
+      "answer": "RemoteFileRead",
+      "description": "Read one project file as text. Returns its `version`, which you pass to sync_file_write as `seen_version`.",
+      "input": "RemoteFileReadInput",
+      "name": "sync_file_read"
+    },
+    {
+      "answer": "ProjectFileWrittenAnswer",
+      "description": "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Save plans as personal/plans/<name>.md.",
+      "input": "RemoteFileWriteInput",
+      "name": "sync_file_write"
+    },
+    {
+      "answer": "ProjectFileVersionsAnswer",
+      "description": "The saved versions of one project file, newest first. Read an older one with sync_file_read and its `version`.",
+      "input": "RemoteFileHistoryInput",
+      "name": "sync_file_history"
+    }
+  ],
   "routes": [
     {
       "answer": "VersionView",
@@ -12700,6 +13317,22 @@
       "method": "GET",
       "name": "me",
       "path": "/v0/me",
+      "request": null
+    },
+    {
+      "answer": "ConnectorGrantsAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "connector_grants",
+      "path": "/v0/connector/grants",
+      "request": null
+    },
+    {
+      "answer": "ConnectorGrantViewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "connector_grant_revoke",
+      "path": "/v0/connector/grants/{grant}/revoke",
       "request": null
     },
     {

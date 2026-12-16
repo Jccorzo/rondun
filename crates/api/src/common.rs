@@ -69,6 +69,8 @@ ids! {
     /// One attempt to save a project file (a UUID, made by the caller): a retry sends the same id
     /// and gets the same answer.
     FileWriteId,
+    /// A Claude connector grant's id (a UUID, made by the server).
+    ConnectorGrantId,
     /// A shortcut's id (a UUID, made by the person's browser, app or command).
     ShortcutId,
 }

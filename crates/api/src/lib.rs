@@ -8,6 +8,7 @@
 //! [`schema::document`] and [`examples::all`] to `contract/`.
 
 pub mod common;
+pub mod connector;
 pub mod error;
 pub mod examples;
 pub mod feed;

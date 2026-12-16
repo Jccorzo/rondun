@@ -22,6 +22,7 @@
 pub mod actions;
 pub mod checkpoint;
 pub mod claim;
+pub mod connector;
 pub mod fence;
 pub mod github;
 pub mod handoff;
@@ -160,6 +161,11 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<people::MachineState>(),
         info::<people::CloudKeyState>(),
         info::<people::CloudKeyStatus>(),
+        info::<connector::GrantState>(),
+        info::<connector::RevokedWhy>(),
+        info::<connector::GrantStatus>(),
+        info::<connector::ClientKind>(),
+        info::<connector::TokenKind>(),
         info::<repository::Home>(),
         info::<repository::Watching>(),
         info::<repository::Overlap>(),

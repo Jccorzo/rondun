@@ -1,0 +1,16 @@
+{
+  "actions": [
+    {
+      "action": "revoke_connector_grant",
+      "allowed": true
+    }
+  ],
+  "client": "Claude",
+  "connected_at": null,
+  "created_at": 1797163200000,
+  "id": "c0aa0000-0000-4000-8000-000000000001",
+  "last_used_at": null,
+  "redirect_host": "claude.ai",
+  "server_time": 1797163200000,
+  "status": "issued"
+}

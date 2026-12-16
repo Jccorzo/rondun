@@ -1,0 +1,258 @@
+//! The Claude connector: the team server's MCP endpoint, which a person adds to claude.ai under
+//! Connectors, signs in to with OAuth, and then reaches from Claude's chats, cloud sessions and
+//! desktop app. Its states and moves are `rules::connector`.
+//!
+//! Here: the web app's view of a person's grants, and the remote tools. The remote tools have no
+//! session handle (claude.ai doesn't run a rondun session): each names the team and repository or
+//! project it acts on, as `sync_places` lists them, and acts for the signed-in person as an agent.
+//! Their names, descriptions and answers are the local tools' where the meaning is the same.
+
+use crate::common::*;
+use crate::mcp::{Tool, descriptions};
+use crate::project::ProjectFileView;
+use crate::views::ActionView;
+use crate::word::{OpenWord, Word};
+use rules::connector::{GrantStatus, RevokedWhy};
+use rules::message::MessageKind;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The MCP endpoint's path on the team server; the URL a person pastes is the server's public
+/// address followed by this.
+pub const MCP_PATH: &str = "/mcp";
+
+/// One grant: the person's yes to one client, as the web app lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectorGrantView {
+    pub id: ConnectorGrantId,
+    /// The client's name as the person saw it when they said yes, such as `Claude`.
+    pub client: String,
+    /// The host the client's sign-in returned to, such as `claude.ai`.
+    pub redirect_host: String,
+    pub status: OpenWord<GrantStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_why: Option<OpenWord<RevokedWhy>>,
+    pub created_at: Time,
+    /// When the client first used the grant's code.
+    pub connected_at: Option<Time>,
+    /// When the client last called a tool (to the minute).
+    pub last_used_at: Option<Time>,
+    pub actions: Vec<ActionView>,
+}
+
+/// `GET /v0/connector/grants`: the signed-in person's grants, newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectorGrantsAnswer {
+    pub server_time: Time,
+    /// The URL to paste into claude.ai's "Add custom connector".
+    pub connector_url: String,
+    pub grants: Vec<ConnectorGrantView>,
+}
+
+// ---- Remote tools ----
+
+/// The connector's tools. Each acts for the signed-in person, who must still be a member of the
+/// team it names: that is read again on every call.
+pub const REMOTE_TOOLS: &[Tool] = &[
+    Tool {
+        name: "sync_places",
+        description: "Your teams and their repositories: the team and repository ids the other tools take.",
+        input: "PlacesInput",
+        answer: "MeAnswer",
+    },
+    Tool {
+        name: "sync_board",
+        description: descriptions::BOARD,
+        input: "RemoteBoardInput",
+        answer: "Board",
+    },
+    Tool {
+        name: "sync_message",
+        description: descriptions::MESSAGE,
+        input: "RemoteMessageInput",
+        answer: "MessageViewAnswer",
+    },
+    Tool {
+        name: "sync_answer",
+        description: descriptions::ANSWER,
+        input: "RemoteAnswerInput",
+        answer: "MessageViewAnswer",
+    },
+    Tool {
+        name: "sync_notes",
+        description: "The repository's notes: accepted ones go into every briefing; suggested ones wait for a person.",
+        input: "RemoteBoardInput",
+        answer: "NotesAnswer",
+    },
+    Tool {
+        name: "sync_projects",
+        description: "The team's projects: plans, documents and scripts kept outside git, and the repositories in each.",
+        input: "ProjectsInput",
+        answer: "ProjectsAnswer",
+    },
+    Tool {
+        name: "sync_files_list",
+        description: "List one project's files. Paths under personal/ are only yours.",
+        input: "RemoteFilesListInput",
+        answer: "ProjectFilesAnswer",
+    },
+    Tool {
+        name: "sync_file_read",
+        description: "Read one project file as text. Returns its `version`, which you pass to sync_file_write as `seen_version`.",
+        input: "RemoteFileReadInput",
+        answer: "RemoteFileRead",
+    },
+    Tool {
+        name: "sync_file_write",
+        description: descriptions::FILE_WRITE_REMOTE,
+        input: "RemoteFileWriteInput",
+        answer: "ProjectFileWrittenAnswer",
+    },
+    Tool {
+        name: "sync_file_history",
+        description: "The saved versions of one project file, newest first. Read an older one with sync_file_read and its `version`.",
+        input: "RemoteFileHistoryInput",
+        answer: "ProjectFileVersionsAnswer",
+    },
+];
+
+/// `sync_places`: no input.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlacesInput {}
+
+/// `sync_board` and `sync_notes`: one repository of one team.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteBoardInput {
+    pub team: TeamId,
+    pub repository: RepositoryId,
+}
+
+/// `sync_message`. At most one of `to_item` and `to_session`; neither: everyone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteMessageInput {
+    pub team: TeamId,
+    pub repository: RepositoryId,
+    pub kind: Word<MessageKind>,
+    pub to_item: Option<ItemId>,
+    pub to_session: Option<SessionId>,
+    pub body: String,
+    /// For a question: how long the answer may take.
+    pub due_in_minutes: Option<u32>,
+}
+
+/// `sync_answer`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteAnswerInput {
+    pub team: TeamId,
+    pub repository: RepositoryId,
+    pub message: MessageId,
+    pub answer: String,
+}
+
+/// `sync_projects`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectsInput {
+    pub team: TeamId,
+}
+
+/// `sync_files_list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteFilesListInput {
+    pub team: TeamId,
+    pub project: ProjectId,
+    /// Only paths that start with this. Example: "plans/".
+    pub prefix: Option<String>,
+}
+
+/// `sync_file_read`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteFileReadInput {
+    pub team: TeamId,
+    pub project: ProjectId,
+    pub path: String,
+    /// A version from sync_file_history. Default: the newest.
+    pub version: Option<i64>,
+}
+
+/// What `sync_file_read` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoteFileRead {
+    pub file: ProjectFileView,
+    /// The version read.
+    pub version: i64,
+    pub text: String,
+}
+
+/// `sync_file_write`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteFileWriteInput {
+    pub team: TeamId,
+    pub project: ProjectId,
+    pub path: String,
+    pub text: String,
+    /// The `version` from your last read of this file. Leave out only for a new file.
+    pub seen_version: Option<i64>,
+}
+
+/// `sync_file_history`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteFileHistoryInput {
+    pub team: TeamId,
+    pub project: ProjectId,
+    pub path: String,
+}
+
+/// The input schema of a remote tool, for MCP's `tools/list`.
+pub fn remote_input_schema(tool: &str) -> Option<serde_json::Value> {
+    fn s<T: JsonSchema>() -> serde_json::Value {
+        serde_json::to_value(schemars::schema_for!(T)).expect("schema to JSON")
+    }
+    Some(match tool {
+        "sync_places" => s::<PlacesInput>(),
+        "sync_board" | "sync_notes" => s::<RemoteBoardInput>(),
+        "sync_message" => s::<RemoteMessageInput>(),
+        "sync_answer" => s::<RemoteAnswerInput>(),
+        "sync_projects" => s::<ProjectsInput>(),
+        "sync_files_list" => s::<RemoteFilesListInput>(),
+        "sync_file_read" => s::<RemoteFileReadInput>(),
+        "sync_file_write" => s::<RemoteFileWriteInput>(),
+        "sync_file_history" => s::<RemoteFileHistoryInput>(),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_remote_tool_has_an_input_schema_without_a_session() {
+        for tool in REMOTE_TOOLS {
+            let schema = remote_input_schema(tool.name).unwrap_or_else(|| panic!("{}", tool.name));
+            assert_eq!(schema["type"], "object", "{}", tool.name);
+            let required = schema["required"].as_array().cloned().unwrap_or_default();
+            assert!(!required.iter().any(|r| r == "session"), "{}", tool.name);
+            assert!(tool.name.starts_with("sync_"));
+        }
+    }
+
+    #[test]
+    fn a_tool_on_both_servers_has_one_description() {
+        for remote in REMOTE_TOOLS {
+            if let Some(local) = crate::mcp::TOOLS.iter().find(|t| t.name == remote.name)
+                && local.answer == remote.answer
+            {
+                assert_eq!(local.description, remote.description, "{}", remote.name);
+            }
+        }
+    }
+}
