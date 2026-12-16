@@ -46,6 +46,7 @@ const FOLDER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 const FOLDER_OPEN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4.5a1.4 1.4 0 0 1 1.4-1.4h2.5l1.3 1.4h4.2a1.4 1.4 0 0 1 1.4 1.4V7H3.6l-1.4 4.8V4.5Z"/><path d="M2.2 11.8 3.6 7h10.2l-1.3 4.8a1.2 1.2 0 0 1-1.2.9H3.4a1.2 1.2 0 0 1-1.2-.9Z"/></svg>"##;
 const PROVIDERS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="4.5" r="1.6"/><circle cx="12" cy="4.5" r="1.6"/><circle cx="8" cy="12" r="1.6"/><path d="M5.3 5.6 7 10.6M10.7 5.6 9 10.6M5.6 4.5h4.8"/></svg>"##;
 const SETTINGS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h1.5M7 4.5h6.5M2.5 8H9M12 8h1.5M2.5 11.5H5M8 11.5h5.5"/><circle cx="5.5" cy="4.5" r="1.4"/><circle cx="10.5" cy="8" r="1.4"/><circle cx="6.5" cy="11.5" r="1.4"/></svg>"##;
+const PLANS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4.2 3.8 5.4 5.8 3.2"/><path d="M8 4.4h5.4"/><path d="M2.6 8.2 3.8 9.4 5.8 7.2"/><path d="M8 8.4h5.4"/><circle cx="4.1" cy="12.3" r="1.2" opacity="0.55"/><path d="M8 12.4h5.4" opacity="0.55"/></svg>"##;
 const DOCS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.2h5.2L12.8 5.8v8a1.2 1.2 0 0 1-1.2 1.2H4A1.2 1.2 0 0 1 2.8 13.8V3.4A1.2 1.2 0 0 1 4 2.2Z"/><path d="M9 2.4V6h3.6"/><path d="M5.5 8.6h5M5.5 11.2h3.4"/></svg>"##;
 const SHORTCUT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5 12.5 3.5"/><path d="M8.5 3.5h4v4"/><path d="M12 9.2v2.6a1.4 1.4 0 0 1-1.4 1.4H4.2a1.4 1.4 0 0 1-1.4-1.4V5.4A1.4 1.4 0 0 1 4.2 4h2.6"/></svg>"##;
 const WORKSPACES_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"/><path d="M2.6 8h10.8"/><path d="M8 2.4c1.6 1.7 2.4 3.6 2.4 5.6S9.6 11.9 8 13.6C6.4 11.9 5.6 10 5.6 8S6.4 4.1 8 2.4Z"/></svg>"##;
@@ -297,6 +298,7 @@ impl RenderOnce for UiIcon {
             "folder-open" => Some(FOLDER_OPEN_SVG),
             "providers" => Some(PROVIDERS_SVG),
             "settings" => Some(SETTINGS_SVG),
+            "plans" => Some(PLANS_SVG),
             "file" | "docs" => Some(DOCS_SVG),
             "shortcut" | "external" => Some(SHORTCUT_SVG),
             "workspaces" | "building" => Some(WORKSPACES_SVG),

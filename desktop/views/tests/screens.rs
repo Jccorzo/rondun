@@ -318,6 +318,44 @@ fn history() {
     check("history", scenes::history(), &[]);
 }
 
+fn plans() {
+    let scene = scenes::plans();
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Plans(p) = screen else {
+        panic!("the Plans screen");
+    };
+    let titles: Vec<&str> = p.groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(titles, ["Needs you", "In progress", "Not started", "Done"]);
+    // The stopped session's plan is on top and offers Continue; a working one doesn't.
+    let first = &p.groups[0].rows[0];
+    assert!(first.can_continue);
+    assert_eq!(first.session.as_deref(), Some(testkit::core::STOPPED));
+    assert!(p.groups[1].rows.iter().all(|r| !r.can_continue));
+    check(
+        "plans",
+        scene,
+        &[
+            "Plans",
+            "Needs you, Checkout fails when the cart is empty, Claude Code, 3 of 6 steps done, shop",
+            "Not started, Q3 rollout, Written by hand, 0 of 6 steps done, shop",
+        ],
+    );
+}
+
+fn plans_by_provider() {
+    let scene = scenes::plans_by_provider();
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Plans(p) = screen else {
+        panic!("the Plans screen");
+    };
+    let titles: Vec<&str> = p.groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["Claude Code", "Antigravity", "Codex", "Written by hand"]
+    );
+    check("plans-by-provider", scene, &[]);
+}
+
 fn now_loop_warning() {
     let scene = scenes::now_loop_warning();
     let line = scene
@@ -786,6 +824,8 @@ const TESTS: &[(&str, fn())] = &[
     ("continue_waiting", continue_waiting),
     ("continued", continued),
     ("history", history),
+    ("plans", plans),
+    ("plans_by_provider", plans_by_provider),
     ("now_loop_warning", now_loop_warning),
     ("saved_week", saved_week),
     ("saved_empty", saved_empty),

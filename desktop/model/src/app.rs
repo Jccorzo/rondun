@@ -61,6 +61,8 @@ pub enum Section {
     #[default]
     Now,
     History,
+    /// Every plan of the workspace, from every provider.
+    Plans,
     /// Projects and project files on this computer.
     Files,
     /// Coding providers connected to rondun.
@@ -162,6 +164,7 @@ pub enum Target {
     Restore(ProjectFileId),
     /// Per-session plan progress and live project usage.
     SessionsSummary,
+    Plans,
     /// Full saved plan of an opened session.
     SessionPlan(SessionId),
     /// Live project workspace access and file touches of an opened session.
@@ -432,6 +435,12 @@ pub enum Msg {
         file: ProjectFileId,
         now: Millis,
     },
+    /// Opens a plan's file from the list of plans: its project in Projects, with the file open.
+    OpenPlanFile {
+        project: ProjectId,
+        file: ProjectFileId,
+        now: Millis,
+    },
     /// Opens a file directly in the full-screen reader (double-click on a file row).
     OpenFileFullScreen {
         project: ProjectId,
@@ -539,6 +548,7 @@ pub enum Msg {
     SetWorkTab(WorkTab),
     /// Switch Option C Project sub-tab (`Docs` | `Sessions` | `Repositories`).
     SetProjectTab(crate::files::ProjectTab),
+    SetPlansOrder(crate::plans::PlansOrder),
     /// Project file tree & search & file creation.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
@@ -758,6 +768,10 @@ pub struct AppModel {
     pub repositories: Load<RepositoriesAnswer>,
     pub boards: BTreeMap<RepositoryId, Load<Board>>,
     pub sessions_summary: Load<LocalSessionsSummary>,
+    /// Every plan on this machine, as the core listed them.
+    pub plans: Load<api::local::LocalPlans>,
+    /// How the Plans screen groups them.
+    pub plans_order: crate::plans::PlansOrder,
     pub order: Order,
     pub tray: Tray,
     pub reduce_motion: bool,
@@ -837,6 +851,8 @@ impl AppModel {
             repositories: Load::Idle,
             boards: BTreeMap::new(),
             sessions_summary: Load::Idle,
+            plans: Load::Idle,
+            plans_order: crate::plans::PlansOrder::default(),
             order: Order::default(),
             tray: Tray::default(),
             reduce_motion: false,
@@ -1242,6 +1258,11 @@ impl AppModel {
             None,
         );
         self.sessions_summary = std::mem::take(&mut self.sessions_summary).request(g, now);
+    }
+
+    fn read_plans(&mut self, out: &mut Vec<Out>, now: Millis) {
+        let g = self.ask(out, Target::Plans, "local_plans", &[], None);
+        self.plans = std::mem::take(&mut self.plans).request(g, now);
     }
 
     fn read_stops(&mut self, out: &mut Vec<Out>, now: Millis) {
@@ -1769,6 +1790,9 @@ impl AppModel {
                 self.read_repositories(&mut out, now);
                 self.read_projects(&mut out, now);
                 self.read_sessions_summary(&mut out, now);
+                if !self.plans.is_waiting() {
+                    self.read_plans(&mut out, now);
+                }
                 self.read_machine_settings(&mut out, now);
                 self.read_stops(&mut out, now);
                 // A list or history asked while the core was away was never answered.
@@ -1833,6 +1857,9 @@ impl AppModel {
                 self.read_board(&mut out, repository, now);
                 if !self.sessions_summary.is_waiting() {
                     self.read_sessions_summary(&mut out, now);
+                    if !self.plans.is_waiting() {
+                        self.read_plans(&mut out, now);
+                    }
                 }
                 if !self.stops.is_waiting() {
                     self.read_stops(&mut out, now);
@@ -1865,6 +1892,9 @@ impl AppModel {
                     }
                     if !self.sessions_summary.is_waiting() {
                         self.read_sessions_summary(&mut out, now);
+                        if !self.plans.is_waiting() {
+                            self.read_plans(&mut out, now);
+                        }
                     }
                     if !self.stops.is_waiting() {
                         self.read_stops(&mut out, now);
@@ -1890,6 +1920,9 @@ impl AppModel {
                 self.screen = Screen::Section(section);
                 if section == Section::Tools && !self.tools.is_waiting() {
                     self.read_tools(&mut out, now);
+                }
+                if section == Section::Plans && !self.plans.is_waiting() {
+                    self.read_plans(&mut out, now);
                 }
                 if matches!(section, Section::Tools | Section::Settings) {
                     // A sign-in made with the command shows when Providers or Settings opens.
@@ -2303,6 +2336,26 @@ impl AppModel {
                     self.read_content(&mut out, now);
                 }
             }
+            Msg::OpenPlanFile { project, file, now } => {
+                self.screen = Screen::Section(Section::Files);
+                self.files.open = Some(project.clone());
+                self.file_move_error = None;
+                self.confirm_delete_project = None;
+                self.delete_project_error = None;
+                self.read_files(&mut out, project.clone(), now);
+                self.files.history = Some(FileHistory {
+                    project,
+                    file,
+                    versions: Load::Idle,
+                    content: Load::Idle,
+                    tab: InspectorTab::Content,
+                    format: ContentFormat::Rendered,
+                    full_screen: false,
+                    restore: Act::Idle,
+                });
+                self.read_versions(&mut out, now);
+                self.read_content(&mut out, now);
+            }
             Msg::OpenFileFullScreen { project, file, now } => {
                 if let Some(h) = self
                     .files
@@ -2534,6 +2587,7 @@ impl AppModel {
             Msg::SetDemoPhase(phase) => self.ob_demo_phase = phase,
             Msg::ToggleOnboardingCli => self.ob_show_cli = !self.ob_show_cli,
             Msg::SetProjectTab(tab) => self.files.tab = tab,
+            Msg::SetPlansOrder(order) => self.plans_order = order,
             Msg::SetFilesViewMode(mode) => self.files.view_mode = mode,
             Msg::ToggleDir(dir) => {
                 if !self.files.collapsed_dirs.remove(&dir) {
@@ -3511,6 +3565,10 @@ impl AppModel {
                     };
                 }
             }
+            Target::Plans => {
+                let r = parse::<api::local::LocalPlans>(result).map_err(|(f, _)| f);
+                self.plans = std::mem::take(&mut self.plans).answer(id, r, now);
+            }
             Target::SessionsSummary => {
                 let r = parse::<LocalSessionsSummary>(result).map_err(|(f, _)| f);
                 self.sessions_summary =
@@ -3738,6 +3796,9 @@ impl AppModel {
                         self.read_projects(out, now);
                         self.read_repositories(out, now);
                         self.read_sessions_summary(out, now);
+                        if !self.plans.is_waiting() {
+                            self.read_plans(out, now);
+                        }
                     }
                     Err((f, _)) => {
                         self.delete_project_error = Some(f.message);
@@ -3757,6 +3818,9 @@ impl AppModel {
                     self.read_repositories(out, now);
                     self.read_projects(out, now);
                     self.read_sessions_summary(out, now);
+                    if !self.plans.is_waiting() {
+                        self.read_plans(out, now);
+                    }
                 }
                 Err((f, _)) => {
                     self.repo_manage_error = Some(f.message);

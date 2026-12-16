@@ -1726,6 +1726,13 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
             props.needs_you,
         ),
         (
+            "Plans",
+            "plans",
+            props.section == Section::Plans,
+            Action::ShowPlans,
+            0,
+        ),
+        (
             "Projects",
             "projects",
             props.section == Section::Files,
@@ -1809,7 +1816,7 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                 )
                 .child(UiIcon::muted("chevrons-up-down", 13.)),
         )
-        // Primary 4-item navigation
+        // Primary navigation
         .child(
             v_flex()
                 .px(px(10.))

@@ -79,6 +79,11 @@ fn connected_with_ledger(words: &[(&str, &str)], ledger: serde_json::Value) -> A
     );
     answer(
         &mut m,
+        &ask_for(&out, "/local/plans"),
+        serde_json::json!({"server_time": T0.0, "plans": []}),
+    );
+    answer(
+        &mut m,
         &ask_for(&out, "/local/settings"),
         serde_json::json!({
             "version": 1,

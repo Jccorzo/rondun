@@ -19,6 +19,7 @@ pub mod login;
 pub mod menu;
 pub mod notifications;
 pub mod now;
+pub mod plans;
 pub mod props;
 pub mod review;
 pub mod saved;

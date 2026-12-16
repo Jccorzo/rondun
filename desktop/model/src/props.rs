@@ -32,6 +32,9 @@ use crate::work::{
 pub enum Action {
     ShowNow,
     ShowHistory,
+    /// Every plan of the workspace, from every provider.
+    ShowPlans,
+    SetPlansOrder(crate::plans::PlansOrder),
     ShowTools,
     ShowSettings,
     LookForTools,
@@ -82,6 +85,7 @@ pub enum Action {
     /// A project's id and a file's id (single click: open in the side inspector).
     OpenFileHistory(String, String),
     /// A project's id and a file's id (double click: open in the full-screen reader).
+    OpenPlanFile(String, String),
     OpenFileFullScreen(String, String),
     /// Toggle full-screen mode for the currently selected file.
     SetFileFullScreen(bool),
@@ -220,6 +224,11 @@ impl Action {
                 section: Section::History,
                 now,
             },
+            Action::ShowPlans => Msg::Show {
+                section: Section::Plans,
+                now,
+            },
+            Action::SetPlansOrder(order) => Msg::SetPlansOrder(order),
             Action::ShowTools => Msg::Show {
                 section: Section::Tools,
                 now,
@@ -296,6 +305,11 @@ impl Action {
                 now,
             },
             Action::OpenFileHistory(p, f) => Msg::OpenFileHistory {
+                project: api::ProjectId::new(p),
+                file: api::ProjectFileId::new(f),
+                now,
+            },
+            Action::OpenPlanFile(p, f) => Msg::OpenPlanFile {
                 project: api::ProjectId::new(p),
                 file: api::ProjectFileId::new(f),
                 now,
@@ -792,7 +806,7 @@ fn format_workspace_line(
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
+pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     let age = (now - r.last_event_at).0.max(0) as f32;
     let head = (1.0 - age / LANE_SPAN.0 as f32).clamp(0.0, 1.0);
     let summary = m
@@ -1322,6 +1336,7 @@ pub enum ScreenProps {
     Welcome(WelcomeProps),
     Now(NowProps),
     History(HistoryProps),
+    Plans(crate::plans::PlansProps),
     Tools(ToolsProps),
     Review(ReviewProps),
     FirstSteps(FirstStepsProps),
@@ -1772,6 +1787,7 @@ impl AppModel {
             Screen::Welcome => ScreenProps::Welcome(self.onboarding_props(now)),
             Screen::Section(Section::Now) => ScreenProps::Now(self.now_props(now)),
             Screen::Section(Section::History) => ScreenProps::History(self.history_props(now)),
+            Screen::Section(Section::Plans) => ScreenProps::Plans(self.plans_props(now)),
             Screen::Section(Section::Tools) => ScreenProps::Tools(self.tools_props(now)),
             Screen::Section(Section::Files) => ScreenProps::Files(self.files_props(now)),
             Screen::Section(Section::Settings) => ScreenProps::Settings(self.settings_props(now)),

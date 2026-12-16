@@ -39,6 +39,8 @@ pub struct FakeFiles {
     pub repositories: Option<Vec<Value>>,
     /// Optional override for `POST /v0/local/continue/start` `(status, body)`.
     pub continue_start: Option<(u16, Value)>,
+    /// What `GET /v0/local/plans` lists.
+    pub plans: Vec<Value>,
 }
 
 /// The project folder's path in the scenes.
@@ -187,6 +189,9 @@ impl FakeFiles {
                     "folder": "/Users/ana/code/shop.continue-5e55-1"
                 }),
             ));
+        }
+        if method == api::Method::Get && path == "/v0/local/plans" {
+            return Some((200, json!({"server_time": now, "plans": self.plans})));
         }
         if method == api::Method::Get && path == "/v0/local/sessions/summary" {
             return Some((
@@ -851,6 +856,130 @@ pub fn now_files_need_you() -> Scene {
     s
 }
 
+/// One plan as the core lists it. `work` is the demo session on it (its last digit) and the
+/// step it is on; `agents` are the tools that wrote and carried it, the first one first.
+fn plan(
+    i: usize,
+    project: (&str, &str),
+    (path, title): (&str, &str),
+    steps: (u32, u32, u32),
+    work: (Option<u32>, Option<&str>),
+    agents: &[&str],
+    minutes_ago: i64,
+) -> Value {
+    let (session, current) = work;
+    json!({
+        "project": {"id": project.0, "name": project.1},
+        "file": format!("f11e0000-0000-4000-8000-{i:012}"),
+        "path": path,
+        "title": title,
+        "visibility": if path.starts_with("personal/") { "personal" } else { "team" },
+        "approved": session.map(|_| true),
+        "summary": {
+            "done": steps.0,
+            "in_progress": steps.1,
+            "pending": steps.2,
+            "dropped": 0,
+            "current_step": current
+        },
+        "session": session.map(|n| format!("5e55a1c0-0000-4000-8000-0000000000a{n}")),
+        "agents": agents,
+        "changed_at": api::examples::NOW.0 - minutes_ago * 60_000
+    })
+}
+
+/// Plans on a busy computer: seven plans from three tools and one written by hand, in two
+/// projects. The first is the stopped session's plan.
+pub fn plans() -> Scene {
+    let mut s = files_up_to_date();
+    let shop = (PROJECT, "shop");
+    let brand = ("9a0e0000-0000-4000-8000-000000000002", "brand");
+    let stopped = stopped_plan();
+    s.files.lock().unwrap().plans = vec![
+        plan(
+            5,
+            shop,
+            (&stopped, "Checkout fails when the cart is empty"),
+            (3, 1, 2),
+            (Some(1), Some("Wire retry backoff into webhook worker")),
+            &["claude-code"],
+            4,
+        ),
+        plan(
+            21,
+            shop,
+            ("plans/coupon-field.md", "Add a coupon field to the cart"),
+            (2, 1, 3),
+            (Some(3), Some("Validate the code on the server")),
+            &["claude-code", "antigravity"],
+            1,
+        ),
+        plan(
+            22,
+            shop,
+            (
+                "personal/plans/2026-05-02-speed-up-the-product-search.md",
+                "Speed up the product search",
+            ),
+            (1, 1, 4),
+            (Some(4), Some("Add the trigram index")),
+            &["claude-code"],
+            2,
+        ),
+        plan(
+            23,
+            shop,
+            ("plans/rename-price-helpers.md", "Rename the price helpers"),
+            (4, 0, 1),
+            (Some(2), None),
+            &["antigravity"],
+            31,
+        ),
+        plan(
+            24,
+            brand,
+            ("plans/tokens-v2.md", "Move the colour tokens to v2"),
+            (0, 0, 5),
+            (None, None),
+            &["codex"],
+            190,
+        ),
+        plan(
+            25,
+            shop,
+            ("plans/q3-rollout.md", "Q3 rollout"),
+            (0, 0, 6),
+            (None, None),
+            &[],
+            1500,
+        ),
+        plan(
+            26,
+            shop,
+            ("plans/stripe-webhook-retries.md", "Stripe webhook retries"),
+            (5, 0, 0),
+            (None, None),
+            &["codex", "claude-code"],
+            2900,
+        ),
+    ];
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Plans,
+        now,
+    });
+    s
+}
+
+/// Plans under the tool that wrote each one.
+pub fn plans_by_provider() -> Scene {
+    let mut s = plans();
+    s.send(Msg::SetPlansOrder(
+        desktop_model::plans::PlansOrder::ByProvider,
+    ));
+    s
+}
+
 /// Every scene, by the name its pictures get.
 pub fn all() -> Vec<(&'static str, Scene)> {
     vec![
@@ -873,6 +1002,8 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("continue-waiting", continue_waiting()),
         ("continued", continued()),
         ("history", history()),
+        ("plans", plans()),
+        ("plans-by-provider", plans_by_provider()),
         ("files-empty", files_empty()),
         ("files-up-to-date", files_up_to_date()),
         ("files-waiting", files_waiting()),

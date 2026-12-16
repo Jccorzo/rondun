@@ -6,7 +6,8 @@
 //! cargo run -p desktop-views --features test-support,hot-ui --example screens -- docs/screens
 //! ```
 //!
-//! With no argument the pictures go to `target/screens`.
+//! With no argument the pictures go to `target/screens`. A second argument draws only the
+//! scenes whose name starts with it: `-- docs/screens plans`.
 
 #[path = "../tests/scenes/mod.rs"]
 mod scenes;
@@ -35,7 +36,11 @@ fn main() {
         gpui_kit::init(cx);
         brand::init(cx);
     });
+    let only = std::env::args().nth(2);
     for (name, scene) in scenes::all() {
+        if only.as_deref().is_some_and(|o| !name.starts_with(o)) {
+            continue;
+        }
         let (shell, screen) = scene.props();
         let window: AnyWindowHandle = cx
             .open_window(
