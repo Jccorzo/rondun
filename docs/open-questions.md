@@ -625,12 +625,21 @@ R9. **Claude Code cloud pairs through the connector** (`rules::cloud_pair`,
     `/v0/cloud/sessions/{CLAUDE_CODE_REMOTE_SESSION_ID}/events` with the secret in a header.
     Open points:
     - Whether a cloud key reaches the sandbox is asked at the start (`GET /v0/cloud-key`: 401
-      means none). A key wins. With a key, sessions still don't reach the board: a cloud key has
-      no machine, so `batch` refuses it; only pairing puts a cloud session on the board today.
+      means none), unless the sandbox holds one in `RONDUN_CLOUD_KEY`. A key wins: nothing is
+      paired, and the same events go to the same route signed with the key (added by the proxy,
+      or sent as the bearer). The server takes them at once as the key's maker's, on the key's
+      repository, under a machine row of the cloud session's own.
     - The checkout's `origin` is assumed to be the sandbox's git proxy,
-      `http://…@127.0.0.1:<port>/git/<owner>/<name>`, read as `github.com/<owner>/<name>`
-      (`cloud_root_key`). Not seen in a real session yet; the owner's check confirms it. The
-      server then needs that repository in one of the person's teams.
+      `http://…@127.0.0.1:<port>/git/<owner>/<name>` (or `localhost`), read as
+      `github.com/<owner>/<name>` (`rules::cloud_pair::cloud_repository`). Anthropic's docs
+      (cloud-environments, security, claude-code-on-the-web; read 2026-12-16) describe the GitHub
+      proxy but give no remote form and no variable naming the repository, so none is used. The
+      form is the one the pairing work assumed, and the one a test in another of the owner's
+      projects uses (written in a web session); not seen in a session of rondun's yet: the
+      owner's check confirms it. Any other
+      form on the loopback address, a folder, or a host that isn't a domain is unknown: the
+      agent is told at the start, with the address, and nothing is sent. The server then needs
+      that repository in one of the person's teams (pairing) or to be the key's (a key).
     - Before an edit isn't sent (it would hold the edit up), and the outbox keeps at most 200
       events. A `SessionEnd` gets 1.5 seconds from Claude Code, so its send may be cut.
     - The secret is in the agent's context by design: one session, 30 minutes, one pairing.

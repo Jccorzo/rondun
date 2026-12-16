@@ -1,8 +1,13 @@
-//! A Claude Code cloud session that pairs through the connector (`rules::cloud_pair`).
+//! A Claude Code cloud session's events on the team board (`rules::cloud_pair`): signed with a
+//! cloud key when one reaches the server, else through pairing with the connector.
 //!
-//! Claude's proxy adds only network secrets to a hook's requests. When the sandbox has no cloud
-//! key (none in [`crate::net::CLOUD_KEY_VARIABLE`], and the proxy adds none: the team server
-//! answers 401 to [`probe`]), the session pairs instead:
+//! Every event that moves the session is queued and sent to one route, the cloud session events
+//! route, the same way in both cases; only the credential differs ([`Via`]):
+//!
+//! - **A cloud key.** In [`crate::net::CLOUD_KEY_VARIABLE`] (sent as the bearer), or added by the
+//!   cloud's proxy as a network secret (the team server answers [`probe`]). Nothing is paired: the
+//!   server takes the events at once as the key's maker's.
+//! - **Pairing**, when no key reaches the server (it answers 401 to [`probe`]):
 //!
 //! - at its start, the hook makes a secret, keeps it in `~/.rondun/cloud/pair-<session>` (mode
 //!   600, written whole, never changed after) and tells the agent to call `sync_pair` with it;
@@ -14,7 +19,11 @@
 //!   session (the pairing expired, was revoked, or another secret owns it) ends it: nothing more
 //!   is queued or sent.
 //!
-//! A cloud key, when there is one, wins: no secret is made, and nothing here runs.
+//! A cloud key, when there is one, wins: no secret is made, and nothing is paired.
+//!
+//! The repository is named by `rules::cloud_pair::cloud_repository`, so a cloud session and a
+//! laptop's clone land on one board; an address of a form it doesn't know is reported to the
+//! agent by the hook and nothing is sent.
 //!
 //! The environment's network access must allow the team server's host; only the person can do
 //! that, once per environment. When the sandbox's proxy refuses the host (a 403 that isn't the
@@ -43,16 +52,31 @@ pub const REQUEST_WAIT: Duration = Duration::from_secs(3);
 /// How long the lock on the state file is waited for.
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 
-/// One cloud session's pairing files.
+/// One cloud session's files: its queue and state, and its pairing secret when it pairs.
 #[derive(Clone, Debug)]
 pub struct Pairing {
     dir: PathBuf,
     session: String,
+    /// The cloud key the sandbox holds itself, sent as the bearer.
+    key: Option<String>,
+}
+
+/// How a cloud session's events are signed. Decided at its start, kept in the state file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    /// A cloud key: the sandbox's own, or one the cloud's proxy adds.
+    Key,
+    /// The pairing secret, and `sync_pair` through the connector.
+    Secret,
 }
 
 /// What `pair-<session>.state` holds: the events not yet taken, and what the server last said.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairFile {
+    /// How the events are signed; `None` until the session's start decided it.
+    #[serde(default)]
+    pub via: Option<Via>,
     #[serde(default)]
     pub queue: Vec<Change>,
     /// The server said the session is paired: the agent isn't asked again.
@@ -127,8 +151,7 @@ pub enum KeyProbe {
 }
 
 impl Pairing {
-    /// The pairing of this hook's session, when it runs in a Claude Code cloud sandbox with no
-    /// cloud key of its own.
+    /// This hook's session, when it runs in a Claude Code cloud sandbox.
     pub fn here(
         agent: Agent,
         folders: &Folders,
@@ -137,14 +160,31 @@ impl Pairing {
         if agent != Agent::ClaudeCode || var("CLAUDE_CODE_REMOTE").as_deref() != Some("true") {
             return None;
         }
-        if var(crate::net::CLOUD_KEY_VARIABLE).is_some_and(|k| !k.trim().is_empty()) {
-            return None;
-        }
+        let key = var(crate::net::CLOUD_KEY_VARIABLE)
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty());
         let session = var(SESSION_VARIABLE).filter(|s| session_id_ok(s))?;
         Some(Pairing {
             dir: folders.dot().join("cloud"),
             session,
+            key,
         })
+    }
+
+    /// How the session's events are signed, as far as it is decided: a key in the sandbox
+    /// decides at once; otherwise its start did, or an older start left a secret.
+    pub fn via(&self) -> Option<Via> {
+        if self.key.is_some() {
+            return Some(Via::Key);
+        }
+        self.load()
+            .via
+            .or_else(|| self.secret().map(|_| Via::Secret))
+    }
+
+    /// Whether the session's events are queued: its start decided how they are signed.
+    pub fn reports(&self) -> bool {
+        self.via().is_some()
     }
 
     pub fn session(&self) -> &str {
@@ -221,19 +261,29 @@ impl Pairing {
         })
     }
 
-    /// At a session's start: the lines for the agent. Asks the server whether a cloud key
-    /// reaches it first, unless the session has its secret already; with a key, nothing is made.
+    /// At a session's start: decides how its events are signed, and the lines for the agent.
+    /// A key in the sandbox decides at once. Else the server is asked whether a cloud key reaches
+    /// it, unless the session has its secret already; with a key, nothing is made or paired.
     /// When the host is blocked, the agent is asked, once, to have the person allow it.
     pub async fn start(&self, server_url: &str, now: Millis) -> Option<String> {
         let state = self.load();
-        if state.paired || state.ended {
+        if self.key.is_some() {
+            if state.via != Some(Via::Key) {
+                let _ = self.edit(|f| f.via = Some(Via::Key));
+            }
+            return None;
+        }
+        if state.paired || state.ended || state.via == Some(Via::Key) {
             return None;
         }
         let mut blocked = state.blocked;
         if self.secret().is_none() && state.may_send(now) {
             match probe(server_url).await {
                 KeyProbe::Key => {
-                    let _ = self.edit(|f| f.reached(true, false, now));
+                    let _ = self.edit(|f| {
+                        f.reached(true, false, now);
+                        f.via = Some(Via::Key);
+                    });
                     return None;
                 }
                 KeyProbe::Blocked => {
@@ -247,6 +297,7 @@ impl Pairing {
             }
         }
         let secret = self.make_secret().ok()?;
+        let _ = self.edit(|f| f.via = Some(Via::Secret));
         let mut lines = Vec::new();
         if blocked && !state.host_told {
             let host = host_of(server_url).unwrap_or_else(|| server_url.to_owned());
@@ -257,7 +308,9 @@ impl Pairing {
         Some(lines.join("\n\n"))
     }
 
-    /// Sends the queue, then settles it with the answer. Waits out [`PairFile::quiet_until`].
+    /// Sends the queue, signed as [`Pairing::via`] says, then settles it with the answer. Waits
+    /// out [`PairFile::quiet_until`]. `repository`: the key `rules::cloud_pair::cloud_repository`
+    /// named; an unknown one is never sent.
     pub async fn send(
         &self,
         server_url: &str,
@@ -265,19 +318,30 @@ impl Pairing {
         repository_name: &str,
         now: Millis,
     ) {
-        let Some(secret) = self.secret() else {
-            return;
+        let credential = match self.via() {
+            Some(Via::Key) => Credential {
+                bearer: self.key.as_deref(),
+                secret: None,
+            },
+            Some(Via::Secret) => match self.secret() {
+                Some(s) => Credential {
+                    bearer: None,
+                    secret: Some(s),
+                },
+                None => return,
+            },
+            None => return,
         };
         let state = self.load();
         if !state.may_send(now) || state.queue.is_empty() {
             return;
         }
         let req = CloudEventsRequest {
-            repository: cloud_root_key(repository),
+            repository: repository.to_owned(),
             repository_name: repository_name.to_owned(),
             changes: state.queue,
         };
-        let reply = post(server_url, &self.session, &secret, &req).await;
+        let reply = post(server_url, &self.session, &credential, &req).await;
         let _ = self.edit(|f| settle(f, &reply, now));
     }
 }
@@ -299,21 +363,6 @@ fn new_secret() -> String {
     }
     let digest = h.finalize();
     digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The repository's key as a laptop names it. A Claude Code cloud checkout's `origin` goes
-/// through the sandbox's git proxy (`http://…@127.0.0.1:<port>/git/<owner>/<name>`), which the
-/// key's cleaning gives as `127.0.0.1/git/<owner>/<name>`: that is `github.com/<owner>/<name>`.
-pub fn cloud_root_key(key: &str) -> String {
-    for host in ["127.0.0.1/git/", "localhost/git/"] {
-        if let Some(rest) = key.strip_prefix(host)
-            && rest.split('/').count() == 2
-            && !rest.split('/').any(str::is_empty)
-        {
-            return format!("github.com/{rest}");
-        }
-    }
-    key.to_owned()
 }
 
 /// What one sent queue's answer does to the state file. Only the changes the answer names leave
@@ -403,7 +452,7 @@ pub fn sends(event: HookEvent) -> bool {
 pub async fn probe(server_url: &str) -> KeyProbe {
     let route = api::routes::route("cloud_key_scope").expect("the route exists");
     let url = format!("{}{}", server_url.trim_end_matches('/'), route.path);
-    match request::<serde_json::Value>(reqwest::Method::GET, &url, None, None).await {
+    match request::<serde_json::Value>(reqwest::Method::GET, &url, &Credential::NONE, None).await {
         Sent::Blocked(_) => KeyProbe::Blocked,
         Sent::Answered(Reply::Done { .. }) => KeyProbe::Key,
         Sent::Answered(Reply::SignedOut) => KeyProbe::NoKey,
@@ -417,7 +466,7 @@ pub async fn probe(server_url: &str) -> KeyProbe {
 async fn request<T: serde::de::DeserializeOwned>(
     method: reqwest::Method,
     url: &str,
-    secret: Option<&str>,
+    credential: &Credential<'_>,
     body: Option<Vec<u8>>,
 ) -> Sent<T> {
     let http = match NetConfig::from_env().and_then(|c| http_client(&c)) {
@@ -428,8 +477,11 @@ async fn request<T: serde::de::DeserializeOwned>(
         .request(method, url)
         .header(VERSION_HEADER, api::THIS_VERSION)
         .timeout(REQUEST_WAIT);
-    if let Some(s) = secret {
-        req = req.header(PAIR_SECRET_HEADER, s);
+    if let Some(s) = &credential.secret {
+        req = req.header(PAIR_SECRET_HEADER, s.as_str());
+    }
+    if let Some(k) = credential.bearer {
+        req = req.bearer_auth(k);
     }
     if let Some(b) = body {
         req = req
@@ -456,10 +508,24 @@ async fn request<T: serde::de::DeserializeOwned>(
     Sent::Answered(sort(status, &bytes))
 }
 
+/// What a request carries: a cloud key the sandbox holds, or the pairing secret; neither when
+/// the cloud's proxy adds the key, or for the probe.
+struct Credential<'a> {
+    bearer: Option<&'a str>,
+    secret: Option<String>,
+}
+
+impl Credential<'_> {
+    const NONE: Credential<'static> = Credential {
+        bearer: None,
+        secret: None,
+    };
+}
+
 async fn post(
     server_url: &str,
     session: &str,
-    secret: &str,
+    credential: &Credential<'_>,
     req: &CloudEventsRequest,
 ) -> Sent<CloudEventsAnswer> {
     let route = api::routes::route("cloud_session_events").expect("the route exists");
@@ -471,7 +537,7 @@ async fn post(
     let Ok(body) = serde_json::to_vec(req) else {
         return Sent::Answered(Reply::NoAnswer("request body".into()));
     };
-    request(reqwest::Method::POST, &url, Some(secret), Some(body)).await
+    request(reqwest::Method::POST, &url, credential, Some(body)).await
 }
 
 #[cfg(test)]
@@ -532,14 +598,18 @@ mod tests {
         assert!(
             Pairing::here(Agent::ClaudeCode, &f, cloud(&[("CLAUDE_CODE_REMOTE", "")])).is_none()
         );
-        assert!(
-            Pairing::here(
-                Agent::ClaudeCode,
-                &f,
-                cloud(&[(crate::net::CLOUD_KEY_VARIABLE, "asc_x")])
-            )
-            .is_none()
-        );
+        // A key in the sandbox: the session reports with it, and never pairs.
+        let keyed = Pairing::here(
+            Agent::ClaudeCode,
+            &f,
+            cloud(&[(crate::net::CLOUD_KEY_VARIABLE, " asc_x ")]),
+        )
+        .unwrap();
+        assert_eq!(keyed.via(), Some(Via::Key));
+        assert_eq!(keyed.key.as_deref(), Some("asc_x"));
+        let plain = Pairing::here(Agent::ClaudeCode, &f, cloud(&[])).unwrap();
+        assert_eq!(plain.via(), None, "decided at the start");
+        assert!(!plain.reports());
         assert!(
             Pairing::here(Agent::ClaudeCode, &f, cloud(&[(SESSION_VARIABLE, "a/b")])).is_none()
         );
@@ -669,24 +739,6 @@ mod tests {
             host_of("http://127.0.0.1:8080/").as_deref(),
             Some("127.0.0.1")
         );
-    }
-
-    #[test]
-    fn a_cloud_checkouts_proxy_remote_names_the_github_repository() {
-        assert_eq!(
-            cloud_root_key("127.0.0.1/git/acme/shop"),
-            "github.com/acme/shop"
-        );
-        assert_eq!(
-            cloud_root_key("localhost/git/acme/shop"),
-            "github.com/acme/shop"
-        );
-        assert_eq!(
-            cloud_root_key("github.com/acme/shop"),
-            "github.com/acme/shop"
-        );
-        assert_eq!(cloud_root_key("127.0.0.1/git/acme"), "127.0.0.1/git/acme");
-        assert_eq!(cloud_root_key("path:/x/shop"), "path:/x/shop");
     }
 
     #[test]

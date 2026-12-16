@@ -8,9 +8,11 @@
 //! tool has its answer, except at a session's start, where the answer carries the line that
 //! says where the files are. That step has its own deadline, inside the time the tool gives.
 //!
-//! In a Claude Code cloud sandbox with no cloud key it also pairs the session through the
-//! connector (`local_core::cloud_pair`): at the start the agent is told to call `sync_pair`, and
-//! each event that moves the session is sent to the team server after the answer.
+//! In a Claude Code cloud sandbox it also puts the session on the team board
+//! (`local_core::cloud_pair`): each event that moves the session is sent to the team server after
+//! the answer, signed with a cloud key when one reaches the server; without one, the agent is told
+//! at the start to pair the session through the connector's `sync_pair`. A repository address of
+//! a form rondun doesn't know is said to the agent at the start, and nothing is sent.
 //!
 //! A fenced edit fails closed when the private socket is unavailable.
 //! Other events fail open: whatever goes wrong (no input, an input it can't read, no repository, a busy or
@@ -245,20 +247,37 @@ fn handle(
         session,
         clock,
     } = done;
-    // A Claude Code cloud session with no cloud key pairs through the connector: at its start the
-    // agent is told how; each event that moves the session is queued, and sent after the answer.
-    let pairing = folders.as_ref().and_then(|f| {
+    // A Claude Code cloud session: each event that moves it is queued, and sent after the
+    // answer, with a cloud key or, without one, once paired (the agent is told how at the start).
+    // Its repository is named as a laptop's clone is; an unknown address is said, never sent.
+    let cloud = folders.as_ref().and_then(|f| {
         let p = cloud_pair::Pairing::here(ev.agent, f, |n| std::env::var(n).ok())?;
         let url = local_core::config::server_url(f).ok().flatten()?;
         Some((p, url))
     });
+    let pairing = match cloud {
+        Some((p, url)) => match rules::cloud_pair::cloud_repository(&repo.root_key) {
+            rules::cloud_pair::CloudRepository::Named(key) => Some((p, url, key)),
+            rules::cloud_pair::CloudRepository::Unknown(address) => {
+                if ev.event == HookEvent::Start {
+                    let line = rules::cloud_pair::unknown_repository_instruction(&address);
+                    reply.context = Some(match reply.context.take() {
+                        Some(c) => format!("{c}\n\n{line}"),
+                        None => line,
+                    });
+                }
+                None
+            }
+        },
+        None => None,
+    };
     let runtime = || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .ok()
     };
-    if let Some((p, url)) = &pairing {
+    if let Some((p, url, _)) = &pairing {
         if ev.event == HookEvent::Start
             && let Some(rt) = runtime()
         {
@@ -271,7 +290,7 @@ fn handle(
             }
         }
         if cloud_pair::sends(ev.event)
-            && p.secret().is_some()
+            && p.reports()
             && let (Some(row), Some((at, seq))) = (&session, clock)
         {
             let _ = p.queue(cloud_pair::session_change(
@@ -306,17 +325,12 @@ fn handle(
     };
     files::at_event(&ev, &repo, &ids, carries, started, deadline, say);
     // After the tool has its answer and the files step: the queue goes to the team server.
-    if let Some((p, url)) = &pairing
+    if let Some((p, url, key)) = &pairing
         && cloud_pair::sends(ev.event)
         && let Some(rt) = runtime()
     {
         deadline.extend_to(Instant::now() + cloud_pair::REQUEST_WAIT + PAIR_MARGIN);
-        rt.block_on(p.send(
-            url,
-            &repo.root_key,
-            &repo.name,
-            local_core::daemon::system_now(),
-        ));
+        rt.block_on(p.send(url, key, &repo.name, local_core::daemon::system_now()));
     }
     Some(())
 }

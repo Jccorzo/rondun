@@ -20,6 +20,7 @@ struct Got {
     method: String,
     path: String,
     secret: Option<String>,
+    authorization: Option<String>,
     body: Value,
 }
 
@@ -47,7 +48,7 @@ impl Fake {
                 let mut parts = first.split_whitespace();
                 let method = parts.next().unwrap_or_default().to_owned();
                 let path = parts.next().unwrap_or_default().to_owned();
-                let (mut length, mut secret) = (0usize, None);
+                let (mut length, mut secret, mut authorization) = (0usize, None, None);
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
@@ -60,6 +61,8 @@ impl Fake {
                     }
                     if k == "rondun-pair-secret" {
                         secret = Some(v);
+                    } else if k == "authorization" {
+                        authorization = Some(v);
                     }
                 }
                 let mut body = vec![0; length];
@@ -69,6 +72,7 @@ impl Fake {
                     // A sandbox's proxy that doesn't allow the host: not the server's words.
                     (403, json!("Forbidden by the egress proxy"))
                 } else if path.starts_with("/v0/cloud-key") {
+                    let probe = if authorization.is_some() { 200 } else { probe };
                     (
                         probe,
                         if probe == 401 {
@@ -85,9 +89,13 @@ impl Fake {
                         .iter()
                         .map(|c| json!({"id": c["id"], "status": 202}))
                         .collect();
+                    // With a cloud key (added by the proxy, or sent by the hook) the session is
+                    // bound at once.
+                    let keyed = probe == 200 || authorization.is_some();
+                    let state = if keyed { "paired" } else { "pending" };
                     (
                         200,
-                        json!({"server_time": 0, "state": "pending", "results": results}),
+                        json!({"server_time": 0, "state": state, "results": results}),
                     )
                 } else {
                     (
@@ -99,6 +107,7 @@ impl Fake {
                     method,
                     path,
                     secret,
+                    authorization,
                     body,
                 });
                 let text = answer.to_string();
@@ -129,7 +138,11 @@ impl Fake {
 
 struct World {
     dir: PathBuf,
+    env: Vec<(String, String)>,
 }
+
+/// The sandbox's checkout: origin goes through its git proxy.
+const PROXY_ORIGIN: &str = "http://local_proxy@127.0.0.1:41917/git/acme/shop";
 
 fn git(top: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -145,21 +158,19 @@ fn git(top: &Path, args: &[&str]) {
 
 impl World {
     fn new() -> World {
+        World::with_origin(PROXY_ORIGIN)
+    }
+
+    fn with_origin(origin: &str) -> World {
         let dir = std::env::temp_dir().join(format!("rondun-hook-pair-{}", new_id()));
         std::fs::create_dir_all(dir.join("shop")).unwrap();
         std::fs::create_dir_all(dir.join("home/.rondun")).unwrap();
-        let w = World { dir };
+        let w = World {
+            dir,
+            env: Vec::new(),
+        };
         git(&w.repo(), &["init", "-q"]);
-        // The sandbox's checkout: origin goes through its git proxy.
-        git(
-            &w.repo(),
-            &[
-                "remote",
-                "add",
-                "origin",
-                "http://local_proxy@127.0.0.1:41917/git/acme/shop",
-            ],
-        );
+        git(&w.repo(), &["remote", "add", "origin", origin]);
         std::fs::write(w.repo().join("README.md"), "hi\n").unwrap();
         git(&w.repo(), &["add", "-A"]);
         git(&w.repo(), &["commit", "-q", "-m", "first"]);
@@ -202,6 +213,7 @@ impl World {
             .env("CLAUDE_CODE_REMOTE", "true")
             .env("CLAUDE_CODE_REMOTE_SESSION_ID", CLOUD_SESSION)
             .env("RONDUN_SERVER", url)
+            .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(
                 s.env
                     .iter()
@@ -267,15 +279,77 @@ fn a_session_without_a_key_is_told_to_pair_and_sends_its_events_with_the_secret(
     assert_eq!(std::fs::read_to_string(w.secret_file()).unwrap(), secret);
 }
 
+/// A network secret: the proxy adds the cloud key to every request for the host, so the probe is
+/// answered and the hook never sees the key. The session isn't paired, but its events go to the
+/// same route, without a secret, and count as the key's maker's.
 #[test]
-fn a_cloud_key_wins_and_nothing_is_paired() {
+fn a_cloud_key_from_the_proxy_wins_and_the_events_still_go() {
     let fake = Fake::start(200);
     let w = World::new();
     let out = w.send(&fake, "claude-code/session-start");
     assert!(!out.contains("sync_pair"), "{out}");
     assert!(!w.secret_file().exists());
     w.send(&fake, "claude-code/user-prompt-submit");
-    assert!(fake.events().is_empty(), "{:?}", fake.events());
+    let sent = fake.events();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    for g in &sent {
+        assert_eq!(g.secret, None, "no secret with a key");
+        assert_eq!(g.body["repository"], "github.com/acme/shop");
+    }
+    assert_eq!(sent[0].body["changes"][0]["event"], "start");
+    assert_eq!(sent[1].body["changes"][0]["event"], "prompt");
+    assert_eq!(sent[1].body["changes"].as_array().unwrap().len(), 1);
+    // Before an edit sends nothing, as when pairing.
+    w.send(&fake, "claude-code/pre-tool-use-edit");
+    assert_eq!(fake.events().len(), 2);
+}
+
+/// The key held in the sandbox itself (`RONDUN_CLOUD_KEY`): sent as the bearer, nothing paired.
+#[test]
+fn a_cloud_key_in_the_sandbox_is_sent_with_the_events() {
+    let fake = Fake::start(401);
+    let mut w = World::new();
+    w.env
+        .push(("RONDUN_CLOUD_KEY".into(), "asc_testkey".into()));
+    let out = w.send(&fake, "claude-code/session-start");
+    assert!(!out.contains("sync_pair"), "{out}");
+    assert!(!w.secret_file().exists());
+    w.send(&fake, "claude-code/stop");
+    let sent = fake.events();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    for g in &sent {
+        assert_eq!(g.authorization.as_deref(), Some("Bearer asc_testkey"));
+        assert_eq!(g.secret, None);
+    }
+    assert_eq!(sent[1].body["changes"][0]["event"], "turn_done");
+}
+
+/// An `origin` of a form rondun doesn't know: the agent is told, plainly, with the address; no
+/// pairing is offered and nothing is sent, so the session never joins another repository.
+#[test]
+fn an_unknown_proxy_address_is_reported_and_nothing_is_sent() {
+    for (fake, origin, address) in [
+        (
+            Fake::start(401),
+            "http://local_proxy@127.0.0.1:41917/repo/acme/shop",
+            "127.0.0.1/repo/acme/shop",
+        ),
+        (
+            Fake::start(200),
+            "http://local_proxy:tok@127.0.0.1:41917/git/acme",
+            "127.0.0.1/git/acme",
+        ),
+    ] {
+        let w = World::with_origin(origin);
+        let out = w.send(&fake, "claude-code/session-start");
+        assert!(out.contains("doesn't know"), "{out}");
+        assert!(out.contains(&format!("({address})")), "{out}");
+        assert!(!out.contains("tok@"), "no password is said: {out}");
+        assert!(!out.contains("sync_pair"), "{out}");
+        assert!(!w.secret_file().exists());
+        w.send(&fake, "claude-code/user-prompt-submit");
+        assert!(fake.events().is_empty(), "{:?}", fake.events());
+    }
 }
 
 fn told_count(out: &str, what: &str) -> usize {
