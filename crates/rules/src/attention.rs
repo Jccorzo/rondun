@@ -2,7 +2,7 @@
 //! the kind of card that asks for an answer, and which cards may be put aside and when one comes
 //! back. The desktop app draws these; it never decides a group, a card or an aside itself.
 
-use crate::session::SessionWord;
+use crate::session::{Agent, SessionWord};
 use crate::{ClosedList, Millis, closed_list};
 
 closed_list! {
@@ -221,6 +221,109 @@ pub fn sharing_line(project: &str, team: &str) -> String {
     format!("Sharing {project} with {team}")
 }
 
+// ---- Asking another provider to review a session's work ----
+
+/// Where "Ask <provider> to review" may show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewSpot {
+    /// On a session's card in the list.
+    Card,
+    /// In the pane of the session selected in the list.
+    Pane,
+}
+
+/// Whether a session whose card is `card` (`None`: it shows no card) offers a review at `spot`:
+/// the card of a session that waits for the person's next message, and the pane of a session
+/// of the person's own that waits for them or stopped. A teammate's session never does.
+pub fn offers_review(card: Option<Card>, spot: ReviewSpot) -> bool {
+    match spot {
+        ReviewSpot::Card => card == Some(Card::YourTurn),
+        ReviewSpot::Pane => matches!(card, Some(Card::YourTurn | Card::Stopped)),
+    }
+}
+
+/// The providers that may review a session of `own`: the ones ready on this machine, in the
+/// order given, without `own` and without repeats.
+pub fn reviewers(own: Option<Agent>, ready: impl IntoIterator<Item = Agent>) -> Vec<Agent> {
+    let mut out: Vec<Agent> = Vec::new();
+    for a in ready {
+        if Some(a) != own && !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// The button: "Ask Codex to review".
+pub fn review_label(reviewer: Agent) -> String {
+    format!("Ask {} to review", reviewer.label())
+}
+
+/// The first line of the brief, which also names the review session: "Review: Fix the login
+/// page".
+pub fn review_title(title: &str) -> String {
+    match title.trim() {
+        "" => "Review of a session's work".to_owned(),
+        t => format!("Review: {t}"),
+    }
+}
+
+/// Where the brief points the reviewer for the plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewPlan<'a> {
+    /// The plan the session keeps as a file, at this path.
+    Live(&'a str),
+    /// A copy of the plan saved with the checkpoint, at this path.
+    Copy(&'a str),
+    /// The session has no plan.
+    None,
+}
+
+/// What the brief of a review is made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewBrief<'a> {
+    /// The session's title.
+    pub title: &'a str,
+    /// The provider that did the work, as people read it ("Claude Code").
+    pub own: &'a str,
+    /// The path of the summary of the work, from the folder.
+    pub summary: &'a str,
+    pub plan: ReviewPlan<'a>,
+    /// The project file the findings go in (`reviews/<date>-<name>.md`).
+    pub file: &'a str,
+    /// Whether the reviewer was started in a mode that cannot edit files. When not, the brief
+    /// says so and asks it to keep to reading.
+    pub read_only: bool,
+    /// The words every agent gets about saving documents (`api::mcp::instructions::SAVE`).
+    pub save: &'a str,
+}
+
+/// The brief a reviewer starts with. Its first line is [`review_title`].
+pub fn review_brief(b: &ReviewBrief<'_>) -> String {
+    let plan = match b.plan {
+        ReviewPlan::Live(p) => format!(" Then read the plan at `{p}`."),
+        ReviewPlan::Copy(p) => format!(" Then read the plan in `{p}`."),
+        ReviewPlan::None => " The session had no plan.".to_owned(),
+    };
+    let read_only = if b.read_only {
+        ""
+    } else {
+        " rondun could not start you in a mode that cannot edit, so keep to reading yourself."
+    };
+    format!(
+        "{title}\n\n\
+You are asked to review the work {own} did in this folder. Read `{summary}` first.{plan} Then read the files it changed, as they are now in this folder.\n\n\
+Do not edit, create or delete any file in this repository, and do not commit.{read_only}\n\n\
+Write what you find as the project file `{file}` with sync_file_write: the most serious first, each with its file and line, what is wrong and why. If you find nothing wrong, say so in that file.\n\n\
+{save}",
+        title = review_title(b.title),
+        own = b.own,
+        summary = b.summary,
+        file = b.file,
+        save = b.save,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,5 +454,71 @@ mod tests {
         .mark();
         assert!(still_aside(&acme, None, &acme, at));
         assert!(!still_aside(&acme, None, &other, at));
+    }
+    #[test]
+    fn a_review_is_offered_on_your_turn_and_in_the_pane_of_a_stopped_session() {
+        let (on_card, in_pane) = (ReviewSpot::Card, ReviewSpot::Pane);
+        assert!(offers_review(Some(Card::YourTurn), on_card));
+        assert!(offers_review(Some(Card::YourTurn), in_pane));
+        assert!(offers_review(Some(Card::Stopped), in_pane));
+        assert!(!offers_review(Some(Card::Stopped), on_card));
+        for card in [
+            Some(Card::TakeOver),
+            Some(Card::PlanToApprove),
+            Some(Card::TwoVersions),
+            Some(Card::ShareOffer),
+            None,
+        ] {
+            assert!(!offers_review(card, on_card), "{card:?}");
+            assert!(!offers_review(card, in_pane), "{card:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_is_reviewed_by_another_ready_provider_in_plain_words() {
+        let ready = [Agent::Codex, Agent::ClaudeCode, Agent::Codex, Agent::Cursor];
+        assert_eq!(
+            reviewers(Some(Agent::ClaudeCode), ready),
+            vec![Agent::Codex, Agent::Cursor]
+        );
+        assert_eq!(
+            reviewers(Some(Agent::ClaudeCode), [Agent::ClaudeCode]),
+            vec![]
+        );
+        assert_eq!(review_label(Agent::Codex), "Ask Codex to review");
+        assert_eq!(review_label(Agent::Cursor), "Ask Grok Build to review");
+        assert_eq!(
+            review_title(" Fix the login page "),
+            "Review: Fix the login page"
+        );
+        assert_eq!(review_title(""), "Review of a session's work");
+    }
+
+    #[test]
+    fn the_brief_says_what_to_read_what_not_to_touch_and_where_to_write() {
+        let mut b = ReviewBrief {
+            title: "Fix the login page",
+            own: "Claude Code",
+            summary: ".rondun/review/summary.md",
+            plan: ReviewPlan::Copy(".rondun/review/plan.md"),
+            file: "reviews/2026-12-16-fix-the-login-page.md",
+            read_only: true,
+            save: "Save anything you write.",
+        };
+        let text = review_brief(&b);
+        assert!(text.starts_with("Review: Fix the login page\n\n"), "{text}");
+        assert!(text.contains("the work Claude Code did in this folder"));
+        assert!(text.contains("Read `.rondun/review/summary.md` first."));
+        assert!(text.contains("read the plan in `.rondun/review/plan.md`"));
+        assert!(text.contains("Do not edit, create or delete any file in this repository"));
+        assert!(text.contains("`reviews/2026-12-16-fix-the-login-page.md` with sync_file_write"));
+        assert!(text.contains("the most serious first, each with its file and line"));
+        assert!(text.ends_with("Save anything you write."));
+        assert!(!text.contains("could not start you"));
+        b.plan = ReviewPlan::None;
+        b.read_only = false;
+        let text = review_brief(&b);
+        assert!(text.contains("The session had no plan."));
+        assert!(text.contains("rondun could not start you in a mode that cannot edit"));
     }
 }

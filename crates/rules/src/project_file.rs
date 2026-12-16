@@ -460,6 +460,24 @@ pub fn plan_path(date: &str, name: &str) -> String {
     format!("personal/plans/{date}-{name}.md")
 }
 
+/// Where a review of a session's work is written: `reviews/<date>-<name>.md`, the session's
+/// title cleaned by [`crate::project::name_from`] (`work` when it has no letters) and cut to 40
+/// characters, so the result always passes [`check_path`].
+pub fn review_path(date: &str, title: &str) -> String {
+    let name = if title.chars().any(|c| c.is_ascii_alphanumeric()) {
+        crate::project::name_from(title)
+    } else {
+        "work".to_owned()
+    };
+    let name = cut(&name, 40).trim_end_matches('-');
+    let date: String = date
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '-')
+        .take(10)
+        .collect();
+    format!("reviews/{date}-{name}.md")
+}
+
 /// The folder of the saved plans: every path [`plan_path`] makes starts with it.
 pub const PLANS_FOLDER: &str = "personal/plans/";
 
@@ -2110,6 +2128,25 @@ mod tests {
             conflict_path("personal/plans/a.md", "cloud", at, |_| false),
             "personal/plans/a (conflict, cloud, 2026-12-13 1415).md"
         );
+    }
+
+    #[test]
+    fn review_paths_are_short_and_pass_check_path() {
+        let p = review_path(
+            "2026-12-16",
+            "Fix the login page so it shows the error, then the retry",
+        );
+        assert!(
+            p.starts_with("reviews/2026-12-16-fix-the-login-page"),
+            "{p}"
+        );
+        assert!(p.len() <= "reviews/2026-12-16-".len() + 40 + 3, "{p}");
+        assert!(check_path(&p).is_ok(), "{p}");
+        assert_eq!(
+            review_path("2026-12-16", "  "),
+            "reviews/2026-12-16-work.md"
+        );
+        assert!(check_path(&review_path("2026-12-16", "  ")).is_ok());
     }
 
     #[test]
