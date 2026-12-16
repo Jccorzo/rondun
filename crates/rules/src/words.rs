@@ -34,6 +34,7 @@ pub fn screen_words() -> Vec<ListInfo> {
         info::<crate::attention::Dot>(),
         info::<crate::attention::OthersWord>(),
         info::<crate::attention::AsideWord>(),
+        info::<crate::attention::TeamCopyAnswer>(),
         info::<crate::project_file::PlanApproval>(),
         info::<crate::project_file::CopyAnswer>(),
         info::<crate::fence::FenceSupport>(),
@@ -95,6 +96,6 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 32);
+        assert_eq!(screen_words().len(), 33);
     }
 }

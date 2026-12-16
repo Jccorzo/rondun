@@ -9247,7 +9247,8 @@
         "plan_to_approve",
         "two_versions",
         "share_offer",
-        "your_turn"
+        "your_turn",
+        "team_has_it"
       ],
       "type": "string",
       "x-labels": {
@@ -9255,6 +9256,7 @@
         "share_offer": "Share with the team?",
         "stopped": "Stopped",
         "take_over": "Can be taken over",
+        "team_has_it": "One of your teams has this repository",
         "two_versions": "Two versions",
         "your_turn": "Your turn"
       }
@@ -12105,6 +12107,10 @@
         {
           "label": "Your turn",
           "word": "your_turn"
+        },
+        {
+          "label": "One of your teams has this repository",
+          "word": "team_has_it"
         }
       ]
     },
@@ -12141,6 +12147,10 @@
         {
           "label": "Waiting for its person",
           "word": "waiting"
+        },
+        {
+          "label": "Stopped: paused by its person",
+          "word": "paused_by_person"
         }
       ]
     },
@@ -12179,6 +12189,20 @@
         {
           "label": "Undo",
           "word": "undo"
+        }
+      ]
+    },
+    {
+      "list": "team_copy_answer",
+      "type": "TeamCopyAnswer",
+      "words": [
+        {
+          "label": "Work on it in the team",
+          "word": "team"
+        },
+        {
+          "label": "Keep on this machine",
+          "word": "machine"
         }
       ]
     },
@@ -14824,6 +14848,7 @@
     "session_dot",
     "others_session_word",
     "aside_word",
+    "team_copy_answer",
     "plan_approval",
     "conflict_copy_answer",
     "fence_support",

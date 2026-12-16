@@ -2,7 +2,7 @@
 //! the kind of card that asks for an answer, and which cards may be put aside and when one comes
 //! back. The desktop app draws these; it never decides a group, a card or an aside itself.
 
-use crate::session::{Agent, SessionWord};
+use crate::session::{Agent, PauseReason, SessionWord};
 use crate::{ClosedList, Millis, closed_list};
 
 closed_list! {
@@ -28,6 +28,9 @@ closed_list! {
     pub enum OthersWord("others_session_word") {
         /// A teammate's agent ended its turn and waits for that teammate, not for the reader.
         Waiting = "waiting", "Waiting for its person",
+        /// A teammate's session that its own person paused (`PauseReason::Person`, whose
+        /// label "paused by you" is true only for that person).
+        PausedByPerson = "paused_by_person", "Stopped: paused by its person",
     }
 }
 
@@ -37,6 +40,21 @@ pub fn word_label(word: SessionWord, mine: bool) -> &'static str {
     match word {
         SessionWord::Waiting if !mine => OthersWord::Waiting.label(),
         w => w.label(),
+    }
+}
+
+/// A session's word with why it stopped, for the person who looks: "Working", "Waiting for its
+/// person", "Stopped: usage limit", "Stopped: paused by you" for the person's own session, and
+/// "Stopped: paused by its person" ([`OthersWord::PausedByPerson`]) for a teammate's. `pause`:
+/// the session's pause reason, shown only with the word `stopped`. The desktop and the web both
+/// show this, so neither builds the sentence itself.
+pub fn status_label(word: SessionWord, pause: Option<PauseReason>, mine: bool) -> String {
+    match (word, pause) {
+        (SessionWord::Stopped, Some(PauseReason::Person)) if !mine => {
+            OthersWord::PausedByPerson.label().to_owned()
+        }
+        (SessionWord::Stopped, Some(reason)) => format!("{}: {}", word.label(), reason.label()),
+        _ => word_label(word, mine).to_owned(),
     }
 }
 
@@ -80,7 +98,35 @@ closed_list! {
         ShareOffer = "share_offer", "Share with the team?",
         /// The agent ended its turn and waits for the person.
         YourTurn = "your_turn", "Your turn",
+        /// A repository new on this machine is one that a team of the person has already
+        /// (`moves::NewRepositoryStep::AskTeam`): work on it in that team, or keep it on this
+        /// machine. Asked once per repository; its answers are [`TeamCopyAnswer`].
+        TeamHasIt = "team_has_it", "One of your teams has this repository",
     }
+}
+
+closed_list! {
+    /// The answers of [`Card::TeamHasIt`]. The person's answer is kept on the machine with the
+    /// repository; once answered, the card is not asked again.
+    pub enum TeamCopyAnswer("team_copy_answer") {
+        /// Join the team's copy ([`work_in_team_label`] names the team on the button). The
+        /// repository joins that team; its past on this machine stays here.
+        Team = "team", "Work on it in the team",
+        /// The repository stays on this machine only; it does not go to the workspace either.
+        Machine = "machine", "Keep on this machine",
+    }
+}
+
+/// The question of [`Card::TeamHasIt`]: "Work on it in Acme?". When more than one team of the
+/// person has the repository, the card names the first of them by name; the person can join
+/// another from the repository's menu.
+pub fn team_copy_question(team: &str) -> String {
+    format!("Work on it in {team}?")
+}
+
+/// The button of [`TeamCopyAnswer::Team`]: "Work on it in Acme".
+pub fn work_in_team_label(team: &str) -> String {
+    format!("Work on it in {team}")
 }
 
 closed_list! {
@@ -117,7 +163,9 @@ impl Card {
     pub fn dot(self, word: SessionWord) -> Option<Dot> {
         match self {
             Card::Stopped | Card::TakeOver | Card::YourTurn => word_dot(word),
-            Card::PlanToApprove | Card::TwoVersions | Card::ShareOffer => Some(Dot::NeedsAnswer),
+            Card::PlanToApprove | Card::TwoVersions | Card::ShareOffer | Card::TeamHasIt => {
+                Some(Dot::NeedsAnswer)
+            }
         }
     }
 }
@@ -151,7 +199,7 @@ impl Card {
     /// answered (a stopped session of the person's own, two versions of a file).
     pub fn aside_word(self) -> Option<AsideWord> {
         match self {
-            Card::ShareOffer | Card::PlanToApprove => Some(AsideWord::NotNow),
+            Card::ShareOffer | Card::PlanToApprove | Card::TeamHasIt => Some(AsideWord::NotNow),
             Card::TakeOver => Some(AsideWord::LeaveIt),
             Card::YourTurn => Some(AsideWord::Clear),
             Card::Stopped | Card::TwoVersions => None,
@@ -181,6 +229,9 @@ pub enum AsideSubject<'a> {
     File { file: &'a str, version: i64 },
     /// A project: the team it is offered to.
     Project { team: Option<&'a str> },
+    /// A repository of [`Card::TeamHasIt`]: the team it names. The aside's subject is the
+    /// repository's id; the card comes back when another team is named.
+    Repository { team: &'a str },
 }
 
 impl AsideSubject<'_> {
@@ -194,6 +245,7 @@ impl AsideSubject<'_> {
             } => format!("session:{}:{}", word.as_str(), last_event_at.0),
             AsideSubject::File { file, version } => format!("file:{file}:{version}"),
             AsideSubject::Project { team } => format!("project:{}", team.unwrap_or("")),
+            AsideSubject::Repository { team } => format!("repository:{team}"),
         }
     }
 }
@@ -358,6 +410,25 @@ mod tests {
         assert_eq!(word_label(W::Waiting, false), "Waiting for its person");
         assert_eq!(word_label(W::Waiting, true), "Your turn");
         assert_eq!(word_label(W::Stopped, false), W::Stopped.label());
+        let person = Some(PauseReason::Person);
+        assert_eq!(
+            status_label(W::Stopped, person, true),
+            "Stopped: paused by you"
+        );
+        assert_eq!(
+            status_label(W::Stopped, person, false),
+            "Stopped: paused by its person"
+        );
+        assert_eq!(
+            status_label(W::Stopped, Some(PauseReason::RateLimit), false),
+            "Stopped: usage limit"
+        );
+        assert_eq!(status_label(W::Stopped, None, false), "Stopped");
+        assert_eq!(
+            status_label(W::Waiting, None, false),
+            "Waiting for its person"
+        );
+        assert_eq!(status_label(W::Working, person, false), "Working");
         assert_eq!(session_group(W::Ended, true, true, false), None);
         assert_eq!(session_group(W::TakenOver, true, true, false), None);
         assert_eq!(Card::PlanToApprove.dot(W::Working), Some(Dot::NeedsAnswer));
@@ -396,6 +467,21 @@ mod tests {
         assert!(!Card::TwoVersions.may_put_aside(Some(Millis(1))));
         assert_eq!(Card::TwoVersions.aside_word(), None);
         assert_eq!(aside_count(2), "2 put aside");
+        assert_eq!(
+            Card::TeamHasIt.aside_word().map(|w| w.label()),
+            Some("Not now")
+        );
+        assert_eq!(
+            Card::TeamHasIt.dot(SessionWord::Quiet),
+            Some(Dot::NeedsAnswer)
+        );
+        assert_eq!(team_copy_question("Acme"), "Work on it in Acme?");
+        assert_eq!(work_in_team_label("Acme"), "Work on it in Acme");
+        assert_eq!(TeamCopyAnswer::Machine.label(), "Keep on this machine");
+        let acme = AsideSubject::Repository { team: "acme" }.mark();
+        assert_eq!(acme, "repository:acme");
+        let other = AsideSubject::Repository { team: "other" }.mark();
+        assert!(!still_aside(&acme, None, &other, Millis(0)));
     }
 
     #[test]
@@ -467,6 +553,7 @@ mod tests {
             Some(Card::PlanToApprove),
             Some(Card::TwoVersions),
             Some(Card::ShareOffer),
+            Some(Card::TeamHasIt),
             None,
         ] {
             assert!(!offers_review(card, on_card), "{card:?}");

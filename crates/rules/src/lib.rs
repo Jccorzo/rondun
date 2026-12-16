@@ -190,6 +190,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<attention::Dot>(),
         info::<attention::OthersWord>(),
         info::<attention::AsideWord>(),
+        info::<attention::TeamCopyAnswer>(),
         info::<fence::FenceSupport>(),
         info::<fence::FenceRefusal>(),
         info::<stop::StopKind>(),
