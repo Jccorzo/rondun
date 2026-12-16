@@ -504,3 +504,76 @@ fn a_new_session_that_takes_an_item_is_told_of_the_plan_made_for_it_elsewhere() 
     let again = w.send("claude-code/user-prompt-submit", "conv-fresh");
     assert!(!again.out.contains(LINE), "{}", again.out);
 }
+
+/// The nudge at a turn's end: plan-like Markdown changed in the repository and no project file
+/// saved; said once, at the next event that carries text, and never for the same change twice.
+#[test]
+fn a_turn_that_wrote_a_plan_in_the_repository_is_told_once_to_save_it() {
+    const NUDGE: &str = "rondun: you wrote";
+    let w = World::new();
+    let session = "conv-nudge";
+    w.send("claude-code/session-start", session);
+    // Every event its own id, so none is taken for a repeat of an earlier one.
+    let n = std::cell::Cell::new(0);
+    let fresh = |v: &mut Value| {
+        n.set(n.get() + 1);
+        v["tool_use_id"] = format!("toolu_nudge_{}", n.get()).into();
+        v["prompt_id"] = format!("prompt-nudge-{}", n.get()).into();
+    };
+    let prompt = || w.send_with("claude-code/user-prompt-submit", session, |v| fresh(v));
+    let stop = || w.send_with("claude-code/stop", session, |v| fresh(v));
+    let edit = |rel: &str| {
+        let full = w.repo().join(rel);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, "# Go to market plan\n\n- [ ] one\n- [ ] two\n").unwrap();
+        let path = full.to_string_lossy().into_owned();
+        w.send_with("claude-code/post-tool-use-edit", session, |v| {
+            fresh(v);
+            v["tool_input"]["file_path"] = path.clone().into();
+            v["tool_response"]["filePath"] = path.clone().into();
+        });
+    };
+
+    edit("docs/gtm-plan.md");
+    let stopped = stop();
+    assert!(
+        !stopped.out.contains(NUDGE),
+        "the stop answer carries nothing: {}",
+        stopped.out
+    );
+    let said = prompt();
+    assert!(said.out.contains(NUDGE), "{}", said.out);
+    assert!(said.out.contains("docs/gtm-plan.md"), "{}", said.out);
+    assert!(said.out.contains("sync_file_write"), "{}", said.out);
+
+    // A turn that changed nothing new: silent.
+    stop();
+    let said = prompt();
+    assert!(!said.out.contains(NUDGE), "{}", said.out);
+
+    // A turn that changed it again but also saved a project file: silent.
+    edit("docs/gtm-plan.md");
+    edit(".rondun/files/shop/personal/plans/gtm.md");
+    stop();
+    let said = prompt();
+    assert!(!said.out.contains(NUDGE), "{}", said.out);
+
+    // An ordinary doc: silent.
+    let full = w.repo().join("docs/api.md");
+    std::fs::write(&full, "# The API\n").unwrap();
+    let path = full.to_string_lossy().into_owned();
+    w.send_with("claude-code/post-tool-use-edit", session, |v| {
+        fresh(v);
+        v["tool_input"]["file_path"] = path.clone().into();
+        v["tool_response"]["filePath"] = path.clone().into();
+    });
+    stop();
+    let said = prompt();
+    assert!(!said.out.contains(NUDGE), "{}", said.out);
+
+    // The plan changed again, and no project file saved: told again, for this change.
+    edit("docs/gtm-plan.md");
+    stop();
+    let said = prompt();
+    assert!(said.out.contains(NUDGE), "{}", said.out);
+}

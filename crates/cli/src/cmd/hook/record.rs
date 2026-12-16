@@ -147,6 +147,13 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
                 };
             }
         }
+        HookEvent::TurnDone => {
+            // The nudge to save plan-like Markdown as a project file, said at the next event
+            // that carries text (`super::nudge`).
+            let _ = std::panic::catch_unwind(|| {
+                super::nudge::at_turn_end(&folders, &session.id, &repo.root, now)
+            });
+        }
         _ => {}
     }
     let then = (missed.is_some() || checkpoints::due_at(&folders, ev.event, &session.id, now))
