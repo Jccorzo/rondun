@@ -147,6 +147,12 @@ impl FakeServer {
         self.with(|w| w.change_status_once = Some(status));
     }
 
+    /// The next call of `route` is refused with `refusal`, as the server answers a refusal, and
+    /// changes nothing. Later calls are answered as usual.
+    pub fn refuse_once(&self, route: &str, refusal: Refusal) {
+        self.with(|w| w.refuse_once = Some((route.to_owned(), refusal)));
+    }
+
     fn with<T>(&self, f: impl FnOnce(&mut World) -> T) -> T {
         f(&mut self.world.lock().expect("world lock"))
     }
@@ -477,6 +483,8 @@ struct World {
     changes: HashMap<(MachineId, ChangeId), ChangeResult>,
     /// Set by [`FakeServer::answer_changes_once`].
     change_status_once: Option<u16>,
+    /// Set by [`FakeServer::refuse_once`]: the route's next call is refused with it.
+    refuse_once: Option<(String, Refusal)>,
     counts: HashMap<String, usize>,
     /// Projects and their files.
     files: files::Files,
@@ -545,6 +553,7 @@ impl World {
             bucket: HashMap::new(),
             changes: HashMap::new(),
             change_status_once: None,
+            refuse_once: None,
             counts: HashMap::new(),
             files: files::Files::default(),
             bodies: Vec::new(),
@@ -1006,6 +1015,11 @@ fn route(
     now: Millis,
 ) -> Answer {
     let name = m.route.name;
+    if w.refuse_once.as_ref().is_some_and(|(r, _)| r == name)
+        && let Some((_, r)) = w.refuse_once.take()
+    {
+        return refusal(r);
+    }
     // Routes without a machine token.
     match name {
         "version" => {
