@@ -23,8 +23,11 @@ share offer); and `now-wide-dark.png` a wide window, with the selected session b
 the counts, "1 put aside · Show" ends the list and the line at the bottom offers Undo;
 `now-aside-shown-dark.png` the cards put aside shown again, with Bring back;
 `now-sharing-dark.png` "Share with Acme" held for its undo ("Sharing brand with Acme · Undo");
-and `now-keys-light.png` a project file's card selected with the arrow keys, its buttons showing
-their number keys. The selected card shows its keys in the other `now-*` pictures too.
+and `now-keys-light.png` the card of a file kept in two versions selected with the arrow keys,
+its buttons showing their number keys: the copy was made on this computer, so the answers are
+Keep mine, Keep theirs and Keep both. `now-two-versions-plain-*.png` is the same card for a copy
+made on another computer (Use the copy, Keep the file, Keep both), and `now-keeping-*.png`
+Keep mine held for its undo ("Keeping your version of notes/rollout.md · Undo"). The selected card shows its keys in the other `now-*` pictures too.
 The other pictures were drawn before the darker theme and "Agents now", and show the older
 colours until they are drawn again.
 

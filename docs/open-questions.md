@@ -1278,9 +1278,25 @@ SE1. **Approving a plan from rondun.** A plan whose heading says `(not approved)
     calls `Some(false)` "refused", while the heading parser reads it from `(not approved)` and
     `rules::project_file::PlanApproval` says "Not approved yet". Which is it?
 
-SE2. **Two versions of a project file.** The card offers "Show both in the folder" and "Open the
-    project". "Keep mine / Keep theirs / Keep both" needs a local route that resolves a conflict
-    (the core does not serve one to the app); until then the person chooses in the folder.
+SE2. **Two versions of a project file: built.** The card offers Keep mine, Keep theirs and Keep
+    both when this computer made the copy, otherwise Use the copy, Keep the file and Keep both
+    (`rules::project_file::CopyAnswer`, `copy_answers`), then "Show both in the folder" and
+    "Open the project", numbered for the keys. Each answer is held for the undo, then sent to
+    the core's route `local_project_file_resolve`, which asks the team server (resolve, or a
+    delete of the copy) and puts the folder in line. A 409 changes nothing and the card comes
+    back with a line. Decided on our own, open to change:
+    - How this computer knows it made a copy: the copy's content is a version of the file's
+      history here that didn't come from the team. Once that history is pruned it can't tell,
+      and the card uses the plain words.
+    - The version sent as `seen_original` is the one on disk here, not the newest the team
+      has: a teammate's save this computer hasn't fetched yet answers 409.
+    - No outbox: with the team server away (signed out, the team not in the sign-in, or no
+      answer) the answers are off with a line saying both stay. An answer sent while the
+      server stops answering comes back as a refusal and the card returns.
+    - One card per file: with more than one copy of the same file, the answers act on the
+      first, and the next card shows once that one is answered.
+    - The Projects screen lists two versions with only "Show both in the folder"; its answers
+      are on the Sessions card. Should the Projects screen offer them too?
 
 SE3. **"Not now" on a share offer: built.** A share offer, a teammate's session to take over, a
     your-turn card and a plan to approve can be put aside ("Not now", "Leave it", "Clear", "Not
