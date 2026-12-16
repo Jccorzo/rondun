@@ -1437,3 +1437,30 @@ SE8. **Appearance.** The app follows the system's light or dark when its window 
 
 SE9. **Not built: the permission card ("Allow once / Deny") and "Tell an agent".** rondun does not
     see a provider's permission prompts, and has no way to send a message into a session.
+
+## The cloud, the workspace and moving repositories (contract, 2026-12-16)
+
+CW1. **Open: a join to a team "from now on" carries none of the past.** The contract lets a
+    join to a team with `history: from_now` carry open items only: no done item and no past
+    session (`rules::moves::join_carries`); the server refuses `bad_input` otherwise. The past
+    stays on the machine. The other reading, carrying it all and marking it private to its
+    person, would put work on the server that no teammate may see. A join to the person's own
+    workspace carries everything; a join with `all` carries everything to the team.
+CW2. **Open: several teams have the repository.** `POST /v0/me/team-copies` answers every team
+    that has an address, by team name. The Sessions card ("Work on it in <team>?") names the
+    first; the contract does not say whether the person should choose among them.
+CW3. **Open: turning the cloud check on breaks clients older than this contract.** An older
+    client reads the new 402 `cloud_ended` as an unknown refusal and settles its waiting
+    records as refused, so they are never sent. Before the server's switch is turned on, its
+    minimum client version should be raised to the first release with `Code::CloudEnded`.
+CW4. **Open: are items from GitHub ever private after a move?** `rules::moves::closed_at_move`
+    says no: an issue or pull request is visible on GitHub already, so a move "from now on"
+    leaves it visible to the team. Sessions, local items, messages and notes closed before the
+    move are private to their person.
+CW5. **Open: the words say "this machine", not "Mac".** The brief's words name a Mac ("Keep on
+    this Mac"). rules is used on every system, so its words say "this machine"
+    (`NewRepositories::Machine`, `TeamCopyAnswer::Machine`). A Mac-only screen may say "Mac"
+    from its own copy only if the owner wants that.
+CW6. **Open: a team with no owner who may use the cloud.** `rules::people::team_cloud` takes the
+    best of the owners' clouds; a team with no owner at all reads `ended`. Whether admins count
+    too is not decided.
