@@ -684,6 +684,9 @@ impl World {
             } else {
                 Vec::new()
             },
+            // The real server fills these; the fake one doesn't keep them.
+            limit_resets_at: None,
+            plan: None,
         }
     }
 

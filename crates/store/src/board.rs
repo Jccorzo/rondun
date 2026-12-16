@@ -64,6 +64,8 @@ fn session_view(
                 at: at.into(),
             })
             .collect(),
+        limit_resets_at: None,
+        plan: None,
     }
 }
 

@@ -855,6 +855,8 @@ mod tests {
             share: rules::repository::ShareStatus::Shared.into(),
             touched: vec![],
             actions: vec![],
+            limit_resets_at: None,
+            plan: None,
         };
         // Still working on the server: nothing changes here.
         let mut b = board(&r, 1);

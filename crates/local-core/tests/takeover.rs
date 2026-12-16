@@ -99,6 +99,7 @@ impl Machine {
                 event: Word(event),
                 reason: reason.map(Word),
                 title: None,
+                limit_resets_at: None,
             },
             testkit::NOW.into(),
         )

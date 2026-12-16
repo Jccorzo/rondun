@@ -80,6 +80,26 @@ pub struct SessionView {
     /// existed: read as none.
     #[serde(default)]
     pub touched: Vec<TouchView>,
+    /// For a session stopped at a usage limit: when the limit resets, when the tool said
+    /// (`rules::stop::reset_at`). Cleared when the session works again. Missing from older
+    /// servers and cores: read as not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at: Option<Time>,
+    /// The session's plan in short, when it has one. Missing from older servers and cores:
+    /// read as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanProgress>,
+}
+
+/// A session's plan in short: its steps done and all of them (dropped ones aside), and whether
+/// the person approved it in its tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanProgress {
+    pub done: u32,
+    pub total: u32,
+    /// `None` when the plan says neither (`rules::project_file::plan_approval`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<OpenWord<rules::project_file::PlanApproval>>,
 }
 
 /// A path a session edited (`touches`), with the last time it did.

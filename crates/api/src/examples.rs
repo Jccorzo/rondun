@@ -123,6 +123,14 @@ pub fn session(word: SessionWord) -> SessionView {
                 at: at(-3),
             }]
         },
+        // Filled by servers that know it; the examples leave the reset time out, as an older
+        // server does.
+        limit_resets_at: None,
+        plan: (!closed).then_some(PlanProgress {
+            done: 3,
+            total: 6,
+            approval: Some(rules::project_file::PlanApproval::Approved.into()),
+        }),
     }
 }
 

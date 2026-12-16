@@ -49,6 +49,7 @@ fn session_event(session: &SessionId, event: HookEvent) -> ChangeBody {
         event: Word(event),
         reason: None,
         title: None,
+        limit_resets_at: None,
     }
 }
 

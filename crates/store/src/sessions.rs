@@ -516,6 +516,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             event: e.event,
             reason: e.reason,
             title: title.map(str::to_owned),
+            limit_resets_at: None,
         };
         outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
     }

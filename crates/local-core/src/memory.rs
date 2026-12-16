@@ -503,6 +503,7 @@ impl MemoryLocal {
                 event: api::Word(rules::session::HookEvent::Start),
                 reason: None,
                 title: None,
+                limit_resets_at: None,
             },
             at,
         );

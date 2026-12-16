@@ -508,6 +508,17 @@
               "const": "session_event",
               "type": "string"
             },
+            "limit_resets_at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "On a `turn_failed` for a usage limit: when the limit resets, when the tool said.\nOnly the time is sent, never the tool's words. Older servers ignore it."
+            },
             "reason": {
               "anyOf": [
                 {
@@ -7273,6 +7284,59 @@
       "description": "`sync_places`: no input.",
       "type": "object"
     },
+    "PlanApproval": {
+      "enum": [
+        "approved",
+        "not_approved"
+      ],
+      "type": "string",
+      "x-labels": {
+        "approved": "Approved",
+        "not_approved": "Not approved yet"
+      }
+    },
+    "PlanApprovalOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PlanApproval"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "PlanProgress": {
+      "description": "A session's plan in short: its steps done and all of them (dropped ones aside), and whether\nthe person approved it in its tool.",
+      "properties": {
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanApprovalOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None` when the plan says neither (`rules::project_file::plan_approval`)."
+        },
+        "done": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "total"
+      ],
+      "type": "object"
+    },
     "PlanStepView": {
       "description": "One step of a session's saved plan.",
       "properties": {
@@ -9281,6 +9345,17 @@
         "last_event_at": {
           "$ref": "#/$defs/Time"
         },
+        "limit_resets_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a session stopped at a usage limit: when the limit resets, when the tool said\n(`rules::stop::reset_at`). Cleared when the session works again. Missing from older\nservers and cores: read as not known."
+        },
         "machine": {
           "$ref": "#/$defs/MachineRef"
         },
@@ -9305,6 +9380,17 @@
             }
           ],
           "description": "`None` for an unattended session (release 3)."
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's plan in short, when it has one. Missing from older servers and cores:\nread as none."
         },
         "share": {
           "$ref": "#/$defs/ShareStatusOrUnknown"
@@ -9382,6 +9468,17 @@
         "last_event_at": {
           "$ref": "#/$defs/Time"
         },
+        "limit_resets_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a session stopped at a usage limit: when the limit resets, when the tool said\n(`rules::stop::reset_at`). Cleared when the session works again. Missing from older\nservers and cores: read as not known."
+        },
         "machine": {
           "$ref": "#/$defs/MachineRef"
         },
@@ -9406,6 +9503,17 @@
             }
           ],
           "description": "`None` for an unattended session (release 3)."
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's plan in short, when it has one. Missing from older servers and cores:\nread as none."
         },
         "server_time": {
           "$ref": "#/$defs/Time"

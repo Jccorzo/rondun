@@ -96,6 +96,10 @@ pub enum ChangeBody {
         reason: Option<Word<PauseReason>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        /// On a `turn_failed` for a usage limit: when the limit resets, when the tool said.
+        /// Only the time is sent, never the tool's words. Older servers ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit_resets_at: Option<Time>,
     },
     /// Paths the session really edited (`touches`), never confused with what it claimed.
     Touched {

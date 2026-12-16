@@ -189,6 +189,11 @@
         "id": "a0a00000-0000-4000-8000-000000000001",
         "name": "Ana"
       },
+      "plan": {
+        "approval": "approved",
+        "done": 3,
+        "total": 6
+      },
       "share": "shared",
       "touched": [
         {
@@ -219,6 +224,11 @@
       "person": {
         "id": "a0a00000-0000-4000-8000-000000000001",
         "name": "Ana"
+      },
+      "plan": {
+        "approval": "approved",
+        "done": 3,
+        "total": 6
       },
       "share": "shared",
       "touched": [
