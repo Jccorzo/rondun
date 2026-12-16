@@ -41,6 +41,8 @@ pub struct FakeFiles {
     pub continue_start: Option<(u16, Value)>,
     /// What `GET /v0/local/plans` lists.
     pub plans: Vec<Value>,
+    /// Sessions on the boards that are a teammate's: `(session, the person's name)`.
+    pub people: Vec<(String, String)>,
 }
 
 /// The project folder's path in the scenes.
@@ -400,7 +402,7 @@ impl Scene {
                     .lock()
                     .unwrap()
                     .answer(method, &path, body.as_ref());
-                let (status, body) = files.unwrap_or_else(|| {
+                let (status, mut body) = files.unwrap_or_else(|| {
                     self.core.answer(&api::socket::SocketRequest {
                         id,
                         method,
@@ -408,6 +410,18 @@ impl Scene {
                         body,
                     })
                 });
+                // A board's sessions that are a teammate's carry that person.
+                if let Some(sessions) = body.get_mut("sessions").and_then(Value::as_array_mut) {
+                    let people = self.files.lock().unwrap().people.clone();
+                    for v in sessions {
+                        if let Some((_, name)) = people.iter().find(|(id, _)| v["id"] == **id) {
+                            v["person"] = json!({
+                                "id": format!("0be50000-0000-4000-8000-{:012}", name.len()),
+                                "name": name
+                            });
+                        }
+                    }
+                }
                 queue.extend(self.model.update(Msg::Answer {
                     id,
                     status,
@@ -584,6 +598,35 @@ pub fn now() -> Scene {
 pub fn now_by_project() -> Scene {
     let mut s = now();
     s.send(Msg::SetOrder(desktop_model::now::Order::ByProject));
+    s
+}
+
+/// Now in a team, under the person whose session each one is: Ana's own, then Ben's and
+/// Chloe's.
+pub fn now_by_person() -> Scene {
+    let mut s = now();
+    s.account = ana_signed_in();
+    let id = |n: u32| format!("5e55a1c0-0000-4000-8000-0000000000a{n}");
+    s.files.lock().unwrap().people = vec![
+        (id(2), "Ben".into()),
+        (id(3), "Ben".into()),
+        (id(5), "Chloe".into()),
+    ];
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::SetSettingsTab {
+        tab: desktop_model::app::SettingsTab::Account,
+        now,
+    });
+    s.feed(api::feed::FeedKind::Session, &id(2));
+    s.send(Msg::Show {
+        section: Section::Now,
+        now,
+    });
+    s.send(Msg::SetOrder(desktop_model::now::Order::ByPerson));
     s
 }
 
@@ -992,6 +1035,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("first-steps", first_steps()),
         ("now", now()),
         ("now-by-project", now_by_project()),
+        ("now-by-person", now_by_person()),
         ("now-offline", now_offline()),
         ("now-empty", now_empty()),
         ("work-stopped", work_stopped()),

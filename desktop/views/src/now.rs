@@ -434,7 +434,10 @@ pub fn render_now(
                         .rounded(brand::RADIUS_ROW)
                         .bg(c(pal.surface))
                         .child(order("Needs you first", Order::NeedsYouFirst))
-                        .child(order("By project", Order::ByProject)),
+                        .child(order("By project", Order::ByProject))
+                        .when(props.has_teammates, |el| {
+                            el.child(order("By person", Order::ByPerson))
+                        }),
                 ),
         )
         .when_some(props.files_need.clone(), |el, text| {

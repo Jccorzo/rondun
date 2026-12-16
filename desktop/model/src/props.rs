@@ -918,6 +918,8 @@ pub struct NowProps {
     pub history_count: u32,
     /// True when at least one project exists so the user can start a plan directly from Sessions.
     pub has_projects: bool,
+    /// True when a teammate's session is in the list: the order switch offers "By person".
+    pub has_teammates: bool,
     /// In a pilot, after a confirmed takeover: the one-time restatement question.
     pub grade: Option<crate::saved::GradeProps>,
 }
@@ -1830,13 +1832,28 @@ impl AppModel {
     pub fn now_props(&self, now: Millis) -> NowProps {
         let all = self.filtered_rows();
         let history_count = history_rows(all.clone()).len() as u32;
-        let rows = now_rows(all, self.order);
+        let mut rows = now_rows(all, self.order);
         let live_count = rows.len() as u32;
+        let my_name = self.account.signed_in().map(|me| me.person.name.clone());
+        // Whose session a row is: "You" for the person's own, else the teammate's name.
+        let person = |r: &Row| match &r.session_view.person {
+            Some(p) if !p.name.is_empty() && my_name.as_deref().is_some_and(|me| p.name != me) => {
+                p.name.clone()
+            }
+            _ => "You".to_owned(),
+        };
+        if self.order == Order::ByPerson {
+            rows.sort_by_cached_key(|r| {
+                let who = person(r);
+                (who != "You", who.to_lowercase())
+            });
+        }
         let mut groups: Vec<GroupProps> = Vec::new();
         for r in &rows {
             let title = match self.order {
                 Order::NeedsYouFirst => r.group.title().to_owned(),
                 Order::ByProject => r.project.clone(),
+                Order::ByPerson => person(r),
             };
             match groups.last_mut() {
                 Some(g) if g.title == title => g.rows.push(row_props(r, now, self)),
@@ -1878,6 +1895,7 @@ impl AppModel {
             live_count,
             history_count,
             has_projects: !self.files.views().is_empty(),
+            has_teammates: self.order == Order::ByPerson || rows.iter().any(|r| person(r) != "You"),
             grade: crate::saved::grade_question(
                 self.ledger.data().map_or(&[][..], |l| &l.ungraded[..]),
                 self.grade_busy.as_ref().map(|(t, _)| t),

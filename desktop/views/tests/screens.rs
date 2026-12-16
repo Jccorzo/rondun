@@ -254,6 +254,17 @@ fn now_by_project() {
     check("now-by-project", scenes::now_by_project(), &[]);
 }
 
+fn now_by_person() {
+    let scene = scenes::now_by_person();
+    let p = scene.model.now_props(scene.now);
+    let titles: Vec<&str> = p.groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(titles, ["You", "Ben", "Chloe"]);
+    assert!(p.has_teammates);
+    // Without a teammate's session the switch isn't offered.
+    assert!(!scenes::now().model.now_props(scene.now).has_teammates);
+    check("now-by-person", scene, &[]);
+}
+
 fn now_offline() {
     check("now-offline", scenes::now_offline(), &[]);
 }
@@ -814,6 +825,7 @@ const TESTS: &[(&str, fn())] = &[
     ("first_steps", first_steps),
     ("now", now),
     ("now_by_project", now_by_project),
+    ("now_by_person", now_by_person),
     ("now_offline", now_offline),
     ("now_empty", now_empty),
     ("work_stopped", work_stopped),

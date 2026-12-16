@@ -61,6 +61,8 @@ pub enum Order {
     #[default]
     NeedsYouFirst,
     ByProject,
+    /// Under the person whose session it is: the person's own first, then each teammate.
+    ByPerson,
 }
 
 /// One piece of work: a session, its item and its repository.
@@ -205,7 +207,8 @@ pub fn agent_name(agent: &api::OpenWord<rules::session::Agent>) -> String {
 pub fn now_rows(mut rows: Vec<Row>, order: Order) -> Vec<Row> {
     rows.retain(|r| r.group != Group::Ended);
     match order {
-        Order::NeedsYouFirst => rows.sort_by(|a, b| {
+        // By person: this order, then the caller's stable sort by person keeps it inside each.
+        Order::NeedsYouFirst | Order::ByPerson => rows.sort_by(|a, b| {
             (a.group, std::cmp::Reverse(a.last_event_at), &a.session.0).cmp(&(
                 b.group,
                 std::cmp::Reverse(b.last_event_at),
