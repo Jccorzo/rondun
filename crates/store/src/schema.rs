@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 15;
+pub const VERSION: i64 = 16;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -42,7 +42,14 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (13, version_loop_folder),
     (14, version_pilot),
     (15, version_claim_path_parts),
+    (16, version_save_nudge),
 ];
+
+/// The nudge at a turn's end: when the session's changed files were last looked at
+/// (`crate::save_nudge`).
+fn version_save_nudge() -> String {
+    "ALTER TABLE sessions ADD COLUMN save_nudge_at INTEGER;".to_owned()
+}
 
 /// A claimed path may have two dots inside a name (`app/[...slug]/page.tsx`): only a part that
 /// is `..` is refused, as `rules::claim::check_claim_path` says. The table's check refused two
@@ -1501,6 +1508,10 @@ INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
             15,
             "INSERT INTO claim_paths (claim_id, path, mode)
   VALUES ('claim-1', 'app/[...slug]/page.tsx', 'shared');",
+        ),
+        (
+            16,
+            "UPDATE sessions SET save_nudge_at = 3000 WHERE id = 'sess-working';",
         ),
     ];
 

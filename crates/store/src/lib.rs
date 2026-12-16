@@ -25,6 +25,7 @@ pub mod probes;
 mod project_files;
 mod projects;
 mod repositories;
+mod save_nudge;
 pub mod schema;
 mod sessions;
 mod settings;
@@ -50,6 +51,7 @@ pub use project_files::{
 };
 pub use projects::{ProjectRow, ShortcutRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
+pub use save_nudge::SaveNudgeFacts;
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
 pub use setup::SetupChangeRow;
 pub use takeovers::{PendingOldStop, Restated, TakeoverRow};
