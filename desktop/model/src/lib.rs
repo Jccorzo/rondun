@@ -11,6 +11,7 @@
 
 pub mod account;
 pub mod app;
+pub mod cards;
 pub mod clock;
 pub mod connection;
 pub mod files;
@@ -26,6 +27,7 @@ pub mod saved;
 pub mod sessions;
 pub mod style;
 pub mod tray;
+pub mod undo;
 pub mod updates;
 pub mod work;
 

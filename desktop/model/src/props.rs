@@ -107,6 +107,32 @@ pub enum Action {
     SetFollow(String, bool),
     /// A project's id and the team's id.
     ShareProject(String, String),
+    /// [Share with <team>] on a card of Sessions: held until the time to undo it is over.
+    HoldShare(String, String),
+    /// A card chosen on Sessions, by its id.
+    SelectCard(String),
+    /// The quiet button of a card: the card's word, its subject, the mark of its subject now and
+    /// its title.
+    PutAside {
+        card: String,
+        subject: String,
+        mark: String,
+        title: String,
+    },
+    /// [Bring back] on a card put aside: the card's word and its subject.
+    BringBack {
+        card: String,
+        subject: String,
+    },
+    /// "Show" or "Hide" the cards put aside.
+    ShowAside(bool),
+    /// [Undo] on the line at the bottom of Sessions.
+    Undo,
+    /// A key on Sessions; `typing`: a text field has the focus.
+    SessionsKey {
+        key: crate::sessions::SessionsKey,
+        typing: bool,
+    },
     /// A project's id, a file's id and the version's number.
     RestoreVersion(String, String, i64),
     /// Opens a folder or a file with the system's own program.
@@ -340,6 +366,32 @@ impl Action {
                 choice: rules::project::FolderChoice::parse(&choice)?,
                 now,
             },
+            Action::HoldShare(p, t) => Msg::HoldShare {
+                project: api::ProjectId::new(p),
+                team: api::TeamId::new(t),
+                now,
+            },
+            Action::SelectCard(id) => Msg::SelectCard(id),
+            Action::PutAside {
+                card,
+                subject,
+                mark,
+                title,
+            } => Msg::PutAside {
+                card: rules::attention::Card::parse(&card)?,
+                subject,
+                mark,
+                title,
+                now,
+            },
+            Action::BringBack { card, subject } => Msg::BringBack {
+                card: rules::attention::Card::parse(&card)?,
+                subject,
+                now,
+            },
+            Action::ShowAside(on) => Msg::ShowAside(on),
+            Action::Undo => Msg::Undo { now },
+            Action::SessionsKey { key, typing } => Msg::SessionsKey { key, typing, now },
             Action::ShareProject(p, t) => Msg::ShareProject {
                 project: api::ProjectId::new(p),
                 team: api::TeamId::new(t),
@@ -934,6 +986,10 @@ pub struct NowProps {
     pub has_teammates: bool,
     /// In a pilot, after a confirmed takeover: the one-time restatement question.
     pub grade: Option<crate::saved::GradeProps>,
+    /// "2 put aside · Show", at the end of the list.
+    pub aside: Option<crate::sessions::AsideListProps>,
+    /// What the last answer from a card did, with [Undo], at the bottom.
+    pub undo: Option<crate::sessions::UndoLineProps>,
 }
 
 /// Sessions (History): one line per piece of work that ended.
@@ -1871,7 +1927,8 @@ impl AppModel {
             .iter()
             .any(|t| t.connection.known() != Some(ConnectionWord::NotConnected));
         let look = self.boards_look(now);
-        let nothing = screen.pills.first().is_none_or(|p| p.count == 0);
+        // Cards put aside are not nothing: the list shows "N put aside · Show".
+        let nothing = screen.pills.first().is_none_or(|p| p.count == 0) && screen.aside.is_none();
         let empty = if nothing && self.person_filter.is_none() && !look.loading {
             Some(if connected {
                 EmptyProps {
@@ -1886,7 +1943,10 @@ impl AppModel {
                     button: Some("Connect a provider".into()),
                 }
             })
-        } else if screen.groups.is_empty() && !look.loading {
+        } else if screen.groups.is_empty()
+            && !look.loading
+            && (self.sessions_filter != crate::now::Filter::All || screen.aside.is_none())
+        {
             let pill = screen
                 .pills
                 .iter()
@@ -1901,6 +1961,8 @@ impl AppModel {
             None
         };
         NowProps {
+            aside: screen.aside,
+            undo: screen.undo,
             summary: screen.summary,
             person: screen.person,
             pills: screen.pills,

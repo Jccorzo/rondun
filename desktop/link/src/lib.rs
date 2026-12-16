@@ -218,4 +218,16 @@ mod tests {
         };
         assert_eq!(req.path, "/v0/teams/local/repositories/r1/board");
     }
+
+    #[test]
+    fn cards_are_put_aside_and_brought_back_on_the_local_paths() {
+        for (name, path) in [
+            ("local_card_aside", "/v0/local/cards/aside"),
+            ("local_card_back", "/v0/local/cards/back"),
+        ] {
+            let r = api::routes::route(name).expect("a route");
+            assert_eq!(r.method, api::Method::Post);
+            assert_eq!(api::routes::fill(r.path, &[]), path);
+        }
+    }
 }

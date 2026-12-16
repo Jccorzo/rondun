@@ -1,0 +1,362 @@
+//! Answering the cards of the Sessions screen: putting a card aside and bringing it back, the
+//! number keys, the selection that moves with up and down, and the one undo
+//! ([`crate::undo`]). Which cards may be put aside, their words and whether one is still aside
+//! come from `rules::attention`.
+
+use api::local::{CardAside, LocalCardAside, LocalCardBack};
+use api::{ProjectId, SessionId, TeamId, Word};
+use rules::Millis;
+use rules::attention::{AsideSubject, Card, put_aside_line, sharing_line, still_aside};
+
+use crate::app::{AppModel, Msg, Out, Screen, Section, Target};
+use crate::props::Action;
+use crate::sessions::{AnswerProps, CardProps, Entry, SessionsKey};
+use crate::undo::{Done, Held, UndoEffect, UndoEvent, undo_step};
+
+/// An aside or a bring-back sent and not answered yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AsideSent {
+    Put(CardAside),
+    Back(Card, String),
+}
+
+fn same(a: &CardAside, card: Card, subject: &str) -> bool {
+    a.card.known() == Some(card) && a.subject == subject
+}
+
+/// One place a selection can sit on, in the order drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Slot {
+    Session(String),
+    File(String),
+}
+
+impl AppModel {
+    /// The cards put aside: the core's last list, with what was sent since.
+    pub fn asides_now(&self) -> Vec<CardAside> {
+        let mut v = self.asides.1.clone();
+        for sent in self.aside_sent.values() {
+            match sent {
+                AsideSent::Put(a) => {
+                    if let Some(card) = a.card.known() {
+                        v.retain(|x| !same(x, card, &a.subject));
+                    }
+                    v.push(a.clone());
+                }
+                AsideSent::Back(card, subject) => v.retain(|x| !same(x, *card, subject)),
+            }
+        }
+        v
+    }
+
+    /// A list of the cards put aside, from the summary or an aside's answer: kept when it is
+    /// newer than the one kept, so an older read doesn't undo a newer aside.
+    pub(crate) fn listed_asides(&mut self, generation: u64, list: &[CardAside]) {
+        if generation > self.asides.0 {
+            self.asides = (generation, list.to_vec());
+        }
+    }
+
+    /// The card, subject and mark an entry would be put aside with; `None` when its card can't
+    /// be put aside.
+    pub fn aside_of(&self, e: &Entry) -> Option<(Card, String, String)> {
+        let card = e.card.filter(|c| c.aside_word().is_some())?;
+        let (subject, mark) = match (card, &e.row, &e.need) {
+            (Card::PlanToApprove, Some(r), _) => {
+                let p = e.plan.as_ref()?;
+                let mark = AsideSubject::File {
+                    file: p.file.as_str(),
+                    version: p.changed_at.0,
+                }
+                .mark();
+                (r.session.0.clone(), mark)
+            }
+            (_, Some(r), _) => {
+                let mark = AsideSubject::Session {
+                    word: r.session_view.word.known()?,
+                    last_event_at: r.last_event_at,
+                }
+                .mark();
+                (r.session.0.clone(), mark)
+            }
+            (_, None, Some(n)) => {
+                let mark = AsideSubject::Project {
+                    team: n.share.as_ref().map(|t| t.id.as_str()),
+                }
+                .mark();
+                (n.project.as_str().to_owned(), mark)
+            }
+            (_, None, None) => return None,
+        };
+        Some((card, subject, mark))
+    }
+
+    /// The entry's card is put aside, and its subject has not changed since
+    /// (`rules::attention::still_aside`).
+    pub fn is_aside(&self, e: &Entry) -> bool {
+        let Some((card, subject, mark)) = self.aside_of(e) else {
+            return false;
+        };
+        self.asides_now().iter().any(|a| {
+            same(a, card, &subject)
+                && still_aside(&a.mark, a.until.map(|t| Millis(t.0)), &mark, self.now)
+        })
+    }
+
+    /// The entry's answer is held for an undo, or on its way: the card is out of the list.
+    pub fn is_held(&self, e: &Entry) -> bool {
+        match (e.card, &e.need) {
+            (Some(Card::ShareOffer), Some(n)) => {
+                matches!(self.undo.held(), Some(Held::Share { project, .. }) if project == &n.project)
+                    || self.files.share_busy(&n.project)
+            }
+            _ => false,
+        }
+    }
+
+    /// Puts a card aside at once; the undo can bring it back.
+    pub(crate) fn put_aside(
+        &mut self,
+        out: &mut Vec<Out>,
+        card: Card,
+        subject: String,
+        mark: String,
+        title: String,
+        now: Millis,
+    ) {
+        if !self.connection.may_write() || card.aside_word().is_none() {
+            return;
+        }
+        self.step_undo(
+            out,
+            UndoEvent::Did(
+                Done::Aside {
+                    card,
+                    subject: subject.clone(),
+                },
+                put_aside_line(&title),
+            ),
+            now,
+        );
+        let body = LocalCardAside {
+            card: Word(card),
+            subject: subject.clone(),
+            mark: mark.clone(),
+            until: None,
+        };
+        let g = self.ask_route(
+            out,
+            Target::CardAside,
+            "local_card_aside",
+            Some(serde_json::to_value(body).expect("JSON")),
+        );
+        self.aside_sent.insert(
+            g,
+            AsideSent::Put(CardAside {
+                card: card.into(),
+                subject,
+                mark,
+                until: None,
+                at: now.into(),
+            }),
+        );
+    }
+
+    /// Brings a card put aside back into the list.
+    pub(crate) fn bring_back(&mut self, out: &mut Vec<Out>, card: Card, subject: String) {
+        if !self.connection.may_write() {
+            return;
+        }
+        let body = LocalCardBack {
+            card: Word(card),
+            subject: subject.clone(),
+        };
+        let g = self.ask_route(
+            out,
+            Target::CardAside,
+            "local_card_back",
+            Some(serde_json::to_value(body).expect("JSON")),
+        );
+        self.aside_sent.insert(g, AsideSent::Back(card, subject));
+    }
+
+    /// [Share with <team>] from a card: the card leaves at once and the share waits for the
+    /// time to undo it.
+    pub(crate) fn hold_share(
+        &mut self,
+        out: &mut Vec<Out>,
+        project: ProjectId,
+        team: TeamId,
+        now: Millis,
+    ) {
+        if !self.connection.may_write() {
+            return;
+        }
+        let Some(view) = self.files.project(&project) else {
+            return;
+        };
+        let team_name = view
+            .share_to
+            .as_ref()
+            .filter(|t| t.id == team)
+            .map_or_else(|| team.as_str().to_owned(), |t| t.name.clone());
+        let line = sharing_line(&view.project.name, &team_name);
+        self.step_undo(
+            out,
+            UndoEvent::Hold(Held::Share { project, team }, line),
+            now,
+        );
+    }
+
+    /// Moves the undo and does what the step asks.
+    pub(crate) fn step_undo(&mut self, out: &mut Vec<Out>, event: UndoEvent, now: Millis) {
+        let (next, effects) = undo_step(&self.undo, event, now);
+        self.undo = next;
+        for effect in effects {
+            match effect {
+                UndoEffect::Send(Held::Share { project, team }) => {
+                    self.share_project(out, project, team)
+                }
+                UndoEffect::TakeBack(Done::Aside { card, subject }) => {
+                    self.bring_back(out, card, subject)
+                }
+            }
+        }
+    }
+
+    /// A card chosen on Sessions: a session's card selects the session; a project file's card
+    /// is selected itself, and no session shows beside the list.
+    pub(crate) fn select_card(&mut self, out: &mut Vec<Out>, id: String) {
+        let rows = self.filtered_rows();
+        let is_session = self
+            .session_entries(&rows)
+            .iter()
+            .any(|e| e.row.as_ref().is_some_and(|r| r.session.0 == id));
+        if is_session {
+            self.select_session(out, SessionId::new(id));
+        } else {
+            self.selected = None;
+            self.selected_file = Some(id);
+        }
+    }
+
+    /// A dialog or a menu is open over the screen: keys are its own.
+    fn dialog_open(&self) -> bool {
+        self.add_repo.open
+            || self.create_team.open
+            || self.new_file.open
+            || self.new_plan.open
+            || self.new_project.open
+            || self.confirm_delete_project.is_some()
+            || self.team_menu_open
+    }
+
+    /// The selected card as drawn, with its buttons.
+    fn selected_card(&self, now: Millis) -> Option<CardProps> {
+        self.now_props(now)
+            .groups
+            .into_iter()
+            .flat_map(|g| g.cards)
+            .find(|c| c.selected)
+    }
+
+    /// Every card and row, in the order drawn.
+    fn slots(&self, now: Millis) -> Vec<Slot> {
+        self.now_props(now)
+            .groups
+            .into_iter()
+            .flat_map(|g| {
+                g.cards
+                    .into_iter()
+                    .map(|c| match c.session {
+                        Some(s) => Slot::Session(s),
+                        None => Slot::File(c.id),
+                    })
+                    .chain(g.lines.into_iter().map(|l| Slot::Session(l.session)))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// A key on Sessions: only there, only when no text field has the focus and no dialog is
+    /// open.
+    pub(crate) fn sessions_key(
+        &mut self,
+        out: &mut Vec<Out>,
+        key: SessionsKey,
+        typing: bool,
+        now: Millis,
+    ) {
+        if typing || self.screen != Screen::Section(Section::Now) || self.dialog_open() {
+            return;
+        }
+        let msg = match key {
+            SessionsKey::Undo => {
+                self.step_undo(out, UndoEvent::Undo, now);
+                return;
+            }
+            SessionsKey::Up | SessionsKey::Down => {
+                let slots = self.slots(now);
+                let at = match (&self.selected_file, &self.selected) {
+                    (Some(f), _) => slots.iter().position(|s| s == &Slot::File(f.clone())),
+                    (None, Some(w)) => slots
+                        .iter()
+                        .position(|s| s == &Slot::Session(w.session.0.clone())),
+                    (None, None) => None,
+                };
+                let to = match (at, key) {
+                    (None, _) => 0,
+                    (Some(i), SessionsKey::Down) => (i + 1).min(slots.len().saturating_sub(1)),
+                    (Some(i), _) => i.saturating_sub(1),
+                };
+                match slots.get(to) {
+                    Some(Slot::Session(s)) => Msg::SelectSession(SessionId::new(s.clone())),
+                    Some(Slot::File(id)) => Msg::SelectCard(id.clone()),
+                    None => return,
+                }
+            }
+            SessionsKey::Enter => match (&self.selected_file, &self.selected) {
+                (Some(_), _) => {
+                    let Some(card) = self.selected_card(now) else {
+                        return;
+                    };
+                    let Some(open) = card
+                        .answers
+                        .into_iter()
+                        .find(|a| matches!(a.action, Action::OpenProject(_)))
+                    else {
+                        return;
+                    };
+                    match open.action.msg(now, String::new) {
+                        Some(m) => m,
+                        None => return,
+                    }
+                }
+                (None, Some(w)) => Msg::OpenWork {
+                    session: w.session.clone(),
+                },
+                (None, None) => return,
+            },
+            SessionsKey::Number(n) => {
+                let Some(card) = self.selected_card(now) else {
+                    return;
+                };
+                let buttons: Vec<AnswerProps> =
+                    card.answers.into_iter().chain(card.aside).collect();
+                let Some(a) = usize::from(n)
+                    .checked_sub(1)
+                    .and_then(|i| buttons.into_iter().nth(i))
+                    .filter(|a| a.enabled)
+                else {
+                    return;
+                };
+                // No card's answer makes a takeover id: none is needed.
+                match a.action.msg(now, String::new) {
+                    Some(m) => m,
+                    None => return,
+                }
+            }
+        };
+        out.extend(self.update_one(msg));
+    }
+}

@@ -47,6 +47,8 @@ pub struct FakeFiles {
     pub people: Vec<(String, String)>,
     /// Items on the boards the person may not take over (the server refuses `take_over`).
     pub no_take_over: Vec<String>,
+    /// The cards put aside, as the core keeps them.
+    pub asides: Vec<Value>,
 }
 
 /// The project folder's path in the scenes.
@@ -199,11 +201,25 @@ impl FakeFiles {
         if method == api::Method::Get && path == "/v0/local/plans" {
             return Some((200, json!({"server_time": now, "plans": self.plans})));
         }
+        if method == api::Method::Post
+            && let Some(which) = path.strip_prefix("/v0/local/cards/")
+        {
+            let b = body.cloned().unwrap_or_default();
+            self.asides
+                .retain(|a| !(a["card"] == b["card"] && a["subject"] == b["subject"]));
+            if which == "aside" {
+                let mut a = b.clone();
+                a["at"] = now.into();
+                self.asides.push(a);
+            }
+            return Some((200, json!({"server_time": now, "asides": self.asides})));
+        }
         if method == api::Method::Get && path == "/v0/local/sessions/summary" {
             return Some((
                 200,
                 json!({
                     "server_time": now,
+                    "asides": self.asides,
                     "sessions": [{
                         "session": STOPPED,
                         "plan": {
@@ -746,6 +762,70 @@ pub fn now_cards() -> Scene {
     s
 }
 
+/// Presses the first button of a card on Sessions whose label is `label`, as a click does.
+pub fn press(s: &mut Scene, label: &str) {
+    let action = s
+        .model
+        .now_props(s.now)
+        .groups
+        .into_iter()
+        .flat_map(|g| g.cards)
+        .flat_map(|c| c.answers.into_iter().chain(c.aside))
+        .find(|a| a.label == label)
+        .unwrap_or_else(|| panic!("no button {label}"))
+        .action;
+    let msg = action.msg(s.now, String::new).expect("a message");
+    s.send(msg);
+}
+
+/// [`now`] after Clear on the session that waits for Ana: it leaves the list and the counts,
+/// the line at the bottom says so with Undo, and "1 put aside · Show" ends the list. The
+/// Working pill is on, so the end of the list fits in the picture.
+pub fn now_aside() -> Scene {
+    let mut s = now();
+    press(&mut s, "Clear");
+    s.send(Msg::SetSessionsFilter(desktop_model::now::Filter::Working));
+    s
+}
+
+/// [`now_aside`] with the cards put aside shown, each with Bring back.
+pub fn now_aside_shown() -> Scene {
+    let mut s = now_aside();
+    s.send(Msg::ShowAside(true));
+    s
+}
+
+/// [`now_cards`] after Share with Acme: the card leaves at once, and the share waits for the
+/// time to undo it ("Sharing brand with Acme · Undo").
+pub fn now_sharing() -> Scene {
+    let mut s = now_cards();
+    press(&mut s, "Share with Acme");
+    s
+}
+
+/// [`now_cards`] in a wide window with the card of a file kept in two versions selected with the
+/// arrow keys: its buttons show their number keys, and no session shows beside the list.
+pub fn now_keys() -> Scene {
+    let mut s = now_cards();
+    s.wide = true;
+    for _ in 0..8 {
+        if s.model
+            .selected_file
+            .as_deref()
+            .is_some_and(|f| f.contains("two_versions"))
+        {
+            break;
+        }
+        let now = s.now;
+        s.send(Msg::SessionsKey {
+            key: desktop_model::sessions::SessionsKey::Down,
+            typing: false,
+            now,
+        });
+    }
+    s
+}
+
 /// [`now_cards`] in a wide window: the selected session beside the list.
 pub fn now_wide() -> Scene {
     let mut s = now_cards();
@@ -1171,6 +1251,10 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-cards", now_cards()),
         ("now-wide", now_wide()),
         ("now-wide-mine", now_wide_mine()),
+        ("now-aside", now_aside()),
+        ("now-aside-shown", now_aside_shown()),
+        ("now-sharing", now_sharing()),
+        ("now-keys", now_keys()),
         ("now-offline", now_offline()),
         ("now-empty", now_empty()),
         ("work-stopped", work_stopped()),

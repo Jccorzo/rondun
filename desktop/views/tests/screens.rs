@@ -348,6 +348,63 @@ fn now_wide_mine() {
     check("now-wide-mine", scenes::now_wide_mine(), &[]);
 }
 
+/// Clear on the session that waits: it leaves the list and the counts, and Undo shows.
+fn now_aside() {
+    let scene = scenes::now_aside();
+    let p = scene.model.now_props(scene.now);
+    assert!(p.groups.iter().all(|g| g.title != "Your turn"));
+    assert!(p.undo.as_ref().unwrap().text.starts_with("Put aside: "));
+    check_without(
+        "now-aside",
+        scene,
+        &["Undo", "1 put aside, Show"],
+        &["Bring back"],
+    );
+}
+
+/// The cards put aside, shown again, each with Bring back.
+fn now_aside_shown() {
+    let scene = scenes::now_aside_shown();
+    assert_eq!(
+        scene.model.now_props(scene.now).aside.unwrap().cards.len(),
+        1
+    );
+    check(
+        "now-aside-shown",
+        scene,
+        &["1 put aside, Hide", "Bring back"],
+    );
+}
+
+/// Share with Acme is held: the card left, and the line says the share is on its way.
+fn now_sharing() {
+    let scene = scenes::now_sharing();
+    let p = scene.model.now_props(scene.now);
+    let statuses: Vec<String> = shown(&scene).into_iter().map(|(_, s)| s).collect();
+    assert!(
+        !statuses.iter().any(|s| s == "Share with the team?"),
+        "{statuses:?}"
+    );
+    assert_eq!(p.undo.unwrap().text, "Sharing brand with Acme");
+    check("now-sharing", scene, &["Sharing brand with Acme", "Undo"]);
+}
+
+/// Two versions of a file, selected with the arrow keys: its buttons show their keys.
+fn now_keys() {
+    let scene = scenes::now_keys();
+    let p = scene.model.now_props(scene.now);
+    let offer = p
+        .groups
+        .iter()
+        .flat_map(|g| &g.cards)
+        .find(|c| c.selected)
+        .expect("a selected card");
+    assert_eq!(offer.status, "Two versions");
+    assert!(offer.keys);
+    assert!(p.selected.is_none());
+    check("now-keys", scene, &["Show both in the folder"]);
+}
+
 fn now_offline() {
     check("now-offline", scenes::now_offline(), &[]);
 }
@@ -921,6 +978,10 @@ const TESTS: &[(&str, fn())] = &[
     ("now_cards", now_cards),
     ("now_wide", now_wide),
     ("now_wide_mine", now_wide_mine),
+    ("now_aside", now_aside),
+    ("now_aside_shown", now_aside_shown),
+    ("now_sharing", now_sharing),
+    ("now_keys", now_keys),
     ("now_offline", now_offline),
     ("now_empty", now_empty),
     ("work_stopped", work_stopped),

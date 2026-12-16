@@ -7,7 +7,7 @@
 use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
-use rules::attention::{Card, Dot, word_dot};
+use rules::attention::{AsideWord, Card, Dot, aside_count, word_dot};
 use rules::project_file::{PlanApproval, plan_approval};
 use rules::session::Agent;
 use rules::words::SessionWord;
@@ -68,6 +68,38 @@ impl Entry {
     }
 }
 
+/// A key on the Sessions screen, when no text field has the focus and no dialog is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, HotValue)]
+pub enum SessionsKey {
+    /// 1 to 9: the selected card's buttons, in the order drawn.
+    Number(u8),
+    Up,
+    Down,
+    /// Opens the selected session or project.
+    Enter,
+    /// Cmd+Z (Ctrl+Z off macOS), while the undo line shows.
+    Undo,
+}
+
+/// The id of an entry's card or row on the screen: the session's id, or for a project file's
+/// card its kind, its project and its file.
+pub fn entry_id(e: &Entry) -> String {
+    match (&e.row, &e.need) {
+        (Some(r), _) => r.session.0.clone(),
+        (None, n) => {
+            let n = n.as_ref();
+            format!(
+                "file-{}-{}",
+                e.card.map_or("", Card::as_str),
+                n.map_or("", |n| n.project.as_str())
+            ) + &n
+                .and_then(|n| n.path.clone())
+                .map(|p| format!("-{p}"))
+                .unwrap_or_default()
+        }
+    }
+}
+
 /// A person's round badge on the corner of a provider's tile.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct BadgeProps {
@@ -121,9 +153,35 @@ pub struct CardProps {
     pub text: String,
     pub bar: Option<BarProps>,
     pub answers: Vec<AnswerProps>,
+    /// The quiet button that puts the card aside ("Not now", "Leave it", "Clear"), numbered
+    /// after the answers; on a card put aside, [Bring back].
+    pub aside: Option<AnswerProps>,
     pub selected: bool,
+    /// The selected card draws the number keys on its buttons; other cards don't.
+    pub keys: bool,
     pub spoken: String,
     pub loop_warning: Option<LoopWarningProps>,
+}
+
+/// "2 put aside · Show" at the end of the list, and the cards put aside when shown.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct AsideListProps {
+    /// "2 put aside".
+    pub text: String,
+    /// "Show" or "Hide".
+    pub toggle: String,
+    pub shown: bool,
+    /// Each with [Bring back]; empty while not shown.
+    pub cards: Vec<CardProps>,
+}
+
+/// The line at the bottom of Sessions after an answer from a card: what happened, and [Undo].
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct UndoLineProps {
+    /// "Put aside: Fix the login page", "Sharing shop with Acme".
+    pub text: String,
+    /// "Undo".
+    pub button: String,
 }
 
 /// A compact row: a session that asks for nothing now.
@@ -270,8 +328,25 @@ impl AppModel {
             .and_then(|p| p.plans.iter().find(|v| v.session.as_ref() == Some(session)))
     }
 
-    /// Every entry of the Sessions screen, in order, before the pill and person filters.
+    /// The entries of the Sessions screen, in order, before the pill and person filters: what is
+    /// put aside or held for an undo left out.
     pub fn session_entries(&self, rows: &[Row]) -> Vec<Entry> {
+        self.all_entries(rows)
+            .into_iter()
+            .filter(|e| !self.is_aside(e) && !self.is_held(e))
+            .collect()
+    }
+
+    /// The cards put aside, in the list's order.
+    pub fn aside_entries(&self, rows: &[Row]) -> Vec<Entry> {
+        self.all_entries(rows)
+            .into_iter()
+            .filter(|e| self.is_aside(e) && !self.is_held(e))
+            .collect()
+    }
+
+    /// Every entry of the Sessions screen, in order, with the cards put aside.
+    pub fn all_entries(&self, rows: &[Row]) -> Vec<Entry> {
         let mut out: Vec<Entry> = Vec::new();
         for r in rows.iter().filter(|r| r.group != Group::Ended) {
             let plan = self.plan_view(&r.session).cloned();
@@ -350,8 +425,17 @@ impl AppModel {
             return;
         }
         let rows = self.filtered_rows();
-        let visible: Vec<api::SessionId> = self
-            .visible_entries(self.session_entries(&rows))
+        let entries = self.visible_entries(self.session_entries(&rows));
+        if let Some(id) = &self.selected_file {
+            if entries
+                .iter()
+                .any(|e| e.row.is_none() && &entry_id(e) == id)
+            {
+                return;
+            }
+            self.selected_file = None;
+        }
+        let visible: Vec<api::SessionId> = entries
             .into_iter()
             .filter_map(|e| e.row.map(|r| r.session))
             .collect();
@@ -370,6 +454,7 @@ impl AppModel {
 
     /// Selects a session on the Sessions screen and reads its plan and its files.
     pub(crate) fn select_session(&mut self, out: &mut Vec<crate::app::Out>, s: api::SessionId) {
+        self.selected_file = None;
         if self.selected.as_ref().is_some_and(|w| w.session == s) {
             return;
         }
@@ -625,6 +710,52 @@ impl AppModel {
     }
 
     fn card_props(&self, e: &Entry, teams: bool, now: Millis) -> CardProps {
+        let mut c = self.card_props_only(e, teams, now);
+        if let Some((card, subject, mark)) = self.aside_of(e)
+            && let Some(word) = card.aside_word()
+        {
+            c.aside = Some(AnswerProps {
+                id: format!("aside-{}", c.id),
+                label: word.label().into(),
+                key: (c.answers.len() + 1).to_string(),
+                primary: false,
+                agent_word: None,
+                action: Action::PutAside {
+                    card: card.as_str().into(),
+                    subject,
+                    mark,
+                    title: c.title.clone(),
+                },
+                enabled: self.connection.may_write(),
+            });
+        }
+        c.keys = c.selected;
+        c
+    }
+
+    /// A card put aside, as the list shows it after "Show": its words, and [Bring back].
+    fn aside_card_props(&self, e: &Entry, teams: bool, now: Millis) -> CardProps {
+        let mut c = self.card_props_only(e, teams, now);
+        c.answers.clear();
+        c.selected = false;
+        if let Some((card, subject, _)) = self.aside_of(e) {
+            c.aside = Some(AnswerProps {
+                id: format!("bring-back-{}", c.id),
+                label: AsideWord::BringBack.label().into(),
+                key: String::new(),
+                primary: false,
+                agent_word: None,
+                action: Action::BringBack {
+                    card: card.as_str().into(),
+                    subject,
+                },
+                enabled: self.connection.may_write(),
+            });
+        }
+        c
+    }
+
+    fn card_props_only(&self, e: &Entry, teams: bool, now: Millis) -> CardProps {
         let selected = |s: &api::SessionId| self.selected.as_ref().is_some_and(|w| &w.session == s);
         let tone = dot_tone(e.dot());
         let mut answers = match (&e.row, &e.need) {
@@ -653,7 +784,9 @@ impl AppModel {
                     text: self.session_text(e, r, now),
                     bar: self.bar(r),
                     answers,
+                    aside: None,
                     selected: selected(&r.session),
+                    keys: false,
                     loop_warning: self.loop_warning_of(r),
                 }
             }
@@ -683,15 +816,10 @@ impl AppModel {
                     ),
                 };
                 let status = e.card.map_or("", Card::label).to_owned();
+                let id = entry_id(e);
                 CardProps {
-                    id: format!(
-                        "file-{}-{}",
-                        e.card.map_or("", Card::as_str),
-                        n.map_or("", |n| n.project.as_str())
-                    ) + &n
-                        .and_then(|n| n.path.clone())
-                        .map(|p| format!("-{p}"))
-                        .unwrap_or_default(),
+                    selected: self.selected_file.as_ref() == Some(&id),
+                    id,
                     session: None,
                     agent_word: None,
                     badge: None,
@@ -704,7 +832,8 @@ impl AppModel {
                     text,
                     bar: None,
                     answers,
-                    selected: false,
+                    aside: None,
+                    keys: false,
                     loop_warning: None,
                 }
             }
@@ -736,7 +865,8 @@ impl AppModel {
                         key: String::new(),
                         primary: true,
                         agent_word: None,
-                        action: Action::ShareProject(id.clone(), team.id.as_str().into()),
+                        // Held: sent only when the time to undo it is over.
+                        action: Action::HoldShare(id.clone(), team.id.as_str().into()),
                         enabled: !self.files.share_busy(&n.project),
                     });
                 }
@@ -849,7 +979,36 @@ impl AppModel {
                 (None, None) => {}
             }
         }
+        let aside: Vec<Entry> = self
+            .aside_entries(rows)
+            .into_iter()
+            .filter(|e| self.person_filter.as_ref().is_none_or(|p| &e.whose() == p))
+            .collect();
+        let aside = (!aside.is_empty()).then(|| AsideListProps {
+            text: aside_count(aside.len()),
+            toggle: if self.show_aside {
+                AsideWord::Hide
+            } else {
+                AsideWord::Show
+            }
+            .label()
+            .into(),
+            shown: self.show_aside,
+            cards: if self.show_aside {
+                aside
+                    .iter()
+                    .map(|e| self.aside_card_props(e, teams, now))
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        });
         SessionsScreen {
+            aside,
+            undo: self.undo.line(now).map(|text| UndoLineProps {
+                text: text.to_owned(),
+                button: AsideWord::Undo.label().into(),
+            }),
             summary,
             person: self.person_filter.as_ref().map(|p| match p {
                 Whose::Mine => "You".to_owned(),
@@ -967,8 +1126,9 @@ impl AppModel {
     pub fn agents_now(&self) -> AgentsNowProps {
         let rows = self.filtered_rows();
         let teams = self.has_teammates(&rows);
+        // Every live session, put aside or not: this is the list of agents, not of what asks.
         let entries: Vec<Entry> = self
-            .session_entries(&rows)
+            .all_entries(&rows)
             .into_iter()
             .filter(|e| e.row.is_some())
             .collect();
@@ -1040,6 +1200,8 @@ fn is_open(a: &Action) -> bool {
 
 /// What the Sessions screen's model gives `now_props`.
 pub struct SessionsScreen {
+    pub aside: Option<AsideListProps>,
+    pub undo: Option<UndoLineProps>,
     pub summary: String,
     pub person: Option<String>,
     pub pills: Vec<PillProps>,

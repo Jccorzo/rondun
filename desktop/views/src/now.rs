@@ -5,7 +5,8 @@
 use desktop_model::now::Filter;
 use desktop_model::props::{Action, NowProps, RowProps};
 use desktop_model::sessions::{
-    AnswerProps, BadgeProps, CardProps, LineProps, PillProps, SelectedProps, SessionGroupProps,
+    AnswerProps, AsideListProps, BadgeProps, CardProps, LineProps, PillProps, SelectedProps,
+    SessionGroupProps, UndoLineProps,
 };
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -427,10 +428,36 @@ fn meta_line(who: Option<&str>, meta: &str, pal: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// One answer: the provider's icon and the words. A disabled answer is drawn faded and does
-/// nothing. The model numbers the answers (`key`), but the number is not drawn: no key answers a
-/// card yet, and a hint for a key that does nothing would mislead.
-fn answer(a: &AnswerProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+/// The small number of the key that presses a button, drawn on the selected card only.
+fn key_hint(key: &str, on_ink: bool, pal: &Palette) -> AnyElement {
+    let ink = if on_ink { pal.on_ink } else { pal.ink_3 };
+    div()
+        .flex_none()
+        .min_w(px(15.))
+        .h(px(15.))
+        .px(px(3.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(c(ink))
+        .opacity(0.7)
+        .text_size(px(10.))
+        .line_height(px(13.))
+        .text_color(c(ink))
+        .child(key.to_owned())
+        .into_any_element()
+}
+
+/// One answer: the provider's icon and the words, and on the selected card the number of its
+/// key. A disabled answer is drawn faded and does nothing.
+fn answer(
+    a: &AnswerProps,
+    keys: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
     let cb = on_action.clone();
     let action = a.action.clone();
     let enabled = a.enabled;
@@ -463,12 +490,54 @@ fn answer(a: &AnswerProps, pal: &Palette, on_action: &UiCallback<Action>) -> Any
                     cb.emit(action.clone(), window, cx)
                 })
         })
+        .when(keys && !a.key.is_empty(), |el| {
+            el.child(key_hint(&a.key, a.primary, pal))
+        })
         .when_some(a.agent_word.clone(), |el, w| {
             el.child(if a.primary {
                 ProviderIcon::on_ink(w, 13.)
             } else {
                 ProviderIcon::new(w, 13.)
             })
+        })
+        .child(a.label.clone())
+        .into_any_element()
+}
+
+/// The quiet button of a card: "Not now", "Leave it", "Clear", or "Bring back".
+fn aside_button(
+    a: &AnswerProps,
+    keys: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let cb = on_action.clone();
+    let action = a.action.clone();
+    let enabled = a.enabled;
+    h_flex()
+        .id(SharedString::from(format!("answer-{}", a.id)))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(SharedString::from(a.label.clone()))
+        .flex_none()
+        .h(px(30.))
+        .px(px(8.))
+        .gap(px(7.))
+        .items_center()
+        .rounded(px(8.))
+        .text_color(c(pal.ink_2))
+        .text_size(brand::TEXT_12)
+        .when(!enabled, |el| el.opacity(0.45))
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .hover(|st| st.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb.emit(action.clone(), window, cx)
+                })
+        })
+        .when(keys && !a.key.is_empty(), |el| {
+            el.child(key_hint(&a.key, false, pal))
         })
         .child(a.label.clone())
         .into_any_element()
@@ -486,7 +555,10 @@ fn open_or_select(session: &str, wide: bool) -> Action {
 /// A card: a session or a project file that asks for an answer.
 fn card(k: &CardProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let cb = on_action.clone();
-    let click = k.session.as_deref().map(|s| open_or_select(s, wide));
+    let click = match k.session.as_deref() {
+        Some(s) => open_or_select(s, wide),
+        None => Action::SelectCard(k.id.clone()),
+    };
     v_flex()
         .id(SharedString::from(format!("card-{}", k.id)))
         .test_support()
@@ -503,10 +575,8 @@ fn card(k: &CardProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>
             pal.line
         }))
         .bg(brand::card_glow(pal, k.tone))
-        .when_some(click, |el, action| {
-            el.cursor_pointer()
-                .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
-        })
+        .cursor_pointer()
+        .on_click(move |_, window, cx| cb.emit(click.clone(), window, cx))
         .child(
             h_flex()
                 .gap(px(11.))
@@ -551,12 +621,18 @@ fn card(k: &CardProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>
                     ),
             )
         })
-        .when(!k.answers.is_empty(), |el| {
+        .when(!k.answers.is_empty() || k.aside.is_some(), |el| {
             el.child(
                 h_flex()
                     .flex_wrap()
                     .gap_2()
-                    .children(k.answers.iter().map(|a| answer(a, pal, on_action))),
+                    .children(k.answers.iter().map(|a| answer(a, k.keys, pal, on_action)))
+                    .child(div().flex_1())
+                    .children(
+                        k.aside
+                            .iter()
+                            .map(|a| aside_button(a, k.keys, pal, on_action)),
+                    ),
             )
         })
         .when_some(k.loop_warning.as_ref(), |el, w| {
@@ -892,10 +968,11 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
         }))
         .child(pane_heading("Hand over to", pal))
         .child(
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .children(sel.hand_over.iter().map(|a| answer(a, pal, on_action))),
+            h_flex().flex_wrap().gap_2().children(
+                sel.hand_over
+                    .iter()
+                    .map(|a| answer(a, false, pal, on_action)),
+            ),
         )
         .child(
             div()
@@ -903,6 +980,99 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
                 .text_size(px(11.))
                 .text_color(c(pal.ink_3))
                 .child(sel.hand_over_note.clone()),
+        )
+        .into_any_element()
+}
+
+/// "2 put aside · Show" at the end of the list, and the cards put aside once shown.
+fn aside_list(
+    a: &AsideListProps,
+    wide: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let cb = on_action.clone();
+    let show = !a.shown;
+    v_flex()
+        .w_full()
+        .px_6()
+        .pb_6()
+        .gap(px(8.))
+        .child(
+            h_flex()
+                .pt_1()
+                .gap(px(6.))
+                .items_center()
+                .text_size(brand::TEXT_12)
+                .text_color(c(pal.ink_3))
+                .child(a.text.clone())
+                .child("·")
+                .child(
+                    div()
+                        .id("aside-toggle")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(format!("{}, {}", a.text, a.toggle)))
+                        .text_color(c(pal.ink_2))
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .hover(|st| st.underline().text_color(c(pal.ink)))
+                        .on_click(move |_, window, cx| cb.emit(Action::ShowAside(show), window, cx))
+                        .child(a.toggle.clone()),
+                ),
+        )
+        .children(a.cards.iter().map(|k| {
+            div()
+                .w_full()
+                .opacity(0.8)
+                .child(card(k, wide, pal, on_action))
+        }))
+        .into_any_element()
+}
+
+/// What the last answer from a card did, with [Undo], at the bottom of the screen.
+fn undo_line(u: &UndoLineProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let cb = on_action.clone();
+    h_flex()
+        .id("undo-line")
+        .test_support()
+        .role(Role::Status)
+        .aria_label(SharedString::from(u.text.clone()))
+        .mx_6()
+        .mb_4()
+        .px_4()
+        .py(px(9.))
+        .gap_3()
+        .items_center()
+        .rounded(brand::RADIUS_PANEL)
+        .bg(c(pal.ink))
+        .shadow_md()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(brand::TEXT_13)
+                .text_color(c(pal.on_ink))
+                .child(u.text.clone()),
+        )
+        .child(
+            div()
+                .id("undo")
+                .test_support()
+                .role(Role::Button)
+                .aria_label(SharedString::from(u.button.clone()))
+                .flex_none()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .text_size(brand::TEXT_13)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(pal.on_ink))
+                .cursor_pointer()
+                .hover(|st| st.underline())
+                .on_click(move |_, window, cx| cb.emit(Action::Undo, window, cx))
+                .child(u.button.clone()),
         )
         .into_any_element()
 }
@@ -1058,8 +1228,14 @@ pub fn render_now(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .child(list),
-        );
+                .child(list)
+                .when_some(props.aside.as_ref(), |el, a| {
+                    el.child(aside_list(a, wide, pal, &on_action))
+                }),
+        )
+        .when_some(props.undo.as_ref(), |el, u| {
+            el.child(undo_line(u, pal, &on_action))
+        });
     h_flex()
         .size_full()
         .bg(c(pal.ground))

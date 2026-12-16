@@ -1282,9 +1282,12 @@ SE2. **Two versions of a project file.** The card offers "Show both in the folde
     project". "Keep mine / Keep theirs / Keep both" needs a local route that resolves a conflict
     (the core does not serve one to the app); until then the person chooses in the folder.
 
-SE3. **"Not now" on a share offer.** The card offers "Share with <team>" and "Open the project".
-    There is no way to dismiss the offer; the core keeps `share_to` until the project is shared.
-    Should the core remember a "not now"?
+SE3. **"Not now" on a share offer: built.** A share offer, a teammate's session to take over, a
+    your-turn card and a plan to approve can be put aside ("Not now", "Leave it", "Clear", "Not
+    now"; `rules::attention::Card::aside_word`). The core keeps them (store version 17, table
+    `asides`; routes `local_card_aside` and `local_card_back`) with the mark of the card's
+    subject, and the card comes back when the subject changes or its `until` passes
+    (`rules::attention::still_aside`). "N put aside · Show" ends the list.
 
 SE4. **A session's last message.** The design shows the agent's last message on a "Your turn"
     card. The core keeps no message text, so the card says how long ago the turn ended.
@@ -1307,9 +1310,26 @@ SE6. **Counts: decided and built.** The number beside Sessions in the left panel
     sessions; a session with a plan to approve is counted in the first line but listed under
     Working.
 
-SE7. **Number keys.** The model numbers each card's answers 1, 2, 3, but no key answers them yet:
-    the views have no per-card focus, and the brief asked for no window-wide key handler. The
-    numbers are not drawn.
+SE7. **Number keys: built.** On Sessions, with no text field focused and no dialog open, 1 to 9
+    press the selected card's buttons (the quiet aside button is numbered after the answers),
+    up and down move the selection through the cards and rows, Enter opens, and Cmd+Z (Ctrl+Z
+    off macOS) undoes. Only the selected card draws its numbers. One undo, for about 6 seconds
+    (`desktop_model::undo::UNDO_FOR`): a card put aside comes back; "Share with <team>" is held
+    and sent only when the time is over, and dropped if the app quits first.
+
+SE10. **Open: the selection does not scroll into view.** Up and down move the selection, but the
+    list does not scroll to keep the selected card on screen: the views are pure functions of
+    the props and keep no scroll handle. Scroll it from `Root`, or leave it to the mouse?
+
+SE11. **Open: one share answers for a whole project.** While a share waits to be sent, the share
+    offer of that project leaves Sessions; the Projects screen still shows its own offer, and
+    pressing Share there sends at once, without the undo. Should the Projects screen hold its
+    share too?
+
+SE12. **Open: what an aside's mark follows.** A your-turn card or a teammate's card comes back
+    on any new event of its session (its word or last event time); a plan to approve comes back
+    when the plan file changes; a share offer when the offered team changes. A card put aside
+    with "Clear" therefore comes back after the next turn ends. Is that the wanted rhythm?
 
 SE8. **Appearance.** The app follows the system's light or dark when its window opens, as
     before. Settings still has System / Light / Dark, which changes the open window but is not

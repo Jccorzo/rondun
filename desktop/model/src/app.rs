@@ -218,6 +218,8 @@ pub enum Target {
     MachineSettingsChange,
     /// One-click fenced handover (`POST /v0/local/continue/start`).
     ContinueStart,
+    /// A card put aside or brought back (`local_card_aside`, `local_card_back`).
+    CardAside,
 }
 
 /// A request for the link to send.
@@ -415,6 +417,43 @@ pub enum Msg {
     FilterPerson(Option<Whose>),
     /// A session chosen on Sessions: it shows beside the list.
     SelectSession(SessionId),
+    /// A card chosen on Sessions, by its id: a session's card selects the session, a project
+    /// file's card is selected itself.
+    SelectCard(String),
+    /// The quiet button of a card: it leaves the list at once, and Undo brings it back.
+    PutAside {
+        card: rules::attention::Card,
+        subject: String,
+        mark: String,
+        /// The card's title, for the line that says it was put aside.
+        title: String,
+        now: Millis,
+    },
+    /// [Bring back] on a card put aside.
+    BringBack {
+        card: rules::attention::Card,
+        subject: String,
+        now: Millis,
+    },
+    /// "N put aside · Show": the cards put aside, shown (`true`) or not.
+    ShowAside(bool),
+    /// [Share with <team>] on a card: held, and sent when the time to undo it is over.
+    HoldShare {
+        project: ProjectId,
+        team: TeamId,
+        now: Millis,
+    },
+    /// [Undo] on the line at the bottom of Sessions.
+    Undo {
+        now: Millis,
+    },
+    /// A key pressed on the Sessions screen. `typing`: a text field has the focus, and the
+    /// key is its own.
+    SessionsKey {
+        key: crate::sessions::SessionsKey,
+        typing: bool,
+        now: Millis,
+    },
     TrayChanged(Tray),
     ReduceMotion(bool),
     /// The system's answer to [`Out::AskNotifications`].
@@ -787,6 +826,18 @@ pub struct AppModel {
     /// The session selected on Sessions, shown beside the list in a wide window, with its plan
     /// and files as read for it.
     pub selected: Option<WorkScreen>,
+    /// The project file's card selected on Sessions, by its card id. Only one thing is
+    /// selected: while this is set, [`Self::selected`] is `None` and no session shows beside
+    /// the list.
+    pub selected_file: Option<String>,
+    /// The cards put aside, as the core last listed them, and the generation of that list.
+    pub asides: (u64, Vec<api::local::CardAside>),
+    /// Asides and bring-backs sent and not answered yet, by generation: they count at once.
+    pub aside_sent: BTreeMap<u64, crate::cards::AsideSent>,
+    /// The cards put aside are shown at the end of the list.
+    pub show_aside: bool,
+    /// The one undo of the Sessions screen.
+    pub undo: crate::undo::Undo,
     pub tray: Tray,
     pub reduce_motion: bool,
     /// Whether the system lets the app notify; asked once per run ([`AppModel::ask_notifications`]).
@@ -874,6 +925,11 @@ impl AppModel {
             sessions_filter: Filter::default(),
             person_filter: None,
             selected: None,
+            selected_file: None,
+            asides: (0, Vec::new()),
+            aside_sent: BTreeMap::new(),
+            show_aside: false,
+            undo: crate::undo::Undo::Nothing,
             tray: Tray::default(),
             reduce_motion: false,
             notification_access: Default::default(),
@@ -1886,6 +1942,17 @@ impl AppModel {
         out
     }
 
+    /// Asks the core for something by its route; for the model's other files.
+    pub(crate) fn ask_route(
+        &mut self,
+        out: &mut Vec<Out>,
+        target: Target,
+        route: &str,
+        body: Option<serde_json::Value>,
+    ) -> u64 {
+        self.ask(out, target, route, &[], body)
+    }
+
     /// The one update function.
     pub fn update(&mut self, msg: Msg) -> Vec<Out> {
         let mut out = self.update_one(msg);
@@ -1893,7 +1960,7 @@ impl AppModel {
         out
     }
 
-    fn update_one(&mut self, msg: Msg) -> Vec<Out> {
+    pub(crate) fn update_one(&mut self, msg: Msg) -> Vec<Out> {
         let mut out = Vec::new();
         match msg {
             Msg::Connected {
@@ -2013,6 +2080,7 @@ impl AppModel {
             Msg::Tick { now } => {
                 self.now = now;
                 self.update_out(&mut out, |u| u.tick(now));
+                self.step_undo(&mut out, crate::undo::UndoEvent::Tick, now);
                 if self.connection.may_write()
                     && !(self.last_poll + Millis(POLL_EVERY_MS)).is_after(now)
                 {
@@ -2399,6 +2467,34 @@ impl AppModel {
                 self.screen = Screen::Section(Section::Now);
             }
             Msg::SelectSession(session) => self.select_session(&mut out, session),
+            Msg::SelectCard(id) => self.select_card(&mut out, id),
+            Msg::PutAside {
+                card,
+                subject,
+                mark,
+                title,
+                now,
+            } => {
+                self.now = now;
+                self.put_aside(&mut out, card, subject, mark, title, now);
+            }
+            Msg::BringBack { card, subject, now } => {
+                self.now = now;
+                self.bring_back(&mut out, card, subject);
+            }
+            Msg::ShowAside(on) => self.show_aside = on,
+            Msg::HoldShare { project, team, now } => {
+                self.now = now;
+                self.hold_share(&mut out, project, team, now);
+            }
+            Msg::Undo { now } => {
+                self.now = now;
+                self.step_undo(&mut out, crate::undo::UndoEvent::Undo, now);
+            }
+            Msg::SessionsKey { key, typing, now } => {
+                self.now = now;
+                self.sessions_key(&mut out, key, typing, now);
+            }
             Msg::TrayChanged(tray) => self.tray = tray,
             Msg::ReduceMotion(on) => self.reduce_motion = on,
             Msg::NotificationAccess(answer) => self.notification_access.answer(answer),
@@ -2592,19 +2688,7 @@ impl AppModel {
                 project,
                 team,
                 now: _,
-            } => {
-                if self.files.project(&project).is_some() {
-                    let body = ProjectShare { team: team.clone() };
-                    self.press(
-                        &mut out,
-                        project,
-                        Button::Share,
-                        ProjectAsk::Share(team),
-                        "local_project_share",
-                        serde_json::to_value(body).expect("JSON"),
-                    );
-                }
-            }
+            } => self.share_project(&mut out, project, team),
             Msg::SetFollow {
                 project,
                 follow,
@@ -3321,6 +3405,21 @@ impl AppModel {
     }
 
     /// A project's button was pressed: send it unless that button is busy or writes are off.
+    /// Sends [Share with <team>] for a project this computer has.
+    pub(crate) fn share_project(&mut self, out: &mut Vec<Out>, project: ProjectId, team: TeamId) {
+        if self.files.project(&project).is_some() {
+            let body = ProjectShare { team: team.clone() };
+            self.press(
+                out,
+                project,
+                Button::Share,
+                ProjectAsk::Share(team),
+                "local_project_share",
+                serde_json::to_value(body).expect("JSON"),
+            );
+        }
+    }
+
     fn press(
         &mut self,
         out: &mut Vec<Out>,
@@ -3743,6 +3842,9 @@ impl AppModel {
             }
             Target::SessionsSummary => {
                 let r = parse::<LocalSessionsSummary>(result).map_err(|(f, _)| f);
+                if let Ok(summary) = &r {
+                    self.listed_asides(id, &summary.asides);
+                }
                 self.sessions_summary =
                     std::mem::take(&mut self.sessions_summary).answer(id, r, now);
             }
@@ -4079,6 +4181,12 @@ impl AppModel {
                     }
                 }
             },
+            Target::CardAside => {
+                self.aside_sent.remove(&id);
+                if let Ok(list) = parse::<api::local::LocalAsides>(result) {
+                    self.listed_asides(id, &list.asides);
+                }
+            }
             Target::StopDrop(_) => {
                 if result.is_ok() && self.connection.may_write() {
                     self.read_stops(out, now);
