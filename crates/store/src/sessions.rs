@@ -207,6 +207,17 @@ pub(crate) fn get(tx: &Transaction<'_>, id: &str) -> Result<SessionRow> {
 /// A session by its id or its handle, as typed (`rules::session::resolve_handle`: `s_` and six
 /// or more of the id's letters and digits). A handle two sessions share is refused, naming the
 /// longer handles; it never picks one.
+/// The paths a session edited (`touches`), each with the last time it did, newest first.
+pub(crate) fn touched(tx: &Transaction<'_>, session: &str) -> Result<Vec<(String, Millis)>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT path, last_at FROM touches WHERE session_id = ?1 ORDER BY last_at DESC, path",
+    )?;
+    let rows = stmt.query_map([session], |r| {
+        Ok((r.get::<_, String>(0)?, Millis(r.get::<_, i64>(1)?)))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 pub(crate) fn find(tx: &Transaction<'_>, id_or_handle: &str) -> Result<SessionRow> {
     let exact: Option<String> = tx
         .query_row(
@@ -665,6 +676,11 @@ impl Store {
     }
 
     /// A session by its id or its handle.
+    /// The paths a session edited, each with the last time it did, newest first.
+    pub fn touched(&mut self, session: &str, now: Millis) -> Result<Vec<(String, Millis)>> {
+        self.read(now, |tx| touched(tx, session))
+    }
+
     pub fn session(&mut self, id_or_handle: &str, now: Millis) -> Result<SessionRow> {
         self.read(now, |tx| find(tx, id_or_handle))
     }

@@ -6,7 +6,7 @@ use crate::items::{self, ItemRow};
 use crate::sessions::{self, SessionRow};
 use crate::{Result, Store, repositories};
 use api::requests::Board;
-use api::views::{Counts, HolderView, ItemView, RepositoryRef, SessionView};
+use api::views::{Counts, HolderView, ItemView, RepositoryRef, SessionView, TouchView};
 use api::{ItemId, MachineId, MachineRef, SessionHandle, SessionId};
 use rules::actions::{Actor, Surface};
 use rules::item::ItemStatus;
@@ -34,6 +34,7 @@ fn session_view(
     s: &SessionRow,
     machine_name: &str,
     item: Option<String>,
+    touched: Vec<(String, Millis)>,
     actor: &Actor,
 ) -> SessionView {
     SessionView {
@@ -56,7 +57,13 @@ fn session_view(
         ended_at: s.ended_at.map(Into::into),
         share: s.share.into(),
         actions: api::views::action_views(rules::actions::session_actions(s.status, actor)),
-        touched: Vec::new(),
+        touched: touched
+            .into_iter()
+            .map(|(path, at)| TouchView {
+                path,
+                at: at.into(),
+            })
+            .collect(),
     }
 }
 
@@ -177,7 +184,13 @@ impl Store {
                     counts.needs_you += 1;
                 }
                 let item = crate::claims::held_item(tx, &s.id)?;
-                session_views.push(session_view(s, &machine_name, item, &actor));
+                // What an open session edited; a closed one lists none, as on the server.
+                let touched = if s.state.is_open() {
+                    sessions::touched(tx, &s.id)?
+                } else {
+                    Vec::new()
+                };
+                session_views.push(session_view(s, &machine_name, item, touched, &actor));
             }
             // Two sessions on one board never print the same handle.
             let mut ids: Vec<String> = session_views
@@ -253,6 +266,36 @@ mod tests {
         // The JSON is the API's.
         let json = serde_json::to_value(&board).unwrap();
         assert!(json["items"][0]["actions"].is_array());
+    }
+
+    #[test]
+    fn a_local_board_lists_what_an_open_session_edited_newest_first() {
+        let mut s = store();
+        let mut a = event(HookEvent::AfterTools, 1);
+        a.paths = vec!["src/a.rs".into(), "docs/a note.md".into()];
+        s.apply_event(&a, T0).unwrap();
+        let mut b = event(HookEvent::AfterTools, 2);
+        b.paths = vec!["src/b.rs".into()];
+        let row = s.apply_event(&b, T0).unwrap().session.unwrap();
+        assert_eq!(
+            s.repository(&row.repository_id, T0).unwrap().home,
+            Home::Machine
+        );
+        let board = s.board(&row.repository_id, Surface::App, T0).unwrap();
+        let touched: Vec<(&str, i64)> = board.sessions[0]
+            .touched
+            .iter()
+            .map(|t| (t.path.as_str(), t.at.0))
+            .collect();
+        assert_eq!(
+            touched,
+            [
+                ("src/b.rs", T0.0 + 2),
+                ("docs/a note.md", T0.0 + 1),
+                ("src/a.rs", T0.0 + 1),
+            ]
+        );
+        assert_eq!(s.touched(&row.id, T0).unwrap().len(), 3);
     }
 
     /// One session has one handle everywhere: the store derives it from the id, as the server
