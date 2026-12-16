@@ -1268,3 +1268,43 @@ WS6. **The connector's own code is not in this checkout of the server,** so `REM
     sentence about it, which `api::connector::REMOTE_TOOLS` doesn't list; whoever owns that code
     should send `REMOTE` and add its `sync_pair` sentence, serve `sync_project_attach`, and
     `sync_pair` should join `REMOTE_TOOLS` so its description lives in `api` like the others.
+
+## Sessions screen: groups, cards and Agents now (2026-12-16)
+
+SE1. **Approving a plan from rondun.** A plan whose heading says `(not approved)` shows a "Plan
+    to approve" card with only "Open the plan". There is no way yet to approve it or send it
+    back from rondun: the approval happens in the provider (Claude Code's plan mode). Should
+    rondun ever answer it, and through which hook? Also: `api::local::LocalPlanView::approved`
+    calls `Some(false)` "refused", while the heading parser reads it from `(not approved)` and
+    `rules::project_file::PlanApproval` says "Not approved yet". Which is it?
+
+SE2. **Two versions of a project file.** The card offers "Show both in the folder" and "Open the
+    project". "Keep mine / Keep theirs / Keep both" needs a local route that resolves a conflict
+    (the core does not serve one to the app); until then the person chooses in the folder.
+
+SE3. **"Not now" on a share offer.** The card offers "Share with <team>" and "Open the project".
+    There is no way to dismiss the offer; the core keeps `share_to` until the project is shared.
+    Should the core remember a "not now"?
+
+SE4. **A session's last message.** The design shows the agent's last message on a "Your turn"
+    card. The core keeps no message text, so the card says how long ago the turn ended.
+
+SE5. **A teammate's waiting session.** It sits in Your turn, with the status "Your turn",
+    because `rules::attention::session_group` places every waiting session there. For a
+    teammate's session that reads oddly; should it go to Working or Quiet, or read "Ben's turn"?
+
+SE6. **Counts.** The pills and the summary count the sessions the screen shows (a quiet session
+    that holds its work counts as needing you; a teammate's stopped session only when you may
+    take it over). The number beside Sessions in the left panel stays the core's
+    `needs_you`. They can differ (5 on the screen, 2 in the panel). Should the panel follow the
+    screen?
+
+SE7. **Number keys.** The model numbers each card's answers 1, 2, 3, but no key answers them yet:
+    the views have no per-card focus, and the brief asked for no window-wide key handler. The
+    numbers are not drawn.
+
+SE8. **Appearance is not saved.** Settings has System / Light / Dark; the app now opens in Dark,
+    but the choice is not saved between runs (the core's settings have no field for it).
+
+SE9. **Not built: the permission card ("Allow once / Deny") and "Tell an agent".** rondun does not
+    see a provider's permission prompts, and has no way to send a message into a session.
