@@ -326,6 +326,7 @@ async fn the_socket_answers_from_the_store_and_asks_the_server_for_the_rest() {
         Connection {
             api,
             server,
+            source: None,
             events,
             now: || testkit::NOW.into(),
             poke: None,
@@ -434,6 +435,7 @@ async fn a_client_too_old_for_the_core_is_told_and_closed() {
         Connection {
             api: local,
             server: None,
+            source: None,
             events,
             now: || Millis(5),
             poke: None,
@@ -470,6 +472,7 @@ async fn a_local_route_the_core_doesnt_answer_is_not_found_not_signed_out() {
         Connection {
             api: local,
             server: None,
+            source: None,
             events,
             now: || Millis(5),
             poke: None,

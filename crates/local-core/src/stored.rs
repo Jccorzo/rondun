@@ -448,6 +448,11 @@ impl Local for StoreLocal {
             .map_err(local_err)
     }
 
+    fn forget_person(&self) -> LocalResult<()> {
+        self.with(|s, now| s.save_teams(&[], now))
+            .map_err(local_err)
+    }
+
     fn outcome(&self, seq: i64) -> LocalResult<Option<Settled>> {
         let row = self
             .with(|s, now| s.outbox_row(seq, now))

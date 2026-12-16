@@ -840,3 +840,109 @@ fn a_sessions_changed_files_carry_the_line_counts_of_its_checkpoint() {
     );
     assert_eq!(body["counted_at"], T0.0);
 }
+
+/// A join to another team is refused in plain words, the same team again answers as the first
+/// time, and a share the team refused is said on the repository and on the project until the
+/// next share.
+#[test]
+fn a_join_to_another_team_is_refused_and_a_refused_share_is_said() {
+    let s = Setup::new();
+    let (status, body) = s.ask(
+        "local_repository_join",
+        &[&s.repository],
+        Some(json!({"team": "t1", "share_project": true})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["repository"]["home"], "joining");
+    assert!(body.get("refused").is_none(), "{body}");
+    let (status, again) = s.ask(
+        "local_repository_join",
+        &[&s.repository],
+        Some(json!({"team": "t1", "share_project": true})),
+    );
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["repository"]["home"], "joining");
+    let (status, other) = s.ask(
+        "local_repository_join",
+        &[&s.repository],
+        Some(json!({"team": "t2", "share_project": true})),
+    );
+    assert_eq!(status, 409, "{other}");
+    assert_eq!(other["error"]["code"], "wrong_state");
+    assert!(
+        other["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("This repository is joining another team."),
+        "{other}"
+    );
+
+    // The team refuses the project's share.
+    s.local.with(|st, _| {
+        st.project_share_refused(
+            &s.project,
+            &rules::Refusal::with_message(
+                rules::Code::NameTaken,
+                "Another project of this team has that name.",
+            ),
+        )
+        .unwrap()
+    });
+    let (status, body) = s.ask("local_projects", &[], None);
+    assert_eq!(status, 200, "{body}");
+    let p = &body["projects"][0];
+    assert_eq!(p["home"], "machine");
+    assert_eq!(
+        p["share_refused"]["message"],
+        "Another project of this team has that name."
+    );
+    // The repository's join still waits; its row says why the project wasn't shared.
+    let (status, list) = s.ask("local_repositories", &[], None);
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list["repositories"][0]["repository"]["home"], "joining");
+    assert_eq!(
+        list["repositories"][0]["refused"]["message"],
+        "Another project of this team has that name."
+    );
+    s.local.with(|st, now| {
+        let join = st
+            .pending(&s.repository, 10, now)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.kind == store::OutboxKind::Join)
+            .unwrap();
+        let answer = serde_json::to_string(&api::ErrorBody::from_refusal(
+            &rules::Refusal::with_message(rules::Code::NotAllowed, "Only an owner adds it."),
+            None,
+        ))
+        .unwrap();
+        st.settle(
+            join.seq,
+            rules::repository::UploadState::Refused,
+            Some(&answer),
+            now,
+        )
+        .unwrap();
+    });
+    let (_, list) = s.ask("local_repositories", &[], None);
+    assert_eq!(list["repositories"][0]["repository"]["home"], "machine");
+    assert_eq!(
+        list["repositories"][0]["refused"]["message"],
+        "Only an owner adds it."
+    );
+    let (_, body) = s.ask("local_projects", &[], None);
+    assert_eq!(
+        body["projects"][0]["repository_details"][0]["refused"]["message"],
+        "Only an owner adds it."
+    );
+    // A new share starts afresh.
+    let (status, body) = s.ask(
+        "local_repository_join",
+        &[&s.repository],
+        Some(json!({"team": "t1", "share_project": true})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.get("refused").is_none(), "{body}");
+    let (_, body) = s.ask("local_projects", &[], None);
+    assert!(body["projects"][0].get("share_refused").is_none(), "{body}");
+}

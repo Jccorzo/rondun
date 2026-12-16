@@ -88,6 +88,7 @@ impl Socket {
             Connection {
                 api: local.clone(),
                 server: None,
+                source: None,
                 events,
                 now,
                 poke: None,

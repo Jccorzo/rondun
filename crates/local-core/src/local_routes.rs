@@ -157,6 +157,7 @@ fn local_repo_view(
     let project = s.project_of(&r.id)?.map(|p| api::ProjectId::new(p.id));
     let is_git = !r.root_key.starts_with("folder:");
     let remote = remote_of(&r.root_key);
+    let refused = refusal_of_repository(s, &r, now)?;
     let cloud_agents = if is_git {
         cloud_agents_in(&checkouts)
     } else {
@@ -170,11 +171,49 @@ fn local_repo_view(
         checkouts,
         remote,
         cloud_agents,
+        refused,
         repository: RepositoryRef {
             id: RepositoryId::new(r.id),
             name: r.name,
             home: r.home.into(),
         },
+    })
+}
+
+/// Why the team refused the repository's last join, or its project's last share, while both
+/// are on this machine only again (`LocalRepository::refused`).
+pub(crate) fn refusal_of_repository(
+    s: &mut store::Store,
+    r: &store::RepositoryRow,
+    now: Millis,
+) -> Result<Option<api::ErrorDetail>, store::StoreError> {
+    if let Some(answer) = s.join_refusal(&r.id, now)? {
+        return Ok(Some(detail_of_answer(&answer)));
+    }
+    Ok(match s.project_of(&r.id)? {
+        Some(p) if p.home == Home::Machine => p.share_refused.as_ref().and_then(detail_of_kept),
+        _ => None,
+    })
+}
+
+/// An outbox row's kept answer (an `ErrorBody`'s JSON) as its detail; text that isn't one is
+/// the message itself.
+pub(crate) fn detail_of_answer(answer: &str) -> api::ErrorDetail {
+    serde_json::from_str::<ErrorBody>(answer)
+        .map(|b| b.error)
+        .unwrap_or_else(|_| api::ErrorDetail {
+            code: Code::WrongState.into(),
+            message: answer.to_owned(),
+        })
+}
+
+/// A refusal the store kept as `{"code","message"}`.
+pub(crate) fn detail_of_kept(v: &serde_json::Value) -> Option<api::ErrorDetail> {
+    Some(api::ErrorDetail {
+        code: Code::parse(v.get("code")?.as_str()?)
+            .map(Into::into)
+            .unwrap_or_else(|| api::OpenWord::Unknown(v["code"].as_str().unwrap_or("").into())),
+        message: v.get("message")?.as_str()?.to_owned(),
     })
 }
 
@@ -359,7 +398,18 @@ impl MachineFacts for StoreLocal {
                 }
                 Err(e) => return broken(&e.to_string()),
             };
-            if repo.home == Home::Machine {
+            let ask = match rules::repository::join_ask(
+                repo.home,
+                repo.team_id.as_deref(),
+                req.team.as_str(),
+            ) {
+                Ok(ask) => ask,
+                Err(r) => {
+                    let body = ErrorBody::from_refusal(&r, None);
+                    return json(body.http_status(), &body);
+                }
+            };
+            if ask == rules::repository::JoinAsk::Start {
                 let ids: Vec<String> = s
                     .items(&repo.id, now)
                     .unwrap_or_default()
@@ -382,7 +432,9 @@ impl MachineFacts for StoreLocal {
                 && let Ok(Some(proj)) = s.project_of(&repo.id)
                 && proj.home == Home::Machine
             {
-                let _ = crate::files::views::share(
+                // The repository joined either way; a share refused at once is kept on the
+                // project, so the view below and the project's say why.
+                if let Err(e) = crate::files::views::share(
                     s,
                     folders,
                     &proj.id,
@@ -390,7 +442,9 @@ impl MachineFacts for StoreLocal {
                         team: req.team.clone(),
                     },
                     surface,
-                );
+                ) {
+                    let _ = s.keep_share_refusal(&proj.id, &e.refusal());
+                }
             }
             match s
                 .repository(&repo.id, now)

@@ -232,6 +232,18 @@ pub(crate) fn stat_of(
     })
 }
 
+/// Whether an answer to a share will never be another on a retry: every refusal (the 4xx that
+/// are not "not now") and "not a member". A share that waits (no answer, a 5xx, 401 or 426)
+/// is asked again at the next pass.
+fn share_refusal<T>(reply: Reply<T>) -> Option<Refusal> {
+    match reply {
+        Reply::Refused { body, .. } | Reply::NotMember(body) => Some(refusal_of(&body)),
+        Reply::Done { .. } | Reply::SignedOut | Reply::UpdateRequired(_) | Reply::NoAnswer(_) => {
+            None
+        }
+    }
+}
+
 fn refusal_of(body: &ErrorBody) -> Refusal {
     let code = body.error.code.known().unwrap_or(Code::Internal);
     Refusal::with_message(code, body.error.message.clone())
@@ -379,7 +391,6 @@ impl Pass<'_> {
         else {
             return Ok(p);
         };
-        let refused = |code: Option<Code>| matches!(code, Some(Code::NameTaken | Code::NotAllowed));
         let repositories = self.store.project_repositories(&p.id)?;
         for repository in &repositories {
             let r = self.store.repository(repository, now())?;
@@ -404,15 +415,10 @@ impl Pass<'_> {
                 Reply::Done { answer, .. } => {
                     return Ok(self.store.project_joined(&p.id, &answer.view)?);
                 }
-                Reply::Refused { body, .. } if refused(body.error.code.known()) => {
-                    self.report.stopped = Some(refusal_of(&body));
-                    return Ok(self.store.project_home(
-                        &p.id,
-                        ProjectHomeMove::JoinRefused,
-                        None,
-                    )?);
-                }
-                _ => return Ok(p),
+                reply => match share_refusal(reply) {
+                    Some(why) => return self.share_refused(&p.id, why),
+                    None => return Ok(p),
+                },
             }
         }
         if !repositories.is_empty() {
@@ -433,14 +439,19 @@ impl Pass<'_> {
                 };
                 Ok(self.store.project_joined(&p.id, &joined)?)
             }
-            Reply::Refused { body, .. } if refused(body.error.code.known()) => {
-                self.report.stopped = Some(refusal_of(&body));
-                Ok(self
-                    .store
-                    .project_home(&p.id, ProjectHomeMove::JoinRefused, None)?)
-            }
-            _ => Ok(p),
+            reply => match share_refusal(reply) {
+                Some(why) => self.share_refused(&p.id, why),
+                None => Ok(p),
+            },
         }
+    }
+
+    /// The team refused the share: the project is this machine's again, and keeps why
+    /// (`ProjectRow::share_refused`), in one write.
+    fn share_refused(&mut self, project: &str, why: Refusal) -> Result<ProjectRow, FilesError> {
+        let p = self.store.project_share_refused(project, &why)?;
+        self.report.stopped = Some(why);
+        Ok(p)
     }
 
     /// The team no longer lists the project (it was deleted, or this person left): it moves to

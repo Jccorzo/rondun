@@ -155,6 +155,9 @@ pub fn project_view(
                 name,
             });
         }
+        let refused = store
+            .join_refusal(&r.id, Millis::ZERO)?
+            .map(|a| crate::local_routes::detail_of_answer(&a));
         repository_details.push(api::project::ProjectRepositoryDetail {
             id: api::RepositoryId::new(&r.id),
             name: r.name.clone(),
@@ -163,6 +166,7 @@ pub fn project_view(
             remote,
             checkouts,
             cloud_agents,
+            refused,
         });
         repositories.push(RepositoryRef {
             id: api::RepositoryId::new(r.id),
@@ -199,6 +203,13 @@ pub fn project_view(
         last_sync_at: p.last_sync_at.map(|m| Time(m.0)),
         stopped,
         share_to,
+        share_refused: if p.home == rules::repository::Home::Machine {
+            p.share_refused
+                .as_ref()
+                .and_then(crate::local_routes::detail_of_kept)
+        } else {
+            None
+        },
         actions: action_views(local_project_actions(
             p.follow,
             p.home,

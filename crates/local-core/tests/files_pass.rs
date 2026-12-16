@@ -950,6 +950,69 @@ async fn a_shared_project_joins_its_team_and_then_sends_its_files() {
     );
 }
 
+/// A share the team refuses for any reason that will not change on a retry (here a 400) moves
+/// the project back to this machine and keeps why; a "not now" (a 503) leaves it joining.
+/// Before, only `name_taken` and `not_allowed` counted, and any other refusal left it joining
+/// with nothing shown.
+#[tokio::test]
+async fn a_share_the_team_refuses_for_good_is_kept_and_a_wait_is_not() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("ana");
+    let team = fake.add_team(&ana);
+    let home = Temp::new();
+    let folders = folders(&home.0);
+    let mut store = open_store(&folders);
+    let token = fake.add_machine(&ana, &MachineId::new(new_id()), "anas-mac");
+    let server = Server::new(
+        http_client(&NetConfig::default()).unwrap(),
+        &fake.url,
+        Some(token),
+    );
+    let p = store.create_project(&new_id(), "notes", "notes").unwrap();
+    let share = |store: &mut store::Store| {
+        local_core::files::views::share(
+            store,
+            &folders,
+            &p.id,
+            &api::project::ProjectShare { team: team.clone() },
+            rules::actions::Surface::App,
+        )
+        .unwrap()
+    };
+    share(&mut store);
+    fake.refuse_once(
+        "project",
+        rules::Refusal::with_message(rules::Code::Unavailable, "Not now."),
+    );
+    pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    assert_eq!(store.project(&p.id).unwrap().home, Home::Joining, "a wait");
+    fake.refuse_once(
+        "project",
+        rules::Refusal::with_message(rules::Code::BadInput, "That name can't be used."),
+    );
+    let r = pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    assert_eq!(
+        r.stopped.as_ref().map(|s| s.message.as_str()),
+        Some("That name can't be used.")
+    );
+    let now = store.project(&p.id).unwrap();
+    assert_eq!(now.home, Home::Machine);
+    assert_eq!(
+        now.share_refused
+            .as_ref()
+            .and_then(|v| v["message"].as_str()),
+        Some("That name can't be used.")
+    );
+    // The next pass keeps it; the next share clears it and goes through.
+    pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    assert!(store.project(&p.id).unwrap().share_refused.is_some());
+    share(&mut store);
+    pass(&mut store, &folders, &p.id, Some(&server), &options()).await;
+    let now = store.project(&p.id).unwrap();
+    assert_eq!(now.home, Home::Team);
+    assert_eq!(now.share_refused, None);
+}
+
 /// A sandbox's pass over a shortcut's source: nothing is sent, the folder is never treated as
 /// deleted, and with `pull` the team's version comes back.
 fn read_only(push: bool, pull: bool) -> PassOptions {

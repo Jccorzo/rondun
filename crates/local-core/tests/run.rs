@@ -252,3 +252,95 @@ async fn a_refused_token_is_not_sent_again_and_a_new_sign_in_is_picked_up() {
     stop_tx.send(()).unwrap();
     sync.await.unwrap();
 }
+
+static SIGN_IN_CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn sign_in_now() -> rules::Millis {
+    rules::Millis(SIGN_IN_CLOCK.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// The running core reads the stored sign-in again every minute and after a 401: a sign-in as
+/// another person replaces the server in use, and a sign-out stops it and empties the list of
+/// the person's teams kept on this machine. Before, it kept the first token until a restart.
+#[test]
+fn the_core_follows_a_sign_out_and_a_sign_in_as_another_person() {
+    use local_core::run::SIGN_IN_READ_EVERY;
+    use std::sync::atomic::Ordering;
+    SIGN_IN_CLOCK.store(testkit::NOW.0, Ordering::SeqCst);
+    let advance = |by: rules::Millis| {
+        SIGN_IN_CLOCK.fetch_add(by.0, Ordering::SeqCst);
+    };
+    let store = store::Store::open_in_memory().unwrap();
+    let local = Arc::new(local_core::stored::StoreLocal::new(store, sign_in_now));
+    let teams = |local: &local_core::stored::StoreLocal| {
+        local
+            .with(|s, now| s.cached_teams(now))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect::<Vec<_>>()
+    };
+    local
+        .with(|s, now| {
+            s.save_teams(
+                &[store::TeamCacheRow {
+                    id: "t1".into(),
+                    name: "Acme".into(),
+                    role: rules::people::Role::Owner,
+                    is_personal: false,
+                    updated_at: now,
+                }],
+                now,
+            )
+        })
+        .unwrap();
+    let stored = Arc::new(std::sync::Mutex::new(Some("token-ana".to_owned())));
+    let http = http_client(&NetConfig::default()).unwrap();
+    let read = stored.clone();
+    let find: local_core::run::FindServer = Box::new(move || {
+        let t = read.lock().unwrap().clone()?;
+        Some(Server::new(
+            http.clone(),
+            "https://sync.example.com",
+            Some(t),
+        ))
+    });
+    let core = Core::new(local.clone(), find, sign_in_now);
+    let token = |core: &Core<local_core::stored::StoreLocal>| {
+        core.server().and_then(|s| s.token().map(str::to_owned))
+    };
+    assert_eq!(token(&core).as_deref(), Some("token-ana"));
+    assert_eq!(
+        teams(&local),
+        ["Acme"],
+        "the first read keeps the person's teams"
+    );
+
+    // Bob signs in on this machine: seen within a minute, not before.
+    *stored.lock().unwrap() = Some("token-bob".into());
+    advance(rules::Millis::SECOND);
+    assert_eq!(token(&core).as_deref(), Some("token-ana"));
+    advance(SIGN_IN_READ_EVERY);
+    assert_eq!(token(&core).as_deref(), Some("token-bob"));
+    assert!(teams(&local).is_empty(), "Ana's teams are not Bob's");
+
+    // A 401 makes the next ask read again, without waiting.
+    local
+        .with(|s, now| {
+            s.save_teams(
+                &[store::TeamCacheRow {
+                    id: "t2".into(),
+                    name: "Bob's team".into(),
+                    role: rules::people::Role::Owner,
+                    is_personal: false,
+                    updated_at: now,
+                }],
+                now,
+            )
+        })
+        .unwrap();
+    *stored.lock().unwrap() = None;
+    core.told_signed_out();
+    assert_eq!(token(&core), None, "signed out");
+    assert!(teams(&local).is_empty(), "a sign-out empties the teams");
+}

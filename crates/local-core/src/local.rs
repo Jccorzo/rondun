@@ -134,6 +134,12 @@ pub trait Local: Send + Sync {
         Ok(())
     }
 
+    /// The machine was signed out, or signed in with another token: what this machine keeps of
+    /// the person (the list of their teams) is emptied. Their repositories and records stay.
+    fn forget_person(&self) -> LocalResult<()> {
+        Ok(())
+    }
+
     /// What the server said about one row, once it is settled.
     fn outcome(&self, seq: i64) -> LocalResult<Option<Settled>>;
 

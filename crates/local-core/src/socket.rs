@@ -24,12 +24,24 @@ pub const MINIMUM_CLIENT: Version = Version::new(0, 1, 0);
 /// The longest line a client may send: a request with its body.
 pub const MAX_LINE: usize = 1 << 20;
 
+/// Where a connection finds the team server at each request: the core's, which follows a
+/// sign-in, a sign-out or another person while the connection stays open.
+pub trait ServerSource: Send + std::marker::Sync {
+    /// The server now, `None` when signed out.
+    fn current(&self) -> Option<Server>;
+    /// The server answered 401: the stored sign-in is read again.
+    fn signed_out(&self);
+}
+
 /// What a connection needs besides its stream.
 pub struct Connection<A: LocalApi> {
     pub api: Arc<A>,
     /// Requests the store doesn't answer (a team's settings, members, a teammate's checkpoint)
-    /// go to the server, when the machine is signed in.
+    /// go to the server, when the machine is signed in. Used when there is no `source`.
     pub server: Option<Server>,
+    /// The server at each request, when the core gives one; else `server`, as it was when the
+    /// connection opened.
+    pub source: Option<Arc<dyn ServerSource>>,
     pub events: broadcast::Receiver<SocketEvent>,
     pub now: fn() -> Millis,
     /// Told after each write, so the core sends it at once.
@@ -39,6 +51,15 @@ pub struct Connection<A: LocalApi> {
     /// Projects whose files changed on this machine: each is sent as `{"type":"files"}`, so the
     /// app reloads that project's list. `None`: no such messages.
     pub files: Option<broadcast::Receiver<api::ProjectId>>,
+}
+
+impl<A: LocalApi> Connection<A> {
+    fn server(&self) -> Option<Server> {
+        match &self.source {
+            Some(source) => source.current(),
+            None => self.server.clone(),
+        }
+    }
 }
 
 /// The next project whose files changed, or never when there is no channel.
@@ -151,7 +172,7 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
         .as_ref()
         .is_some_and(|m| m.route.name == "local_team_create")
     {
-        let (status, body) = match &c.server {
+        let (status, body) = match &c.server() {
             Some(server) => create_team(server, c.routes.as_deref(), req.body.as_ref()).await,
             None => refused(Refusal::new(Code::SignedOut)),
         };
@@ -182,7 +203,7 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
             // waits for the team server. Leave the socket runtime free to handle hooks and
             // drive the existing client during a team download.
             let facts = routes.facts.clone();
-            let server = c.server.clone();
+            let server = c.server();
             let body = req.body.clone();
             let path = req.path.clone();
             let method = req.method;
@@ -218,11 +239,16 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
     let here = matched.as_ref().is_some_and(|m| {
         m.param("team") == Some(api::LOCAL_TEAM) || m.route.caller == api::routes::Caller::Local
     });
-    let (status, body) = match (local, &c.server) {
+    let (status, body) = match (local, &c.server()) {
         (Some(a), _) => (a.status, a.body),
         (None, _) if here => refused(Refusal::new(Code::NotFound)),
         (None, Some(server)) => {
             let (status, body) = forward(server, req).await;
+            if status == 401
+                && let Some(source) = &c.source
+            {
+                source.signed_out();
+            }
             if status == 200
                 && matched.as_ref().is_some_and(|m| m.route.name == "me")
                 && let Some(routes) = &c.routes

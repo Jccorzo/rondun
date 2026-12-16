@@ -533,3 +533,41 @@ async fn a_change_the_server_cannot_take_now_is_sent_again() {
         );
     }
 }
+
+/// The team refuses the join: the repository is on this machine again after the round, what an
+/// agent recorded while it was joining never goes out under this machine's ids, and the
+/// repository's view says why. Before, it stayed "joining" for good and later rows went out.
+#[tokio::test]
+async fn a_join_the_team_refuses_goes_back_to_this_machine_and_says_why() {
+    let fake = FakeServer::start().await;
+    CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+    let ana_person = fake.add_person("Ana");
+    let team = fake.add_team(&ana_person);
+    let ana = Machine::new(&fake, &ana_person, &team, "ana-mac");
+    ana.event("conv-ana", HookEvent::Start, 1);
+    assert!(ana.pending() >= 2, "the join and the session's start wait");
+    fake.refuse_once(
+        "join",
+        rules::Refusal::with_message(
+            rules::Code::NotAllowed,
+            "Only an owner adds a repository to this team.",
+        ),
+    );
+    ana.core().round().await.unwrap();
+    let repo = ana
+        .local
+        .with(|s, now| s.repository(ana.repo.as_str(), now))
+        .unwrap();
+    assert_eq!(repo.home, Home::Machine);
+    assert_eq!(ana.pending(), 0);
+    assert_eq!(fake.count("batch"), 0, "nothing went out after the join");
+    let views = local_core::local_routes::MachineFacts::repositories(ana.local.as_ref()).unwrap();
+    let refused = views[0].refused.as_ref().expect("the refusal is kept");
+    assert_eq!(
+        refused.message,
+        "Only an owner adds a repository to this team."
+    );
+    // The next round sends nothing for it.
+    ana.core().round().await.unwrap();
+    assert_eq!(fake.count("join"), 1);
+}

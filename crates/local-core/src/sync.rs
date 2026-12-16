@@ -137,7 +137,9 @@ impl<L: Local> Sync<L> {
                     .find(|r| r.id == repo.id)
                 {
                     Some(r) => repo = r,
-                    None => return Ok(Sent::Left),
+                    // The team refused the join: the repository is on this machine again, and
+                    // what waited behind the join was refused with it (`store::Store::settle`).
+                    None => return Ok(Sent::All),
                 }
             }
         }
