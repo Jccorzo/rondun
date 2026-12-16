@@ -168,6 +168,18 @@ pub fn pair_instruction(session: &str, secret: &str) -> String {
     )
 }
 
+/// What the hook tells the agent, once per session, when the cloud environment's network access
+/// doesn't let it reach the team server's `host`. Allowing the host is a step per environment that
+/// only the person can take; pairing removes only the need for a secret in the environment.
+pub fn host_instruction(host: &str) -> String {
+    format!(
+        "rondun: this cloud environment can't reach {host}, so this session can't show on your \
+         team's board. Ask the person to allow {host} in this environment's network access \
+         (claude.ai, the cloud environment's settings). It is a one-time step for the \
+         environment; nothing else is needed. Then go on as usual."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +281,7 @@ mod tests {
         assert!(secret_ok(&"0f".repeat(32)));
         assert!(!secret_ok(&"0F".repeat(32)));
         assert!(!secret_ok(&"0f".repeat(31)));
+        assert!(host_instruction("api.example.test").contains("allow api.example.test"));
         let line = pair_instruction("s1", &"ab".repeat(32));
         assert!(line.contains("sync_pair") && line.contains("\"s1\""));
     }
