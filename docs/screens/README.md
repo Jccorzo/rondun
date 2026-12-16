@@ -8,9 +8,18 @@ cargo run -p desktop-views --features test-support,hot-ui --example screens -- t
 ```
 
 `plans-*.png` are the Plans screen (every plan from every provider, by status and by provider),
-`now-by-person-light.png` is Sessions in a team grouped by person, `work-stop-hero-*.png` a
-session stopped at its usage limit, and `continue-picking-light.png` the choice of the provider
-that continues it. The marketing site's pictures are made from these.
+`work-stop-hero-*.png` a session stopped at its usage limit, and `continue-picking-light.png` the
+choice of the provider that continues it. The marketing site's pictures are made from these.
+
+`now-*.png` are Sessions: the groups Needs you, Your turn, Working and Quiet, with a card for
+what asks for an answer and a row for the rest, the pill filters, and "Agents now" at the bottom
+of the left panel. `now-light.png` and `now-dark.png` are one person's sessions;
+`now-team-dark.png` the same in a team, with each person's badge and name; `now-person-dark.png`
+filtered to Ben's sessions from his name under "Agents now"; `now-pill-dark.png` the Working
+pill; `now-cards-*.png` every kind of card (stopped, take over, plan to approve, two versions,
+share offer); and `now-wide-dark.png` a wide window, with the selected session beside the list.
+The other pictures were drawn before the darker theme and "Agents now", and show the older
+colours until they are drawn again.
 
 The `real-*.png` pictures were drawn before the sidebar and the Plans screen, and show the older
 layout until `real_core.rs` is run again on a Mac. They are the app against the real core: `rondun core` with a
