@@ -19,6 +19,7 @@
 //! - [`Writer::settle`], at each start, settles a `planned` change a crash left behind by
 //!   looking in the file.
 
+pub mod block;
 pub mod cloud;
 pub mod diff;
 pub mod disk;

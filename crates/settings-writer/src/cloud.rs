@@ -388,9 +388,20 @@ fn agents_md_block(agent: Agent, nl: &str) -> String {
 
 /// The block of one version of the section.
 fn agents_md_block_of(agent: Agent, nl: &str, version: Section) -> String {
-    let body = agents_md_section(agent, version);
-    let body = body.trim_end_matches('\n');
-    format!("{}\n{body}\n{}\n", marker_begin(agent), marker_end(agent)).replace('\n', nl)
+    let i = Section::ALL.iter().position(|v| *v == version).unwrap_or(0);
+    marked(agent).block_of(i, nl)
+}
+
+/// `agent`'s section, every version, as [`crate::block`] adds and removes it.
+fn marked(agent: Agent) -> crate::block::Marked {
+    crate::block::Marked {
+        begin: marker_begin(agent),
+        end: marker_end(agent),
+        versions: Section::ALL
+            .iter()
+            .map(|&v| agents_md_section(agent, v))
+            .collect(),
+    }
 }
 
 /// What one file gets.
@@ -487,62 +498,19 @@ impl Step {
     }
 }
 
-/// The line ending a text uses: `\r\n` if it has any, else `\n`.
-fn line_ending(text: &str) -> &'static str {
-    if text.contains("\r\n") { "\r\n" } else { "\n" }
-}
+use crate::block::line_ending;
 
 /// `text` with our `AGENTS.md` block for `agent` added, or an older version's block replaced
 /// by the newest. `None` if the newest is already there, or a block of ours was edited (the
 /// person's edit stays).
 fn with_block(text: &str, agent: Agent) -> Option<String> {
-    let nl = line_ending(text);
-    let block = agents_md_block(agent, nl);
-    if text.contains(&marker_begin(agent)) {
-        if text.contains(&block) {
-            return None;
-        }
-        return Section::ALL.iter().find_map(|&v| {
-            let old = agents_md_block_of(agent, nl, v);
-            (text.matches(&old).count() == 1).then(|| text.replacen(&old, &block, 1))
-        });
-    }
-    Some(if text.is_empty() {
-        block
-    } else if text.ends_with('\n') {
-        format!("{text}{nl}{block}")
-    } else {
-        format!("{block}{nl}{text}")
-    })
+    marked(agent).with(text)
 }
 
 /// `text` without our block for `agent` (of any version), exactly as it was before; `None` if
 /// no version's block is there once, unchanged.
 fn without_block(text: &str, agent: Agent) -> Option<String> {
-    let nl = line_ending(text);
-    Section::ALL
-        .iter()
-        .rev()
-        .find_map(|&v| without_block_of(text, &agents_md_block_of(agent, nl, v), nl))
-}
-
-fn without_block_of(text: &str, block: &str, nl: &str) -> Option<String> {
-    // A file we created. (An empty file that was there before can't be told apart from none,
-    // so it goes too.)
-    if text == block {
-        return Some(String::new());
-    }
-    let first = format!("{block}{nl}");
-    if let Some(rest) = text.strip_prefix(&first)
-        && !rest.contains(block)
-    {
-        return Some(rest.to_owned());
-    }
-    let appended = format!("{nl}{block}");
-    if text.matches(&appended).count() == 1 {
-        return Some(text.replacen(&appended, "", 1));
-    }
-    None
+    marked(agent).without(text)
 }
 
 fn connect_step(need: &Need, current: Option<&str>) -> Step {
