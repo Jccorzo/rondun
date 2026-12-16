@@ -817,6 +817,15 @@ fn record_head(tx: &Transaction<'_>, project: &str, v: &ProjectFileView) -> Resu
              WHERE id = ?1 AND head_version < ?2",
             params![r.id, version, i64::from(deleted), conflict_of, sha],
         )?;
+        // A copy kept as a file of its own ("keep both") gets no new version: only its link to
+        // the file it was meant for goes.
+        if conflict_of.is_none() {
+            tx.execute(
+                "UPDATE project_files SET conflict_of = NULL
+                 WHERE id = ?1 AND head_version <= ?2 AND conflict_of IS NOT NULL",
+                params![r.id, version],
+            )?;
+        }
         return Ok(todo_for(get(tx, &r.id)?));
     }
     // The path becomes a file name on this machine: only a path the rules allow.
@@ -2176,6 +2185,45 @@ mod tests {
         assert_eq!(s.file("f-copy").unwrap().disk_sha256.as_deref(), Some("aa"));
         // Again: the same answer.
         assert_eq!(s.conflict_placed(&f.id, &copy, true).unwrap(), placed);
+    }
+
+    #[test]
+    fn a_copy_kept_as_a_file_of_its_own_loses_its_link_with_no_new_version() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        s.record_head(&p, &view("f-1", "a.md", 1, Some("aa")))
+            .unwrap();
+        let mut copy = view("f-copy", "a (conflict).md", 1, Some("bb"));
+        copy.conflict_of = Some(api::project::ConflictOf {
+            file: api::ProjectFileId::new("f-1"),
+            path: "a.md".into(),
+            base_version: 1,
+        });
+        s.record_head(&p, &copy).unwrap();
+        s.pulled("f-copy", 1, Some("bb"), Some(&stat("bb")), None, T0)
+            .unwrap();
+        assert_eq!(
+            s.file("f-copy").unwrap().conflict_of.as_deref(),
+            Some("f-1")
+        );
+        // An older view says nothing new.
+        let mut kept = copy.clone();
+        kept.conflict_of = None;
+        kept.version = 0;
+        s.record_head(&p, &kept).unwrap();
+        assert_eq!(
+            s.file("f-copy").unwrap().conflict_of.as_deref(),
+            Some("f-1")
+        );
+        // Kept: the same version, no link.
+        kept.version = 1;
+        let seen = s.record_head(&p, &kept).unwrap();
+        assert!(matches!(seen, HeadSeen::Current(_)), "{seen:?}");
+        let f = s.file("f-copy").unwrap();
+        assert_eq!(
+            (f.conflict_of, f.head_version, f.sync),
+            (None, 1, FileSync::Synced)
+        );
     }
 
     /// Item #42 of `repo`, and a session of this machine that holds it.
