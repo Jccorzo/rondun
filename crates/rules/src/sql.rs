@@ -8,7 +8,9 @@
 
 use crate::ClosedList;
 use crate::claim::{ClaimState, ClaimStatus, claim_status, paths_overlap};
-use crate::item::{Intake, TrackerState, item_status};
+use crate::item::{Intake, Source, TrackerState, item_status};
+use crate::message::MessageState;
+use crate::moves::{PastKind, PastRecord, closed_at_move, visible_to};
 use crate::project::{ShortcutState, shortcut_status};
 use crate::project_file::{
     FileState, FileSync, VersionState, file_status, file_word, version_status,
@@ -144,6 +146,24 @@ pub const FILE_WORD: Rule = Rule {
     body: include_str!("sql/file_word.sql"),
 };
 
+pub const VISIBLE_TO: Rule = Rule {
+    name: "visible_to",
+    params: &[("private_to", SqlType::Text), ("reader", SqlType::Text)],
+    returns: SqlType::Bool,
+    body: include_str!("sql/visible_to.sql"),
+};
+
+pub const CLOSED_AT_MOVE: Rule = Rule {
+    name: "closed_at_move",
+    params: &[
+        ("kind", SqlType::Text),
+        ("state", SqlType::Text),
+        ("written_before", SqlType::Bool),
+    ],
+    returns: SqlType::Bool,
+    body: include_str!("sql/closed_at_move.sql"),
+};
+
 /// Every rule, in the order they were added. A database made before a rule was added needs a
 /// migration of its own that creates it ([`postgres_function`] is `CREATE OR REPLACE`).
 pub const RULES: &[Rule] = &[
@@ -158,6 +178,8 @@ pub const RULES: &[Rule] = &[
     FILE_STATUS,
     FILE_VERSION_STATUS,
     FILE_WORD,
+    VISIBLE_TO,
+    CLOSED_AT_MOVE,
 ];
 
 /// The Postgres function for a rule, named `<schema>.r_<name>` (plan 01, 3.1).
@@ -287,7 +309,8 @@ pub const SAMPLE_PATHS: &[&str] = &["a", "a/", "a/b", "a/b/", "a/bc", "ab", "b/"
 /// Inputs that are words run over the whole list of the input's type, plus NULL where the input
 /// may be missing (`item_status`'s claim when the item has no held claim, `share_status`'s
 /// upload when the record has no outbox row). That is 12 + 56 + 72 + 14 + 16 = 170 combinations,
-/// plus 8 of `takeover_status`, and 8 + 12 + 8 + 40 of the project file rules.
+/// plus 8 of `takeover_status`, 8 + 12 + 8 + 40 of the project file rules, and 6 of `visible_to`
+/// and 28 of `closed_at_move` (each kind with the states of its own list).
 /// Plan 01 reports 138; it doesn't list its inputs. One reading that gives exactly 138 limits
 /// `item_status`'s claim to what a held claim can read as (`live`, `paused`, `expired`, none)
 /// and `share_status`'s home to `machine` and `team`: 12 + 56 + 48 + 14 + 8. This list is a
@@ -428,6 +451,49 @@ pub fn combinations() -> Vec<Case> {
             }
         }
     }
+    for private_to in [Value::Null, Value::Text("p1"), Value::Text("p2")] {
+        for reader in ["p1", "p2"] {
+            let p = match private_to {
+                Value::Text(t) => Some(t),
+                _ => None,
+            };
+            out.push(Case {
+                rule: VISIBLE_TO,
+                args: vec![private_to, Value::Text(reader)],
+                expected: Value::Bool(visible_to(p, reader)),
+            });
+        }
+    }
+    let mut past: Vec<PastRecord> = Vec::new();
+    past.extend(SessionState::ALL.iter().map(|&s| PastRecord::Session(s)));
+    past.extend(TrackerState::ALL.iter().map(|&tracker| PastRecord::Item {
+        source: Source::Local,
+        tracker,
+    }));
+    past.extend(MessageState::ALL.iter().map(|&m| PastRecord::Message(m)));
+    for record in past {
+        for written_before in bools {
+            let (kind, state, _) = record.sql_args().expect("a stamped kind");
+            out.push(Case {
+                rule: CLOSED_AT_MOVE,
+                args: vec![word(kind), Value::Text(state), Value::Bool(written_before)],
+                expected: Value::Bool(closed_at_move(record)),
+            });
+        }
+    }
+    for written_before_move in bools {
+        out.push(Case {
+            rule: CLOSED_AT_MOVE,
+            args: vec![
+                word(PastKind::Note),
+                Value::Text(""),
+                Value::Bool(written_before_move),
+            ],
+            expected: Value::Bool(closed_at_move(PastRecord::Note {
+                written_before_move,
+            })),
+        });
+    }
     for &a in SAMPLE_PATHS {
         for &b in SAMPLE_PATHS {
             out.push(Case {
@@ -488,7 +554,8 @@ mod tests {
     #[test]
     fn every_rule_names_only_its_parameters() {
         let keywords = [
-            "CASE", "WHEN", "THEN", "ELSE", "END", "IN", "NOT", "AND", "OR", "substr", "length",
+            "CASE", "WHEN", "THEN", "ELSE", "END", "IN", "NOT", "AND", "OR", "IS", "NULL", "TRUE",
+            "FALSE", "substr", "length",
         ];
         for rule in RULES {
             let args: Vec<String> = rule.params.iter().map(|(p, _)| format!("x_{p}")).collect();
@@ -532,6 +599,8 @@ mod tests {
         assert_eq!(count(FILE_STATUS), 12);
         assert_eq!(count(FILE_VERSION_STATUS), 8);
         assert_eq!(count(FILE_WORD), 40);
+        assert_eq!(count(VISIBLE_TO), 6);
+        assert_eq!(count(CLOSED_AT_MOVE), 28);
         assert_eq!(
             count(PATHS_OVERLAP),
             SAMPLE_PATHS.len() * SAMPLE_PATHS.len()
