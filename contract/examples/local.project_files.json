@@ -94,6 +94,37 @@
       "size": 2311,
       "visibility": "team",
       "word": "conflict"
+    },
+    {
+      "changed_at": 1797163020000,
+      "conflict_of": "notes/rollout.md",
+      "copy": {
+        "answers": [
+          {
+            "allowed": true,
+            "answer": "use_copy"
+          },
+          {
+            "allowed": true,
+            "answer": "keep_file"
+          },
+          {
+            "allowed": true,
+            "answer": "keep_both"
+          }
+        ],
+        "made_here": true,
+        "original": "f11e0000-0000-4000-8000-000000000001"
+      },
+      "held": null,
+      "id": "f11e0000-0000-4000-8000-000000000002",
+      "path": "notes/rollout (conflict, ana-s-macbook, 2026-12-13 1159).md",
+      "plan_of": null,
+      "refused": null,
+      "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 2311,
+      "visibility": "team",
+      "word": "synced"
     }
   ],
   "more": false,

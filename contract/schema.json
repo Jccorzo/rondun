@@ -1509,6 +1509,30 @@
       ],
       "type": "object"
     },
+    "ConflictCopyAnswer": {
+      "enum": [
+        "use_copy",
+        "keep_file",
+        "keep_both"
+      ],
+      "type": "string",
+      "x-labels": {
+        "keep_both": "Keep both",
+        "keep_file": "Keep the file",
+        "use_copy": "Use the copy"
+      }
+    },
+    "ConflictCopyAnswerOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConflictCopyAnswer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "ConflictOf": {
       "description": "The file a conflict copy was meant for.",
       "properties": {
@@ -1921,6 +1945,29 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "CopyAnswerView": {
+      "description": "One answer to the two versions of a file, and whether it may be given now.",
+      "properties": {
+        "allowed": {
+          "type": "boolean"
+        },
+        "answer": {
+          "$ref": "#/$defs/ConflictCopyAnswerOrUnknown"
+        },
+        "reason": {
+          "description": "Why not, in plain words.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "answer",
+        "allowed"
+      ],
+      "type": "object"
     },
     "Counts": {
       "description": "The counts a screen shows. Clients never count a list they have only part of (plan 02,\n2.2 rule 3).",
@@ -4639,6 +4686,32 @@
       ],
       "type": "object"
     },
+    "LocalCopyView": {
+      "description": "An open conflict copy, as this machine sees it: the file it was meant for, whether this\nmachine made it, and the answers to the two versions (`rules::project_file::copy_answers`).",
+      "properties": {
+        "answers": {
+          "description": "Every answer, in the order drawn, each allowed or not.",
+          "items": {
+            "$ref": "#/$defs/CopyAnswerView"
+          },
+          "type": "array"
+        },
+        "made_here": {
+          "description": "This machine made the copy: its save came second, and the copy holds what it wrote.\n`false` when another machine made it, or when this machine can't tell.",
+          "type": "boolean"
+        },
+        "original": {
+          "$ref": "#/$defs/ProjectFileId",
+          "description": "The file the copy was meant for."
+        }
+      },
+      "required": [
+        "original",
+        "made_here",
+        "answers"
+      ],
+      "type": "object"
+    },
     "LocalFileContentAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
@@ -4703,6 +4776,18 @@
       },
       "required": [
         "target_project"
+      ],
+      "type": "object"
+    },
+    "LocalFileResolve": {
+      "description": "`POST …/files/{copy}/resolve` on the socket: a person's answer to the two versions of a file,\non its conflict copy. The core asks the team server, with the version of the file it has on\ndisk, and puts the answer in the folder; the answer is the file that stays (for keep both,\nthe copy, now a file of its own). A `stale` or `wrong_state` refusal changes nothing here.",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/ConflictCopyAnswer"
+        }
+      },
+      "required": [
+        "answer"
       ],
       "type": "object"
     },
@@ -4806,6 +4891,17 @@
             "null"
           ]
         },
+        "copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalCopyView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an open conflict copy: its file, who made it, and the answers a person may give."
+        },
         "held": {
           "anyOf": [
             {
@@ -4894,6 +4990,17 @@
             "string",
             "null"
           ]
+        },
+        "copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalCopyView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an open conflict copy: its file, who made it, and the answers a person may give."
         },
         "held": {
           "anyOf": [
@@ -14269,6 +14376,14 @@
       "name": "local_project_file_restore",
       "path": "/v0/local/projects/{project}/files/{file}/restore",
       "request": "LocalFileRestore"
+    },
+    {
+      "answer": "LocalFileViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_file_resolve",
+      "path": "/v0/local/projects/{project}/files/{file}/resolve",
+      "request": "LocalFileResolve"
     },
     {
       "answer": "LocalProjectViewAnswer",

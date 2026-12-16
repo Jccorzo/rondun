@@ -70,6 +70,7 @@ pub fn file_view(store: &mut Store, blobs: &Blobs, f: &FileRow) -> LocalFileView
         seen: f.disk_sha256.clone(),
         plan_of: f.plan_of_session.as_deref().map(api::SessionId::new),
         secret,
+        copy: None,
     }
 }
 

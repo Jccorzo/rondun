@@ -918,7 +918,37 @@ fn local_file(word: rules::project_file::FileWord) -> LocalFileView {
         conflict_of: None,
         seen: Some("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into()),
         plan_of: plan.then(|| SessionId::new(SESSION)),
+        copy: None,
     }
+}
+
+/// The conflict copy this machine made of `notes/rollout.md`, with the answers it offers.
+fn local_copy() -> LocalFileView {
+    use rules::project_file::{CopyFacts, FileSync, FileWord, copy_answers};
+    let mut f = local_file(FileWord::Synced);
+    f.id = ProjectFileId::new(COPY);
+    f.path = rules::project_file::conflict_path(
+        "notes/rollout.md",
+        "Ana's MacBook",
+        at(-1).into(),
+        |_| false,
+    );
+    f.visibility = rules::project_file::Visibility::Team.into();
+    f.plan_of = None;
+    f.conflict_of = Some("notes/rollout.md".into());
+    f.copy = Some(LocalCopyView {
+        original: ProjectFileId::new(FILE),
+        made_here: true,
+        answers: copy_answers(&CopyFacts {
+            home: Home::Team,
+            copy: FileSync::Synced,
+            file: Some((FileSync::Synced, false)),
+        })
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+    });
+    f
 }
 
 fn file_entry() -> FileEntry {
@@ -1077,7 +1107,11 @@ fn project_examples(out: &mut Vec<Example>) {
         "local.project_files".into(),
         &one(LocalProjectFiles {
             project: project_ref(),
-            files: FileWord::ALL.iter().map(|w| local_file(*w)).collect(),
+            files: FileWord::ALL
+                .iter()
+                .map(|w| local_file(*w))
+                .chain([local_copy()])
+                .collect(),
             more: false,
         }),
     );
