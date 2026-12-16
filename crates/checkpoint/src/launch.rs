@@ -1,6 +1,6 @@
 //! Handovers have a printable manual command. Only a wrapped command may be
 //! started automatically. The script contains the fixed prompt, never the conversation.
-use crate::handover::{DIR, TAKEOVER_VAR};
+use crate::handover::{DIR, REVIEW_DIR, TAKEOVER_VAR};
 use FenceRefusal::ProbeFailed;
 use platform::fence::{FenceSpec, wrap};
 use rules::{ClosedList, fence::FenceRefusal, session::Agent};
@@ -55,21 +55,47 @@ pub fn program(agent: Agent) -> &'static str {
     }
 }
 
-/// For --print only. Keep the tool's own sandbox when the outer fence is absent.
-pub fn manual(agent: Agent, folder: &Path, prompt: &str, takeover: &str) -> Launch {
-    let mut env = vec![(TAKEOVER_VAR.to_owned(), takeover.to_owned())];
-    let mut args = Vec::new();
+/// How the started agent may touch the folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// It continues the work: it edits files in the folder, in its own sandbox.
+    Write,
+    /// It reviews the work: it reads, and edits nothing ([`read_only`]).
+    Read,
+}
+
+/// Whether `agent` can be started in a mode that cannot edit files. Grok Build has no such
+/// mode that rondun knows of, so its review relies on the brief's words.
+pub fn read_only(agent: Agent) -> bool {
+    !matches!(agent, Agent::Cursor)
+}
+
+/// The one place that says how each tool is started: its program, its flags for `access`, its
+/// environment, and the prompt last. The script goes in the handover's folder for
+/// [`Access::Write`] and in the review's for [`Access::Read`].
+pub fn start(agent: Agent, folder: &Path, prompt: &str, access: Access) -> Launch {
+    let read = access == Access::Read;
+    let mut env = Vec::new();
+    let mut args: Vec<String> = Vec::new();
     let mut note = None;
     match agent {
-        Agent::ClaudeCode => {}
+        Agent::ClaudeCode => {
+            if read {
+                args.extend(["--permission-mode".into(), "plan".into()]);
+            }
+        }
         Agent::Codex => args.extend([
             "--cd".into(),
             folder.to_string_lossy().into_owned(),
             "--sandbox".into(),
-            "workspace-write".into(),
+            if read { "read-only" } else { "workspace-write" }.into(),
         ]),
         Agent::Cursor => {
-            note = Some("Continue opens Grok Build's terminal, not its app.".into());
+            note = Some(if read {
+                "The review opens Grok Build's terminal, not its app.".into()
+            } else {
+                "Continue opens Grok Build's terminal, not its app.".into()
+            });
             env.push(("GROK_AUTO_PERMISSION_MODE".into(), "0".into()));
             for source in ["CLAUDE", "CURSOR"] {
                 for kind in ["AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS", "SESSIONS"] {
@@ -77,9 +103,15 @@ pub fn manual(agent: Agent, folder: &Path, prompt: &str, takeover: &str) -> Laun
                 }
             }
         }
-        Agent::Antigravity => args.push("--prompt-interactive".into()),
+        Agent::Antigravity => {
+            if read {
+                args.extend(["--mode".into(), "plan".into()]);
+            }
+            args.push("--prompt-interactive".into());
+        }
     }
     args.push(prompt.into());
+    let dir = if read { REVIEW_DIR } else { DIR };
     Launch {
         program: program(agent).into(),
         args,
@@ -87,8 +119,16 @@ pub fn manual(agent: Agent, folder: &Path, prompt: &str, takeover: &str) -> Laun
         starts: true,
         note,
         fenced: false,
-        script: folder.join(DIR).join("start.sh"),
+        script: folder.join(dir).join("start.sh"),
     }
+}
+
+/// For --print only. Keep the tool's own sandbox when the outer fence is absent.
+pub fn manual(agent: Agent, folder: &Path, prompt: &str, takeover: &str) -> Launch {
+    let mut l = start(agent, folder, prompt, Access::Write);
+    l.env
+        .insert(0, (TAKEOVER_VAR.to_owned(), takeover.to_owned()));
+    l
 }
 
 /// Builds a direct launch using the tool's own sandbox and isolation flags (no Seatbelt/bwrap
@@ -101,9 +141,28 @@ pub fn direct(
     takeover: &str,
     extra_bin_dir: Option<&Path>,
 ) -> std::io::Result<Launch> {
-    let handoff = folder.join(DIR);
-    std::fs::create_dir_all(&handoff)?;
     let l = manual(agent, folder, prompt, takeover);
+    write_script(&l, folder, extra_bin_dir)?;
+    Ok(l)
+}
+
+/// Starts a reviewer the way [`direct`] starts the next agent, with [`Access::Read`] and no
+/// takeover, and writes executable `.rondun/review/start.sh`.
+pub fn review(
+    agent: Agent,
+    folder: &Path,
+    prompt: &str,
+    extra_bin_dir: Option<&Path>,
+) -> std::io::Result<Launch> {
+    let l = start(agent, folder, prompt, Access::Read);
+    write_script(&l, folder, extra_bin_dir)?;
+    Ok(l)
+}
+
+/// Writes `l`'s start script: the usual bin folders added to `PATH`, its environment, `cd` to
+/// the folder, then `exec` the tool.
+fn write_script(l: &Launch, folder: &Path, extra_bin_dir: Option<&Path>) -> std::io::Result<()> {
+    std::fs::create_dir_all(l.script.parent().expect("the script has a folder"))?;
     let folder_str = folder.to_string_lossy();
     let mut path_extras: Vec<String> = Vec::new();
     if let Some(dir) = extra_bin_dir {
@@ -148,8 +207,7 @@ pub fn direct(
     exec_parts.extend(l.args.iter().map(|s| quote(s)));
     script.push_str(&format!("exec {}\n", exec_parts.join(" ")));
     platform::replace_private_file(&l.script, script.as_bytes())?;
-    platform::set_executable(&l.script, true)?;
-    Ok(l)
+    platform::set_executable(&l.script, true)
 }
 
 fn text(path: &Path) -> Result<&str, FenceRefusal> {
@@ -385,6 +443,51 @@ mod launch_regressions {
                 format!("takeover-1|{prompt}")
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_review_starts_each_tool_read_only_when_it_can_and_never_in_the_handover() {
+        let w = Path::new("/w");
+        let args = |a| start(a, w, "review", Access::Read).args;
+        assert_eq!(
+            args(Agent::ClaudeCode),
+            ["--permission-mode", "plan", "review"]
+        );
+        assert_eq!(
+            args(Agent::Codex),
+            ["--cd", "/w", "--sandbox", "read-only", "review"]
+        );
+        assert_eq!(
+            args(Agent::Antigravity),
+            ["--mode", "plan", "--prompt-interactive", "review"]
+        );
+        assert_eq!(args(Agent::Cursor), ["review"]);
+        assert!(!read_only(Agent::Cursor));
+        for agent in [Agent::ClaudeCode, Agent::Codex, Agent::Antigravity] {
+            assert!(read_only(agent));
+        }
+        // Continuing keeps its flags.
+        let go = manual(Agent::Codex, w, "go", "t");
+        assert!(go.args.contains(&"workspace-write".to_owned()));
+        assert_eq!(go.env[0], (TAKEOVER_VAR.to_owned(), "t".to_owned()));
+        assert_eq!(manual(Agent::ClaudeCode, w, "go", "t").args, ["go"]);
+
+        let dir = std::env::temp_dir().join(format!("rondun-review-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for agent in [
+            Agent::ClaudeCode,
+            Agent::Codex,
+            Agent::Cursor,
+            Agent::Antigravity,
+        ] {
+            let l = review(agent, &dir, "review it", None).unwrap();
+            assert_eq!(l.script, dir.join(".rondun/review/start.sh"));
+            let script = std::fs::read_to_string(&l.script).unwrap();
+            assert!(!script.contains(TAKEOVER_VAR), "{script}");
+            assert!(script.contains(&format!("exec {}", program(agent))));
+        }
+        assert!(!dir.join(DIR).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

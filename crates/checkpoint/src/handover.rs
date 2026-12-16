@@ -31,6 +31,10 @@ use std::path::{Path, PathBuf};
 
 /// The handover's folder inside the work folder.
 pub const DIR: &str = ".rondun/handoff";
+/// The folder of a review inside the work folder: the same files as a handover, for an agent
+/// that only reads ([`review_prompt`]). Never the handover's folder, so a review leaves a
+/// handover alone.
+pub const REVIEW_DIR: &str = ".rondun/review";
 /// The file the new agent writes before it edits.
 pub const RESTATED: &str = "restated.md";
 /// The environment variable that carries the takeover's id to the new session's start hook.
@@ -377,6 +381,37 @@ Pick up where {old_tool} left off. Don't commit or push unless the person's mess
     )
 }
 
+/// What a reviewer is told first: read the summary, the plan and the changed files, edit
+/// nothing, and write what it finds as the project file `file` (`rules::project_file::review_path`).
+/// The words are `rules::attention::review_brief`'s. `read_only`: the reviewer was started in a
+/// mode that cannot edit (`crate::launch::read_only`).
+pub fn review_prompt(
+    title: &str,
+    old_tool: &str,
+    live_plan_path: Option<&str>,
+    has_snapshot_plan: bool,
+    file: &str,
+    read_only: bool,
+) -> String {
+    use rules::attention::{ReviewBrief, ReviewPlan, review_brief};
+    let summary = format!("{REVIEW_DIR}/summary.md");
+    let copy = format!("{REVIEW_DIR}/{PLAN_FILE}");
+    let plan = match live_plan_path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => ReviewPlan::Live(p),
+        None if has_snapshot_plan => ReviewPlan::Copy(&copy),
+        None => ReviewPlan::None,
+    };
+    review_brief(&ReviewBrief {
+        title,
+        own: old_tool,
+        summary: &summary,
+        plan,
+        file,
+        read_only,
+        save: api::mcp::instructions::SAVE,
+    })
+}
+
 /// What the edit hook says while the new session hasn't restated the work.
 pub fn confirm_hint() -> String {
     format!(
@@ -475,10 +510,25 @@ pub fn parse_restated(text: &str, plan_expected: bool) -> Result<Restated, Strin
 /// Writes the handover into `<top>/.rondun/handoff/`, whole: a new folder, then a rename.
 /// The folder is added to the repository's `info/exclude`. Returns the folder.
 pub fn write(top: &Path, h: &Handover) -> std::io::Result<PathBuf> {
-    let dir = top.join(DIR);
-    let parent = dir.parent().expect("DIR has a parent");
+    write_in(top, DIR, h)
+}
+
+/// Writes a review into `<top>/.rondun/review/` ([`REVIEW_DIR`]), the way [`write`] writes a
+/// handover. `.rondun/handoff/` is left alone.
+pub fn write_review(top: &Path, h: &Handover) -> std::io::Result<PathBuf> {
+    write_in(top, REVIEW_DIR, h)
+}
+
+fn write_in(top: &Path, folder: &str, h: &Handover) -> std::io::Result<PathBuf> {
+    let dir = top.join(folder);
+    let parent = dir.parent().expect("the folder has a parent");
+    let name = dir
+        .file_name()
+        .expect("the folder has a name")
+        .to_string_lossy()
+        .into_owned();
     std::fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!("handoff.tmp-{}", std::process::id()));
+    let tmp = parent.join(format!("{name}.tmp-{}", std::process::id()));
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp)?;
     }
@@ -494,7 +544,7 @@ pub fn write(top: &Path, h: &Handover) -> std::io::Result<PathBuf> {
     if let Some(plan) = &h.plan {
         std::fs::write(tmp.join(PLAN_FILE), plan)?;
     }
-    let old = parent.join(format!("handoff.old-{}", std::process::id()));
+    let old = parent.join(format!("{name}.old-{}", std::process::id()));
     if dir.exists() {
         std::fs::rename(&dir, &old)?;
     }
@@ -833,5 +883,57 @@ mod tests {
             assert!(l.env.contains(&(TAKEOVER_VAR.into(), "t-1".into())));
             assert!(l.line().contains("'go on'"), "{}", l.line());
         }
+    }
+
+    #[test]
+    fn a_review_brief_says_where_the_plan_is_or_that_there_is_none() {
+        let file = "reviews/2026-12-16-fix-the-login-page.md";
+        let with_copy = review_prompt("Fix the login page", "Claude Code", None, true, file, true);
+        assert!(with_copy.starts_with("Review: Fix the login page\n"));
+        assert!(with_copy.contains("Read `.rondun/review/summary.md` first."));
+        assert!(with_copy.contains("the plan in `.rondun/review/plan.md`"));
+        assert!(with_copy.contains(file));
+        assert!(with_copy.contains(api::mcp::instructions::SAVE));
+        assert!(
+            !with_copy.contains(DIR),
+            "a review never points at the handover"
+        );
+        let live = ".rondun/files/shop/personal/plans/2026-12-16-login.md";
+        let with_live = review_prompt("Fix the login page", "Codex", Some(live), true, file, true);
+        assert!(with_live.contains(&format!("the plan at `{live}`")));
+        let without = review_prompt("Fix the login page", "Codex", None, false, file, false);
+        assert!(without.contains("The session had no plan."));
+        assert!(without.contains("could not start you in a mode that cannot edit"));
+    }
+
+    #[test]
+    fn a_review_is_written_beside_a_handover_and_leaves_it_alone() {
+        let t = crate::testutil::TempDir::new("review-write");
+        let h = Handover {
+            summary: "# Checkpoint\n".into(),
+            commands: String::new(),
+            conversation: String::new(),
+            plan: Some("- [ ] one\n".into()),
+            prompt: "go on".into(),
+        };
+        write(t.path(), &h).unwrap();
+        let review = Handover {
+            prompt: "Review: x".into(),
+            plan: None,
+            ..h.clone()
+        };
+        let dir = write_review(t.path(), &review).unwrap();
+        assert_eq!(dir, t.path().join(REVIEW_DIR));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("prompt.txt")).unwrap(),
+            "Review: x"
+        );
+        assert!(!dir.join(PLAN_FILE).exists());
+        let handoff = t.path().join(DIR);
+        assert_eq!(
+            std::fs::read_to_string(handoff.join("prompt.txt")).unwrap(),
+            "go on"
+        );
+        assert!(handoff.join(PLAN_FILE).exists());
     }
 }
