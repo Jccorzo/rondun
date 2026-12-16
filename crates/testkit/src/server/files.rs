@@ -152,7 +152,7 @@ impl World {
         }
     }
 
-    fn stored_bytes(&self, project: &ProjectId) -> i64 {
+    pub(super) fn stored_bytes(&self, project: &ProjectId) -> i64 {
         self.files
             .files
             .values()
@@ -162,7 +162,7 @@ impl World {
             .sum()
     }
 
-    fn team_bytes(&self, team: &TeamId) -> i64 {
+    pub(super) fn team_bytes(&self, team: &TeamId) -> i64 {
         let ids: Vec<ProjectId> = self
             .files
             .projects

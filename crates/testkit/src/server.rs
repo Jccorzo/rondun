@@ -17,7 +17,14 @@
 //!   the answer is 409 `stale` (`files`);
 //! - a cloud key acts as an agent of its maker, on its repository's project and shortcuts only
 //!   (`cloud`);
-//! - 401 for an unknown token, 403 `not_member` for someone not in the team.
+//! - 401 for an unknown token, 403 `not_member` for someone not in the team;
+//! - a person's own workspace ([`FakeServer::add_workspace`]) and the cloud of each person
+//!   ([`FakeServer::set_cloud`]): a team whose owners may not use the cloud gets 402
+//!   `cloud_ended` on every write (`rules::people::may_use_cloud`);
+//! - a move from the workspace to a team (`move`) is checked by `rules::moves::move_check`,
+//!   answers the same to the same id and `id_reused` to the same id with another body; a join
+//!   carries done items and past sessions as `rules::moves::join_carries` allows; `team_copies`
+//!   finds the teams that have a repository already.
 //!
 //! Tests can also stop answering ([`FakeServer::set_reachable`]): connections are then closed
 //! without an answer, which is what a client sees when the network is down.
@@ -34,14 +41,14 @@ use rules::checkpoint::{CheckpointMode, CheckpointState};
 use rules::claim::{ClaimState, ClaimStatus, PathMode};
 use rules::item::{Intake, ItemStatus, Source, TrackerState};
 use rules::message::{MessageKind, MessageState};
-use rules::people::{Role, SignInState};
+use rules::people::{Cloud, CloudAccess, Role, SignInState};
 use rules::repository::{Home, ShareStatus};
 use rules::session::{Agent, PauseReason, SessionState, SessionStatus};
 use rules::takeover::{TakeoverReason, TakeoverState};
 use rules::{Code, Refusal};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -184,6 +191,46 @@ impl FakeServer {
     /// Names a team (`GET /v0/me` shows it); a team is named by its id until then.
     pub fn name_team(&self, team: &TeamId, name: &str) {
         self.with(|w| w.team_names.insert(team.clone(), name.to_owned()));
+    }
+
+    /// Adds a person's own workspace (`is_personal`), with them as its owner, as the server
+    /// makes it at the first sign-in.
+    pub fn add_workspace(&self, owner: &TestPerson) -> TeamId {
+        let id = self.add_team(owner);
+        self.with(|w| w.personal.insert(id.clone()));
+        id
+    }
+
+    /// Sets a person's cloud from now on (everyone's is `free` until set). A team's cloud is the
+    /// best of its owners' (`rules::people::team_cloud`); a team that may not use it refuses
+    /// every write with 402 `cloud_ended`.
+    pub fn set_cloud(&self, person: &TestPerson, access: CloudAccess) {
+        let now = self.clock.now();
+        let trial_ends = match access {
+            CloudAccess::Trial => Some(now + rules::people::TRIAL),
+            CloudAccess::Ended => Some(now),
+            CloudAccess::Paid | CloudAccess::Free => None,
+        };
+        self.with(|w| {
+            w.clouds
+                .insert(person.id.clone(), Cloud { access, trial_ends })
+        });
+    }
+
+    /// Project file bytes a team holds beyond the files of this server, as a move counts them
+    /// against `rules::project_file::MAX_TEAM_BYTES` (0 until set).
+    pub fn set_extra_bytes(&self, team: &TeamId, bytes: i64) {
+        self.with(|w| w.extra_bytes.insert(team.clone(), bytes));
+    }
+
+    /// The team a repository is in now.
+    pub fn repository_team(&self, repository: &RepositoryId) -> Option<TeamId> {
+        self.with(|w| w.repositories.get(repository).map(|r| r.team.clone()))
+    }
+
+    /// Whether a join carried the session (it was closed when it came).
+    pub fn session_carried(&self, session: &SessionId) -> Option<bool> {
+        self.with(|w| w.sessions.get(session).map(|s| s.carried))
     }
 
     /// Adds a person to a team, or changes their role.
@@ -399,6 +446,8 @@ struct Session {
     last_seq: Option<i64>,
     /// Paths it edited, with the last time.
     touched: BTreeMap<String, Millis>,
+    /// A join carried it, closed, so its newest checkpoint may still upload.
+    carried: bool,
 }
 
 struct Claim {
@@ -492,6 +541,14 @@ struct World {
     bodies: Vec<Vec<u8>>,
     /// Cloud keys and repositories' shortcuts.
     cloud: cloud::Cloud,
+    /// The personal workspaces, set by [`FakeServer::add_workspace`].
+    personal: HashSet<TeamId>,
+    /// Each person's cloud, set by [`FakeServer::set_cloud`]; `free` when missing.
+    clouds: HashMap<UserId, Cloud>,
+    /// Set by [`FakeServer::set_extra_bytes`].
+    extra_bytes: HashMap<TeamId, i64>,
+    /// Each accepted move by its id: the team it left, its request and its answer.
+    moves: HashMap<MoveId, (TeamId, MoveRequest, MoveAnswer)>,
 }
 
 /// Who calls: the machine and its person. A cloud key calls as an agent of its maker, limited
@@ -558,6 +615,10 @@ impl World {
             files: files::Files::default(),
             bodies: Vec::new(),
             cloud: cloud::Cloud::default(),
+            personal: HashSet::new(),
+            clouds: HashMap::new(),
+            extra_bytes: HashMap::new(),
+            moves: HashMap::new(),
         }
     }
 
@@ -586,6 +647,30 @@ impl World {
             id: user.clone(),
             name: self.people.get(user).cloned().unwrap_or_default(),
         }
+    }
+
+    fn team_name(&self, team: &TeamId) -> String {
+        self.team_names
+            .get(team)
+            .cloned()
+            .unwrap_or_else(|| team.as_str().to_owned())
+    }
+
+    fn person_cloud(&self, user: &UserId) -> Cloud {
+        self.clouds.get(user).copied().unwrap_or(Cloud {
+            access: CloudAccess::Free,
+            trial_ends: None,
+        })
+    }
+
+    /// The best of the owners' clouds, as the server answers it.
+    fn team_cloud(&self, team: &TeamId) -> Cloud {
+        let owners = self.teams.get(team).into_iter().flat_map(|m| {
+            m.iter()
+                .filter(|(_, r)| **r == Role::Owner)
+                .map(|(u, _)| self.person_cloud(u))
+        });
+        rules::people::team_cloud(owners)
     }
 
     fn role(&self, team: &TeamId, user: &UserId) -> Option<Role> {
@@ -655,6 +740,16 @@ impl World {
             name: r.name.clone(),
             home: Home::Team.into(),
             team: Some(r.team.clone()),
+        }
+    }
+
+    fn team_copy(&self, id: &RepositoryId, root_key: &str) -> TeamCopy {
+        let team = self.repositories[id].team.clone();
+        TeamCopy {
+            team_name: self.team_name(&team),
+            team,
+            repository: self.repository_ref(id),
+            root_key: root_key.to_owned(),
         }
     }
 
@@ -953,7 +1048,14 @@ async fn serve(
                     *w.counts.entry(matched.route.name.to_owned()).or_default() += 1;
                     w.surfaces
                         .push((matched.route.name.to_owned(), surface.clone()));
-                    route(&mut w, &matched, token.as_deref(), &body, now)
+                    route(
+                        &mut w,
+                        &matched,
+                        token.as_deref(),
+                        surface.as_deref(),
+                        &body,
+                        now,
+                    )
                 }
                 None => refusal(Refusal::new(Code::NotFound)),
             };
@@ -1012,6 +1114,7 @@ fn route(
     w: &mut World,
     m: &api::routes::Matched<'_>,
     token: Option<&str>,
+    surface: Option<&str>,
     body: &[u8],
     now: Millis,
 ) -> Answer {
@@ -1061,13 +1164,9 @@ fn route(
                 let role = members.get(&caller.user)?;
                 Some(TeamView {
                     id: id.clone(),
-                    name: w
-                        .team_names
-                        .get(id)
-                        .cloned()
-                        .unwrap_or_else(|| id.as_str().to_owned()),
+                    name: w.team_name(id),
                     role: (*role).into(),
-                    is_personal: false,
+                    is_personal: w.personal.contains(id),
                     repositories: w
                         .repositories
                         .iter()
@@ -1079,7 +1178,7 @@ fn route(
                             team: Some(r.team.clone()),
                         })
                         .collect(),
-                    cloud: None,
+                    cloud: Some(w.team_cloud(id).into()),
                 })
             })
             .collect();
@@ -1092,15 +1191,29 @@ fn route(
                     name: w.people.get(&caller.user).cloned().unwrap_or_default(),
                 },
                 teams,
-                cloud: None,
+                cloud: Some(w.person_cloud(&caller.user).into()),
             }),
         );
+    }
+    if name == "team_copies" {
+        return team_copies(w, &caller, tri!(parse(body)), now);
     }
     let Some(team) = m.param("team").map(TeamId::new) else {
         return refusal(Refusal::new(Code::NotFound));
     };
     if w.role(&team, &caller.user).is_none() {
         return refusal(Refusal::new(Code::NotMember));
+    }
+    if name == "move" {
+        let surface = api::surface_from_header(surface);
+        let id = MoveId::new(m.param("move").unwrap_or(""));
+        return move_repositories(w, &caller, surface, &team, id, tri!(parse(body)), now);
+    }
+    if m.route.method != Method::Get
+        && let Err(r) =
+            rules::people::may_use_cloud(w.team_cloud(&team).access, Some(&w.team_name(&team)))
+    {
+        return refusal(r);
     }
     if let Some(answer) = files::route(w, &caller, &team, m, body, now) {
         return answer;
@@ -1330,6 +1443,27 @@ fn join(
     if req.machine != caller.machine || &req.repository != requested {
         return refusal(Refusal::new(Code::BadInput));
     }
+    let history = req
+        .history
+        .as_ref()
+        .map_or(rules::moves::MoveHistory::FromNow, |h| h.0);
+    let carry = rules::moves::join_carries(w.personal.contains(team), history);
+    if (!carry.done_items && req.items.iter().any(|i| i.done))
+        || (!carry.past_sessions && !req.sessions.is_empty())
+    {
+        return refusal(Refusal::with_message(
+            Code::BadInput,
+            "This join carries past work that its history choice leaves out.",
+        ));
+    }
+    if req.sessions.len() > rules::moves::JOIN_MAX_SESSIONS
+        || req.sessions.iter().any(|s| s.state.0.is_open())
+    {
+        return refusal(Refusal::with_message(
+            Code::BadInput,
+            "A join carries closed sessions only, at most 500.",
+        ));
+    }
     let existing = w
         .repositories
         .iter()
@@ -1382,7 +1516,12 @@ fn join(
                         },
                         number: item.number,
                         title: item.title.clone(),
-                        tracker: TrackerState::Open,
+                        // Done work without a ticket comes closed; an issue keeps its tracker's.
+                        tracker: if item.done && item.number.is_none() {
+                            TrackerState::Closed
+                        } else {
+                            TrackerState::Open
+                        },
                         intake: Intake::Open,
                         version: 1,
                     });
@@ -1403,15 +1542,197 @@ fn join(
             id: shared,
         });
     }
+    let mut skipped = Vec::new();
+    for s in req.sessions {
+        let state = s.state.0;
+        let last_event_at = Millis::from(s.last_event_at);
+        match w.sessions.get(&s.id) {
+            // This machine's join carried it already: taken again, so a retry gets the same
+            // answer.
+            Some(known)
+                if known.carried && known.machine == caller.machine && known.repository == repo => {
+            }
+            Some(_) => skipped.push(s.id),
+            None if !rules::moves::join_takes_session(state, last_event_at, now) => {
+                skipped.push(s.id);
+            }
+            None => {
+                w.sessions.insert(
+                    s.id.clone(),
+                    Session {
+                        repository: repo.clone(),
+                        user: caller.user.clone(),
+                        machine: caller.machine.clone(),
+                        agent: s.agent.0,
+                        attended: s.attended,
+                        state,
+                        pause_reason: None,
+                        last_event_at,
+                        ended_at: Some(s.ended_at.into()),
+                        last_seq: Some(s.last_event_seq),
+                        touched: BTreeMap::new(),
+                        carried: true,
+                    },
+                );
+                w.event(&repo, api::feed::FeedKind::Session, s.id.as_str(), now);
+            }
+        }
+    }
     (
         200,
         json(&JoinAnswer {
             server_time: now.into(),
             repository: repo,
             items: mapped,
-            skipped: Vec::new(),
+            skipped,
         }),
     )
+}
+
+// ---- Moves and team copies ----
+
+/// The teams of the caller (never a workspace) that have a repository with one of the keys.
+fn team_copies(w: &World, caller: &Caller, req: TeamCopiesRequest, now: Millis) -> Answer {
+    if req.root_keys.len() > 100 {
+        return refusal(Refusal::with_message(
+            Code::BadInput,
+            "Ask for at most 100 addresses at once.",
+        ));
+    }
+    let mut copies: Vec<TeamCopy> = w
+        .repositories
+        .iter()
+        .filter(|(_, r)| req.root_keys.contains(&r.root_key))
+        .filter(|(_, r)| !w.personal.contains(&r.team) && w.role(&r.team, &caller.user).is_some())
+        .map(|(id, r)| w.team_copy(id, &r.root_key))
+        .collect();
+    copies.sort_by(|a, b| {
+        (&a.team_name, &a.root_key, &a.team).cmp(&(&b.team_name, &b.root_key, &b.team))
+    });
+    (
+        200,
+        json(&TeamCopiesAnswer {
+            server_time: now.into(),
+            copies,
+        }),
+    )
+}
+
+/// `PUT /v0/teams/{team}/moves/{move}`: the repositories and their projects go to the target
+/// team at once, or nothing moves. History is not stamped: the fake keeps none to hide.
+fn move_repositories(
+    w: &mut World,
+    caller: &Caller,
+    surface: rules::actions::Surface,
+    from: &TeamId,
+    id: MoveId,
+    req: MoveRequest,
+    now: Millis,
+) -> Answer {
+    if let Some((was_from, was_req, answer)) = w.moves.get(&id) {
+        if was_from == from && *was_req == req {
+            return (200, json(answer));
+        }
+        return refusal(Refusal::new(Code::IdReused));
+    }
+    if req.repositories.is_empty() {
+        return refusal(Refusal::with_message(
+            Code::BadInput,
+            "Name the repositories to move.",
+        ));
+    }
+    if req
+        .repositories
+        .iter()
+        .any(|r| w.repositories.get(r).is_none_or(|r| &r.team != from))
+    {
+        return refusal(Refusal::new(Code::NotFound));
+    }
+    let to = &req.to_team;
+    let to_name = w.team_name(to);
+    // The projects of the move, and a repository one of them leaves behind.
+    let mut projects: Vec<ProjectId> = req
+        .repositories
+        .iter()
+        .filter_map(|r| w.files.repository_project.get(r).cloned())
+        .collect();
+    projects.sort();
+    projects.dedup();
+    let left_behind = projects.iter().find(|p| {
+        w.files
+            .repository_project
+            .iter()
+            .any(|(r, rp)| rp == *p && !req.repositories.contains(r))
+    });
+    let new_name = |p: &ProjectId| -> String {
+        req.project_names
+            .iter()
+            .find(|n| &n.project == p)
+            .map_or_else(|| w.files.projects[p].name.clone(), |n| n.name.clone())
+    };
+    let name_taken = projects.iter().map(new_name).find(|name| {
+        w.files.projects.values().any(|q| {
+            &q.team == to && q.state == rules::project::ProjectState::Active && &q.name == name
+        })
+    });
+    let copy = req.repositories.iter().find_map(|r| {
+        let key = &w.repositories[r].root_key;
+        w.repositories
+            .iter()
+            .find(|(_, other)| &other.team == to && &other.root_key == key)
+            .map(|(other, _)| w.team_copy(other, key))
+    });
+    let left_behind_name = left_behind.map(|p| w.files.projects[p].name.clone());
+    let facts = rules::moves::MoveFacts {
+        by_person: surface.is_person(),
+        from_own_workspace: w.personal.contains(from)
+            && w.role(from, &caller.user) == Some(Role::Owner),
+        same_team: to == from,
+        to_personal: w.personal.contains(to),
+        to_role: w.role(to, &caller.user),
+        to_name: &to_name,
+        project_left_behind: left_behind_name.as_deref(),
+        target_has_it: copy.is_some(),
+        project_name_taken: name_taken.as_deref(),
+        target_bytes: w.team_bytes(to) + w.extra_bytes.get(to).copied().unwrap_or(0),
+        moving_bytes: projects.iter().map(|p| w.stored_bytes(p)).sum(),
+        target_cloud: w.team_cloud(to).access,
+    };
+    if let Err(r) = rules::moves::move_check(&facts) {
+        let mut body = ErrorBody::from_refusal(&r, None);
+        if copy.is_some() && r.code == Code::WrongState && facts.target_has_it && !facts.same_team {
+            body.team_copy = copy;
+        }
+        return (body.http_status(), json(&body));
+    }
+    let names: Vec<(ProjectId, String)> =
+        projects.iter().map(|p| (p.clone(), new_name(p))).collect();
+    for r in &req.repositories {
+        if let Some(repo) = w.repositories.get_mut(r) {
+            repo.team = to.clone();
+        }
+    }
+    for (p, name) in &names {
+        if let Some(project) = w.files.projects.get_mut(p) {
+            project.team = to.clone();
+            project.name = name.clone();
+        }
+    }
+    let answer = MoveAnswer {
+        server_time: now.into(),
+        team: to.clone(),
+        repositories: req
+            .repositories
+            .iter()
+            .map(|r| w.repository_ref(r))
+            .collect(),
+        projects: names
+            .into_iter()
+            .map(|(id, name)| api::project::ProjectRef { id, name })
+            .collect(),
+    };
+    w.moves.insert(id, (from.clone(), req, answer.clone()));
+    (200, json(&answer))
 }
 
 fn batch(
@@ -1520,6 +1841,7 @@ fn apply_change(
                         ended_at: None,
                         last_seq: Some(change.seq),
                         touched: BTreeMap::new(),
+                        carried: false,
                     },
                 );
             } else {
@@ -2126,11 +2448,12 @@ fn checkpoint_begin(
     let begin_session = if may_write {
         rules::checkpoint::BeginSession::Open
     } else {
+        let s = w.sessions.get(&session);
         rules::checkpoint::BeginSession::Closed {
-            carried: false,
-            has_checkpoint: false,
-            last_event_at: now,
-            keep: rules::checkpoint::KEEP_AFTER_LAST_EVENT,
+            carried: s.is_some_and(|s| s.carried),
+            has_checkpoint: w.checkpoints.keys().any(|(id, _)| id == &session),
+            last_event_at: s.map_or(now, |s| s.last_event_at),
+            keep: CHECKPOINT_KEEP,
             now,
         }
     };
@@ -2291,6 +2614,278 @@ fn item_checkpoint(w: &World, item: &ItemId, now: Millis) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use serde_json::json as j;
+
+    const NOW: Millis = Millis(crate::NOW.0);
+
+    /// A world with Ana, her workspace, a team she is a member of (Bo owns it) and her machine.
+    struct Setup {
+        w: World,
+        ana: UserId,
+        bo: UserId,
+        token: String,
+        machine: MachineId,
+        workspace: TeamId,
+        team: TeamId,
+    }
+
+    fn setup() -> Setup {
+        let mut w = World::new("http://test".into());
+        let (ana, bo) = (UserId::new(new_id()), UserId::new(new_id()));
+        w.people.insert(ana.clone(), "Ana".into());
+        w.people.insert(bo.clone(), "Bo".into());
+        let (workspace, team) = (TeamId::new(new_id()), TeamId::new(new_id()));
+        w.teams.insert(
+            workspace.clone(),
+            BTreeMap::from([(ana.clone(), Role::Owner)]),
+        );
+        w.personal.insert(workspace.clone());
+        w.teams.insert(
+            team.clone(),
+            BTreeMap::from([(bo.clone(), Role::Owner), (ana.clone(), Role::Member)]),
+        );
+        w.team_names.insert(team.clone(), "Acme".into());
+        let machine = MachineId::new(new_id());
+        let token = w.register_machine(&machine, "laptop", &ana, NOW);
+        Setup {
+            w,
+            ana,
+            bo,
+            token,
+            machine,
+            workspace,
+            team,
+        }
+    }
+
+    impl Setup {
+        fn call(
+            &mut self,
+            method: Method,
+            path: &str,
+            surface: Option<&str>,
+            body: serde_json::Value,
+        ) -> Answer {
+            let m = api::routes::find(method, path).expect("a route");
+            let body = serde_json::to_vec(&body).unwrap();
+            route(&mut self.w, &m, Some(&self.token), surface, &body, NOW)
+        }
+
+        /// Joins a repository with `root_key` to `team`; its id.
+        fn join(
+            &mut self,
+            team: &TeamId,
+            root_key: &str,
+            extra: serde_json::Value,
+        ) -> (RepositoryId, Answer) {
+            let repo = RepositoryId::new(new_id());
+            let mut body = j!({
+                "machine": self.machine, "repository": repo, "root_key": root_key,
+                "name": "shop", "items": [],
+            });
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let path = format!("/v0/teams/{team}/repositories/{repo}/join");
+            let answer = self.call(Method::Post, &path, None, body);
+            (repo, answer)
+        }
+
+        fn move_to(&mut self, id: &str, repos: &[&RepositoryId], surface: Option<&str>) -> Answer {
+            let path = format!("/v0/teams/{}/moves/{id}", self.workspace);
+            let body = j!({ "to_team": self.team, "repositories": repos, "history": "from_now" });
+            self.call(Method::Put, &path, surface, body)
+        }
+
+        fn set_cloud(&mut self, user: &UserId, access: CloudAccess) {
+            self.w.clouds.insert(
+                user.clone(),
+                Cloud {
+                    access,
+                    trial_ends: None,
+                },
+            );
+        }
+    }
+
+    fn code(a: &Answer) -> &str {
+        a.1["error"]["code"].as_str().unwrap_or("")
+    }
+
+    fn closed_session(id: &SessionId, last_event_at: Millis) -> serde_json::Value {
+        j!({
+            "id": id, "agent": "codex", "external_id": "c-1", "generation": 1,
+            "attended": true, "state": "ended", "started_at": last_event_at.0 - 1000,
+            "last_event_at": last_event_at.0, "last_event_seq": 7, "ended_at": last_event_at.0,
+        })
+    }
+
+    #[test]
+    fn a_move_takes_the_repository_to_the_team_once_per_id() {
+        let mut s = setup();
+        let (repo, joined) = s.join(&s.workspace.clone(), "github:1", j!({}));
+        assert_eq!(joined.0, 200);
+        let moved = s.move_to("m1", &[&repo], None);
+        assert_eq!(moved.0, 200, "{}", moved.1);
+        assert_eq!(s.w.repositories[&repo].team, s.team);
+        assert_eq!(moved.1["team"], j!(s.team));
+        assert_eq!(moved.1["repositories"][0]["team"], j!(s.team));
+        // The same id again: the same answer, even though the repository has left.
+        assert_eq!(s.move_to("m1", &[&repo], None), moved);
+        // The same id with another body.
+        let other = s.move_to("m1", &[], None);
+        assert_eq!((other.0, code(&other)), (409, "id_reused"));
+        // A move out of the team is refused: it is not the caller's own workspace any more.
+        let path = format!("/v0/teams/{}/moves/m2", s.team);
+        let back = s.call(
+            Method::Put,
+            &path,
+            None,
+            j!({ "to_team": s.workspace, "repositories": [repo], "history": "all" }),
+        );
+        assert_eq!(code(&back), "not_allowed");
+    }
+
+    #[test]
+    fn a_move_is_refused_as_rules_say() {
+        let mut s = setup();
+        let (repo, _) = s.join(&s.workspace.clone(), "github:1", j!({}));
+        // An agent never moves work.
+        assert_eq!(
+            code(&s.move_to("a", &[&repo], Some("agent"))),
+            "not_allowed"
+        );
+        // The team has the repository already: no merge, and the answer carries the team's.
+        let (theirs, _) = s.join(&s.team.clone(), "github:1", j!({}));
+        let refused = s.move_to("b", &[&repo], None);
+        assert_eq!((refused.0, code(&refused)), (409, "wrong_state"));
+        assert_eq!(refused.1["team_copy"]["repository"]["id"], j!(theirs));
+        assert_eq!(refused.1["team_copy"]["team_name"], "Acme");
+        // The team's owners may not use the cloud.
+        let (mine, _) = s.join(&s.workspace.clone(), "github:2", j!({}));
+        let bo = s.bo.clone();
+        s.set_cloud(&bo, CloudAccess::Ended);
+        let ended = s.move_to("c", &[&mine], None);
+        assert_eq!((ended.0, code(&ended)), (402, "cloud_ended"));
+        assert!(
+            ended.1["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Acme")
+        );
+        // Not a member of the target.
+        s.set_cloud(&bo, CloudAccess::Paid);
+        let ana = s.ana.clone();
+        s.w.teams.get_mut(&s.team).unwrap().remove(&ana);
+        assert_eq!(code(&s.move_to("d", &[&mine], None)), "not_member");
+        assert_eq!(s.w.repositories[&mine].team, s.workspace);
+    }
+
+    #[test]
+    fn a_team_whose_cloud_ended_refuses_writes_and_answers_reads() {
+        let mut s = setup();
+        let (repo, _) = s.join(&s.team.clone(), "github:1", j!({}));
+        let bo = s.bo.clone();
+        s.set_cloud(&bo, CloudAccess::Ended);
+        let (_, refused) = s.join(&s.team.clone(), "github:3", j!({}));
+        assert_eq!((refused.0, code(&refused)), (402, "cloud_ended"));
+        let board = s.call(
+            Method::Get,
+            &format!("/v0/teams/{}/repositories/{repo}/board", s.team),
+            None,
+            j!(null),
+        );
+        assert_eq!(board.0, 200);
+        // `me` says so: the team's cloud, and Ana's own (free).
+        let me = s.call(Method::Get, "/v0/me", None, j!(null));
+        let acme = me.1["teams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == j!(s.team))
+            .unwrap()
+            .clone();
+        assert_eq!(acme["cloud"]["access"], "ended");
+        assert_eq!(me.1["cloud"]["access"], "free");
+        let ws = me.1["teams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == j!(s.workspace))
+            .unwrap()
+            .clone();
+        assert_eq!(ws["is_personal"], true);
+    }
+
+    #[test]
+    fn a_join_carries_done_items_and_past_sessions_as_its_history_allows() {
+        let mut s = setup();
+        let item = ItemId::new(new_id());
+        let (old, fresh) = (SessionId::new(new_id()), SessionId::new(new_id()));
+        let sessions = j!([
+            closed_session(&fresh, NOW - Millis::days(1)),
+            closed_session(&old, NOW - Millis::days(400)),
+        ]);
+        let extra = j!({
+            "items": [{ "local_id": item, "number": null, "title": "Done work", "done": true }],
+            "sessions": sessions,
+        });
+        // To a team, from now on: the past stays on the machine.
+        let (_, refused) = s.join(&s.team.clone(), "github:1", extra.clone());
+        assert_eq!(code(&refused), "bad_input");
+        // To the own workspace: everything.
+        let (repo, joined) = s.join(&s.workspace.clone(), "github:1", extra.clone());
+        assert_eq!(joined.0, 200, "{}", joined.1);
+        assert_eq!(joined.1["skipped"], j!([old]));
+        assert_eq!(s.w.items[&item].tracker, TrackerState::Closed);
+        assert!(s.w.sessions[&fresh].carried);
+        // A retry gets the same answer.
+        let path = format!("/v0/teams/{}/repositories/{repo}/join", s.workspace);
+        let mut again = j!({ "machine": s.machine, "repository": repo, "root_key": "github:1", "name": "shop", "items": [] });
+        again
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert_eq!(s.call(Method::Post, &path, None, again), joined);
+        // The carried session's newest checkpoint may upload, once.
+        let workspace = s.workspace.clone();
+        let begin = |seq: i64| {
+            (
+                format!(
+                    "/v0/teams/{}/repositories/{repo}/sessions/{fresh}/checkpoints/{seq}",
+                    workspace
+                ),
+                j!({ "item": null, "manifest_sha256": format!("m{seq}"), "mode": "code", "base_sha": "abc", "facts": {}, "files": [] }),
+            )
+        };
+        let (path, body) = begin(1);
+        let first = s.call(Method::Put, &path, None, body);
+        assert!(first.0 < 300, "{}", first.1);
+        let (path, body) = begin(2);
+        assert_eq!(
+            code(&s.call(Method::Put, &path, None, body)),
+            "session_over"
+        );
+    }
+
+    #[test]
+    fn team_copies_are_the_callers_teams_that_have_the_address() {
+        let mut s = setup();
+        s.join(&s.workspace.clone(), "github:1", j!({}));
+        let (theirs, _) = s.join(&s.team.clone(), "github:1", j!({}));
+        let answer = s.call(
+            Method::Post,
+            "/v0/me/team-copies",
+            None,
+            j!({ "root_keys": ["github:1", "github:9"] }),
+        );
+        assert_eq!(answer.0, 200);
+        let copies = answer.1["copies"].as_array().unwrap();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0]["repository"]["id"], j!(theirs));
+        assert_eq!(copies[0]["root_key"], "github:1");
+    }
 
     #[test]
     fn handles_are_short_and_stable() {
