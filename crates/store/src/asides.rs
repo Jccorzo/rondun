@@ -20,8 +20,8 @@ pub struct AsideRow {
 }
 
 impl Store {
-    /// Puts a card aside, or again with a new mark and time. Refuses a card that has no
-    /// [`Card::aside_word`].
+    /// Puts a card aside, or again with a new mark and time. Refuses a card that may not be put
+    /// aside so ([`Card::may_put_aside`]: a stopped card only until a time).
     pub fn put_aside(
         &mut self,
         card: Card,
@@ -30,7 +30,7 @@ impl Store {
         until: Option<Millis>,
         now: Millis,
     ) -> Result<AsideRow> {
-        if card.aside_word().is_none() || subject.is_empty() {
+        if !card.may_put_aside(until) || subject.is_empty() {
             return Err(Refusal::new(Code::BadInput).into());
         }
         self.write(now, |tx| {
@@ -148,6 +148,16 @@ mod tests {
             assert_eq!(e.code(), Some(Code::BadInput));
         }
         assert!(s.asides(Millis(1)).unwrap().is_empty());
+        // A stopped card waits only until a time: its usage limit's reset.
+        let e = s
+            .put_aside(Card::TwoVersions, "x", "m", Some(Millis(9)), Millis(1))
+            .unwrap_err();
+        assert_eq!(e.code(), Some(Code::BadInput));
+        let row = s
+            .put_aside(Card::Stopped, "x", "m", Some(Millis(9)), Millis(1))
+            .unwrap();
+        assert_eq!(row.until, Some(Millis(9)));
+        assert_eq!(s.asides(Millis(1)).unwrap().len(), 1);
         // The table refuses a word that is not a card.
         assert!(
             s.conn()
