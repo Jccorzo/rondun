@@ -425,16 +425,14 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         (SessionState::Paused, _) => before.pause_reason.map(|r| r.as_str()),
         _ => None,
     };
-    // When a usage limit resets: set by the event that stops the session at it, kept while it
-    // stays stopped, and cleared when it works again.
-    let limit_resets_at = match (to, mv) {
-        (SessionState::Paused, Some(SessionMove::Pause(PauseReason::RateLimit))) => {
-            e.limit_resets_at
-        }
-        (SessionState::Paused, Some(SessionMove::Pause(_))) => None,
-        (SessionState::Paused, _) => before.limit_resets_at.map(|t| t.0),
-        _ => None,
-    };
+    // When a usage limit resets: the one rule of `rules`, which the server calls too.
+    let limit_resets_at = rules::session::limit_resets_at(
+        to,
+        mv,
+        e.limit_resets_at.map(Millis),
+        before.limit_resets_at,
+    )
+    .map(|t| t.0);
     let ended_at = (!to.is_open()).then_some(now.0);
     let length = lease_length(to, e.attended(), repo.lease, repo.idle_lease);
     let title = e
