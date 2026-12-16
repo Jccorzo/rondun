@@ -506,8 +506,10 @@ fn look<T>(load: &Load<T>, now: Millis, m: &AppModel) -> LookProps {
 
 /// The freshness line of one load at `now`.
 pub fn look_of<T>(load: &Load<T>, now: Millis, offset: crate::clock::Offset) -> LookProps {
+    // The failure of the request before this one stands until the retry answers.
     let failed = load
         .failure()
+        .or_else(|| load.retry_of().filter(|_| load.data().is_none()))
         .map(|f| format!("{} Nothing was changed.", f.message));
     match load.look(now) {
         Look::Loading { slow } => LookProps {
@@ -1821,10 +1823,14 @@ impl AppModel {
         if self.boards.is_empty() {
             return look(&self.repositories, now, self);
         }
-        // The oldest of the boards decides: one stale board dims the list.
+        // Grey shapes stand for a list with nothing to show yet. Once one board has answered,
+        // a board that is still read for the first time doesn't hide the rows of the others.
+        let some_data = self.boards.values().any(|b| b.data().is_some());
+        // The worst of the boards decides: one failed or stale board marks the list.
         self.boards
             .values()
             .map(|b| look(b, now, self))
+            .filter(|l| !(l.loading && some_data))
             .max_by_key(|l| (l.failed.is_some(), l.loading, l.stale_since.is_some()))
             .unwrap_or_default()
     }

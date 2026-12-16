@@ -1950,3 +1950,42 @@ fn the_team_filter_ends_with_the_sign_in() {
     account_read(&mut m, api::local::AccountAnswer::SignedOut);
     assert_eq!(m.workspace_filter, WorkspaceFilter::LocalOnly);
 }
+
+#[test]
+fn a_board_that_never_answered_doesnt_hide_the_other_boards_rows() {
+    let mut m = connected(&[("working", "a")]);
+    // A second repository whose board fails every time (a team the server no longer has).
+    let broken = RepositoryId::new("broken");
+    let failed = Failure {
+        message: "The server didn't answer.".into(),
+        code: None,
+        status: 502,
+    };
+    m.boards.insert(
+        broken.clone(),
+        Load::Idle.request(900, T0).answer(900, Err(failed), T0),
+    );
+    let look = m.now_props(T0).look;
+    assert!(!look.loading);
+    assert!(look.failed.is_some());
+    // The poll asks for it again. The rows of the board that answered stay, and the list
+    // still says what failed.
+    let later = T0 + Millis(POLL_EVERY_MS);
+    let out = m.update(Msg::Tick { now: later });
+    ask_for(&out, "/repositories/broken/board");
+    assert!(m.boards[&broken].is_waiting());
+    let now = m.now_props(later);
+    assert!(!now.look.loading, "one board that never answered: {now:?}");
+    assert!(now.look.failed.is_some());
+    assert_eq!(now.groups.iter().map(|g| g.rows.len()).sum::<usize>(), 1);
+
+    // A board read for the first time, beside one that answered: no grey shapes either.
+    let fresh = RepositoryId::new("fresh");
+    m.boards.insert(fresh, Load::Idle.request(901, later));
+    m.boards.remove(&broken);
+    assert_eq!(m.now_props(later).look, crate::props::LookProps::default());
+    // With no board answered yet, the list is loading.
+    let first = m.boards.keys().next().unwrap().clone();
+    m.boards.insert(first, Load::Idle.request(902, later));
+    assert!(m.now_props(later).look.loading);
+}
