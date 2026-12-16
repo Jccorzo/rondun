@@ -78,6 +78,10 @@ pub struct Event {
     /// writes it); a repository can have several (worktrees). Kept even while watching is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// On `turn_failed` for a usage limit: when the limit resets, as the hook read it from the
+    /// tool's words (`rules::stop::reset_at`). Only the time is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at: Option<i64>,
 }
 
 fn yes() -> bool {
@@ -161,9 +165,11 @@ pub struct SessionRow {
     pub word: SessionWord,
     pub share: ShareStatus,
     pub title: Option<String>,
+    /// While stopped at a usage limit: when it resets, when the tool said.
+    pub limit_resets_at: Option<Millis>,
 }
 
-pub(crate) const COLUMNS: &str = "id, repository_id, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share, title";
+pub(crate) const COLUMNS: &str = "id, repository_id, agent, external_id, machine_id, generation, attended, state, pause_reason, started_at, last_event_at, last_event_seq, ended_at, status, word, share, title, limit_resets_at";
 
 pub(crate) fn from_row(r: &Row<'_>) -> Result<SessionRow> {
     let id: String = r.get(0)?;
@@ -190,6 +196,7 @@ pub(crate) fn from_row(r: &Row<'_>) -> Result<SessionRow> {
         word: word(&r.get::<_, String>(14)?)?,
         share: word(&r.get::<_, String>(15)?)?,
         title: r.get(16)?,
+        limit_resets_at: r.get::<_, Option<i64>>(17)?.map(Millis),
     })
 }
 
@@ -418,6 +425,16 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         (SessionState::Paused, _) => before.pause_reason.map(|r| r.as_str()),
         _ => None,
     };
+    // When a usage limit resets: set by the event that stops the session at it, kept while it
+    // stays stopped, and cleared when it works again.
+    let limit_resets_at = match (to, mv) {
+        (SessionState::Paused, Some(SessionMove::Pause(PauseReason::RateLimit))) => {
+            e.limit_resets_at
+        }
+        (SessionState::Paused, Some(SessionMove::Pause(_))) => None,
+        (SessionState::Paused, _) => before.limit_resets_at.map(|t| t.0),
+        _ => None,
+    };
     let ended_at = (!to.is_open()).then_some(now.0);
     let length = lease_length(to, e.attended(), repo.lease, repo.idle_lease);
     let title = e
@@ -427,7 +444,8 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
     let changed = tx.execute(
         "UPDATE sessions SET state = ?1, pause_reason = ?2, ended_at = ?3,
            last_event_at = max(last_event_at, ?4), last_event_seq = ?5, fresh_until = ?6,
-           title = coalesce(title, ?9), transcript_path = coalesce(?10, transcript_path)
+           title = coalesce(title, ?9), transcript_path = coalesce(?10, transcript_path),
+           limit_resets_at = ?11
          WHERE id = ?7 AND state = ?8 AND last_event_seq < ?5",
         params![
             to.as_str(),
@@ -440,6 +458,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             before.state.as_str(),
             title,
             e.transcript_path,
+            limit_resets_at,
         ],
     )?;
     if changed != 1 {
@@ -516,7 +535,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             event: e.event,
             reason: e.reason,
             title: title.map(str::to_owned),
-            limit_resets_at: None,
+            limit_resets_at: limit_resets_at.map(api::Time),
         };
         outbox::enqueue_change(tx, &repo.id, &id, body, e.seq, Millis(e.at))?;
     }
@@ -746,6 +765,7 @@ pub(crate) mod tests {
             transcript_path: None,
             prompt: None,
             folder: None,
+            limit_resets_at: None,
         }
     }
 
@@ -832,6 +852,35 @@ pub(crate) mod tests {
         let w = session(s.apply_event(&event(HookEvent::Prompt, 2), T0).unwrap());
         assert_eq!(w.state, SessionState::Working);
         assert_eq!(w.pause_reason, None);
+    }
+
+    #[test]
+    fn a_limit_keeps_when_it_resets_until_the_session_works_again() {
+        let mut s = store();
+        let resets = T0.0 + 3 * 3_600_000;
+        let mut e = event(HookEvent::TurnFailed, 1);
+        e.reason = Some(Word(PauseReason::RateLimit));
+        e.limit_resets_at = Some(resets);
+        let p = session(s.apply_event(&e, T0).unwrap());
+        assert_eq!(p.limit_resets_at, Some(Millis(resets)));
+        let board = s.board(&p.repository_id, Surface::App, T0).unwrap();
+        assert_eq!(board.sessions[0].limit_resets_at, Some(api::Time(resets)));
+        // Another failure without a time forgets it; billing has none.
+        let mut again = event(HookEvent::TurnFailed, 2);
+        again.reason = Some(Word(PauseReason::Billing));
+        again.limit_resets_at = Some(resets);
+        assert_eq!(
+            session(s.apply_event(&again, T0).unwrap()).limit_resets_at,
+            None
+        );
+        e.seq = 3;
+        assert_eq!(
+            session(s.apply_event(&e, T0).unwrap()).limit_resets_at,
+            Some(Millis(resets))
+        );
+        // Working again: cleared.
+        let w = session(s.apply_event(&event(HookEvent::Prompt, 4), T0).unwrap());
+        assert_eq!(w.limit_resets_at, None);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 17;
+pub const VERSION: i64 = 18;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -44,7 +44,14 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (15, version_claim_path_parts),
     (16, version_save_nudge),
     (17, version_asides),
+    (18, version_limit_resets),
 ];
+
+/// When a session stopped at a usage limit can work again, when its tool said
+/// (`rules::stop::reset_at`). Cleared when the session works again.
+fn version_limit_resets() -> String {
+    "ALTER TABLE sessions ADD COLUMN limit_resets_at INTEGER;".to_owned()
+}
 
 /// Cards of the Sessions screen put aside (`crate::asides`): one row per card and subject. The
 /// mark is what the card's subject was when it was put aside; `until`, when set, ends it.
@@ -1535,6 +1542,10 @@ INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
             "INSERT INTO asides (card, subject, mark, until, at)
   VALUES ('your_turn', 'sess-working', 'session:waiting:2000', NULL, 2500);",
         ),
+        (
+            18,
+            "UPDATE sessions SET limit_resets_at = 9000 WHERE id = 'sess-working';",
+        ),
     ];
 
     #[test]
@@ -1665,6 +1676,8 @@ INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
             assert!(!store.pending("repo-team", 10, now).unwrap().is_empty());
             // A store from before version 17 has no card put aside; one from it keeps its own.
             assert_eq!(store.asides(now).unwrap().len(), usize::from(at >= 17));
+            // From version 18 a session keeps when its limit resets; before, none is known.
+            assert_eq!(s.limit_resets_at, (at >= 18).then_some(rules::Millis(9000)));
             drop(store);
             std::fs::remove_dir_all(&dir).unwrap();
         }

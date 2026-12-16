@@ -64,7 +64,10 @@ fn session_view(
                 at: at.into(),
             })
             .collect(),
-        limit_resets_at: None,
+        limit_resets_at: (s.word == SessionWord::Stopped)
+            .then_some(s.limit_resets_at)
+            .flatten()
+            .map(Into::into),
         plan: None,
     }
 }

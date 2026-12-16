@@ -131,6 +131,7 @@ fn event(agent: &FakeAgent, kind: HookEvent, seq: i64, root_key: &str) -> store:
         transcript_path: Some(agent.transcript.to_string_lossy().into_owned()),
         prompt: None,
         folder: None,
+        limit_resets_at: None,
     }
 }
 

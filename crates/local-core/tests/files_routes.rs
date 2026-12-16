@@ -71,6 +71,7 @@ impl Setup {
             transcript_path: None,
             prompt: None,
             folder: Some("/work/shop".into()),
+            limit_resets_at: None,
         };
         let session = local
             .with(|s, now| s.apply_event(&event, now))
@@ -632,6 +633,7 @@ fn prompt_referenced_plan_links_to_session_and_enriches_board_title() {
         transcript_path: None,
         prompt: None,
         folder: Some("/work/shop".into()),
+        limit_resets_at: None,
     };
     let codex_session = s.local.with(|st, now| {
         let id = st.apply_event(&ev, now).unwrap().session.unwrap().id;
@@ -785,6 +787,7 @@ fn a_sessions_changed_files_carry_the_line_counts_of_its_checkpoint() {
         transcript_path: None,
         prompt: None,
         folder: Some("/work/shop".into()),
+        limit_resets_at: None,
     };
     s.local.with(|st, now| st.apply_event(&edit, now)).unwrap();
 

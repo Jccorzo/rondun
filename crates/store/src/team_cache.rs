@@ -276,6 +276,7 @@ mod tests {
                     transcript_path: None,
                     prompt: None,
                     folder: Some("/Users/camilo/notes".into()),
+                    limit_resets_at: None,
                 },
                 t0,
             )

@@ -256,6 +256,7 @@ async fn connect_as_previewed_then_an_event_makes_it_connected_and_disconnect_re
         transcript_path: None,
         prompt: None,
         folder: Some("/work/shop".into()),
+        limit_resets_at: None,
     };
     event.at = T0.0 + 1;
     s.local.with(|st, _| st.apply_event(&event, T0)).unwrap();

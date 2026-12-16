@@ -94,6 +94,7 @@ impl Machine {
             transcript_path: None,
             prompt: None,
             folder: None,
+            limit_resets_at: None,
         };
         self.local
             .with(|s, now| s.apply_event(&event, now))
@@ -386,6 +387,7 @@ fn sync_confirm_confirms_the_takeover_the_session_accepted() {
         transcript_path: None,
         prompt: None,
         folder: None,
+        limit_resets_at: None,
     };
     let old = store
         .apply_event(&event("old", HookEvent::Start, 1, vec![]), now())

@@ -636,6 +636,7 @@ mod tests {
             transcript_path: None,
             prompt: None,
             folder: Some(root.to_string_lossy().into_owned()),
+            limit_resets_at: None,
         };
         let ans = db.apply_event(&ev, now).unwrap();
         assert!(
@@ -760,6 +761,7 @@ mod tests {
             transcript_path: None,
             prompt: None,
             folder: Some(root.to_string_lossy().into_owned()),
+            limit_resets_at: None,
         };
         let old = db.apply_event(&ev, now).unwrap();
         let old_sid = old.session.unwrap().id;
