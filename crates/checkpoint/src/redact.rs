@@ -494,11 +494,18 @@ pub fn always_left_out(path: &str) -> Option<&'static str> {
         || lower.contains("credentials")
         || lower.starts_with("service-account")
         || lower.starts_with("secrets.")
-        || lower == "docker/config.json"
+        || docker_config(path)
     {
         return Some("credential file");
     }
     None
+}
+
+/// Docker's sign-ins: `config.json` in a `.docker` folder. The folder is part of the name, so
+/// the whole path is read, not its last part.
+fn docker_config(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower == ".docker/config.json" || lower.ends_with("/.docker/config.json")
 }
 
 #[cfg(test)]
@@ -666,10 +673,19 @@ mod tests {
             "gcp/service-account-prod.json",
             ".npmrc",
             "aws/credentials",
+            ".docker/config.json",
+            "ci/.Docker/config.json",
         ] {
             assert!(always_left_out(p).is_some(), "{p}");
         }
-        for p in ["src/main.rs", "README.md", "env.rs", "keys.rs"] {
+        for p in [
+            "src/main.rs",
+            "README.md",
+            "env.rs",
+            "keys.rs",
+            "config.json",
+            "docker/config.json",
+        ] {
             assert_eq!(always_left_out(p), None, "{p}");
         }
     }
