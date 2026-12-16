@@ -50,7 +50,7 @@ pub mod instructions {
     pub const REMOTE: &str = concat!(
         "rondun coordinates agents and people on shared repositories. Start with sync_places for the team and repository ids, then sync_board for what is ready, claimed and asked. Project files are plans and documents kept outside git: sync_projects lists each project with its repositories; use the project that lists the repository you work in, then sync_files_list and sync_file_read. ",
         save!(),
-        " If no project lists your repository, use the team's only project, or with several the one that fits the work, still under personal/, and name it in your report; if the team has no project, say so in your report and ask the person to make one."
+        " If no project lists your repository, put it in one with sync_project_attach: the team's only project, the one that fits the work, or a new project named after the repository; then save there."
     );
 }
 
@@ -288,6 +288,7 @@ mod tests {
             instructions::REMOTE.contains("sync_projects lists each project with its repositories")
         );
         assert!(instructions::REMOTE.contains("If no project lists your repository"));
+        assert!(instructions::REMOTE.contains("sync_project_attach"));
         // Every tool the texts name is a tool of their server.
         let named = |text: &str| -> Vec<String> {
             text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))

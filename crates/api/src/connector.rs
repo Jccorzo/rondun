@@ -86,9 +86,15 @@ pub const REMOTE_TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_projects",
-        description: "The team's projects: plans, documents and scripts kept outside git, and the repositories in each. Save a plan or document with sync_file_write in the project that lists the repository you work in.",
+        description: "The team's projects: plans, documents and scripts kept outside git, and the repositories in each. Save a plan or document with sync_file_write in the project that lists the repository you work in; if none does, put it in one with sync_project_attach.",
         input: "ProjectsInput",
         answer: "ProjectsAnswer",
+    },
+    Tool {
+        name: "sync_project_attach",
+        description: "Put the repository you work in into a project, when sync_projects shows no project that lists it: one the team has, by its id, or a new one, with an id you make (a UUID) and a name. Send the same id again to retry. A repository that already has a project keeps it, and the answer is that project: only a person moves a repository to another project.",
+        input: "RemoteProjectAttachInput",
+        answer: "RepositoryProjectAnswer",
     },
     Tool {
         name: "sync_files_list",
@@ -160,6 +166,20 @@ pub struct ProjectsInput {
     pub team: TeamId,
 }
 
+/// `sync_project_attach`: the team server's `repository_project_set` with no `seen`, so it
+/// attaches a repository that has no project and never moves one
+/// (`rules::project::set_repository_project`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteProjectAttachInput {
+    pub team: TeamId,
+    pub repository: RepositoryId,
+    /// A project of the team from sync_projects, or a new id (a UUID) for a new project.
+    pub project: ProjectId,
+    /// The new project's name. Leave out for a project the team has.
+    pub name: Option<String>,
+}
+
 /// `sync_files_list`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -222,6 +242,7 @@ pub fn remote_input_schema(tool: &str) -> Option<serde_json::Value> {
         "sync_message" => s::<RemoteMessageInput>(),
         "sync_answer" => s::<RemoteAnswerInput>(),
         "sync_projects" => s::<ProjectsInput>(),
+        "sync_project_attach" => s::<RemoteProjectAttachInput>(),
         "sync_files_list" => s::<RemoteFilesListInput>(),
         "sync_file_read" => s::<RemoteFileReadInput>(),
         "sync_file_write" => s::<RemoteFileWriteInput>(),
