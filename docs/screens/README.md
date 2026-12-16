@@ -34,7 +34,11 @@ Projects: held for its undo, with the same line as on Sessions. `now-changed-*.p
 session's files in a wide window: "+31 −4" beside each file the newest checkpoint counted, a
 binary file and a file only the checkpoint lists, and the line that says the counts are the
 lines not committed yet at that checkpoint. `now-changed-plain-*.png` is the same pane for a
-folder without git: the edited files, with no counts and no line about them. The selected card shows its keys in the other `now-*` pictures too.
+folder without git: the edited files, with no counts and no line about them. `now-limit-today-*.png`
+is the stopped card of a session whose usage limit resets later today: the line "The limit
+resets at 18:00." and the button "Wait until 18:00", which puts the card aside until then.
+`now-limit-tomorrow-*.png` is the same for a reset tomorrow, and `now-limit-reset-*.png` is the
+card once the time has passed: "The limit has reset." and its usual answers. The selected card shows its keys in the other `now-*` pictures too.
 The other pictures were drawn before the darker theme and "Agents now", and show the older
 colours until they are drawn again.
 
