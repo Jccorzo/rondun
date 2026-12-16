@@ -654,6 +654,7 @@ impl World {
             id: id.clone(),
             name: r.name.clone(),
             home: Home::Team.into(),
+            team: Some(r.team.clone()),
         }
     }
 
@@ -1075,8 +1076,10 @@ fn route(
                             id: rid.clone(),
                             name: r.name.clone(),
                             home: Home::Team.into(),
+                            team: Some(r.team.clone()),
                         })
                         .collect(),
+                    cloud: None,
                 })
             })
             .collect();
@@ -1089,6 +1092,7 @@ fn route(
                     name: w.people.get(&caller.user).cloned().unwrap_or_default(),
                 },
                 teams,
+                cloud: None,
             }),
         );
     }
@@ -1405,6 +1409,7 @@ fn join(
             server_time: now.into(),
             repository: repo,
             items: mapped,
+            skipped: Vec::new(),
         }),
     )
 }

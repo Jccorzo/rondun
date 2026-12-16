@@ -138,6 +138,7 @@ impl World {
                         .map(|r| r.name.clone())
                         .unwrap_or_default(),
                     home: Home::Team.into(),
+                    team: Some(p.team.clone()),
                 })
                 .collect(),
             seq: p.last_seq,

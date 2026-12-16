@@ -49,6 +49,7 @@ fn error_answer(e: StoreError, current: Option<Current>) -> ApiAnswer {
                     message: other.to_string(),
                 },
                 current: None,
+                team_copy: None,
             },
         ),
     }

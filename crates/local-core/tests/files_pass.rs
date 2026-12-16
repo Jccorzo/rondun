@@ -1206,6 +1206,7 @@ fn joined_repository(m: &mut Machine, team: &TeamId, server_repo: &api::Reposito
                 server_time: api::Time(1),
                 repository: server_repo.clone(),
                 items: vec![],
+                skipped: Vec::new(),
             },
             now,
         )

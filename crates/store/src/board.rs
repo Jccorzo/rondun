@@ -231,6 +231,7 @@ impl Store {
                     id: api::RepositoryId::new(&repo.id),
                     name: repo.name.clone(),
                     home: repo.home.into(),
+                    team: repo.team_id.clone().map(api::TeamId::new),
                 },
                 items: item_views,
                 sessions: session_views,

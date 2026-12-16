@@ -1454,6 +1454,7 @@ impl AppModel {
                 continue_with: choice.into(),
                 team_features: team_features.into(),
                 share_counts: share_counts.into(),
+                new_repositories: None,
             };
             self.ask(
                 out,

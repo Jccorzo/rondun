@@ -311,6 +311,7 @@ pub fn sort<T: DeserializeOwned>(status: u16, bytes: &[u8]) -> Reply<T> {
                 message: String::from_utf8_lossy(bytes).chars().take(200).collect(),
             },
             current: None,
+            team_copy: None,
         })
     };
     match status {

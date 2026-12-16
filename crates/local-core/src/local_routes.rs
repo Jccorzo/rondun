@@ -166,16 +166,20 @@ fn local_repo_view(
     Ok(LocalRepository {
         folder,
         is_git,
-        team: r.team_id.map(api::TeamId::new),
+        team: r.team_id.clone().map(api::TeamId::new),
         project,
         checkouts,
         remote,
         cloud_agents,
         refused,
+        // Not kept by this core yet.
+        moving_to: None,
+        team_copy: None,
         repository: RepositoryRef {
             id: RepositoryId::new(r.id),
             name: r.name,
             home: r.home.into(),
+            team: r.team_id.map(api::TeamId::new),
         },
     })
 }
@@ -1518,6 +1522,7 @@ fn broken(why: &str) -> ApiAnswer {
                 message: why.to_owned(),
             },
             current: None,
+            team_copy: None,
         },
     )
 }

@@ -317,6 +317,7 @@ async fn create_team(
                     message: format!("The team server didn't answer: {why}"),
                 },
                 current: None,
+                team_copy: None,
             }),
         ),
     }
@@ -344,6 +345,7 @@ async fn forward(server: &Server, req: &SocketRequest) -> (u16, serde_json::Valu
                     message: format!("The team server didn't answer: {why}"),
                 },
                 current: None,
+                team_copy: None,
             }),
         ),
     }

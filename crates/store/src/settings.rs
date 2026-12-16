@@ -14,6 +14,8 @@ fn read(tx: &Transaction<'_>) -> Result<MachineSettings> {
         team_features: r.get::<_, String>(2)?.parse::<TeamFeatures>()?.into(),
         share_counts: r.get::<_, String>(3)?.parse::<ShareCounts>()?.into(),
         pilot_phase: r.get::<_, String>(4)?.parse::<PilotPhase>()?.into(),
+        // Not kept by this store yet: read as the default.
+        new_repositories: None,
     })
 }
 
@@ -69,6 +71,7 @@ mod tests {
             continue_with: ContinueWith::Codex.into(),
             team_features: TeamFeatures::Off.into(),
             share_counts: ShareCounts::Off.into(),
+            new_repositories: None,
         };
         let saved = s.change_settings(&change, T0).unwrap().unwrap();
         change.share_counts = ShareCounts::On.into();

@@ -225,6 +225,7 @@ impl<L: Local> Sync<L> {
                                 message: String::new(),
                             }),
                             current: None,
+                            team_copy: None,
                         };
                         self.local.settle(row.seq, Settled::Refused(body))?;
                         round.refused += 1;

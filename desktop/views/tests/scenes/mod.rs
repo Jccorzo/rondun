@@ -1490,6 +1490,8 @@ pub fn all() -> Vec<(&'static str, Scene)> {
 /// Ana, signed in, in two teams.
 pub fn ana_signed_in() -> api::local::AccountAnswer {
     let mut me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    // The example has the team and a workspace; the scene builds its own two from the first.
+    me.teams.truncate(1);
     me.person.name = "Ana".into();
     me.teams[0].is_personal = true;
     me.teams[0].name = "Ana's Workspace".into();

@@ -142,6 +142,7 @@ mod tests {
                     continue_with: ContinueWith::Ask.into(),
                     team_features: TeamFeatures::Off.into(),
                     share_counts: on.into(),
+                    new_repositories: None,
                 },
                 t,
             )

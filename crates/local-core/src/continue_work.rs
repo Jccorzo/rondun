@@ -699,6 +699,7 @@ mod tests {
             continue_with: ContinueWith::Antigravity.into(),
             team_features: TeamFeatures::On.into(),
             share_counts: ShareCounts::Off.into(),
+            new_repositories: None,
         })
         .unwrap();
         let put_s = routes

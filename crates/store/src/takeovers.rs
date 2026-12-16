@@ -803,6 +803,7 @@ pub(crate) mod tests {
                 local_id: api::ItemId::new(&item),
                 id: api::ItemId::new("shared-42"),
             }],
+            skipped: Vec::new(),
         };
         s.join_answered(seq, &answer, T0).unwrap();
         let mut n = event("new", HookEvent::Start, 1);

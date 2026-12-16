@@ -151,6 +151,7 @@ impl Store {
                     local_id: api::ItemId::new(&item.id),
                     number: item.number,
                     title: item.title,
+                    done: false,
                 });
             }
             let request = JoinRequest {
@@ -159,6 +160,8 @@ impl Store {
                 root_key: repo.root_key.clone(),
                 name: repo.name.clone(),
                 items: chosen,
+                history: None,
+                sessions: Vec::new(),
             };
             outbox::enqueue(
                 tx,
@@ -486,6 +489,7 @@ mod tests {
                 id: api::RepositoryId::new(&repo.id),
                 name: repo.name.clone(),
                 home: Home::Team.into(),
+                team: None,
             },
             items: vec![],
             sessions: vec![],
@@ -516,6 +520,7 @@ mod tests {
                 local_id: api::ItemId::new(&item),
                 id: api::ItemId::new("shared-42"),
             }],
+            skipped: Vec::new(),
         };
         let after = s.join_answered(seq, &answer, T0).unwrap();
         assert_eq!(after.home, Home::Team);
@@ -852,6 +857,7 @@ mod tests {
                 local_id: api::ItemId::new(&item),
                 id: api::ItemId::new("shared-42"),
             }],
+            skipped: Vec::new(),
         };
         s.join_answered(seq, &answer, T0).unwrap();
         let sess = s

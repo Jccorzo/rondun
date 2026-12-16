@@ -2019,6 +2019,7 @@ mod tests {
                     conflict_copy: None,
                 },
             ))),
+            team_copy: None,
         })
     }
 
@@ -2167,6 +2168,7 @@ mod tests {
                     conflict_copy: Some(copy.clone()),
                 },
             ))),
+            team_copy: None,
         };
         let r = s
             .settle_write("w-1", SyncMove::Stale, &WriteAnswer::Refused(body))

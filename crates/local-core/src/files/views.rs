@@ -172,6 +172,7 @@ pub fn project_view(
             id: api::RepositoryId::new(r.id),
             name: r.name,
             home: r.home.into(),
+            team: r.team_id.map(api::TeamId::new),
         });
     }
     let stopped = p.stopped.as_ref().and_then(|v| {
