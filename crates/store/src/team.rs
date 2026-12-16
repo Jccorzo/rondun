@@ -5,8 +5,11 @@
 use crate::outbox::{self, OutboxKind};
 use crate::repositories::{self, COLUMNS, RepositoryRow};
 use crate::{Result, Store, new_id};
-use api::requests::{Board, JoinAnswer, JoinItem, JoinRequest};
+use api::requests::{Board, JoinAnswer, JoinItem, JoinRequest, JoinSession};
+use rules::item::TrackerState;
+use rules::moves::{JOIN_MAX_SESSIONS, MoveHistory, join_carries, join_takes_session};
 use rules::repository::{Home, HomeMove, UploadState, home_step};
+use rules::session::SessionState;
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -101,6 +104,203 @@ fn clear_copies(tx: &Transaction<'_>, repository: &str) -> Result<()> {
     Ok(())
 }
 
+/// The repository goes back to this machine only, inside a write: a join under way is
+/// cancelled, copies of other people's data are deleted, own records stay.
+pub(crate) fn leave_in(tx: &Transaction<'_>, repository: &str) -> Result<RepositoryRow> {
+    let mut repo = repositories::get(tx, repository)?;
+    loop {
+        let mv = match repo.home {
+            Home::Machine => return Ok(repo),
+            Home::Joining => HomeMove::CancelJoin,
+            Home::Team => HomeMove::Leave,
+            Home::Leaving => {
+                clear_copies(tx, repository)?;
+                HomeMove::LeftCleared
+            }
+        };
+        move_home(tx, &repo, mv)?;
+        repo = repositories::get(tx, repository)?;
+    }
+}
+
+/// [`Store::start_join`], inside a write.
+pub(crate) fn join_in(
+    tx: &Transaction<'_>,
+    repository: &str,
+    team: &str,
+    items: &[String],
+    history: MoveHistory,
+    now: Millis,
+) -> Result<i64> {
+    let repo = repositories::get(tx, repository)?;
+    let to = home_step(repo.home, HomeMove::ConfirmJoin)?;
+    let n = tx.execute(
+        "UPDATE repositories SET home = ?1, team_id = ?2, version = version + 1, placing = 0
+         WHERE id = ?3 AND home = ?4",
+        params![to.as_str(), team, repository, repo.home.as_str()],
+    )?;
+    if n != 1 {
+        return Err(Refusal::new(Code::Stale).into());
+    }
+    let to_personal: bool = tx
+        .query_row("SELECT is_personal FROM teams WHERE id = ?1", [team], |r| {
+            r.get::<_, i64>(0)
+        })
+        .optional()?
+        .is_some_and(|p| p == 1);
+    let carry = join_carries(to_personal, history);
+    let mut chosen = Vec::new();
+    for id in items {
+        let item = crate::items::get(tx, id)?;
+        if item.repository_id != repository {
+            return Err(
+                Refusal::with_message(Code::BadInput, "An item of another repository.").into(),
+            );
+        }
+        chosen.push(JoinItem {
+            local_id: api::ItemId::new(&item.id),
+            number: item.number,
+            title: item.title,
+            done: false,
+        });
+    }
+    if carry.done_items {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id, number, title FROM items WHERE repository_id = ?1
+               AND tracker_state <> ?2 AND intake <> ?3 ORDER BY created_at, id",
+        )?;
+        let done = stmt.query_map(
+            params![
+                repository,
+                TrackerState::Open.as_str(),
+                rules::item::Intake::Held.as_str()
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )?;
+        for row in done {
+            let (id, number, title) = row?;
+            if chosen.iter().any(|i| i.local_id.as_str() == id) {
+                continue;
+            }
+            chosen.push(JoinItem {
+                local_id: api::ItemId::new(&id),
+                number,
+                title,
+                done: true,
+            });
+        }
+    }
+    let sessions = past_sessions(tx, repository, carry.past_sessions, now)?;
+    let request = JoinRequest {
+        machine: api::MachineId::new(crate::machine::id(tx)?),
+        repository: api::RepositoryId::new(repository),
+        root_key: repo.root_key.clone(),
+        name: repo.name.clone(),
+        items: chosen,
+        history: Some(history.into()),
+        sessions,
+    };
+    outbox::enqueue(
+        tx,
+        repository,
+        OutboxKind::Join,
+        &new_id(),
+        repository,
+        &serde_json::to_value(&request)?,
+        true,
+        now,
+    )
+}
+
+/// The heads of a repository's past sessions a join carries, the newest first, and the record
+/// of every closed session as carried or left behind. `carry`: the join's history allows past
+/// sessions at all.
+fn past_sessions(
+    tx: &Transaction<'_>,
+    repository: &str,
+    carry: bool,
+    now: Millis,
+) -> Result<Vec<JoinSession>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT s.id, s.agent, s.external_id, s.generation, s.attended, s.state, s.started_at,
+           s.last_event_at, s.last_event_seq, s.ended_at, s.title,
+           (SELECT f.path FROM project_files f WHERE f.plan_of_session = s.id
+             ORDER BY f.changed_at DESC LIMIT 1)
+         FROM sessions s WHERE s.repository_id = ?1 AND s.ended_at IS NOT NULL
+         ORDER BY s.last_event_at DESC, s.id",
+    )?;
+    let rows = stmt.query_map([repository], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i32>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, i64>(6)?,
+            r.get::<_, i64>(7)?,
+            r.get::<_, i64>(8)?,
+            r.get::<_, i64>(9)?,
+            r.get::<_, Option<String>>(10)?,
+            r.get::<_, Option<String>>(11)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    let mut record = Vec::new();
+    for row in rows {
+        let (
+            id,
+            agent,
+            external_id,
+            generation,
+            attended,
+            state,
+            started,
+            last,
+            seq,
+            ended,
+            title,
+            plan,
+        ) = row?;
+        let agent: rules::session::Agent = crate::error::word(&agent)?;
+        let state: SessionState = crate::error::word(&state)?;
+        let takes =
+            carry && out.len() < JOIN_MAX_SESSIONS && join_takes_session(state, Millis(last), now);
+        record.push((id.clone(), takes));
+        if takes {
+            out.push(JoinSession {
+                id: api::SessionId::new(&id),
+                agent: agent.into(),
+                external_id,
+                generation,
+                attended: attended == 1,
+                state: state.into(),
+                started_at: Millis(started).into(),
+                last_event_at: Millis(last).into(),
+                last_event_seq: seq,
+                ended_at: Millis(ended).into(),
+                title,
+                plan_path: plan,
+            });
+        }
+    }
+    for (id, carried) in record {
+        tx.execute(
+            "INSERT INTO join_sessions (session_id, repository_id, carried) VALUES (?1, ?2, ?3)
+             ON CONFLICT (session_id) DO UPDATE SET repository_id = excluded.repository_id,
+               carried = excluded.carried",
+            params![id, repository, i64::from(carried)],
+        )?;
+    }
+    Ok(out)
+}
+
 impl Store {
     /// Every repository whose home is not `machine`: those the core talks to the server for.
     pub fn team_repositories(&mut self, now: Millis) -> Result<Vec<RepositoryRow>> {
@@ -119,6 +319,26 @@ impl Store {
 
     /// The person confirmed the list: `machine → joining`, and one `join` row with the chosen
     /// items, in one write. Returns the row's number.
+    ///
+    /// What the join carries besides the chosen open items is `rules::moves::join_carries` of
+    /// the place and `history`: into the person's own workspace (the cached team is
+    /// `is_personal`), everything; into a team, the past only with `MoveHistory::All`. The past
+    /// is the done items (closed or gone) and the heads of the past sessions
+    /// (`rules::moves::join_takes_session`, the newest first, at most `JOIN_MAX_SESSIONS`).
+    /// Every closed session of the repository is recorded in `join_sessions` with whether the
+    /// join carried it: a checkpoint of one left behind is never sent ([`Store::left_behind`]).
+    pub fn start_join_with(
+        &mut self,
+        repository: &str,
+        team: &str,
+        items: &[String],
+        history: MoveHistory,
+        now: Millis,
+    ) -> Result<i64> {
+        self.write(now, |tx| join_in(tx, repository, team, items, history, now))
+    }
+
+    /// [`Store::start_join_with`] "only from now on" (`MoveHistory::FromNow`), the default.
     pub fn start_join(
         &mut self,
         repository: &str,
@@ -126,54 +346,7 @@ impl Store {
         items: &[String],
         now: Millis,
     ) -> Result<i64> {
-        self.write(now, |tx| {
-            let repo = repositories::get(tx, repository)?;
-            let to = home_step(repo.home, HomeMove::ConfirmJoin)?;
-            let n = tx.execute(
-                "UPDATE repositories SET home = ?1, team_id = ?2, version = version + 1
-                 WHERE id = ?3 AND home = ?4",
-                params![to.as_str(), team, repository, repo.home.as_str()],
-            )?;
-            if n != 1 {
-                return Err(Refusal::new(Code::Stale).into());
-            }
-            let mut chosen = Vec::new();
-            for id in items {
-                let item = crate::items::get(tx, id)?;
-                if item.repository_id != repository {
-                    return Err(Refusal::with_message(
-                        Code::BadInput,
-                        "An item of another repository.",
-                    )
-                    .into());
-                }
-                chosen.push(JoinItem {
-                    local_id: api::ItemId::new(&item.id),
-                    number: item.number,
-                    title: item.title,
-                    done: false,
-                });
-            }
-            let request = JoinRequest {
-                machine: api::MachineId::new(crate::machine::id(tx)?),
-                repository: api::RepositoryId::new(repository),
-                root_key: repo.root_key.clone(),
-                name: repo.name.clone(),
-                items: chosen,
-                history: None,
-                sessions: Vec::new(),
-            };
-            outbox::enqueue(
-                tx,
-                repository,
-                OutboxKind::Join,
-                &new_id(),
-                repository,
-                &serde_json::to_value(&request)?,
-                true,
-                now,
-            )
-        })
+        self.start_join_with(repository, team, items, MoveHistory::FromNow, now)
     }
 
     /// A join row was answered: records each `local id → shared id` and the server's repository
@@ -212,6 +385,13 @@ impl Store {
                 "UPDATE repositories SET team_repository_id = ?1 WHERE id = ?2 AND home <> 'machine'",
                 params![answer.repository.as_str(), repository],
             )?;
+            // The server did not take these sessions: their checkpoints are never sent.
+            for session in &answer.skipped {
+                tx.execute(
+                    "UPDATE join_sessions SET carried = 0 WHERE session_id = ?1 AND repository_id = ?2",
+                    params![session.as_str(), repository],
+                )?;
+            }
             outbox::settle(tx, seq, UploadState::Accepted, None)?;
             let repo = repositories::get(tx, &repository)?;
             if repo.home == Home::Joining {
@@ -231,22 +411,14 @@ impl Store {
     /// The server said "not a member": `team → leaving`, copies of other people's data are
     /// deleted, then `leaving → machine`, in one write. A join under way is cancelled. Own
     /// records stay. Repeating it changes nothing.
+    ///
+    /// A move of it that waits is settled as refused with "not a member": the answer is not the
+    /// person's choice, so it applies whatever is pending (`rules::repository::may_leave`).
     pub fn not_a_member(&mut self, repository: &str, now: Millis) -> Result<RepositoryRow> {
         self.write(now, |tx| {
-            let mut repo = repositories::get(tx, repository)?;
-            loop {
-                let mv = match repo.home {
-                    Home::Machine => return Ok(repo),
-                    Home::Joining => HomeMove::CancelJoin,
-                    Home::Team => HomeMove::Leave,
-                    Home::Leaving => {
-                        clear_copies(tx, repository)?;
-                        HomeMove::LeftCleared
-                    }
-                };
-                move_home(tx, &repo, mv)?;
-                repo = repositories::get(tx, repository)?;
-            }
+            let body = api::ErrorBody::from_refusal(&Refusal::new(Code::NotMember), None);
+            crate::moves::refuse_moves_of(tx, repository, &body, now)?;
+            leave_in(tx, repository)
         })
     }
 

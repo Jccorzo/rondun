@@ -289,6 +289,7 @@ fn the_core_follows_a_sign_out_and_a_sign_in_as_another_person() {
                     role: rules::people::Role::Owner,
                     is_personal: false,
                     updated_at: now,
+                    cloud: None,
                 }],
                 now,
             )
@@ -334,6 +335,7 @@ fn the_core_follows_a_sign_out_and_a_sign_in_as_another_person() {
                     role: rules::people::Role::Owner,
                     is_personal: false,
                     updated_at: now,
+                    cloud: None,
                 }],
                 now,
             )

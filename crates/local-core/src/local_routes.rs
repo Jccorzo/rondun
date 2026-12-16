@@ -26,7 +26,6 @@ use api::views::{RepositoryRef, TeamView, ToolView};
 use api::{Current, ErrorBody, RepositoryId};
 use rules::actions::Surface;
 use rules::item::ItemStatus;
-use rules::people::Role;
 use rules::repository::Home;
 use rules::session::Agent;
 use rules::setup::{ConnectionWord, DiffSide, SetupChange};
@@ -802,13 +801,7 @@ impl MachineFacts for StoreLocal {
 
     fn cache_team(&self, team: &TeamView) {
         self.with(|s, now| {
-            let row = store::TeamCacheRow {
-                id: team.id.as_str().to_owned(),
-                name: team.name.clone(),
-                role: team.role.known().unwrap_or(Role::Member),
-                is_personal: team.is_personal,
-                updated_at: now,
-            };
+            let row = store::TeamCacheRow::of_view(team, now);
             let _ = s.upsert_team(&row, now);
         });
     }
@@ -817,13 +810,7 @@ impl MachineFacts for StoreLocal {
         self.with(|s, now| {
             let rows: Vec<store::TeamCacheRow> = teams
                 .iter()
-                .map(|t| store::TeamCacheRow {
-                    id: t.id.as_str().to_owned(),
-                    name: t.name.clone(),
-                    role: t.role.known().unwrap_or(Role::Member),
-                    is_personal: t.is_personal,
-                    updated_at: now,
-                })
+                .map(|t| store::TeamCacheRow::of_view(t, now))
                 .collect();
             let _ = s.save_teams(&rows, now);
         });

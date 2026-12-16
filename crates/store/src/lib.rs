@@ -20,6 +20,7 @@ mod items;
 mod launches;
 pub mod loops;
 mod machine;
+mod moves;
 mod outbox;
 pub mod pilot;
 pub mod probes;
@@ -47,6 +48,7 @@ pub use error::StoreError;
 pub use items::ItemRow;
 pub use launches::Launch;
 pub use machine::MachineCheck;
+pub use moves::MoveRow;
 pub use outbox::{OutboxKind, OutboxRow};
 pub use project_files::{
     DiskChange, DiskStat, FileRow, HeadSeen, PendingWrite, VersionRow, WriteAnswer,

@@ -397,13 +397,7 @@ fn cache_teams(folders: &Folders, teams: &[api::views::TeamView]) {
     let now = system_now();
     let rows: Vec<store::TeamCacheRow> = teams
         .iter()
-        .map(|t| store::TeamCacheRow {
-            id: t.id.as_str().to_owned(),
-            name: t.name.clone(),
-            role: t.role.known().unwrap_or(rules::people::Role::Member),
-            is_personal: t.is_personal,
-            updated_at: now,
-        })
+        .map(|t| store::TeamCacheRow::of_view(t, now))
         .collect();
     let _ = store.save_teams(&rows, now);
 }
@@ -413,13 +407,7 @@ fn cache_one_team(folders: &Folders, team: &api::views::TeamView) {
         return;
     };
     let now = system_now();
-    let row = store::TeamCacheRow {
-        id: team.id.as_str().to_owned(),
-        name: team.name.clone(),
-        role: team.role.known().unwrap_or(rules::people::Role::Member),
-        is_personal: team.is_personal,
-        updated_at: now,
-    };
+    let row = store::TeamCacheRow::of_view(team, now);
     let _ = store.upsert_team(&row, now);
 }
 

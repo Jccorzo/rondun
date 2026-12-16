@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 19;
+pub const VERSION: i64 = 20;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -46,7 +46,77 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (17, version_asides),
     (18, version_limit_resets),
     (19, version_share_refused),
+    (20, version_moves),
 ];
+
+/// Where new repositories go and moves between homes (`rules::moves`):
+///
+/// - the machine setting `new_repositories` (`rules::settings::NewRepositories`);
+/// - `repositories.placing`: 1 for a repository rondun saw for the first time, until the core
+///   took `rules::moves::new_repository_step` for it. Rows from before this version are 0:
+///   only a repository new from now on is placed;
+/// - `repositories.team_copy`: one of the person's teams has this repository (an
+///   `api::views::TeamCopy`, as JSON), for the card `rules::attention::Card::TeamHasIt`, and
+///   `team_copy_answer`, the person's answer (`rules::attention::TeamCopyAnswer`): once set,
+///   the card is not asked again;
+/// - `moves` and `move_repositories`: a move of repositories from the person's own workspace
+///   to a team, sent as `PUT …/moves/{move}` with its id, its upload state moved by
+///   `rules::repository::upload_step`; a refused one keeps the server's answer;
+/// - `join_sessions`: the past sessions of a repository when its join started, and whether the
+///   join carried each one (the server took it). Checkpoints of a session left behind are never
+///   sent;
+/// - `teams.cloud`: the team's cloud as `GET /v0/me` said it (`api::views::CloudView`, JSON).
+fn version_moves() -> String {
+    use rules::attention::TeamCopyAnswer;
+    use rules::moves::MoveHistory;
+    use rules::settings::NewRepositories;
+    let refused = UploadState::Refused.as_str();
+    format!(
+        r#"
+ALTER TABLE machine_settings ADD COLUMN new_repositories TEXT NOT NULL DEFAULT '{default}'
+  {setting};
+ALTER TABLE repositories ADD COLUMN placing INTEGER NOT NULL DEFAULT 0
+  CHECK (placing IN (0, 1));
+ALTER TABLE repositories ADD COLUMN team_copy TEXT
+  CHECK (team_copy IS NULL OR json_valid(team_copy));
+ALTER TABLE repositories ADD COLUMN team_copy_answer TEXT {answer};
+ALTER TABLE teams ADD COLUMN cloud TEXT CHECK (cloud IS NULL OR json_valid(cloud));
+
+CREATE TABLE moves (
+  id TEXT PRIMARY KEY,
+  from_team TEXT NOT NULL CHECK (length(from_team) > 0),
+  to_team TEXT NOT NULL CHECK (length(to_team) > 0 AND to_team <> from_team),
+  history TEXT NOT NULL {history},
+  -- New names for projects whose name the target has: `api::requests::ProjectName`, JSON.
+  project_names TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(project_names)),
+  upload TEXT NOT NULL DEFAULT 'pending' {upload},
+  -- The server's refusal (`api::ErrorBody`, JSON).
+  answer TEXT CHECK (answer IS NULL OR json_valid(answer)),
+  at INTEGER NOT NULL,
+  settled_at INTEGER,
+  CHECK ((upload = '{refused}') = (answer IS NOT NULL))
+) STRICT;
+
+CREATE TABLE move_repositories (
+  move_id TEXT NOT NULL REFERENCES moves ON DELETE CASCADE,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  PRIMARY KEY (move_id, repository_id)
+) STRICT;
+CREATE INDEX move_repositories_repository ON move_repositories (repository_id);
+
+CREATE TABLE join_sessions (
+  session_id TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  carried INTEGER NOT NULL CHECK (carried IN (0, 1))
+) STRICT;
+"#,
+        default = NewRepositories::default().as_str(),
+        setting = check_in::<NewRepositories>("new_repositories"),
+        answer = check_in_or_null::<TeamCopyAnswer>("team_copy_answer"),
+        history = check_in::<MoveHistory>("history"),
+        upload = check_in::<UploadState>("upload"),
+    )
+}
 
 /// Why the team refused a project's last share (the refusal, as JSON), kept while the project is
 /// on this machine only again; cleared by the next share.
@@ -1558,6 +1628,17 @@ INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
         (
             19,
             r#"UPDATE projects SET share_refused = '{"code":"name_taken","message":"Taken."}';"#,
+        ),
+        (
+            20,
+            r#"UPDATE machine_settings SET new_repositories = 'machine';
+INSERT INTO repositories (id, root_key, name, placing, team_copy)
+  VALUES ('repo-new', 'github:1002', 'site', 1,
+    '{"team":"team-2","team_name":"Acme","repository":{"id":"srv-repo-2","name":"site","home":"team","team":"team-2"},"root_key":"github:1002"}');
+INSERT INTO moves (id, from_team, to_team, history, at) VALUES ('move-1', 'team-1', 'team-2', 'from_now', 2400);
+INSERT INTO move_repositories (move_id, repository_id) VALUES ('move-1', 'repo-team');
+INSERT INTO join_sessions (session_id, repository_id, carried) VALUES ('sess-paused', 'repo-team', 0);
+UPDATE teams SET cloud = '{"access":"trial","trial_ends":1800000000000}';"#,
         ),
     ];
 

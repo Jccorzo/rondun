@@ -387,6 +387,7 @@ fn new_local_routes_add_folder_create_file_and_summarize_plan_and_workspace() {
                 role: rules::people::Role::Owner,
                 is_personal: false,
                 updated_at: now,
+                cloud: None,
             },
             now,
         )

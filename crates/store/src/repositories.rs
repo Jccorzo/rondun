@@ -2,6 +2,7 @@
 
 use crate::error::word;
 use crate::{Result, Store, StoreError, new_id};
+use rules::attention::TeamCopyAnswer;
 use rules::repository::{Home, HomeMove, Overlap, Settings, Watching, home_step};
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{Row, Transaction, params};
@@ -29,9 +30,16 @@ pub struct RepositoryRow {
     pub lease: Millis,
     pub idle_lease: Millis,
     pub version: i64,
+    /// Seen for the first time, and the core has not yet decided where it goes
+    /// (`rules::moves::new_repository_step`).
+    pub placing: bool,
+    /// One of the person's teams has this repository, as the core found it or a refused move
+    /// said; with the person's answer to the card, once given.
+    pub team_copy: Option<api::views::TeamCopy>,
+    pub team_copy_answer: Option<TeamCopyAnswer>,
 }
 
-pub(crate) const COLUMNS: &str = "id, root_key, name, watching, home, team_id, team_repository_id, overlap, lease_ms, idle_ms, version";
+pub(crate) const COLUMNS: &str = "id, root_key, name, watching, home, team_id, team_repository_id, overlap, lease_ms, idle_ms, version, placing, team_copy, team_copy_answer";
 
 pub(crate) fn from_row(r: &Row<'_>) -> Result<RepositoryRow> {
     Ok(RepositoryRow {
@@ -46,6 +54,15 @@ pub(crate) fn from_row(r: &Row<'_>) -> Result<RepositoryRow> {
         lease: Millis(r.get(8)?),
         idle_lease: Millis(r.get(9)?),
         version: r.get(10)?,
+        placing: r.get::<_, i64>(11)? == 1,
+        team_copy: r
+            .get::<_, Option<String>>(12)?
+            .map(|t| serde_json::from_str(&t))
+            .transpose()?,
+        team_copy_answer: r
+            .get::<_, Option<String>>(13)?
+            .map(|w| word(&w))
+            .transpose()?,
     })
 }
 
@@ -71,12 +88,19 @@ pub(crate) fn find_by_key(tx: &Transaction<'_>, root_key: &str) -> Result<Option
 }
 
 /// Finds the repository by its key, or makes it, inside a write.
+///
+/// A new row is made `placing`: where it goes is decided later by the core
+/// (`rules::moves::new_repository_step`), not here. Whoever makes the row, often a hook with
+/// a 2 second budget, cannot ask the server which of the person's teams have this address,
+/// and a repository must never be sent to the workspace before that answer is known. So the
+/// row stays on this machine (`home = machine`) until the core's next pass asks
+/// `POST /v0/me/team-copies` and takes the step (`Store::place_repository`).
 pub(crate) fn ensure(tx: &Transaction<'_>, spec: &RepositorySpec) -> Result<RepositoryRow> {
     if let Some(found) = find_by_key(tx, &spec.root_key)? {
         return Ok(found);
     }
     tx.execute(
-        "INSERT INTO repositories (id, root_key, name) VALUES (?1, ?2, ?3)
+        "INSERT INTO repositories (id, root_key, name, placing) VALUES (?1, ?2, ?3, 1)
          ON CONFLICT (root_key) DO NOTHING",
         params![new_id(), spec.root_key, spec.name],
     )?;

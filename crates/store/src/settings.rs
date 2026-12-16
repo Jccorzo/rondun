@@ -5,7 +5,7 @@ use rules::{ClosedList, Code, Millis, Refusal, settings::*};
 use rusqlite::{Transaction, params};
 
 fn read(tx: &Transaction<'_>) -> Result<MachineSettings> {
-    let mut stmt=tx.prepare("SELECT version, continue_with, team_features, share_counts, pilot_phase FROM machine_settings WHERE id=1")?;
+    let mut stmt=tx.prepare("SELECT version, continue_with, team_features, share_counts, pilot_phase, new_repositories FROM machine_settings WHERE id=1")?;
     let mut rows = stmt.query([])?;
     let r = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     Ok(MachineSettings {
@@ -14,12 +14,26 @@ fn read(tx: &Transaction<'_>) -> Result<MachineSettings> {
         team_features: r.get::<_, String>(2)?.parse::<TeamFeatures>()?.into(),
         share_counts: r.get::<_, String>(3)?.parse::<ShareCounts>()?.into(),
         pilot_phase: r.get::<_, String>(4)?.parse::<PilotPhase>()?.into(),
-        // Not kept by this store yet: read as the default.
-        new_repositories: None,
+        new_repositories: Some(r.get::<_, String>(5)?.parse::<NewRepositories>()?.into()),
     })
 }
 
+/// Where new repositories go, inside a read or a write.
+pub(crate) fn new_repositories(tx: &Transaction<'_>) -> Result<NewRepositories> {
+    let word: String = tx.query_row(
+        "SELECT new_repositories FROM machine_settings WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    crate::error::word(&word)
+}
+
 impl Store {
+    /// Where new repositories go once this machine is signed in.
+    pub fn new_repositories(&mut self, now: Millis) -> Result<NewRepositories> {
+        self.read(now, new_repositories)
+    }
+
     pub fn settings(&mut self, now: Millis) -> Result<MachineSettings> {
         self.read(now, read)
     }
@@ -34,12 +48,14 @@ impl Store {
             let n = tx.execute(
                 "UPDATE machine_settings SET continue_with=?1,team_features=?2,
                 share_counts=CASE WHEN pilot_id IS NULL THEN 'off' ELSE ?3 END,
+                new_repositories=coalesce(?5, new_repositories),
                 version=version+1 WHERE id=1 AND version=?4",
                 params![
                     change.continue_with.0.as_str(),
                     change.team_features.0.as_str(),
                     change.share_counts.0.as_str(),
-                    change.seen_version
+                    change.seen_version,
+                    change.new_repositories.as_ref().map(|w| w.0.as_str()),
                 ],
             )?;
             // Turned off: counts made while it was on are not sent.
@@ -82,5 +98,28 @@ mod tests {
             Some(api::Current::MachineSettings(saved.clone()))
         );
         assert_eq!(s.settings(T0).unwrap(), saved);
+    }
+
+    #[test]
+    fn where_new_repositories_go_is_kept_and_left_alone_when_not_given() {
+        let mut s = store();
+        let first = s.settings(T0).unwrap();
+        assert_eq!(
+            first.new_repositories.and_then(|w| w.known()),
+            Some(NewRepositories::Cloud)
+        );
+        let mut change = MachineSettingsChange {
+            seen_version: first.version,
+            continue_with: ContinueWith::Ask.into(),
+            team_features: TeamFeatures::Off.into(),
+            share_counts: ShareCounts::Off.into(),
+            new_repositories: Some(NewRepositories::Machine.into()),
+        };
+        let saved = s.change_settings(&change, T0).unwrap().unwrap();
+        assert_eq!(s.new_repositories(T0).unwrap(), NewRepositories::Machine);
+        change.seen_version = saved.version;
+        change.new_repositories = None;
+        s.change_settings(&change, T0).unwrap().unwrap();
+        assert_eq!(s.new_repositories(T0).unwrap(), NewRepositories::Machine);
     }
 }
