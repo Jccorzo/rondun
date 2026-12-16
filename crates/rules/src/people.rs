@@ -326,6 +326,183 @@ pub fn membership_step(
     })
 }
 
+// ---- A personal workspace ----
+
+/// The guard for inviting someone to a team, and for accepting an invitation, read in the same
+/// transaction as the write: a person's own workspace (`teams.is_personal`) has one member, so
+/// both are refused there. The server calls it in `invitation_create` and again in
+/// `invitation_accept` (an invitation made before the workspace was marked personal).
+pub fn may_invite(team_is_personal: bool) -> Result<(), Refusal> {
+    if team_is_personal {
+        return Err(Refusal::with_message(
+            Code::NotAllowed,
+            "A workspace of your own has no other members. Make a team to work with others.",
+        ));
+    }
+    Ok(())
+}
+
+// ---- The cloud: who may send work to the team server ----
+//
+// Work lives on the team server (in a team, or in a person's own workspace) only while the
+// cloud may be used. A person may use it while they paid, or during their trial. A team may use
+// it when one of its owners may: owners pay, members don't. One switch on the server turns the
+// check on (`enforced_since`); while it is off everyone may use the cloud (`Free`). Everything
+// here is decided when read, from facts that are passed in, so nothing is rewritten when the
+// switch moves or a trial runs out.
+
+/// How long a trial lasts.
+pub const TRIAL: Millis = Millis::days(14);
+
+closed_list! {
+    /// Whether a person, or a team, may use the cloud now. Decided on read by [`cloud`] and
+    /// [`team_cloud`], never stored.
+    pub enum CloudAccess("cloud_access") {
+        /// They paid, and the time they paid for has not passed.
+        Paid = "paid", "Paid",
+        /// The trial runs ([`trial_line`] says how long).
+        Trial = "trial", "Trial",
+        /// The check is off on the server: everyone may use the cloud for now.
+        Free = "free", "Free for now",
+        /// The trial ended and nobody paid: nothing new is sent; what is there stays readable.
+        Ended = "ended", "Trial ended",
+    }
+}
+
+impl CloudAccess {
+    /// Whether work may be sent to the cloud.
+    pub fn may_send(self) -> bool {
+        self != CloudAccess::Ended
+    }
+
+    /// The order [`team_cloud`] picks the best by: paid, free, trial, ended.
+    fn rank(self) -> u8 {
+        match self {
+            CloudAccess::Paid => 0,
+            CloudAccess::Free => 1,
+            CloudAccess::Trial => 2,
+            CloudAccess::Ended => 3,
+        }
+    }
+}
+
+/// A person's or a team's cloud now: the access, and when the trial ends (`Some` exactly for
+/// `Trial` and `Ended`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cloud {
+    pub access: CloudAccess,
+    pub trial_ends: Option<Millis>,
+}
+
+/// One person's cloud at `now`.
+///
+/// - `enforced_since`: when the server's switch was turned on; `None` while it is off. The
+///   server keeps it (a setting of the operator, never a route); clients only read the answer.
+/// - `paid_until`: the end of the time the person paid for, if they paid.
+/// - `trial_started`: the person's first sign-in (the server passes `users.created_at`).
+///
+/// The trial runs [`TRIAL`] from the later of `trial_started` and `enforced_since`, so turning
+/// the switch on gives everyone who has not paid a fresh 14 days without a write.
+pub fn cloud(
+    enforced_since: Option<Millis>,
+    paid_until: Option<Millis>,
+    trial_started: Millis,
+    now: Millis,
+) -> Cloud {
+    let Some(since) = enforced_since else {
+        return Cloud {
+            access: CloudAccess::Free,
+            trial_ends: None,
+        };
+    };
+    if paid_until.is_some_and(|p| p.is_after(now)) {
+        return Cloud {
+            access: CloudAccess::Paid,
+            trial_ends: None,
+        };
+    }
+    let ends = trial_started.max(since) + TRIAL;
+    Cloud {
+        access: if ends.is_after(now) {
+            CloudAccess::Trial
+        } else {
+            CloudAccess::Ended
+        },
+        trial_ends: Some(ends),
+    }
+}
+
+/// One person's access at `now`: [`cloud`] without the trial's end.
+pub fn cloud_access(
+    enforced_since: Option<Millis>,
+    paid_until: Option<Millis>,
+    trial_started: Millis,
+    now: Millis,
+) -> CloudAccess {
+    cloud(enforced_since, paid_until, trial_started, now).access
+}
+
+/// A team's cloud: the best of its owners' ([`cloud`] of each owner), so a team may use the
+/// cloud when one of its owners may. Among owners in a trial, the trial that ends last. A
+/// person's own workspace has one owner, the person. No owner (never true of a team): `Ended`.
+pub fn team_cloud(owners: impl IntoIterator<Item = Cloud>) -> Cloud {
+    owners
+        .into_iter()
+        .min_by_key(|c| {
+            (
+                c.access.rank(),
+                core::cmp::Reverse(c.trial_ends.unwrap_or(Millis(i64::MIN))),
+            )
+        })
+        .unwrap_or(Cloud {
+            access: CloudAccess::Ended,
+            trial_ends: None,
+        })
+}
+
+/// The guard for every write that sends work to the cloud: join, batch, a checkpoint, a project
+/// file, a move. The server reads the access of the team the work goes to ([`team_cloud`]) in
+/// the same transaction and answers 402 `cloud_ended` when it is `Ended`; the client calls it
+/// to say why nothing is sent. `team`: the team's name, `None` for the person's own workspace.
+pub fn may_use_cloud(access: CloudAccess, team: Option<&str>) -> Result<(), Refusal> {
+    match (access.may_send(), team) {
+        (true, _) => Ok(()),
+        (false, None) => refuse(Code::CloudEnded),
+        (false, Some(team)) => Err(Refusal::with_message(
+            Code::CloudEnded,
+            format!(
+                "The cloud trial ended for {team}. Work is kept on this machine and sent when the cloud is on again."
+            ),
+        )),
+    }
+}
+
+/// The line about the trial that the Sessions screen and the account show: "12 days left in
+/// the trial", "Last day of the trial", "The cloud trial ended."; `None` when there is nothing
+/// to say (paid, or free for now). Days are whole days left, rounded up.
+pub fn trial_line(cloud: Cloud, now: Millis) -> Option<String> {
+    match (cloud.access, cloud.trial_ends) {
+        (CloudAccess::Paid | CloudAccess::Free, _) => None,
+        (CloudAccess::Ended, _) => Some(TRIAL_ENDED.to_owned()),
+        (CloudAccess::Trial, Some(ends)) if !ends.is_after(now) => Some(TRIAL_ENDED.to_owned()),
+        (CloudAccess::Trial, Some(ends)) => {
+            let left = (ends - now).0;
+            let days = (left + Millis::DAY.0 - 1) / Millis::DAY.0;
+            Some(if days <= 1 {
+                TRIAL_LAST_DAY.to_owned()
+            } else {
+                format!("{days} days left in the trial")
+            })
+        }
+        (CloudAccess::Trial, None) => None,
+    }
+}
+
+/// [`trial_line`] on the trial's last day.
+pub const TRIAL_LAST_DAY: &str = "Last day of the trial";
+/// [`trial_line`] once the trial ended.
+pub const TRIAL_ENDED: &str = "The cloud trial ended.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,5 +731,136 @@ mod tests {
             machine_remove(MachineState::Removed, true, None),
             Ok(MachineState::Removed)
         );
+    }
+
+    #[test]
+    fn a_personal_workspace_takes_no_invitation() {
+        assert!(may_invite(false).is_ok());
+        let r = may_invite(true).unwrap_err();
+        assert_eq!(r.code, Code::NotAllowed);
+        assert_eq!(
+            r.message,
+            "A workspace of your own has no other members. Make a team to work with others."
+        );
+    }
+
+    #[test]
+    fn the_cloud_is_free_until_the_switch_then_a_trial_then_paid_or_ended() {
+        let signed_in = Millis::days(100);
+        // Off: free, whatever the dates.
+        assert_eq!(
+            cloud(None, None, signed_in, Millis::days(500)),
+            Cloud {
+                access: CloudAccess::Free,
+                trial_ends: None
+            }
+        );
+        // On before the sign-in: the trial runs 14 days from the sign-in.
+        let on = Some(Millis::days(50));
+        let c = cloud(on, None, signed_in, Millis::days(101));
+        assert_eq!(c.access, CloudAccess::Trial);
+        assert_eq!(c.trial_ends, Some(Millis::days(114)));
+        assert_eq!(
+            cloud_access(on, None, signed_in, Millis::days(114)),
+            CloudAccess::Ended
+        );
+        // On after the sign-in: a fresh 14 days from the switch.
+        let late = Some(Millis::days(200));
+        assert_eq!(
+            cloud(late, None, signed_in, Millis::days(201)).trial_ends,
+            Some(Millis::days(214))
+        );
+        // Paid until a date: paid before it, back to the trial's verdict after it.
+        let paid = Some(Millis::days(300));
+        assert_eq!(
+            cloud(late, paid, signed_in, Millis::days(250)),
+            Cloud {
+                access: CloudAccess::Paid,
+                trial_ends: None
+            }
+        );
+        assert_eq!(
+            cloud_access(late, paid, signed_in, Millis::days(300)),
+            CloudAccess::Ended
+        );
+        assert!(!CloudAccess::Ended.may_send());
+        for a in [CloudAccess::Paid, CloudAccess::Trial, CloudAccess::Free] {
+            assert!(a.may_send());
+            assert!(may_use_cloud(a, Some("Acme")).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_team_may_use_the_cloud_when_one_owner_may() {
+        let ended = Cloud {
+            access: CloudAccess::Ended,
+            trial_ends: Some(Millis::days(10)),
+        };
+        let trial = |d| Cloud {
+            access: CloudAccess::Trial,
+            trial_ends: Some(Millis::days(d)),
+        };
+        let paid = Cloud {
+            access: CloudAccess::Paid,
+            trial_ends: None,
+        };
+        assert_eq!(team_cloud([ended, trial(20), trial(30)]), trial(30));
+        assert_eq!(team_cloud([trial(20), paid, ended]), paid);
+        assert_eq!(team_cloud([ended]), ended);
+        assert_eq!(team_cloud([]).access, CloudAccess::Ended);
+    }
+
+    #[test]
+    fn an_ended_cloud_is_refused_in_words_for_the_workspace_or_the_team() {
+        let own = may_use_cloud(CloudAccess::Ended, None).unwrap_err();
+        assert_eq!(own.code, Code::CloudEnded);
+        assert_eq!(
+            own.message,
+            "Your cloud trial ended. Your work stays on this machine."
+        );
+        let team = may_use_cloud(CloudAccess::Ended, Some("Acme")).unwrap_err();
+        assert_eq!(
+            team.message,
+            "The cloud trial ended for Acme. Work is kept on this machine and sent when the cloud is on again."
+        );
+    }
+
+    #[test]
+    fn the_trial_line_counts_whole_days_left() {
+        let now = Millis::days(100);
+        let in_trial = |ends| Cloud {
+            access: CloudAccess::Trial,
+            trial_ends: Some(ends),
+        };
+        assert_eq!(
+            trial_line(in_trial(Millis::days(112)), now).as_deref(),
+            Some("12 days left in the trial")
+        );
+        assert_eq!(
+            trial_line(in_trial(Millis::days(111) + Millis::HOUR), now).as_deref(),
+            Some("12 days left in the trial")
+        );
+        assert_eq!(
+            trial_line(in_trial(Millis::days(101)), now).as_deref(),
+            Some("Last day of the trial")
+        );
+        assert_eq!(
+            trial_line(in_trial(now + Millis::HOUR), now).as_deref(),
+            Some("Last day of the trial")
+        );
+        assert_eq!(
+            trial_line(in_trial(now), now).as_deref(),
+            Some("The cloud trial ended.")
+        );
+        let ended = Cloud {
+            access: CloudAccess::Ended,
+            trial_ends: Some(now),
+        };
+        assert_eq!(trial_line(ended, now).as_deref(), Some("The cloud trial ended."));
+        let free = Cloud {
+            access: CloudAccess::Free,
+            trial_ends: None,
+        };
+        assert_eq!(trial_line(free, now), None);
     }
 }

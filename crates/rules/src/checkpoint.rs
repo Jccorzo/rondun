@@ -384,12 +384,13 @@ pub fn upload_plan(list: &[(i64, CheckpointUpload)]) -> UploadPlan {
     }
 }
 
-/// Whether a refusal of an upload settles it as `refused`. Not a member, signed out and update
-/// required don't: the sending loop handles them, and the upload is tried again afterwards.
+/// Whether a refusal of an upload settles it as `refused`. Not a member, signed out, update
+/// required and cloud ended don't: the sending loop handles them, and the upload is tried again
+/// afterwards.
 pub fn upload_refusal_settles(code: Code) -> bool {
     !matches!(
         code,
-        Code::NotMember | Code::SignedOut | Code::UpdateRequired
+        Code::NotMember | Code::SignedOut | Code::UpdateRequired | Code::CloudEnded
     )
 }
 
@@ -693,6 +694,7 @@ mod tests {
         assert!(!upload_refusal_settles(Code::NotMember));
         assert!(!upload_refusal_settles(Code::SignedOut));
         assert!(!upload_refusal_settles(Code::UpdateRequired));
+        assert!(!upload_refusal_settles(Code::CloudEnded));
     }
 
     #[test]

@@ -1270,12 +1270,12 @@ pub fn file_word(home: Home, sync: FileSync, incoming: bool) -> FileWord {
 }
 
 /// Whether the server's refusal of a file write settles it (`refused`). Not a member, signed
-/// out and update required leave it `pending` for the sending loop to handle; so does a failure
-/// that may pass if sent again (500, 503), which isn't a refusal of the write.
+/// out, update required and cloud ended leave it `pending` for the sending loop to handle; so
+/// does a failure that may pass if sent again (500, 503), which isn't a refusal of the write.
 pub fn push_refusal_settles(code: Code) -> bool {
     !matches!(
         code,
-        Code::NotMember | Code::SignedOut | Code::UpdateRequired
+        Code::NotMember | Code::SignedOut | Code::UpdateRequired | Code::CloudEnded
     ) && !code.is_retryable()
 }
 
@@ -2326,7 +2326,7 @@ mod tests {
         for code in Code::ALL {
             let waits = matches!(
                 code,
-                Code::NotMember | Code::SignedOut | Code::UpdateRequired
+                Code::NotMember | Code::SignedOut | Code::UpdateRequired | Code::CloudEnded
             ) || code.is_retryable();
             assert_eq!(push_refusal_settles(*code), !waits, "{code}");
         }

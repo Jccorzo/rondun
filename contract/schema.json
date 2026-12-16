@@ -8666,6 +8666,7 @@
         "not_allowed",
         "not_member",
         "signed_out",
+        "cloud_ended",
         "not_found",
         "bad_input",
         "update_required",
@@ -8678,6 +8679,7 @@
       "x-labels": {
         "already_answered": "This question was already answered.",
         "bad_input": "This request isn't valid.",
+        "cloud_ended": "Your cloud trial ended. Your work stays on this machine.",
         "expired": "This ran out.",
         "id_reused": "This id was used before with other content.",
         "internal": "Something failed on the server. Try again.",
@@ -11579,6 +11581,28 @@
       ]
     },
     {
+      "list": "cloud_access",
+      "type": "CloudAccess",
+      "words": [
+        {
+          "label": "Paid",
+          "word": "paid"
+        },
+        {
+          "label": "Trial",
+          "word": "trial"
+        },
+        {
+          "label": "Free for now",
+          "word": "free"
+        },
+        {
+          "label": "Trial ended",
+          "word": "ended"
+        }
+      ]
+    },
+    {
       "list": "connector_grant_state",
       "type": "ConnectorGrantState",
       "words": [
@@ -13239,6 +13263,10 @@
         {
           "label": "Sign in again.",
           "word": "signed_out"
+        },
+        {
+          "label": "Your cloud trial ended. Your work stays on this machine.",
+          "word": "cloud_ended"
         },
         {
           "label": "Not found.",

@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "cloud_ended",
+    "message": "Your cloud trial ended. Your work stays on this machine."
+  }
+}

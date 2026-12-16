@@ -162,6 +162,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<people::MachineState>(),
         info::<people::CloudKeyState>(),
         info::<people::CloudKeyStatus>(),
+        info::<people::CloudAccess>(),
         info::<connector::GrantState>(),
         info::<connector::RevokedWhy>(),
         info::<connector::GrantStatus>(),
