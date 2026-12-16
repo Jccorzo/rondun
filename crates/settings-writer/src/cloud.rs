@@ -311,11 +311,17 @@ enum Section {
     Checkpoints,
     /// Checkpoints, and the project files.
     WithFiles,
+    /// Checkpoints, the project files, and that documents for a person are saved there too.
+    WithDocuments,
 }
 
 impl Section {
-    const NEWEST: Section = Section::WithFiles;
-    const ALL: [Section; 2] = [Section::Checkpoints, Section::WithFiles];
+    const NEWEST: Section = Section::WithDocuments;
+    const ALL: [Section; 3] = [
+        Section::Checkpoints,
+        Section::WithFiles,
+        Section::WithDocuments,
+    ];
 }
 
 /// The section a cloud without hooks gets in `AGENTS.md`, without its marker lines and with
@@ -335,6 +341,17 @@ fn agents_md_section(agent: Agent, version: Section) -> String {
              Before you finish run:         `{push}`\n\
              Project files (plans, documents, scripts; not in git) are then in .rondun/files/.\n\
              Save your plan there as personal/plans/<name>.md. Never `git add` anything under .rondun/.\n\
+             \n",
+            pull = files_command("pull"),
+            push = files_command("push"),
+        ),
+        Section::WithDocuments => format!(
+            "At the start of your work run: `{pull}`\n\
+             Before you finish run:         `{push}`\n\
+             Project files (plans, documents, scripts; not in git) are then in .rondun/files/.\n\
+             Save your plan there as personal/plans/<name>.md. Never `git add` anything under .rondun/.\n\
+             Save any proposal, notes or other document for a person there too, before you say\n\
+             you are done, not as a file in the repository.\n\
              \n",
             pull = files_command("pull"),
             push = files_command("push"),
@@ -914,23 +931,22 @@ mod tests {
 
     #[test]
     fn a_section_an_older_version_wrote_is_brought_up_to_date_and_removed_exactly() {
-        for agent in [Agent::Codex, Agent::Antigravity] {
-            for nl in ["\n", "\r\n"] {
-                let before = format!("# Agents{nl}{nl}Run the tests.{nl}");
-                let old = format!(
-                    "{before}{nl}{}",
-                    agents_md_block_of(agent, nl, Section::Checkpoints)
-                );
-                let repo = Repo::with(&[("AGENTS.md", &old)]);
-                connect_all(&repo, agent);
-                let text = repo.read()("AGENTS.md").unwrap();
-                assert!(text.contains(&files_command("pull")), "{agent:?}: {text}");
-                assert_eq!(text.matches(&marker_begin(agent)).count(), 1, "{text}");
-                assert_eq!(text, format!("{before}{nl}{}", agents_md_block(agent, nl)));
-                // And an old block is removed by disconnect too, byte for byte.
-                let repo = Repo::with(&[("AGENTS.md", &old)]);
-                repo.apply(&disconnect(agent, &repo.read()));
-                assert_eq!(repo.read()("AGENTS.md").unwrap(), before, "{agent:?}");
+        for version in [Section::Checkpoints, Section::WithFiles] {
+            for agent in [Agent::Codex, Agent::Antigravity] {
+                for nl in ["\n", "\r\n"] {
+                    let before = format!("# Agents{nl}{nl}Run the tests.{nl}");
+                    let old = format!("{before}{nl}{}", agents_md_block_of(agent, nl, version));
+                    let repo = Repo::with(&[("AGENTS.md", &old)]);
+                    connect_all(&repo, agent);
+                    let text = repo.read()("AGENTS.md").unwrap();
+                    assert!(text.contains(&files_command("pull")), "{agent:?}: {text}");
+                    assert_eq!(text.matches(&marker_begin(agent)).count(), 1, "{text}");
+                    assert_eq!(text, format!("{before}{nl}{}", agents_md_block(agent, nl)));
+                    // And an old block is removed by disconnect too, byte for byte.
+                    let repo = Repo::with(&[("AGENTS.md", &old)]);
+                    repo.apply(&disconnect(agent, &repo.read()));
+                    assert_eq!(repo.read()("AGENTS.md").unwrap(), before, "{agent:?}");
+                }
             }
         }
     }
@@ -948,6 +964,10 @@ mod tests {
                 "{text}"
             );
             assert!(text.contains("personal/plans/<name>.md"), "{text}");
+            assert!(
+                text.contains("Save any proposal, notes or other document for a person there too"),
+                "{text}"
+            );
             assert!(
                 text.contains("Never `git add` anything under .rondun/."),
                 "{text}"
