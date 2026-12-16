@@ -129,6 +129,9 @@ pub enum HeadSeen {
     /// the local one aside ([`Store::move_aside`]), or take the team's id for it
     /// ([`Store::reissue_file`]), then see the change again.
     PathTaken(FileRow),
+    /// The team's file has a path `rules::project_file::check_path` refuses (a server with
+    /// older rules, or one that isn't ours): it is not recorded, and never written here.
+    BadPath,
 }
 
 /// One content in this machine's history of a file.
@@ -781,6 +784,10 @@ fn record_head(tx: &Transaction<'_>, project: &str, v: &ProjectFileView) -> Resu
         )?;
         return Ok(todo_for(get(tx, &r.id)?));
     }
+    // The path becomes a file name on this machine: only a path the rules allow.
+    if check_path(&v.path).is_err() {
+        return Ok(HeadSeen::BadPath);
+    }
     if let Some(local) = at_path(tx, project, &v.path)?
         && local.on_disk
     {
@@ -910,7 +917,8 @@ fn conflict_placed(
     let Some(sent) = r.write_sha256.clone() else {
         return Err(bad("A delete has no conflict copy."));
     };
-    // 1. The copy, with the bytes that were sent.
+    // 1. The copy, with the bytes that were sent. The server names its path.
+    check_path(&copy.path)?;
     if find(tx, copy.id.as_str())?.is_none() {
         let size = copy.size.unwrap_or_default();
         let executable = r.write_executable.unwrap_or(false);
@@ -1862,6 +1870,30 @@ mod tests {
             .record_head(&p, &view("f-team", "a.md", 1, Some("bb")))
             .unwrap();
         assert!(matches!(seen, HeadSeen::Fetch(_)), "{seen:?}");
+    }
+
+    /// The path of a team's file becomes a file name on this machine: one the rules refuse
+    /// (out of the folder, into `.git`, the marker) is never recorded.
+    #[test]
+    fn a_team_file_with_a_path_the_rules_refuse_is_not_recorded() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        for (n, path) in [
+            "../outside.md",
+            "/etc/passwd",
+            ".git/hooks/pre-commit",
+            ".Rondun-Project",
+            "a\\b.md",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let seen = s
+                .record_head(&p, &view(&format!("f-{n}"), path, 1, Some("aa")))
+                .unwrap();
+            assert!(matches!(seen, HeadSeen::BadPath), "{path}: {seen:?}");
+        }
+        assert!(s.files(&p).unwrap().is_empty());
     }
 
     #[test]

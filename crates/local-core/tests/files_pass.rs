@@ -490,6 +490,41 @@ async fn a_teammates_save_is_fetched_into_the_folder() {
     assert!(!m.folder().join("plans").exists());
 }
 
+/// The server's path becomes a file name here. One the rules refuse (out of the folder, into
+/// `.git`) is never written, and the rest of the project is still fetched.
+#[tokio::test]
+async fn a_file_the_server_names_with_a_refused_path_is_never_written() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let bob = fake.add_person("bob");
+    fake.add_member(&team, &bob, rules::people::Role::Member);
+    for (name, bad) in [
+        ("one.md", "../outside.md"),
+        ("two.md", ".git/config"),
+        ("three.md", "notes/../../up.md"),
+    ] {
+        let (status, _) = fake.save_project_file(&bob, &project, name, b"planted", 0);
+        assert_eq!(status, 200);
+        let id = on_server(&fake, &project, name).unwrap().id;
+        fake.set_project_file_path(&id, bad);
+    }
+    let (status, _) = fake.save_project_file(&bob, &project, "plans/next.md", b"bob's plan", 0);
+    assert_eq!(status, 200);
+    let r = m.pass().await;
+    assert_eq!(r.fetched, 1, "{r:?}");
+    assert_eq!(r.failed, None, "{r:?}");
+    assert_eq!(m.read("plans/next.md").as_deref(), Some(&b"bob's plan"[..]));
+    let folder = m.folder();
+    assert!(!folder.join(".git").exists());
+    assert!(!folder.parent().unwrap().join("outside.md").exists());
+    assert!(!folder.parent().unwrap().join("up.md").exists());
+    // The next pass has nothing left to do for them.
+    let r = m.pass().await;
+    assert_eq!((r.fetched, r.left), (0, 0), "{r:?}");
+}
+
 #[tokio::test]
 async fn a_fetch_never_replaces_a_file_edited_since_the_scan() {
     let fake = FakeServer::start().await;

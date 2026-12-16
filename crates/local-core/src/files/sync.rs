@@ -1052,6 +1052,8 @@ impl Pass<'_> {
         else {
             return Ok(());
         };
+        // The server names the copy's path, and it becomes a file name here.
+        pf::check_path(&copy.path)?;
         // 1. The copy.
         {
             let _lock = lock_project(self.folders, &p.id)?;
@@ -1214,6 +1216,8 @@ impl Pass<'_> {
                 (f.head_version > f.base_version && (f.sync == FileSync::Synced || held_read_only))
                     || (self.options.read_only && held_read_only && f.head_version > 0)
             })
+            // A row recorded before the store refused such paths: never written.
+            .filter(|f| pf::check_path(&f.path).is_ok())
             .collect();
         for f in todo {
             if self.late() {
