@@ -1222,7 +1222,7 @@
       "type": "object"
     },
     "CloudEventsRequest": {
-      "description": "`POST /v0/cloud/sessions/{session}/events`: a cloud session's hook events, keyed by the\ncloud's own session id, with the pairing secret in [`PAIR_SECRET_HEADER`]. No sign-in: the\nfirst request makes the pairing and owns it. Only `session_event` changes are taken.",
+      "description": "`POST /v0/cloud/sessions/{session}/events`: a cloud session's hook events, keyed by the\ncloud's own session id, with the pairing secret in [`PAIR_SECRET_HEADER`]. No sign-in: the\nfirst request makes the pairing and owns it. Only `session_event` changes are taken.\n\nWith a cloud key (`Authorization: Bearer asc_…`, added by the cloud's proxy or sent by the\nhook), no secret is needed and none is used: the events count at once as the key's maker's,\non the key's repository, which must be `repository`. The answer's state is then `paired`.",
       "properties": {
         "changes": {
           "description": "At most `requests::BATCH_MAX`, in order.",

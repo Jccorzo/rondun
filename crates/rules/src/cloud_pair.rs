@@ -19,6 +19,11 @@
 //! - `revoked`: paired, then the person's authority lapsed (they left the team, or revoked the
 //!   connector). Nothing more is accepted.
 //!
+//! A session whose requests carry a cloud key (a network secret the proxy adds, or the key in the
+//! sandbox) doesn't pair: it sends the same events to the same route, and the server takes them
+//! at once as the key's maker's, on the key's repository. The key's own status is its authority,
+//! read again for every event. That session is answered `paired`: it is bound to a person.
+//!
 //! The secret reaches the agent's context, by design. So it is only good for one session, for
 //! pairing once, for a short time; the server keeps only its hash and never logs it.
 
@@ -168,6 +173,77 @@ pub fn pair_instruction(session: &str, secret: &str) -> String {
     )
 }
 
+/// The repository a cloud session works in, named as a laptop's clone of it is named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloudRepository {
+    /// The key a laptop's clone gets, such as `github.com/acme/shop`.
+    Named(String),
+    /// An address of a form rondun doesn't know: it is reported, never joined to a repository.
+    Unknown(String),
+}
+
+/// Names the repository of a cloud checkout from its `origin`'s cleaned address (scheme, user,
+/// password, port and `.git` removed, the host in small letters).
+///
+/// In a Claude Code cloud sandbox, `origin` goes through the sandbox's git proxy on the loopback
+/// address. Anthropic's docs don't give its form; the form read here is
+/// `http://<user>@127.0.0.1:<port>/git/<owner>/<name>` (cleaned: `127.0.0.1/git/<owner>/<name>`),
+/// or the same on `localhost`, which stands for `github.com/<owner>/<name>`. An address on a real
+/// host is the repository's own and is kept. Anything else on the loopback address, a folder
+/// (`path:…`), or a host that isn't a domain is unknown: guessing would put the session on
+/// another repository's board.
+pub fn cloud_repository(cleaned: &str) -> CloudRepository {
+    let unknown = || CloudRepository::Unknown(cleaned.to_owned());
+    let Some((host, path)) = cleaned.split_once('/') else {
+        return unknown();
+    };
+    let part_ok = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    if loopback(host) {
+        let parts: Vec<&str> = path.split('/').collect();
+        return match parts.as_slice() {
+            ["git", owner, name] if part_ok(owner) && part_ok(name) => {
+                CloudRepository::Named(format!("github.com/{owner}/{name}"))
+            }
+            _ => unknown(),
+        };
+    }
+    let domain = host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'));
+    if domain && !path.is_empty() && path.split('/').all(part_ok) {
+        CloudRepository::Named(cleaned.to_owned())
+    } else {
+        unknown()
+    }
+}
+
+/// Whether a cleaned address's host is this machine: the sandbox's own proxies live there.
+fn loopback(host: &str) -> bool {
+    host == "localhost" || host.starts_with("127.") || host == "0.0.0.0"
+}
+
+/// What the hook tells the agent at a cloud session's start when its repository's address is of
+/// a form rondun doesn't know ([`cloud_repository`]): the session isn't reported, and the person
+/// is told why.
+pub fn unknown_repository_instruction(address: &str) -> String {
+    format!(
+        "rondun: this cloud session's repository address ({address}) is of a form rondun doesn't \
+         know, so rondun can't tell which repository it is and won't show this session on your \
+         team's board. Tell the person this once, with the address, so they can report it. Then go \
+         on as usual."
+    )
+}
+
 /// What the hook tells the agent, once per session, when the cloud environment's network access
 /// doesn't let it reach the team server's `host`. Allowing the host is a step per environment that
 /// only the person can take; pairing removes only the need for a secret in the environment.
@@ -284,5 +360,65 @@ mod tests {
         assert!(host_instruction("api.example.test").contains("allow api.example.test"));
         let line = pair_instruction("s1", &"ab".repeat(32));
         assert!(line.contains("sync_pair") && line.contains("\"s1\""));
+        let line = unknown_repository_instruction("127.0.0.1/x");
+        assert!(line.contains("(127.0.0.1/x)") && line.contains("won't show"));
+    }
+
+    fn named(cleaned: &str) -> CloudRepository {
+        cloud_repository(cleaned)
+    }
+
+    fn github(owner_name: &str) -> CloudRepository {
+        CloudRepository::Named(format!("github.com/{owner_name}"))
+    }
+
+    /// `http://local_proxy@127.0.0.1:<port>/git/<owner>/<name>`, cleaned.
+    #[test]
+    fn the_git_proxy_on_127_0_0_1_names_the_github_repository() {
+        assert_eq!(named("127.0.0.1/git/acme/shop"), github("acme/shop"));
+        assert_eq!(
+            named("127.0.0.1/git/Acme-Inc/my.repo_2"),
+            github("Acme-Inc/my.repo_2")
+        );
+    }
+
+    /// The same proxy named `localhost`.
+    #[test]
+    fn the_git_proxy_on_localhost_names_the_github_repository() {
+        assert_eq!(named("localhost/git/acme/shop"), github("acme/shop"));
+    }
+
+    /// A checkout whose `origin` is GitHub's own address (the proxy is transparent), in either
+    /// way of writing it: kept, as a laptop's clone has it.
+    #[test]
+    fn a_github_address_is_kept() {
+        assert_eq!(named("github.com/acme/shop"), github("acme/shop"));
+        assert_eq!(
+            named("gitlab.example.com/group/sub/shop"),
+            CloudRepository::Named("gitlab.example.com/group/sub/shop".into())
+        );
+    }
+
+    #[test]
+    fn an_unknown_form_is_reported_not_guessed() {
+        for address in [
+            "127.0.0.1/git/acme",
+            "127.0.0.1/git/acme/shop/extra",
+            "127.0.0.1/acme/shop",
+            "127.0.0.1/repo/acme/shop",
+            "localhost/git/acme/..",
+            "127.0.0.2/proxy/github.com/acme/shop",
+            "[/git/acme/shop",
+            "10.0.0.1/acme/shop",
+            "proxy/acme/shop",
+            "path:/home/user/shop",
+            "",
+        ] {
+            assert_eq!(
+                named(address),
+                CloudRepository::Unknown(address.to_owned()),
+                "{address}"
+            );
+        }
     }
 }

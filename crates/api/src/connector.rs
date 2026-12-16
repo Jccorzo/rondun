@@ -250,6 +250,10 @@ pub const PAIR_SECRET_HEADER: &str = "rondun-pair-secret";
 /// `POST /v0/cloud/sessions/{session}/events`: a cloud session's hook events, keyed by the
 /// cloud's own session id, with the pairing secret in [`PAIR_SECRET_HEADER`]. No sign-in: the
 /// first request makes the pairing and owns it. Only `session_event` changes are taken.
+///
+/// With a cloud key (`Authorization: Bearer asc_…`, added by the cloud's proxy or sent by the
+/// hook), no secret is needed and none is used: the events count at once as the key's maker's,
+/// on the key's repository, which must be `repository`. The answer's state is then `paired`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CloudEventsRequest {
     /// The repository's cleaned remote address, such as `github.com/acme/shop`.
