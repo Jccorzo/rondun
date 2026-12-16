@@ -2,7 +2,7 @@
 //! team repository's changes to the server (plan 01, 2 "Where the truth is" and 3.3).
 
 use crate::refusal::{Code, Refusal, refuse};
-use crate::{Millis, closed_list};
+use crate::{ClosedList, Millis, closed_list};
 
 closed_list! {
     /// Where a repository's truth lives. Moving to a team is a step with its own state.
@@ -52,6 +52,49 @@ pub fn home_step(from: Home, mv: HomeMove) -> Result<Home, Refusal> {
         (Home::Team, HomeMove::Leave) => Ok(Home::Leaving),
         (Home::Leaving, HomeMove::LeftCleared) => Ok(Home::Machine),
         _ => refuse(Code::WrongState),
+    }
+}
+
+/// What a person's join of a repository to a team does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinAsk {
+    /// The repository is on this machine only: the join starts (`ConfirmJoin`).
+    Start,
+    /// It is in that team already, or joining it: nothing to start; the answer is the same as
+    /// the first time.
+    AlreadyThere,
+}
+
+/// Decides a person's join of a repository to `team`, from its home and the team it is in now.
+/// A repository in (or joining, or leaving) another team is refused `wrong_state`, in words
+/// that say what to do first.
+pub fn join_ask(home: Home, in_team: Option<&str>, team: &str) -> Result<JoinAsk, Refusal> {
+    match home {
+        Home::Machine => Ok(JoinAsk::Start),
+        Home::Joining | Home::Team if in_team == Some(team) => Ok(JoinAsk::AlreadyThere),
+        Home::Joining => Err(Refusal::with_message(
+            Code::WrongState,
+            "This repository is joining another team. Wait until it is in, or make it local only, then share it with this team.",
+        )),
+        Home::Team => Err(Refusal::with_message(
+            Code::WrongState,
+            "This repository is in another team. Make it local only first, then share it with this team.",
+        )),
+        Home::Leaving => Err(Refusal::with_message(
+            Code::WrongState,
+            "This repository is leaving its team. Share it again once it has left.",
+        )),
+    }
+}
+
+/// The line shown where a join or a share was offered, once the team refused it: the words of
+/// `ShareStatus::Refused`, then the team's reason.
+pub fn refused_line(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        format!("{}.", ShareStatus::Refused.label())
+    } else {
+        format!("{}. {reason}", ShareStatus::Refused.label())
     }
 }
 
@@ -258,6 +301,29 @@ mod tests {
         );
         assert!(!server_clock_decides(Home::Machine));
         assert!(server_clock_decides(Home::Team));
+    }
+
+    #[test]
+    fn a_join_to_another_team_is_refused_in_plain_words() {
+        assert_eq!(join_ask(Home::Machine, None, "t1"), Ok(JoinAsk::Start));
+        assert_eq!(
+            join_ask(Home::Team, Some("t1"), "t1"),
+            Ok(JoinAsk::AlreadyThere)
+        );
+        assert_eq!(
+            join_ask(Home::Joining, Some("t1"), "t1"),
+            Ok(JoinAsk::AlreadyThere)
+        );
+        for home in [Home::Team, Home::Joining, Home::Leaving] {
+            let r = join_ask(home, Some("t2"), "t1").unwrap_err();
+            assert_eq!(r.code, Code::WrongState);
+            assert!(r.message.starts_with("This repository is"), "{}", r.message);
+        }
+        assert_eq!(
+            refused_line("Another project of this team has that name."),
+            "Not shared: the team refused it. Another project of this team has that name."
+        );
+        assert_eq!(refused_line(" "), "Not shared: the team refused it.");
     }
 
     #[test]
