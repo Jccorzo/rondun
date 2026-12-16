@@ -608,7 +608,7 @@ pub fn briefing_line(
         how.push_str("; they are sent to the team when each turn ends");
     }
     how.push_str(
-        ". Files under personal/ are only your person's; the rest is shared with the team. Save your plan there as personal/plans/<name>.md, not in the repository. ",
+        ". Files under personal/ are only your person's; the rest is shared with the team. Save your plan there as personal/plans/<name>.md, and any proposal, notes or other document for a person, before you say you are done; not in the repository. ",
     );
     how.push_str(if cloud {
         "Never `git add` anything under .rondun/."
@@ -1032,6 +1032,9 @@ mod tests {
         assert!(line.starts_with("Project files (not in git): /Users/ana/rondun/projects/shop/\n"));
         assert!(line.contains("or use the sync_file_* tools"));
         assert!(line.contains("Never copy these files into a commit."));
+        assert!(line.contains(
+            "any proposal, notes or other document for a person, before you say you are done"
+        ));
         let alone = briefing_line(folder, "shop", &[], true, false);
         assert_eq!(alone.lines().count(), 2);
         let cloud = briefing_line(
