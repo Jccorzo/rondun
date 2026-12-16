@@ -22,6 +22,8 @@ pub struct Palette {
     pub ground: u32,
     pub surface: u32,
     pub surface_2: u32,
+    /// The ground of a card on Sessions.
+    pub card: u32,
     pub line: u32,
     pub line_strong: u32,
     pub ink: u32,
@@ -125,6 +127,7 @@ pub fn parse(json: &str) -> Result<Palette, String> {
         ground: hex("flow", "canvas")?,
         surface: hex("flow", "panel")?,
         surface_2: hex("chrome", "secondary_bg")?,
+        card: hex("flow", "card")?,
         line: hex("flow", "connector")?,
         line_strong: hex("sync", "line_strong")?,
         ink: hex("flow", "text")?,
@@ -177,6 +180,7 @@ pub const TEXT_12: Pixels = px(12.);
 pub const TEXT_13: Pixels = px(13.);
 pub const TEXT_15: Pixels = px(15.);
 /// Corners: floating overlays, panels, rows, controls, marks.
+pub const RADIUS_CARD: Pixels = px(16.);
 pub const RADIUS_OVERLAY: Pixels = px(11.);
 pub const RADIUS_PANEL: Pixels = px(9.);
 pub const RADIUS_ROW: Pixels = px(7.);
@@ -185,6 +189,39 @@ pub const RADIUS_MARK: Pixels = px(2.);
 /// Provider brand accent colours (canonical brand marks; all hex values stay in `brand.rs`).
 pub const CLAUDE_ORANGE: u32 = 0xd97757;
 pub const ANTIGRAVITY_BLUE: u32 = 0x4285f4;
+
+/// `a` with `t` of `b` mixed in (0.0: `a`, 1.0: `b`).
+pub fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |shift: u32| {
+        let x = ((a >> shift) & 0xff) as f32;
+        let y = ((b >> shift) & 0xff) as f32;
+        ((x + (y - x) * t).round() as u32).min(255) << shift
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
+/// A card's ground: a faint glow of its status colour at the top, fading into the card.
+pub fn card_glow(pal: &Palette, tone: Tone) -> gpui_kit::Background {
+    let top = mix(
+        pal.card,
+        pal.signal(tone).mark,
+        if pal.dark { 0.075 } else { 0.05 },
+    );
+    gpui_kit::linear_gradient(
+        180.,
+        gpui_kit::linear_color_stop(color(top), 0.),
+        gpui_kit::linear_color_stop(color(pal.card), 0.55),
+    )
+}
+
+/// A person's round badge: their own in ink, a teammate's in a colour from their name.
+pub fn person_badge_colors(name: &str, mine: bool, pal: &Palette) -> (u32, u32) {
+    if mine {
+        (pal.ink, pal.on_ink)
+    } else {
+        project_badge_colors(name, pal.dark)
+    }
+}
 
 /// Floating popover & modal surface fill.
 pub fn floating_bg(dark: bool) -> Hsla {
