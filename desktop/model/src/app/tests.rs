@@ -1684,3 +1684,111 @@ fn report_to_owner_opens_a_mail_with_no_session_content() {
     assert!(url.starts_with("mailto:?subject="));
     assert!(!url.contains("sess-") && !url.contains("/work"));
 }
+
+/// A session's plan with one step, as the core answers `local_session_plan`.
+fn session_plan(session: &str, step: &str) -> serde_json::Value {
+    serde_json::json!({
+        "server_time": T0.0,
+        "session": session,
+        "steps": [{"text": "Ship it", "status": step}],
+    })
+}
+
+fn session_workspace(session: &str) -> serde_json::Value {
+    serde_json::json!({"server_time": T0.0, "session": session, "workspaces": [], "activity": []})
+}
+
+/// A connected model with the screen of session `s1` open, its plan and workspace shown.
+fn with_open_work() -> AppModel {
+    let mut m = connected(&[("working", "s1")]);
+    let out = m.update(Msg::OpenWork {
+        session: SessionId::new("s1"),
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/sessions/s1/plan"),
+        session_plan("s1", "pending"),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/sessions/s1/workspace"),
+        session_workspace("s1"),
+    );
+    m
+}
+
+fn open_step(m: &AppModel) -> Option<String> {
+    let Screen::Work(w) = &m.screen else {
+        return None;
+    };
+    w.plan
+        .data()
+        .and_then(|p| p.steps.first())
+        .map(|s| s.status.as_str().to_owned())
+}
+
+#[test]
+fn the_open_sessions_plan_is_read_again_on_its_events() {
+    let mut m = with_open_work();
+    assert_eq!(open_step(&m).as_deref(), Some("pending"));
+    let repo = m.boards.keys().next().unwrap().clone();
+    let out = m.update(Msg::Event {
+        repository: repo,
+        kind: FeedKind::Session.into(),
+        entity: "s1".into(),
+        now: T0,
+    });
+    ask_for(&out, "/sessions/s1/workspace");
+    let read = ask_for(&out, "/sessions/s1/plan");
+    // What was shown stays until the new answer.
+    assert_eq!(open_step(&m).as_deref(), Some("pending"));
+    answer(&mut m, &read, session_plan("s1", "done"));
+    assert_eq!(open_step(&m).as_deref(), Some("done"));
+    // Another repository's event is not about this session.
+    let other = m.update(Msg::Event {
+        repository: RepositoryId::new("another"),
+        kind: FeedKind::Session.into(),
+        entity: "x".into(),
+        now: T0,
+    });
+    assert!(
+        asks(&other)
+            .iter()
+            .all(|a| !a.path.contains("/sessions/s1/"))
+    );
+}
+
+#[test]
+fn the_open_sessions_plan_is_read_again_on_the_poll_and_never_twice_at_once() {
+    let mut m = with_open_work();
+    let later = T0 + Millis(POLL_EVERY_MS);
+    let out = m.update(Msg::Tick { now: later });
+    ask_for(&out, "/sessions/s1/plan");
+    ask_for(&out, "/sessions/s1/workspace");
+    // Still unanswered at the next poll: not asked again.
+    let next = m.update(Msg::Tick {
+        now: later + Millis(POLL_EVERY_MS),
+    });
+    assert!(
+        asks(&next)
+            .iter()
+            .all(|a| !a.path.contains("/sessions/s1/"))
+    );
+    // No session screen, no read.
+    let mut m = connected(&[("working", "s1")]);
+    let out = m.update(Msg::Tick { now: later });
+    assert!(asks(&out).iter().all(|a| !a.path.contains("/sessions/s1/")));
+}
+
+#[test]
+fn a_files_event_reads_the_plans_and_the_open_sessions_plan_again() {
+    let mut m = with_open_work();
+    let out = m.update(Msg::FilesChanged {
+        project: ProjectId::new("p1"),
+        now: T0,
+    });
+    ask_for(&out, "/local/plans");
+    let read = ask_for(&out, "/sessions/s1/plan");
+    answer(&mut m, &read, session_plan("s1", "in_progress"));
+    assert_eq!(open_step(&m).as_deref(), Some("in_progress"));
+}

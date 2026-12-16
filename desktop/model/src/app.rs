@@ -1433,6 +1433,22 @@ impl AppModel {
         }
     }
 
+    /// Reads the open session's plan and workspace again: both change while the session works.
+    /// A read that is on its way isn't asked twice.
+    fn read_open_work(&mut self, out: &mut Vec<Out>, now: Millis) {
+        let Screen::Work(w) = &self.screen else {
+            return;
+        };
+        let session = w.session.clone();
+        let (plan, workspace) = (!w.plan.is_waiting(), !w.workspace.is_waiting());
+        if plan {
+            self.read_session_plan(out, &session, now);
+        }
+        if workspace {
+            self.read_session_workspace(out, &session, now);
+        }
+    }
+
     fn scan_repositories(&mut self, out: &mut Vec<Out>, now: Millis) {
         let g = self.ask(
             out,
@@ -1855,6 +1871,11 @@ impl AppModel {
                 if kind.known() == Some(FeedKind::Settings) {
                     self.read_tools(&mut out, now);
                 }
+                // An event of the open session's repository may have moved its plan.
+                let of_open_work = match &self.screen {
+                    Screen::Work(w) => self.repo_of(&w.session).is_none_or(|r| r == repository),
+                    _ => false,
+                };
                 self.read_board(&mut out, repository, now);
                 if !self.sessions_summary.is_waiting() {
                     self.read_sessions_summary(&mut out, now);
@@ -1864,6 +1885,9 @@ impl AppModel {
                 }
                 if !self.stops.is_waiting() {
                     self.read_stops(&mut out, now);
+                }
+                if of_open_work {
+                    self.read_open_work(&mut out, now);
                 }
             }
             Msg::Tick { now } => {
@@ -1900,6 +1924,7 @@ impl AppModel {
                     if !self.stops.is_waiting() {
                         self.read_stops(&mut out, now);
                     }
+                    self.read_open_work(&mut out, now);
                     if let Screen::Work(w) = &self.screen
                         && let Continue::Waiting { takeover, .. } = &w.cont
                     {
@@ -2308,6 +2333,12 @@ impl AppModel {
                     self.read_versions(&mut out, now);
                     self.read_content(&mut out, now);
                 }
+                // A plan is a project file: the list of plans and the open session's plan
+                // may have changed with it.
+                if !self.plans.is_waiting() {
+                    self.read_plans(&mut out, now);
+                }
+                self.read_open_work(&mut out, now);
             }
             Msg::OpenProject { project, now } => {
                 self.screen = Screen::Section(Section::Files);
