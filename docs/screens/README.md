@@ -27,7 +27,10 @@ and `now-keys-light.png` the card of a file kept in two versions selected with t
 its buttons showing their number keys: the copy was made on this computer, so the answers are
 Keep mine, Keep theirs and Keep both. `now-two-versions-plain-*.png` is the same card for a copy
 made on another computer (Use the copy, Keep the file, Keep both), and `now-keeping-*.png`
-Keep mine held for its undo ("Keeping your version of notes/rollout.md · Undo"). The selected card shows its keys in the other `now-*` pictures too.
+Keep mine held for its undo ("Keeping your version of notes/rollout.md · Undo").
+`now-keys-down-*.png` is the selection moved with the arrow keys to a card that started below
+the window: the list scrolled it into view. `files-sharing-*.png` is "Share with Acme" pressed on
+Projects: held for its undo, with the same line as on Sessions. The selected card shows its keys in the other `now-*` pictures too.
 The other pictures were drawn before the darker theme and "Agents now", and show the older
 colours until they are drawn again.
 
