@@ -266,16 +266,22 @@ impl Redactor {
     /// `text` with every secret replaced, the home folder written `~`, and email addresses
     /// replaced. Returns the text and how many replacements were made.
     pub fn redact(&self, text: &str) -> (String, usize) {
-        let hits = self.find(text);
-        let mut out = String::with_capacity(text.len());
-        let mut at = 0;
-        for h in &hits {
-            out.push_str(&text[at..h.start]);
+        self.redact_from(text, 0)
+    }
+
+    /// [`Redactor::redact`] for the part of `text` from byte `from` on. What is before `from`
+    /// is read, so a name and its value (`password=…`) are found together, but isn't returned.
+    fn redact_from(&self, text: &str, from: usize) -> (String, usize) {
+        let mut out = String::with_capacity(text.len() - from);
+        let mut at = from;
+        let mut count = 0;
+        for h in self.find(text).iter().filter(|h| h.end > from) {
+            out.push_str(&text[at..h.start.max(at)]);
             out.push_str(&marker(&h.kind));
             at = h.end;
+            count += 1;
         }
         out.push_str(&text[at..]);
-        let mut count = hits.len();
         if let Some(home) = &self.home {
             let n = out.matches(home.as_str()).count();
             if n > 0 {
@@ -294,6 +300,59 @@ impl Redactor {
         match Redactor::new().holds_secret(&out) {
             Some(kind) => Err(format!("a {kind} was still present after redaction")),
             None => Ok(out),
+        }
+    }
+
+    /// Redacts every text in a JSON value, one text at a time and as it is, not as JSON writes
+    /// it: in JSON text a line break is `\n` and a quote `\"`, which hide a secret that follows
+    /// one, and a replacement can leave text that no longer reads as JSON. Names are kept. A
+    /// text is read with its name before it, so `{"password": "…"}` is found like `password=…`.
+    /// Returns how many replacements were made.
+    pub fn redact_json(&self, value: &mut serde_json::Value) -> usize {
+        self.redact_json_named("", value)
+    }
+
+    /// [`Redactor::redact_json`], then checked again like [`Redactor::redact_checked`]: `Err`
+    /// when a text of the value still holds a known shape.
+    pub fn redact_json_checked(&self, value: &mut serde_json::Value) -> Result<(), String> {
+        fn check(value: &serde_json::Value) -> Result<(), String> {
+            use serde_json::Value;
+            match value {
+                Value::String(text) => match Redactor::new().holds_secret(text) {
+                    Some(kind) => Err(format!("a {kind} was still present after redaction")),
+                    None => Ok(()),
+                },
+                Value::Array(all) => all.iter().try_for_each(check),
+                Value::Object(all) => all.values().try_for_each(check),
+                Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
+            }
+        }
+        self.redact_json(value);
+        check(value)
+    }
+
+    fn redact_json_named(&self, name: &str, value: &mut serde_json::Value) -> usize {
+        use serde_json::Value;
+        match value {
+            Value::String(text) => {
+                let (out, n) = if name.is_empty() {
+                    self.redact(text)
+                } else {
+                    let named = format!("{name}={text}");
+                    self.redact_from(&named, name.len() + 1)
+                };
+                *text = out;
+                n
+            }
+            Value::Array(all) => all
+                .iter_mut()
+                .map(|v| self.redact_json_named(name, v))
+                .sum(),
+            Value::Object(all) => all
+                .iter_mut()
+                .map(|(name, v)| self.redact_json_named(name, v))
+                .sum(),
+            Value::Null | Value::Bool(_) | Value::Number(_) => 0,
         }
     }
 }
@@ -521,6 +580,36 @@ mod tests {
             assert!(out.starts_with("before "), "{kind}: {out}");
             assert!(r.holds_secret(&secret).is_some(), "{kind} is a shape");
         }
+    }
+
+    /// A tool call's arguments are JSON: each text in them is redacted as it is.
+    #[test]
+    fn every_text_of_a_json_value_is_redacted_as_it_is() {
+        let (_, token) = fake::secrets().remove(0);
+        let pw = fake::env_value();
+        let mut r = Redactor::new();
+        r.set_home(r"C:\Users\someone");
+        let mut v = serde_json::json!({
+            "command": format!("echo \"hi\"\n{token}"),
+            "cwd": r"C:\Users\someone\work",
+            "password": pw,
+            "env": { "API_KEYS": [pw, "short"] },
+            "timeout": 30,
+            "description": "says hi",
+        });
+        let n = r.redact_json(&mut v);
+        assert_eq!(n, 4, "{v}");
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "command": format!("echo \"hi\"\n{}", marker("GitHub token")),
+                "cwd": r"~\work",
+                "password": marker("secret value"),
+                "env": { "API_KEYS": [marker("secret value"), "short"] },
+                "timeout": 30,
+                "description": "says hi",
+            })
+        );
     }
 
     #[test]

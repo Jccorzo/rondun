@@ -280,7 +280,11 @@ pub fn build(cx: &Context<'_>, redactor: &Redactor) -> Handover {
                         let _ = writeln!(conversation, "## {tool}\n\n{text}\n");
                     }
                     Entry::Call { name, input, .. } => {
-                        let pretty = serde_json::to_string_pretty(input).unwrap_or_default();
+                        // Each text of the arguments is redacted as it is: written as JSON, a
+                        // secret after a line break or inside quotes isn't found.
+                        let mut input = input.clone();
+                        redactor.redact_json(&mut input);
+                        let pretty = serde_json::to_string_pretty(&input).unwrap_or_default();
                         let _ = writeln!(conversation, "### Tool: {name}\n\n{}", fence(&pretty));
                     }
                     Entry::Result { text, failed, .. } => {
@@ -615,6 +619,12 @@ mod tests {
         for (_, s, _) in &secrets {
             t.entries.push(Entry::User {
                 text: format!("key {s}"),
+                at: None,
+            });
+            t.entries.push(Entry::Call {
+                id: "x".into(),
+                name: "Bash".into(),
+                input: serde_json::json!({ "command": format!("echo \"a\"\n{s}") }),
                 at: None,
             });
             t.entries.push(Entry::Result {

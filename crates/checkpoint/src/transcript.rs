@@ -263,8 +263,55 @@ fn text_of(content: &Value) -> String {
     }
 }
 
+impl Transcript {
+    /// Redacts every text of the conversation, one at a time and as it is, before any is
+    /// written as JSON (see [`crate::redact::Redactor::redact_json`]). `Err` when a text still
+    /// holds a known shape: the redactor failed, and nothing should be sent.
+    pub fn redact(&mut self, redactor: &crate::redact::Redactor) -> Result<(), String> {
+        let text = |s: &mut String| -> Result<(), String> {
+            *s = redactor.redact_checked(s)?;
+            Ok(())
+        };
+        let maybe = |s: &mut Option<String>| s.as_mut().map_or(Ok(()), text);
+        let Transcript {
+            entries,
+            dropped: _,
+        } = self;
+        for e in entries {
+            match e {
+                Entry::User { text: said, at } | Entry::Agent { text: said, at } => {
+                    text(said)?;
+                    maybe(at)?;
+                }
+                Entry::Call {
+                    id,
+                    name,
+                    input,
+                    at,
+                } => {
+                    text(id)?;
+                    text(name)?;
+                    redactor.redact_json_checked(input)?;
+                    maybe(at)?;
+                }
+                Entry::Result {
+                    id,
+                    text: output,
+                    failed: _,
+                    at,
+                } => {
+                    text(id)?;
+                    text(output)?;
+                    maybe(at)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The conversation of a checkpoint as it may leave the machine for a team that stores
-/// conversations: filtered (only known entries), then redacted as one text, as JSON. `Err`:
+/// conversations: filtered (only known entries), then redacted text by text, as JSON. `Err`:
 /// it couldn't be read or the redactor failed; then none is sent, and the caller says so.
 pub fn for_team(
     facts: &crate::facts::Facts,
@@ -277,12 +324,9 @@ pub fn for_team(
             .unwrap_or_else(|| "no conversation file".into())
     })?;
     let agent = <Agent as rules::ClosedList>::parse(&facts.agent).ok_or("an unknown tool")?;
-    let t = read(agent, Path::new(path))?;
-    let text = serde_json::to_string(&t).map_err(|e| e.to_string())?;
-    let clean = redactor.redact_checked(&text)?;
-    // Redaction must leave it readable; if it doesn't, nothing is sent.
-    let _: Transcript = serde_json::from_str(&clean).map_err(|e| format!("redacted text: {e}"))?;
-    Ok(clean)
+    let mut t = read(agent, Path::new(path))?;
+    t.redact(redactor)?;
+    serde_json::to_string(&t).map_err(|e| e.to_string())
 }
 
 /// A conversation as [`for_team`] wrote it, on the machine that continues the work.
@@ -706,6 +750,54 @@ mod tests {
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The conversation was redacted as JSON text: a secret after a line break (`\n` in JSON)
+    /// or inside quotes (`\"`) stayed, and a `.env` value that is also a name of the format
+    /// (`result`) made the text unreadable, so no conversation was sent at all.
+    #[test]
+    fn a_conversation_for_a_team_is_redacted_text_by_text() {
+        use crate::redact::{Redactor, fake, marker};
+        let dir = crate::testutil::TempDir::new("transcript-team");
+        let (_, token) = fake::secrets().remove(0);
+        let value = fake::env_value();
+        let file = dir.path().join("c.jsonl");
+        let text = lines(&[
+            json!({"type":"user","message":{"role":"user","content":format!("The token is\n{token}")}}),
+            json!({"type":"assistant","message":{"content":[
+                {"type":"text","text":format!("I set password = \"{value}\" there.")},
+                {"type":"tool_use","id":"a","name":"Bash","input":{
+                    "command": format!("printf \"%s\\n\" x\ncurl -H \"X: {token}\" {}", r"C:\Users\someone\x"),
+                    "api_key": value,
+                }},
+            ]}}),
+            json!({"type":"user","message":{"content":[
+                {"type":"tool_result","tool_use_id":"a","content":format!("ok\t\"{token}\"")},
+            ]}}),
+        ]);
+        std::fs::write(&file, text).unwrap();
+        let mut f = crate::facts::tests::facts();
+        f.transcript = Some(file.to_string_lossy().into_owned());
+        let mut r = Redactor::new();
+        r.add_value(&value, "value from .env");
+        r.add_value("result", "value from .env");
+        r.set_home(r"C:\Users\someone");
+        let sent = for_team(&f, &r).unwrap();
+        assert!(!sent.contains(&token), "{sent}");
+        assert!(!sent.contains(&value), "{sent}");
+        assert!(!sent.contains("someone"), "{sent}");
+        let back = from_team(sent.as_bytes()).unwrap();
+        assert_eq!(back.entries.len(), 4, "{back:?}");
+        let Entry::Call { input, .. } = &back.entries[2] else {
+            panic!("{back:?}")
+        };
+        assert_eq!(input["api_key"], marker("value from .env"));
+        assert!(
+            input["command"]
+                .as_str()
+                .unwrap()
+                .starts_with("printf \"%s\\n\" x\ncurl -H \"X: [hidden: GitHub token]\" ~")
+        );
     }
 
     #[test]
