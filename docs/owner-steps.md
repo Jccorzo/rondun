@@ -201,8 +201,10 @@ After the server with cloud pairing is deployed and a release of rondun has it:
 
 1. In claude.ai, add rondun's connector (Settings > Connectors; the URL is under Settings >
    Claude connector in the web app). Make a cloud environment for a repository of your team
-   that ran `rondun connect --cloud claude-code`, with no rondun network secret; allow the
-   team server's host.
+   that ran `rondun connect --cloud claude-code`, with no rondun network secret.
+   In the environment's network access, allow `api.rondun.com` (the team server's host). Nothing
+   can set this for you: it is a one-time step per environment. Pairing removes only the
+   token paste. Without the host the agent says it can't reach it and asks you to allow it.
 2. Start a session and send a first prompt. The agent should call `sync_pair` before anything
    else. Within a minute the board (web app, or `sync_board` through the connector) shows the
    session as yours, with its title.

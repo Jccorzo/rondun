@@ -701,7 +701,9 @@ pub fn setup_guide(agent: Agent, places: &ReleasePlaces) -> String {
                 start the agent calls the connector's sync_pair, and the session shows on the\n   \
                 board as yours. No secret is needed in the environment.\n\
              2. In the cloud environment of this repository: setup script `{install}` (else the\n   \
-                first hook installs it), and allow the team server's host and {host}.\n\
+                first hook installs it). In its network access, allow the team server's host and\n   \
+                {host}. Only you can do this, once per environment; without it the session\n   \
+                can't reach the server, and the agent will ask you for it.\n\
              3. Optional: a network secret, type Bearer, for the team server's host, holding {key}.\n   \
                 When there is one, it is used and the session doesn't pair.\n\
              Hooks run only in sessions with this one repository.\n"

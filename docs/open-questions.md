@@ -634,6 +634,14 @@ R9. **Claude Code cloud pairs through the connector** (`rules::cloud_pair`,
     - Before an edit isn't sent (it would hold the edit up), and the outbox keeps at most 200
       events. A `SessionEnd` gets 1.5 seconds from Claude Code, so its send may be cut.
     - The secret is in the agent's context by design: one session, 30 minutes, one pairing.
+    - The environment's network access must allow the team server's host. No API, command or
+      repository file sets it (as of 2026-12-16); the person does it once per environment in the
+      environment's settings. Pairing removes only the secret. When the sandbox's proxy refuses
+      the host (a 403 not in the server's words, or no connection), the hook says so once at a
+      start and asks the agent to have the person allow it; it isn't taken for signed out, and
+      requests then wait 30 seconds, doubling up to 10 minutes. The project files' step
+      (`files::cloud`) still asks the server at each start and prompt while it has no scope;
+      that is at most one quick request per prompt.
 
 ## GitHub App and merge gate (from server-github, 2026-12-13)
 
