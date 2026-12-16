@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 14;
+pub const VERSION: i64 = 15;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -41,7 +41,34 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (12, version_loops),
     (13, version_loop_folder),
     (14, version_pilot),
+    (15, version_claim_path_parts),
 ];
+
+/// A claimed path may have two dots inside a name (`app/[...slug]/page.tsx`): only a part that
+/// is `..` is refused, as `rules::claim::check_claim_path` says. The table's check refused two
+/// dots anywhere. SQLite can't change a check, so the table is made again with its rows.
+fn version_claim_path_parts() -> String {
+    format!(
+        r#"
+CREATE TABLE claim_paths_15 (
+  claim_id TEXT NOT NULL REFERENCES claims ON DELETE CASCADE,
+  path TEXT NOT NULL CHECK (
+    length(CAST(path AS BLOB)) BETWEEN 1 AND {path_max}
+    AND substr(path, 1, 1) <> '/' AND instr(path, '*') = 0
+    AND path <> '..' AND substr(path, 1, 3) <> '../' AND substr(path, -3) <> '/..'
+    AND instr(path, '/../') = 0
+    AND instr(path, char(92)) = 0 AND NOT (substr(path, 2, 1) = ':')),
+  mode TEXT NOT NULL {path_mode},
+  PRIMARY KEY (claim_id, path)
+) STRICT;
+INSERT INTO claim_paths_15 (claim_id, path, mode) SELECT claim_id, path, mode FROM claim_paths;
+DROP TABLE claim_paths;
+ALTER TABLE claim_paths_15 RENAME TO claim_paths;
+"#,
+        path_max = rules::claim::PATH_MAX_BYTES,
+        path_mode = check_in::<PathMode>("mode"),
+    )
+}
 
 /// The pilot: a random id made on this machine when it joins, the sends to the product's server
 /// waiting or done, and the person's grade of each takeover's restatement. No session text.
@@ -1233,15 +1260,34 @@ mod tests {
                 )
                 .is_err()
         );
-        // Bad claimed paths.
-        for path in ["/abs", "a/../b", "a*", "a\\b", "C:/x", ""] {
-            assert!(
-                s.conn()
-                    .execute(
-                        "INSERT INTO claim_paths (claim_id, path, mode) VALUES ('c1', ?1, 'shared')",
-                        [path],
-                    )
-                    .is_err(),
+        // Claimed paths: the same verdicts as `rules::claim::check_claim_path`.
+        for path in [
+            "/abs",
+            "a/../b",
+            "a*",
+            "a\\b",
+            "C:/x",
+            "",
+            "..",
+            "../a",
+            "a/..",
+            "a/../",
+            "app/[...slug]/page.tsx",
+            "notes/v1..v2.md",
+            "..hidden",
+            "src/",
+            "a",
+        ] {
+            let stored = s
+                .conn()
+                .execute(
+                    "INSERT INTO claim_paths (claim_id, path, mode) VALUES ('c1', ?1, 'shared')",
+                    [path],
+                )
+                .is_ok();
+            assert_eq!(
+                stored,
+                rules::claim::check_claim_path(path).is_ok(),
                 "{path}"
             );
         }
@@ -1450,6 +1496,11 @@ INSERT INTO fence_probes VALUES ('codex','1','test','refused','probe_failed',500
 INSERT INTO pilot_sends (pilot_id, kind, week, counts, made_at)
   VALUES ('00000000-0000-4000-8000-000000000001', 'counts', '2026-W53', '{}', 500);
 INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
+        ),
+        (
+            15,
+            "INSERT INTO claim_paths (claim_id, path, mode)
+  VALUES ('claim-1', 'app/[...slug]/page.tsx', 'shared');",
         ),
     ];
 
