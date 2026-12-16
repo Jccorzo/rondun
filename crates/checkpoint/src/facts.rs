@@ -395,7 +395,13 @@ impl Facts {
         } = code;
         maybe(branch);
         each(unpushed);
-        for crate::capture::Changed { status: _, path } in changed {
+        for crate::capture::Changed {
+            status: _,
+            path,
+            added: _,
+            removed: _,
+        } in changed
+        {
             text(path);
         }
         for crate::capture::LeftOut { path, why } in left_out {

@@ -587,6 +587,8 @@ mod tests {
                 drift: Some(vec![Changed {
                     status: "M".into(),
                     path: "src/cmd/stats.rs".into(),
+                    added: None,
+                    removed: None,
                 }]),
                 folder: Path::new("/w"),
                 plan: None,
