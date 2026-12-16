@@ -1009,6 +1009,16 @@ impl AppModel {
             .map(|v| v.project.id.clone())
     }
 
+    /// Where Back goes from a session opened now: the list it was opened from. A session opened
+    /// from a project or from Plans goes back there, not to Sessions.
+    fn work_return(&self) -> Section {
+        match &self.screen {
+            Screen::Section(s @ (Section::History | Section::Plans | Section::Files)) => *s,
+            Screen::Work(w) => w.return_to,
+            _ => Section::Now,
+        }
+    }
+
     /// The core's count of what needs the person, summed over the boards.
     pub fn needs_you(&self) -> u32 {
         crate::now::needs_you(self.boards.values().filter_map(Load::data))
@@ -2053,11 +2063,7 @@ impl AppModel {
                 }
             }
             Msg::OpenWork { session } => {
-                let return_to = if self.screen == Screen::Section(Section::History) {
-                    Section::History
-                } else {
-                    Section::Now
-                };
+                let return_to = self.work_return();
                 let sid = session.clone();
                 self.screen = Screen::Work(WorkScreen {
                     session,
@@ -2073,11 +2079,7 @@ impl AppModel {
                 self.read_session_workspace(&mut out, &sid, now);
             }
             Msg::OpenWorkHandover { session } => {
-                let return_to = if self.screen == Screen::Section(Section::History) {
-                    Section::History
-                } else {
-                    Section::Now
-                };
+                let return_to = self.work_return();
                 let current = self
                     .rows()
                     .into_iter()
@@ -2168,11 +2170,7 @@ impl AppModel {
                 self.now = now;
                 let already_open = matches!(&self.screen, Screen::Work(w) if w.session == session);
                 if !already_open {
-                    let return_to = match &self.screen {
-                        Screen::Section(Section::History) => Section::History,
-                        Screen::Work(w) => w.return_to,
-                        _ => Section::Now,
-                    };
+                    let return_to = self.work_return();
                     let current = self
                         .rows()
                         .into_iter()

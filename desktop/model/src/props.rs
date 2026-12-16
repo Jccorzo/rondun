@@ -2713,11 +2713,13 @@ impl AppModel {
                 | ContinuePhase::Cancelling
         );
         let can_continue = allowed && self.connection.may_write() && self.offers_continue();
-        let back_label = if work.return_to == Section::History {
-            "← History".into()
-        } else {
-            "← Sessions".into()
-        };
+        let back_label = match work.return_to {
+            Section::History => "← History",
+            Section::Plans => "← Plans",
+            Section::Files => "← Projects",
+            _ => "← Sessions",
+        }
+        .into();
         WorkProps {
             session_id: session.0.clone(),
             row: row.map(|r| row_props(r, now, self)),

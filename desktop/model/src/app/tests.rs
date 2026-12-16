@@ -905,6 +905,29 @@ fn cancel_continue_closes_picking_and_back_remembers_history() {
 }
 
 #[test]
+fn back_from_a_session_goes_to_the_list_it_was_opened_from() {
+    for (section, label) in [
+        (Section::Plans, "← Plans"),
+        (Section::Files, "← Projects"),
+        (Section::Now, "← Sessions"),
+    ] {
+        let mut m = connected(&[("stopped", "s1")]);
+        m.update(Msg::Show { section, now: T0 });
+        m.update(Msg::OpenWork {
+            session: SessionId::new("s1"),
+        });
+        let crate::props::ScreenProps::Work(p) = m.screen_props(T0) else {
+            panic!("the session's screen");
+        };
+        assert_eq!(p.back_label, label);
+        // The sidebar keeps the list's section lit while its session is open.
+        assert_eq!(m.shell_props().section, section);
+        m.update(Msg::Back);
+        assert_eq!(m.screen, Screen::Section(section));
+    }
+}
+
+#[test]
 fn onboarding_and_add_repo_folder_picker_flow() {
     let mut m = AppModel::new(Offset(0));
     let out = m.update(Msg::Connected {
