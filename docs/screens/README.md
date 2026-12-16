@@ -16,7 +16,8 @@ what asks for an answer and a row for the rest, the pill filters, and "Agents no
 of the left panel. `now-light.png` and `now-dark.png` are one person's sessions;
 `now-team-dark.png` the same in a team, with each person's badge and name; `now-person-dark.png`
 filtered to Ben's sessions from his name under "Agents now"; `now-pill-dark.png` the Working
-pill; `now-cards-*.png` every kind of card (stopped, take over, plan to approve, two versions,
+pill; `now-their-turn-dark.png` Their turn, a teammate's sessions that wait for their own person
+or that Ana may not take over; `now-cards-*.png` every kind of card (stopped, take over, plan to approve, two versions,
 share offer); and `now-wide-dark.png` a wide window, with the selected session beside the list.
 The other pictures were drawn before the darker theme and "Agents now", and show the older
 colours until they are drawn again.
