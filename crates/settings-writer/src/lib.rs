@@ -25,6 +25,7 @@ pub mod diff;
 pub mod disk;
 pub mod edit;
 pub mod git_hook;
+pub mod instructions;
 pub mod journal;
 pub mod jsonc;
 pub mod plan;
