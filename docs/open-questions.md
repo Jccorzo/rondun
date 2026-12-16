@@ -1203,3 +1203,60 @@ BG11. **The private server needs the new `rules`.** Until its contract is bumped
 `.git/...` paths (this client now skips them), refuses a claimed path with two dots inside a
 name such as `app/[...slug]/page.tsx`, and puts the conflict copy of a deep personal file at
 the project's top. The store's schema is now version 15.
+
+## Where agents save plans and documents (2026-12-16)
+
+An agent did a long piece of work, wrote a plan, a proposal and many open questions, and saved
+all of them as files in git, none as project files. The MCP instructions said only how to read
+project files, the one sentence about writing was in a tool description its client never
+loaded, nothing named a project for its repository, and AGENTS.md pointed it at `docs/`. Done
+now: `api::mcp::instructions` (`LOCAL`, which `rondun mcp` sends, and `REMOTE`, for the team
+server's connector) say when, where and with which tool to save; the read tools, `sync_places`
+and `sync_projects` point at `sync_file_write`; the line a session is told at its start and the
+`AGENTS.md` section of `connect --cloud` (Codex, Antigravity) say the same; both AGENTS.md
+files have the rule. Left open:
+
+WS1. **A repository in no project, through the connector.** On a machine this can't happen:
+    the first project tool call makes the repository's default project
+    (`local_core::files::project_of_repository`). Through the connector it can, and an agent
+    has no tool to make a project. `REMOTE` tells it to use the team's only project, or the one
+    that fits the work, under `personal/`, and to say so; with no project, to say so and ask.
+    By the rules an agent may already propose a repository's project
+    (`rules::project::set_repository_project` attaches it when the repository has none, for an
+    agent as for a person; only moving it needs an admin in the browser), and the project id is
+    made by whoever proposes. Options: (a) leave it to the person, as now; (b) a connector tool
+    that proposes the default project of a repository, as a machine does; (c) the server makes
+    the default project when a repository is first shared or first seen by the connector.
+    (b) and (c) need a server route or a change to one, so they are not done here.
+
+WS2. **One project per repository by default, or one per team.** Today a machine makes one
+    project per repository, named after it, and an admin can move a repository into another.
+    A team whose work spans several repositories ends with several small projects unless an
+    admin moves them. Should the default instead be the team's only project when there is one?
+
+WS3. **The session's own task list as its plan, without hooks.** On a machine whose hooks run,
+    the task list of Claude Code and Codex is already read at each checkpoint and saved as the
+    session's plan (`checkpoint::session_plan`). A chat or a cloud session that reaches rondun
+    only through the connector has no hook, so its task list stays in the client. Could the
+    connector, or a cloud hook, carry it, or should the instructions ask the agent to save its
+    list as `personal/plans/<name>.md` as it goes?
+
+WS4. **A nudge at the end of a turn.** When a session wrote a Markdown file that looks like a
+    plan or a document (a checklist, `plan`, `proposal`, `notes` in its name, or a new file under
+    `docs/`) and saved no project file, the hook at the end of the turn could say once: "Save
+    documents for a person with sync_file_write." Not done: it needs a test for "looks like a
+    document" that does not fire on ordinary docs work in the repository, and it adds text to a
+    turn.
+
+WS5. **`rondun connect` on a laptop writes no instruction file.** Only `connect --cloud` for
+    Codex and Antigravity writes a section into `AGENTS.md`. On a laptop the rule reaches the
+    agent through the MCP instructions and the line the hook prints at the session's start.
+    Should connect also offer a short section in the repository's `AGENTS.md` or `CLAUDE.md`?
+    It would be a change to a file people check in, so it would need the same versioned,
+    removable block as the cloud section.
+
+WS6. **The connector's own code is not in this checkout of the server,** so `REMOTE` is not sent
+    yet by anything built from here. The live connector also has a `sync_pair` tool and a
+    sentence about it, which `api::connector::REMOTE_TOOLS` doesn't list; whoever owns that code
+    should send `REMOTE` and add its `sync_pair` sentence, and `sync_pair` should join
+    `REMOTE_TOOLS` so its description lives in `api` like the others.
