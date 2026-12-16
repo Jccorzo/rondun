@@ -1097,3 +1097,40 @@ container only. Repeat on a host with user namespaces before enabling Linux laun
 
 F4. Windows has no tested fence. Refuse automatic starts until a separate guest passes
 the same checks.
+
+## Plans screen and Sessions by person (2026-12-16)
+
+PL1. **Which plans the Plans screen lists.** `local_plans` lists the Markdown files of this
+machine's projects that are under a `plans/` folder, or that a session saved as its plan, or
+that a session wrote. Claude Code and Codex plans arrive without asking, when the session saves
+its work. Antigravity and Grok Build keep their plans in their own stores, which are not read:
+their plans appear only when the agent writes them as a project file. Reading those stores
+would make "every plan from every tool" true without the agent's help.
+
+PL2. **Who wrote a plan.** The tools shown on a plan's row are the sessions this machine saw
+write it or continue it. A plan a teammate's agent wrote arrives as a file, with no tool, and
+shows as "Written by hand". The server would have to carry the writing session with a file's
+version for the row to name the teammate's tool.
+
+PL3. **A plan's stage** is worked out in the desktop model (`desktop/model/src/plans.rs`,
+`stage`) from the plan's steps and its session's group. It is a way to sort a list, not a
+state with moves, so it is not in `rules`. If the web app or a tool should show the same
+stages, move it to `rules::project_file`.
+
+PL4. **Plans in the menu bar.** The menu has rows for Sessions, History, Projects, Providers
+and Settings, and none for Plans.
+
+PL5. **By person** in Sessions is offered only when a teammate's session is in the list. A
+cloud session of the person's own sits under "You". The web team page has a separate "Cloud"
+group; the two could agree.
+
+PL6. **The `real-*.png` screens** in `docs/screens/` were drawn before the sidebar and the Plans
+screen. `desktop/app/examples/real_core.rs` needs a Mac to draw them again.
+
+PL7. **A title from a prompt** now skips the tags that wrap it (`<agent-message from="…">`).
+A prompt that is only machine text (a task notification, a system reminder) still gives a
+title from its first words. The adapters could tell such prompts apart and give no title.
+
+PL8. **The private server pins an older contract.** The changes to `rules` and `api` made here
+(the list of plans, `check_path` refusing `.git`, and the others whose messages say `Shared:`)
+reach the server at its next `cargo xtask contract-bump`.
