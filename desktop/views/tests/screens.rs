@@ -433,7 +433,136 @@ fn files_share_offer() {
 }
 
 fn files_history() {
-    check("files-history", scenes::files_history(), &[]);
+    check(
+        "files-history",
+        scenes::files_history(),
+        &["Open full screen"],
+    );
+}
+
+fn files_fullscreen() {
+    check(
+        "files-fullscreen",
+        scenes::files_fullscreen(),
+        &["Full screen: notes/rollout.md", "Exit full screen"],
+    );
+}
+
+fn files_double_click_opens_fullscreen() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let scene = scenes::files_history();
+    let (shell, screen) = scene.props();
+
+    let mut cx = context();
+    let seen: Rc<RefCell<Vec<Action>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_cb = seen.clone();
+    let on_action = UiCallback::new(move |action: Action, _window, _cx| {
+        seen_cb.borrow_mut().push(action);
+    });
+
+    let window: AnyWindowHandle = cx
+        .open_window(
+            size(px(brand::WINDOW_W), px(brand::WINDOW_H)),
+            move |window, cx| {
+                let view = cx.new(|_| Root::new(shell, screen, on_action));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            },
+        )
+        .expect("the window opens headless")
+        .into();
+
+    for _ in 0..4 {
+        cx.advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+
+    let row_id = gpui_kit::SharedString::from("tree-file-f11e0000-0000-4000-8000-000000000000");
+
+    // Single click selects in the side inspector.
+    cx.update_window(window, |_, window, cx| {
+        window.click(row_id.clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        seen.borrow().iter().any(|a| matches!(
+            a,
+            Action::OpenFileHistory(_, f) if f == "f11e0000-0000-4000-8000-000000000000"
+        )),
+        "single click should emit OpenFileHistory, got {:?}",
+        seen.borrow()
+    );
+
+    // Double click opens the file in full screen.
+    seen.borrow_mut().clear();
+    cx.update_window(window, |_, window, cx| {
+        window.double_click(row_id.clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        seen.borrow().iter().any(|a| matches!(
+            a,
+            Action::OpenFileFullScreen(_, f) if f == "f11e0000-0000-4000-8000-000000000000"
+        )),
+        "double click should emit OpenFileFullScreen, got {:?}",
+        seen.borrow()
+    );
+
+    // Clicking the inspector's Full screen button opens full screen.
+    seen.borrow_mut().clear();
+    cx.update_window(window, |_, window, cx| {
+        window.click("inspect-fullscreen", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        seen.borrow()
+            .iter()
+            .any(|a| matches!(a, Action::SetFileFullScreen(true))),
+        "Full screen button should emit SetFileFullScreen(true), got {:?}",
+        seen.borrow()
+    );
+
+    // Dragging the split divider widens the inspector pane.
+    let before = cx
+        .update_window(window, |_, window, _| {
+            window
+                .try_find("file-inspector")
+                .expect("file inspector rendered")
+                .bounds()
+        })
+        .unwrap();
+    let handle_pt = gpui_kit::point(before.left(), before.center().y);
+    let drag_to = gpui_kit::point(before.left() - px(80.), before.center().y);
+    cx.update_window(window, |_, window, cx| {
+        window.drag(handle_pt, drag_to, cx);
+    })
+    .unwrap();
+    for _ in 0..3 {
+        cx.advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    let after = cx
+        .update_window(window, |_, window, _| {
+            window
+                .try_find("file-inspector")
+                .expect("file inspector rendered")
+                .bounds()
+        })
+        .unwrap();
+    assert!(
+        after.size.width > before.size.width + px(40.),
+        "expected inspector width to grow after dragging split divider: before={:?}, after={:?}",
+        before.size.width,
+        after.size.width
+    );
 }
 
 fn work_with_plan() {
@@ -672,6 +801,11 @@ const TESTS: &[(&str, fn())] = &[
     ("files_offline", files_offline),
     ("files_share_offer", files_share_offer),
     ("files_history", files_history),
+    ("files_fullscreen", files_fullscreen),
+    (
+        "files_double_click_opens_fullscreen",
+        files_double_click_opens_fullscreen,
+    ),
     ("work_with_plan", work_with_plan),
     ("work_project_files", work_project_files),
     ("add_repo_modal", add_repo_modal),

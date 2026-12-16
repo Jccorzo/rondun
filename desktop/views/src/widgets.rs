@@ -8,11 +8,14 @@ use std::time::Duration;
 
 use desktop_model::props::LaneProps;
 use desktop_model::style::{Mark, StateStyle, Tone};
+use gpui_kit::component::highlighter::HighlightTheme;
+use gpui_kit::component::text::{FrontmatterPlugin, MarkdownExtensions, TextView, TextViewStyle};
 use gpui_kit::component::{Icon, IconName, h_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, App, Div, ElementId, FontWeight, Image, ImageFormat, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, img, prelude::*,
-    pulsating_between, px, relative, svg,
+    Animation, AnimationExt as _, App, Div, ElementId, FontWeight, HighlightStyle, Image,
+    ImageFormat, IntoElement, Overflow, ParentElement as _, RenderOnce, SharedString,
+    StyleRefinement, Styled as _, Window, div, img, prelude::*, pulsating_between, px, relative,
+    rems, svg,
 };
 
 use crate::brand::{self, Palette, color as c};
@@ -61,6 +64,8 @@ const ARROW_RIGHT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" view
 const CLOSE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8"/></svg>"##;
 const REFRESH_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 5.8"/><path d="M3 3v2.8h2.8"/></svg>"##;
 const LOCK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>"##;
+const MAXIMIZE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 2.8h3.4v3.4M6.2 13.2H2.8V9.8M13.2 2.8 9 7M2.8 13.2 7 9"/></svg>"##;
+const MINIMIZE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 6.8V3.4M9.2 6.8h3.4M6.8 9.2v3.4M6.8 9.2H3.4M13.2 2.8 9.2 6.8M2.8 13.2 6.8 9.2"/></svg>"##;
 
 fn antigravity_image() -> Arc<Image> {
     static IMG: OnceLock<Arc<Image>> = OnceLock::new();
@@ -310,6 +315,8 @@ impl RenderOnce for UiIcon {
             "arrow-right" => Some(ARROW_RIGHT_SVG),
             "close" => Some(CLOSE_SVG),
             "refresh" => Some(REFRESH_SVG),
+            "maximize" => Some(MAXIMIZE_SVG),
+            "minimize" => Some(MINIMIZE_SVG),
             _ => None,
         };
         if let Some(bytes) = custom {
@@ -723,4 +730,115 @@ fn logo_shape(size: f32, left: gpui_kit::Hsla, right: gpui_kit::Hsla) -> Div {
         // Right: M22 17 H8.8 V12.8 H16.8 V7 H22 Z
         .child(rect(8.8, 12.8, 13.2, 4.2, right))
         .child(rect(16.8, 7., 5.2, 5.8, right))
+}
+
+/// Styled Markdown renderer for `.md` project files and plans (GFM headings, bold/italic,
+/// lists, task checkboxes, tables, code blocks, blockquotes, links, and YAML frontmatter).
+///
+/// Compiled widget so interpreted `#[hot_ui]` views can embed rich Markdown documents directly.
+#[derive(Clone, Debug, IntoElement)]
+#[cfg_attr(feature = "hot-ui", derive(hot_ui::HotWidget))]
+pub struct MarkdownDoc {
+    pub id: String,
+    pub text: String,
+    /// True in the full-screen reader for larger editorial typography; false in the side inspector.
+    pub comfortable: bool,
+}
+
+impl MarkdownDoc {
+    pub fn new(id: impl Into<String>, text: impl Into<String>, comfortable: bool) -> MarkdownDoc {
+        MarkdownDoc {
+            id: id.into(),
+            text: text.into(),
+            comfortable,
+        }
+    }
+}
+
+impl RenderOnce for MarkdownDoc {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = brand::palette(cx);
+        let comfortable = self.comfortable;
+        let body_size = if comfortable { px(14.) } else { brand::TEXT_13 };
+
+        let mut code_block = StyleRefinement::default()
+            .bg(c(pal.surface))
+            .border_1()
+            .border_color(c(pal.line))
+            .rounded(brand::RADIUS_CONTROL)
+            .font_family(brand::MONO)
+            .text_size(brand::TEXT_12);
+        code_block.overflow.x = Some(Overflow::Scroll);
+
+        let mut table = StyleRefinement::default()
+            .border_1()
+            .border_color(c(pal.line))
+            .rounded(brand::RADIUS_CONTROL);
+        table.overflow.x = Some(Overflow::Scroll);
+
+        let table_head = StyleRefinement::default()
+            .bg(c(pal.surface))
+            .text_color(c(pal.ink))
+            .font_weight(FontWeight::SEMIBOLD);
+
+        let inline_code_style = StyleRefinement::default()
+            .font_family(brand::MONO)
+            .bg(c(pal.surface_2))
+            .rounded(brand::RADIUS_MARK);
+
+        let blockquote_style = StyleRefinement::default()
+            .border_color(c(pal.line_strong))
+            .text_color(c(pal.ink_2));
+
+        let mut style = TextViewStyle::default()
+            .paragraph_gap(if comfortable { rems(0.85) } else { rems(0.65) })
+            .heading_font_size(move |level, _| match (comfortable, level) {
+                (true, 1) => px(22.),
+                (true, 2) => px(18.),
+                (true, 3) => px(15.5),
+                (true, 4) => px(14.),
+                (true, _) => px(13.5),
+                (false, 1) => px(18.),
+                (false, 2) => px(15.5),
+                (false, 3) => px(14.),
+                (false, 4) => px(13.),
+                (false, _) => px(12.5),
+            })
+            .code_block(code_block)
+            .table(table)
+            .table_head(table_head)
+            .inline_code(HighlightStyle {
+                background_color: Some(c(pal.surface_2)),
+                ..Default::default()
+            });
+        style.highlight_theme = if pal.dark {
+            HighlightTheme::default_dark()
+        } else {
+            HighlightTheme::default_light()
+        };
+        style.is_dark = pal.dark;
+
+        div()
+            .w_full()
+            .min_w_0()
+            .font_family(brand::SANS)
+            .text_size(body_size)
+            .text_color(c(pal.ink))
+            .child(
+                TextView::markdown(SharedString::from(self.id), SharedString::from(self.text))
+                    .style(style)
+                    .inline_code_style(inline_code_style)
+                    .blockquote_style(blockquote_style)
+                    .markdown_extensions(MarkdownExtensions::default().frontmatter())
+                    .plugin(FrontmatterPlugin::new())
+                    .selectable(true)
+                    .on_link_click(|url, _, _, cx| {
+                        // Only open http/https URLs from project files, never arbitrary schemes.
+                        let s = url.as_ref();
+                        if s.starts_with("https://") || s.starts_with("http://") {
+                            cx.open_url(s);
+                        }
+                    }),
+            )
+    }
 }

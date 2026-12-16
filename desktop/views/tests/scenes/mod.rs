@@ -311,7 +311,7 @@ impl FakeFiles {
                     .and_then(|(_, l)| l.iter().find(|f| f["id"] == *file))
                     .cloned()
                     .unwrap_or_else(|| testkit::example("local.file_versions")["file"].clone());
-                let text = "# Rollout checklist\n\n## Staging\n- [x] Verify empty-cart guard returns 400\n- [x] Confirm Stripe webhook retries with exponential backoff\n- [ ] Monitor error rate for 30 minutes\n\n## Production\nDeploy after staging sign-off.\n";
+                let text = "# Rollout checklist\n\nFollow this checklist before enabling the new checkout handler in **production**.\n\n## Staging\n- [x] Verify empty-cart guard returns `400`\n- [x] Confirm Stripe webhook retries with exponential backoff\n- [ ] Monitor error rate for 30 minutes\n\n| Step | Owner | Status |\n|---|---|---|\n| Schema migration | Ana | Done |\n| Webhook backoff | Luis | In progress |\n| Canaries | Team | Pending |\n\n> Keep the rollback command ready before shifting traffic.\n\n```sh\nrondun board --project shop\n```\n\n## Production\nDeploy after staging sign-off.\n";
                 (
                     200,
                     json!({
@@ -813,6 +813,22 @@ pub fn files_history() -> Scene {
     s
 }
 
+/// A Markdown file opened in the full-screen reader.
+pub fn files_fullscreen() -> Scene {
+    let mut s = files_up_to_date();
+    let now = s.now;
+    s.send(Msg::OpenProject {
+        project: api::ProjectId::new(PROJECT),
+        now,
+    });
+    s.send(Msg::OpenFileFullScreen {
+        project: api::ProjectId::new(PROJECT),
+        file: api::ProjectFileId::new("f11e0000-0000-4000-8000-000000000000"),
+        now,
+    });
+    s
+}
+
 /// The stopped work, whose session saved its plan.
 pub fn work_with_plan() -> Scene {
     let mut files = synced_files();
@@ -869,6 +885,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("files-offline", files_offline()),
         ("files-share-offer", files_share_offer()),
         ("files-history", files_history()),
+        ("files-fullscreen", files_fullscreen()),
         ("work-with-plan", work_with_plan()),
         ("now-files-need-you", now_files_need_you()),
         ("new-plan-modal", new_plan_modal()),

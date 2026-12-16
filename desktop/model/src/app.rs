@@ -41,7 +41,8 @@ use crate::account::{Account, Code};
 use crate::clock::{Offset, hh_mm};
 use crate::connection::Connection;
 use crate::files::{
-    Act, ActMove, Button, FileHistory, Files, FilesViewMode, InspectorTab, ProjectAsk,
+    Act, ActMove, Button, ContentFormat, FileHistory, Files, FilesViewMode, InspectorTab,
+    ProjectAsk,
 };
 use crate::load::{Failure, Load};
 use crate::login::StartAtLogin;
@@ -425,14 +426,24 @@ pub enum Msg {
         project: ProjectId,
         now: Millis,
     },
-    /// Opens a file's inspector (content + local history), or closes it when it is open.
+    /// Opens a file in the right-hand inspector (content + local history).
     OpenFileHistory {
         project: ProjectId,
         file: ProjectFileId,
         now: Millis,
     },
+    /// Opens a file directly in the full-screen reader (double-click on a file row).
+    OpenFileFullScreen {
+        project: ProjectId,
+        file: ProjectFileId,
+        now: Millis,
+    },
+    /// Toggles full-screen mode for the currently selected file.
+    SetFileFullScreen(bool),
     /// Switches between Content and Versions in the File Inspector.
     SetInspectorTab(InspectorTab),
+    /// Switches between rendered Markdown and raw plain text.
+    SetContentFormat(ContentFormat),
     /// Approves hooks inside a provider (e.g. Codex).
     ApproveTool {
         tool: Agent,
@@ -1898,6 +1909,8 @@ impl AppModel {
                     if !self.files.projects.is_waiting() {
                         self.read_projects(&mut out, now);
                     }
+                } else if let Some(h) = self.files.history.as_mut() {
+                    h.full_screen = false;
                 }
             }
             Msg::Connect { tool, now } => {
@@ -2270,8 +2283,34 @@ impl AppModel {
                 self.read_files(&mut out, project, now);
             }
             Msg::OpenFileHistory { project, file, now } => {
-                if self.files.history.as_ref().is_some_and(|h| h.file == file) {
-                    self.files.history = None;
+                if !self
+                    .files
+                    .history
+                    .as_ref()
+                    .is_some_and(|h| h.project == project && h.file == file)
+                {
+                    self.files.history = Some(FileHistory {
+                        project,
+                        file,
+                        versions: Load::Idle,
+                        content: Load::Idle,
+                        tab: InspectorTab::Content,
+                        format: ContentFormat::Rendered,
+                        full_screen: false,
+                        restore: Act::Idle,
+                    });
+                    self.read_versions(&mut out, now);
+                    self.read_content(&mut out, now);
+                }
+            }
+            Msg::OpenFileFullScreen { project, file, now } => {
+                if let Some(h) = self
+                    .files
+                    .history
+                    .as_mut()
+                    .filter(|h| h.project == project && h.file == file)
+                {
+                    h.full_screen = true;
                 } else {
                     self.files.history = Some(FileHistory {
                         project,
@@ -2279,15 +2318,27 @@ impl AppModel {
                         versions: Load::Idle,
                         content: Load::Idle,
                         tab: InspectorTab::Content,
+                        format: ContentFormat::Rendered,
+                        full_screen: true,
                         restore: Act::Idle,
                     });
                     self.read_versions(&mut out, now);
                     self.read_content(&mut out, now);
                 }
             }
+            Msg::SetFileFullScreen(full) => {
+                if let Some(h) = self.files.history.as_mut() {
+                    h.full_screen = full;
+                }
+            }
             Msg::SetInspectorTab(tab) => {
                 if let Some(h) = self.files.history.as_mut() {
                     h.tab = tab;
+                }
+            }
+            Msg::SetContentFormat(format) => {
+                if let Some(h) = self.files.history.as_mut() {
+                    h.format = format;
                 }
             }
             Msg::ApproveTool { tool, now: _ } => {
@@ -2641,6 +2692,10 @@ impl AppModel {
                     self.add_repo.open = false;
                 } else if self.confirm_delete_project.is_some() {
                     self.confirm_delete_project = None;
+                } else if let Some(h) = self.files.history.as_mut()
+                    && h.full_screen
+                {
+                    h.full_screen = false;
                 }
             }
             Msg::SelectTeam(team) => {
@@ -3540,6 +3595,8 @@ impl AppModel {
                             versions: Load::Idle,
                             content: Load::Idle,
                             tab: InspectorTab::Content,
+                            format: ContentFormat::Rendered,
+                            full_screen: false,
                             restore: Act::Idle,
                         });
                         self.read_versions(out, now);
@@ -3574,6 +3631,8 @@ impl AppModel {
                             versions: Load::Idle,
                             content: Load::Idle,
                             tab: InspectorTab::Content,
+                            format: ContentFormat::Rendered,
+                            full_screen: false,
                             restore: Act::Idle,
                         });
                         self.read_versions(out, now);
@@ -3606,6 +3665,8 @@ impl AppModel {
                         versions: Load::Idle,
                         content: Load::Idle,
                         tab: InspectorTab::Content,
+                        format: ContentFormat::Rendered,
+                        full_screen: false,
                         restore: Act::Idle,
                     });
                     self.read_versions(out, now);

@@ -191,6 +191,22 @@ pub enum InspectorTab {
     Versions,
 }
 
+/// How Markdown files are displayed in the file viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
+pub enum ContentFormat {
+    /// Styled Markdown preview (default for `.md` files).
+    #[default]
+    Rendered,
+    /// Plain monospace text with line numbers.
+    Raw,
+}
+
+/// Whether a project file path is Markdown (`.md`, `.markdown`, `.mdx`, case-insensitive).
+pub fn is_markdown_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdx")
+}
+
 /// A selected file's content preview, local history, and restore button.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileHistory {
@@ -199,6 +215,9 @@ pub struct FileHistory {
     pub versions: Load<LocalFileVersions>,
     pub content: Load<LocalFileContent>,
     pub tab: InspectorTab,
+    pub format: ContentFormat,
+    /// When true, the file is shown in the full-screen reader overlay.
+    pub full_screen: bool,
     /// The version number asked back.
     pub restore: Act<i64>,
 }
@@ -820,7 +839,6 @@ impl Files {
                 .data()
                 .and_then(|d| d.versions.first())
                 .map(|v| v.n);
-            let content = content_props(&h.content);
             let path = h
                 .versions
                 .data()
@@ -832,6 +850,7 @@ impl Files {
                         .map(|f| f.path.clone())
                 })
                 .unwrap_or_default();
+            let content = content_props(&h.content, &path);
             let parsed_plan = content
                 .text
                 .as_deref()
@@ -854,6 +873,8 @@ impl Files {
                 file: h.file.as_str().to_owned(),
                 path,
                 tab: h.tab,
+                format: h.format,
+                full_screen: h.full_screen,
                 content,
                 is_plan,
                 plan_progress,
@@ -1372,19 +1393,22 @@ pub struct VersionRowProps {
 pub struct ContentProps {
     pub loading: bool,
     pub failed: Option<String>,
-    /// Full preview text for Copy.
+    /// Full preview text for Copy and Markdown rendering.
     pub text: Option<String>,
-    /// Lines rendered in the viewer (capped for smooth scrolling).
+    /// Lines rendered in the plain-text viewer (capped for smooth scrolling).
     pub lines: Vec<String>,
     pub line_count: usize,
     pub lines_truncated: bool,
     pub size: String,
     pub binary: bool,
     pub truncated: bool,
+    /// True when the file's extension is Markdown (`.md`, `.markdown`, `.mdx`).
+    pub is_markdown: bool,
 }
 
-fn content_props(load: &Load<LocalFileContent>) -> ContentProps {
+fn content_props(load: &Load<LocalFileContent>, path: &str) -> ContentProps {
     const MAX_RENDERED_LINES: usize = 500;
+    let is_markdown = is_markdown_path(path);
     if let Some(d) = load.data() {
         let (lines, line_count, lines_truncated) = match &d.text {
             Some(t) if !t.is_empty() => {
@@ -1410,17 +1434,20 @@ fn content_props(load: &Load<LocalFileContent>) -> ContentProps {
             size: size(d.size),
             binary: d.binary,
             truncated: d.truncated,
+            is_markdown,
         };
     }
     if let Some(f) = load.failure() {
         return ContentProps {
             loading: false,
             failed: Some(f.message.clone()),
+            is_markdown,
             ..ContentProps::default()
         };
     }
     ContentProps {
         loading: true,
+        is_markdown,
         ..ContentProps::default()
     }
 }
@@ -1431,6 +1458,8 @@ pub struct HistoryProps {
     pub file: String,
     pub path: String,
     pub tab: InspectorTab,
+    pub format: ContentFormat,
+    pub full_screen: bool,
     pub content: ContentProps,
     /// True when the file lives in `plans/` / `personal/plans/` or contains checklist steps.
     pub is_plan: bool,
@@ -1663,5 +1692,16 @@ mod tests {
         // Searching force-expands collapsed branches.
         let expanded = build_file_tree(&files, &collapsed, true);
         assert!(expanded.iter().any(|r| r.full_path == "notes/rollout.md"));
+    }
+
+    #[test]
+    fn markdown_path_detection_handles_extensions_and_case() {
+        assert!(is_markdown_path("README.md"));
+        assert!(is_markdown_path("notes/ROLLOUT.MD"));
+        assert!(is_markdown_path("docs/guide.markdown"));
+        assert!(is_markdown_path("docs/spec.mdx"));
+        assert!(!is_markdown_path("scripts/deploy.sh"));
+        assert!(!is_markdown_path("notes/readme.txt"));
+        assert!(!is_markdown_path("Makefile"));
     }
 }

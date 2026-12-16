@@ -5,22 +5,24 @@
 //!   `+ New file`), and right-hand File Inspector with local version history and Restore.
 
 use desktop_model::files::{
-    ContentProps, FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode, InspectorTab,
-    NeedProps, OpenProjectProps, ProjectRepoProps, ProjectRowProps, ProjectTab,
+    ContentFormat, ContentProps, FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode,
+    HistoryProps, InspectorTab, NeedProps, OpenProjectProps, ProjectRepoProps, ProjectRowProps,
+    ProjectTab,
 };
 use desktop_model::props::Action;
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
-    TestSupportExt as _, Window, div, prelude::*, px,
+    AnyElement, App, FontWeight, IntoElement, ParentElement as _, Pixels, Role, SharedString,
+    Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
 };
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::parts;
-use crate::widgets::{PlanBar, ProjectBadge, ProviderIcon, UiIcon};
+use crate::widgets::{MarkdownDoc, PlanBar, ProjectBadge, ProviderIcon, UiIcon};
 
 fn activity_suffix(writing: u32, reading: u32) -> Option<String> {
     match (writing, reading) {
@@ -347,8 +349,16 @@ fn flat_file_row(
         .cursor_pointer()
         .when(f.open, |el| el.bg(c(pal.surface_2)))
         .hover(|st| st.bg(c(pal.surface)))
-        .on_click(move |_, window, cx| {
-            cb.emit(Action::OpenFileHistory(p.clone(), id.clone()), window, cx)
+        .on_click(move |ev, window, cx| {
+            if ev.click_count() >= 2 {
+                cb.emit(
+                    Action::OpenFileFullScreen(p.clone(), id.clone()),
+                    window,
+                    cx,
+                )
+            } else {
+                cb.emit(Action::OpenFileHistory(p.clone(), id.clone()), window, cx)
+            }
         })
         .child(UiIcon::muted(
             if !f.visibility.is_empty() {
@@ -485,8 +495,16 @@ fn tree_row(
         .cursor_pointer()
         .when(f.open, |el| el.bg(c(pal.surface_2)))
         .hover(|st| st.bg(c(pal.surface)))
-        .on_click(move |_, window, cx| {
-            cb.emit(Action::OpenFileHistory(p.clone(), id.clone()), window, cx)
+        .on_click(move |ev, window, cx| {
+            if ev.click_count() >= 2 {
+                cb.emit(
+                    Action::OpenFileFullScreen(p.clone(), id.clone()),
+                    window,
+                    cx,
+                )
+            } else {
+                cb.emit(Action::OpenFileHistory(p.clone(), id.clone()), window, cx)
+            }
         })
         .child(UiIcon::muted(
             if r.is_personal { "lock" } else { "file" },
@@ -521,8 +539,15 @@ fn tree_row(
         .into_any_element()
 }
 
-/// Renders the in-app content preview for a selected project file.
-fn content_viewer(content: &ContentProps, pal: &Palette) -> AnyElement {
+/// Renders the in-app content preview for a selected project file. Markdown files render styled
+/// by default and can toggle to raw numbered lines; other text files render in monospace.
+fn content_viewer(
+    file_id: &str,
+    content: &ContentProps,
+    format: ContentFormat,
+    comfortable: bool,
+    pal: &Palette,
+) -> AnyElement {
     if content.loading {
         return parts::loading_rows(4, pal);
     }
@@ -536,7 +561,7 @@ fn content_viewer(content: &ContentProps, pal: &Palette) -> AnyElement {
             .rounded(brand::RADIUS_CONTROL)
             .border_1()
             .border_color(c(pal.line))
-            .bg(c(pal.ground))
+            .bg(c(if comfortable { pal.surface } else { pal.ground }))
             .child(parts::heading("Binary file", pal))
             .child(parts::quiet(
                 format!("{} — press Open to view in its default app.", content.size),
@@ -544,16 +569,48 @@ fn content_viewer(content: &ContentProps, pal: &Palette) -> AnyElement {
             ))
             .into_any_element();
     }
-    if content.text.is_none() {
+    let Some(text) = content.text.as_deref() else {
         return parts::quiet(
             "This file isn't available on disk yet. Press Open folder or wait for sync.",
             pal,
         )
         .into_any_element();
-    }
-    if content.lines.is_empty() {
+    };
+    if text.is_empty() {
         return parts::quiet("Empty file.", pal).into_any_element();
     }
+
+    if content.is_markdown && format == ContentFormat::Rendered {
+        let md_id = format!("md-{}-{file_id}", if comfortable { "fs" } else { "side" });
+        let doc = MarkdownDoc::new(md_id, text.to_owned(), comfortable);
+        let body: AnyElement = if comfortable {
+            doc.into_any_element()
+        } else {
+            div()
+                .w_full()
+                .min_w_0()
+                .p_4()
+                .rounded(brand::RADIUS_CONTROL)
+                .border_1()
+                .border_color(c(pal.line))
+                .bg(c(pal.ground))
+                .child(doc)
+                .into_any_element()
+        };
+        return v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .child(body)
+            .when(content.truncated, |el| {
+                el.child(parts::quiet(
+                    "Showing first 256 KB — press Open to view the full file.",
+                    pal,
+                ))
+            })
+            .into_any_element();
+    }
+
     v_flex()
         .w_full()
         .min_w_0()
@@ -562,12 +619,12 @@ fn content_viewer(content: &ContentProps, pal: &Palette) -> AnyElement {
             v_flex()
                 .w_full()
                 .min_w_0()
-                .p_3()
+                .p(if comfortable { px(16.) } else { px(12.) })
                 .gap(px(2.))
                 .rounded(brand::RADIUS_CONTROL)
                 .border_1()
                 .border_color(c(pal.line))
-                .bg(c(pal.ground))
+                .bg(c(if comfortable { pal.surface } else { pal.ground }))
                 .font_family(brand::MONO)
                 .text_size(brand::TEXT_12)
                 .children(content.lines.iter().enumerate().map(|(i, line)| {
@@ -608,43 +665,56 @@ fn content_viewer(content: &ContentProps, pal: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-/// Right-hand File Inspector showing file content, metadata, linked session plan, and versions.
-fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
-    let project = &o.project;
-    let selected = o.selected_file.as_ref();
-    let hist = o.history.as_ref();
-    let start_providers = &o.start_providers;
-    let other_projects = &o.other_projects;
-    let file_move_error = o.file_move_error.as_deref();
-    let Some(f) = selected else {
-        return v_flex()
-            .w(px(380.))
-            .flex_none()
-            .h_full()
-            .bg(c(pal.surface))
-            .border_l_1()
-            .border_color(c(pal.line))
-            .p_4()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .child(UiIcon::muted("file", 20.))
-            .child(
-                parts::quiet(
-                    "Select any file to read its contents and local version history.",
-                    pal,
-                )
-                .text_center(),
-            )
-            .into_any_element();
+/// Compact `Preview | Raw` segmented switch for Markdown files.
+fn format_switch(
+    active: ContentFormat,
+    id_prefix: &'static str,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let seg = |suffix: &'static str, label: &'static str, fmt: ContentFormat| {
+        let selected = active == fmt;
+        let cb = on_action.clone();
+        div()
+            .id(SharedString::from(format!("{id_prefix}-{suffix}")))
+            .px_2()
+            .py(px(3.))
+            .rounded(brand::RADIUS_CONTROL)
+            .cursor_pointer()
+            .text_size(brand::TEXT_12)
+            .when(selected, |el| {
+                el.bg(c(pal.surface_2))
+                    .text_color(c(pal.ink))
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .when(!selected, |el| {
+                el.text_color(c(pal.ink_2))
+                    .hover(|st| st.text_color(c(pal.ink)))
+            })
+            .on_click(move |_, window, cx| cb.emit(Action::SetContentFormat(fmt), window, cx))
+            .child(label)
     };
-    let s = pal.signal(f.tone);
-    let full = desktop_model::files::full_path(&project.folder, &f.path);
-    let active_tab = hist.map_or(InspectorTab::Content, |h| h.tab);
-    let version_count = hist.map_or(0, |h| h.versions.len());
-    let copy_text = hist.and_then(|h| h.content.text.clone());
+    h_flex()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(brand::RADIUS_CONTROL)
+        .bg(c(pal.ground))
+        .border_1()
+        .border_color(c(pal.line))
+        .child(seg("rendered", "Preview", ContentFormat::Rendered))
+        .child(seg("raw", "Raw", ContentFormat::Raw))
+        .into_any_element()
+}
 
-    let versions_body: AnyElement = match hist {
+/// Shared version-history body used by both the side inspector and the full-screen reader.
+fn versions_list(
+    hist: Option<&HistoryProps>,
+    project_id: &str,
+    comfortable: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    match hist {
         Some(h) if h.loading => parts::loading_rows(2, pal),
         Some(h) if h.failed.is_some() => parts::banner(
             "history-failed",
@@ -659,19 +729,23 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
             })
             .children(h.versions.iter().map(|v| {
                 v_flex()
-                    .id(SharedString::from(format!("version-{}", v.n)))
+                    .id(SharedString::from(format!(
+                        "{}version-{}",
+                        if comfortable { "fs-" } else { "" },
+                        v.n
+                    )))
                     .test_support()
                     .role(Role::Group)
                     .aria_label(SharedString::from(format!(
                         "{} {}, {}",
                         v.kind, v.when, v.from
                     )))
-                    .p_2()
+                    .p(if comfortable { px(12.) } else { px(8.) })
                     .gap_1()
                     .rounded(brand::RADIUS_CONTROL)
                     .border_1()
                     .border_color(c(pal.line))
-                    .bg(c(pal.ground))
+                    .bg(c(if comfortable { pal.surface } else { pal.ground }))
                     .when(!v.kept, |el| el.opacity(0.5))
                     .child(
                         h_flex()
@@ -690,9 +764,17 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
                         el.child(
                             div().pt_1().child(
                                 parts::plain(
-                                    SharedString::from(format!("restore-{}", v.n)),
+                                    SharedString::from(format!(
+                                        "{}restore-{}",
+                                        if comfortable { "fs-" } else { "" },
+                                        v.n
+                                    )),
                                     "Restore this version",
-                                    Action::RestoreVersion(project.id.clone(), h.file.clone(), v.n),
+                                    Action::RestoreVersion(
+                                        project_id.to_owned(),
+                                        h.file.clone(),
+                                        v.n,
+                                    ),
                                     on_action,
                                 )
                                 .loading(v.busy)
@@ -703,7 +785,46 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
             }))
             .into_any_element(),
         None => parts::quiet("Loading history…", pal).into_any_element(),
+    }
+}
+
+/// Right-hand File Inspector showing file content, metadata, linked session plan, and versions.
+fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let project = &o.project;
+    let selected = o.selected_file.as_ref();
+    let hist = o.history.as_ref();
+    let start_providers = &o.start_providers;
+    let other_projects = &o.other_projects;
+    let file_move_error = o.file_move_error.as_deref();
+    let Some(f) = selected else {
+        return v_flex()
+            .w_full()
+            .min_w_0()
+            .h_full()
+            .bg(c(pal.surface))
+            .p_4()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(UiIcon::muted("file", 20.))
+            .child(
+                parts::quiet(
+                    "Select any file to preview, or double-click to read full screen.",
+                    pal,
+                )
+                .text_center(),
+            )
+            .into_any_element();
     };
+    let s = pal.signal(f.tone);
+    let full = desktop_model::files::full_path(&project.folder, &f.path);
+    let active_tab = hist.map_or(InspectorTab::Content, |h| h.tab);
+    let active_format = hist.map_or(ContentFormat::Rendered, |h| h.format);
+    let is_markdown = hist.is_some_and(|h| h.content.is_markdown);
+    let version_count = hist.map_or(0, |h| h.versions.len());
+    let copy_text = hist.and_then(|h| h.content.text.clone());
+
+    let versions_body = versions_list(hist, &project.id, false, pal, on_action);
 
     let tab_btn = |id: &'static str, label: String, tab: InspectorTab| {
         let selected = active_tab == tab;
@@ -733,27 +854,69 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
 
     let tab_body: AnyElement = match active_tab {
         InspectorTab::Content => match hist {
-            Some(h) => content_viewer(&h.content, pal),
+            Some(h) => content_viewer(&h.file, &h.content, active_format, false, pal),
             None => parts::loading_rows(4, pal),
         },
         InspectorTab::Versions => versions_body,
     };
 
+    let header_dbl_cb = on_action.clone();
+    let expand_cb = on_action.clone();
+
     v_flex()
         .id("file-inspector")
-        .w(px(380.))
-        .flex_none()
+        .test_support()
+        .w_full()
+        .min_w_0()
         .h_full()
         .bg(c(pal.surface))
-        .border_l_1()
-        .border_color(c(pal.line))
         .child(
             v_flex()
                 .p_3()
                 .gap_2()
                 .border_b_1()
                 .border_color(c(pal.line))
-                .child(parts::mono(f.path.clone(), pal).truncate())
+                .child(
+                    h_flex()
+                        .id("inspect-header-bar")
+                        .gap_2()
+                        .items_center()
+                        .cursor_pointer()
+                        .on_click(move |ev, window, cx| {
+                            if ev.click_count() >= 2 {
+                                header_dbl_cb.emit(Action::SetFileFullScreen(true), window, cx);
+                            }
+                        })
+                        .child(
+                            parts::mono(f.path.clone(), pal)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(
+                            h_flex()
+                                .id("inspect-fullscreen")
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Open full screen")
+                                .flex_none()
+                                .h(px(24.))
+                                .px(px(7.))
+                                .gap(px(5.))
+                                .items_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .text_color(c(pal.ink_2))
+                                .hover(|st| st.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    expand_cb.emit(Action::SetFileFullScreen(true), window, cx);
+                                })
+                                .child(UiIcon::muted("maximize", 12.))
+                                .child("Full screen"),
+                        ),
+                )
                 .child(
                     h_flex()
                         .gap_2()
@@ -936,22 +1099,36 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
                 .child(
                     h_flex()
                         .pt_1()
-                        .gap(px(2.))
-                        .p(px(2.))
-                        .rounded(brand::RADIUS_CONTROL)
-                        .bg(c(pal.ground))
-                        .border_1()
-                        .border_color(c(pal.line))
-                        .child(tab_btn(
-                            "inspect-tab-content",
-                            "Content".into(),
-                            InspectorTab::Content,
-                        ))
-                        .child(tab_btn(
-                            "inspect-tab-versions",
-                            versions_label,
-                            InspectorTab::Versions,
-                        )),
+                        .gap_2()
+                        .items_center()
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .gap(px(2.))
+                                .p(px(2.))
+                                .rounded(brand::RADIUS_CONTROL)
+                                .bg(c(pal.ground))
+                                .border_1()
+                                .border_color(c(pal.line))
+                                .child(tab_btn(
+                                    "inspect-tab-content",
+                                    "Content".into(),
+                                    InspectorTab::Content,
+                                ))
+                                .child(tab_btn(
+                                    "inspect-tab-versions",
+                                    versions_label,
+                                    InspectorTab::Versions,
+                                )),
+                        )
+                        .when(active_tab == InspectorTab::Content && is_markdown, |row| {
+                            row.child(div().flex_1()).child(format_switch(
+                                active_format,
+                                "inspect-fmt",
+                                pal,
+                                on_action,
+                            ))
+                        }),
                 ),
         )
         .child(
@@ -964,6 +1141,320 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
                 .child(tab_body),
         )
         .into_any_element()
+}
+
+/// Full-window distraction-free reader opened by double-clicking a file or pressing Full screen.
+pub fn render_fullscreen_file(
+    o: &OpenProjectProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> Option<AnyElement> {
+    let f = o.selected_file.as_ref()?;
+    let h = o.history.as_ref()?;
+    if !h.full_screen {
+        return None;
+    }
+    let project = &o.project;
+    let s = pal.signal(f.tone);
+    let full = desktop_model::files::full_path(&project.folder, &f.path);
+    let active_tab = h.tab;
+    let active_format = h.format;
+    let is_markdown = h.content.is_markdown;
+    let version_count = h.versions.len();
+    let copy_text = h.content.text.clone();
+    let start_providers = &o.start_providers;
+
+    let tab_btn = |id: &'static str, label: String, tab: InspectorTab| {
+        let selected = active_tab == tab;
+        let cb = on_action.clone();
+        div()
+            .id(id)
+            .px_2()
+            .py(px(3.))
+            .rounded(brand::RADIUS_CONTROL)
+            .cursor_pointer()
+            .text_size(brand::TEXT_12)
+            .when(selected, |el| {
+                el.bg(c(pal.surface_2))
+                    .text_color(c(pal.ink))
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .when(!selected, |el| {
+                el.text_color(c(pal.ink_2))
+                    .hover(|st| st.text_color(c(pal.ink)))
+            })
+            .on_click(move |_, window, cx| cb.emit(Action::SetInspectorTab(tab), window, cx))
+            .child(label)
+    };
+
+    let versions_label = if version_count > 0 {
+        format!("Versions ({version_count})")
+    } else {
+        "Versions".into()
+    };
+
+    let body: AnyElement = match active_tab {
+        InspectorTab::Content => {
+            let max_width = if is_markdown && active_format == ContentFormat::Rendered {
+                px(840.)
+            } else {
+                px(1040.)
+            };
+            div()
+                .w_full()
+                .max_w(max_width)
+                .mx_auto()
+                .px(if is_markdown && active_format == ContentFormat::Rendered {
+                    px(40.)
+                } else {
+                    px(24.)
+                })
+                .py(if is_markdown && active_format == ContentFormat::Rendered {
+                    px(32.)
+                } else {
+                    px(20.)
+                })
+                .child(content_viewer(
+                    &h.file,
+                    &h.content,
+                    active_format,
+                    true,
+                    pal,
+                ))
+                .into_any_element()
+        }
+        InspectorTab::Versions => div()
+            .w_full()
+            .max_w(px(720.))
+            .mx_auto()
+            .px_6()
+            .py_5()
+            .child(versions_list(Some(h), &project.id, true, pal, on_action))
+            .into_any_element(),
+    };
+
+    let close_cb = on_action.clone();
+    let show_plan_strip = (h.is_plan && !start_providers.is_empty()) || f.plan_of.is_some();
+
+    Some(
+        v_flex()
+            .id("file-fullscreen")
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label(SharedString::from(format!("Full screen: {}", f.path)))
+            .absolute()
+            .inset_0()
+            .bg(c(pal.ground))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            // Top bar
+            .child(
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .gap_3()
+                    .items_center()
+                    .bg(c(pal.surface))
+                    .border_b_1()
+                    .border_color(c(pal.line))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(div().flex_none().child(parts::ghost(
+                                "fullscreen-back",
+                                "← Back",
+                                Action::SetFileFullScreen(false),
+                                on_action,
+                            )))
+                            .child(div().w(px(1.)).h(px(16.)).flex_none().bg(c(pal.line)))
+                            .child(ProjectBadge::new(project.name.clone(), 20.))
+                            .child(parts::mono(f.path.clone(), pal).min_w_0().truncate())
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(brand::RADIUS_CONTROL)
+                                    .bg(c(s.wash))
+                                    .text_color(c(s.text))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(f.word.clone()),
+                            )
+                            .when(!f.visibility.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .child(parts::quiet(f.visibility.clone(), pal)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .child(parts::quiet(format!("{} · {}", f.size, f.when), pal)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .gap(px(2.))
+                                    .p(px(2.))
+                                    .rounded(brand::RADIUS_CONTROL)
+                                    .bg(c(pal.ground))
+                                    .border_1()
+                                    .border_color(c(pal.line))
+                                    .child(tab_btn(
+                                        "fullscreen-tab-content",
+                                        "Content".into(),
+                                        InspectorTab::Content,
+                                    ))
+                                    .child(tab_btn(
+                                        "fullscreen-tab-versions",
+                                        versions_label,
+                                        InspectorTab::Versions,
+                                    )),
+                            )
+                            .when(active_tab == InspectorTab::Content && is_markdown, |el| {
+                                el.child(format_switch(
+                                    active_format,
+                                    "fullscreen-fmt",
+                                    pal,
+                                    on_action,
+                                ))
+                            })
+                            .when_some(copy_text, |el, txt| {
+                                el.child(parts::ghost(
+                                    "fullscreen-copy",
+                                    "Copy",
+                                    Action::Copy(txt),
+                                    on_action,
+                                ))
+                            })
+                            .child(parts::plain(
+                                "fullscreen-open",
+                                "Open",
+                                Action::OpenPath(full.clone()),
+                                on_action,
+                            ))
+                            .child(parts::ghost(
+                                "fullscreen-reveal",
+                                "Show in Finder",
+                                Action::RevealPath(full.clone()),
+                                on_action,
+                            ))
+                            .child(
+                                div()
+                                    .id("fullscreen-close")
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label("Exit full screen")
+                                    .size(px(26.))
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(brand::RADIUS_CONTROL)
+                                    .cursor_pointer()
+                                    .hover(|st| st.bg(c(pal.surface_2)))
+                                    .on_click(move |_, window, cx| {
+                                        close_cb.emit(Action::SetFileFullScreen(false), window, cx)
+                                    })
+                                    .child(UiIcon::muted("minimize", 13.)),
+                            ),
+                    ),
+            )
+            // Optional compact plan actions strip
+            .when(show_plan_strip, |el| {
+                let prompt = desktop_model::work::plan_start_prompt(&full);
+                el.child(
+                    h_flex()
+                        .px_5()
+                        .py_2()
+                        .gap_3()
+                        .items_center()
+                        .flex_wrap()
+                        .bg(c(pal.surface))
+                        .border_b_1()
+                        .border_color(c(pal.line))
+                        .when_some(h.plan_progress.clone(), |row, pp| {
+                            row.child(PlanBar::new(pp.done, pp.total, 64., true))
+                        })
+                        .when(h.is_plan && !start_providers.is_empty(), |row| {
+                            row.child(parts::quiet("Start plan:", pal))
+                                .children(start_providers.iter().enumerate().map(
+                                    |(i, (word, label))| {
+                                        let cb = on_action.clone();
+                                        let pid = project.id.clone();
+                                        let rel = f.path.clone();
+                                        let prov = word.clone();
+                                        h_flex()
+                                            .id(("fs-start-plan-prov", i))
+                                            .h(px(25.))
+                                            .px(px(8.))
+                                            .gap(px(5.))
+                                            .items_center()
+                                            .rounded(brand::RADIUS_CONTROL)
+                                            .bg(c(pal.ground))
+                                            .border_1()
+                                            .border_color(c(pal.line))
+                                            .cursor_pointer()
+                                            .hover(|st| st.bg(c(pal.surface_2)))
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(pal.ink))
+                                            .on_click(move |_, window, cx| {
+                                                cb.emit(
+                                                    Action::StartPlanWithProvider {
+                                                        project: pid.clone(),
+                                                        file_path: rel.clone(),
+                                                        provider: prov.clone(),
+                                                    },
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .child(ProviderIcon::new(word.clone(), 12.))
+                                            .child(label.clone())
+                                    },
+                                ))
+                                .child(parts::ghost(
+                                    "fs-copy-plan-prompt",
+                                    "Copy prompt",
+                                    Action::Copy(prompt),
+                                    on_action,
+                                ))
+                        })
+                        .child(div().flex_1())
+                        .when_some(f.plan_of.clone(), |row, sid| {
+                            row.child(parts::plain(
+                                "fs-inspect-session",
+                                "Open linked session →",
+                                Action::OpenWork(sid),
+                                on_action,
+                            ))
+                        }),
+                )
+            })
+            // Scrollable document body
+            .child(
+                div()
+                    .id("fullscreen-file-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .bg(c(pal.ground))
+                    .child(body),
+            )
+            .into_any_element(),
+    )
 }
 
 fn repo_detail_row(
@@ -1303,58 +1794,77 @@ fn opened(
     };
 
     let tab_body: AnyElement = match o.tab {
-        ProjectTab::Docs => h_flex()
+        ProjectTab::Docs => div()
             .flex_1()
             .min_h_0()
             .w_full()
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
+                h_resizable("files-docs-split")
                     .child(
-                        h_flex()
-                            .px_4()
-                            .py_2()
-                            .gap_2()
-                            .items_center()
-                            .border_b_1()
-                            .border_color(c(pal.line))
+                        resizable_panel()
+                            .size_range(px(220.)..Pixels::MAX)
                             .child(
-                                h_flex()
-                                    .p(px(3.))
-                                    .gap(px(2.))
-                                    .rounded(brand::RADIUS_ROW)
-                                    .bg(c(pal.surface))
-                                    .child(mode_btn("Tree", FilesViewMode::Tree))
-                                    .child(mode_btn("Attention", FilesViewMode::Attention))
-                                    .child(mode_btn("Recent", FilesViewMode::Recent)),
-                            )
-                            .child(div().flex_1())
-                            .child(search_slot)
-                            .child(parts::primary(
-                                "open-new-plan",
-                                "+ New plan",
-                                Action::OpenNewPlan(Some(id.clone()), None),
-                                on_action,
-                            ))
-                            .child(parts::plain(
-                                "open-new-file",
-                                "+ New file",
-                                Action::OpenNewFile,
-                                on_action,
-                            )),
+                                v_flex()
+                                    .size_full()
+                                    .min_w_0()
+                                    .child(
+                                        h_flex()
+                                            .px_4()
+                                            .py_2()
+                                            .gap_2()
+                                            .items_center()
+                                            .flex_wrap()
+                                            .border_b_1()
+                                            .border_color(c(pal.line))
+                                            .child(
+                                                h_flex()
+                                                    .p(px(3.))
+                                                    .gap(px(2.))
+                                                    .rounded(brand::RADIUS_ROW)
+                                                    .bg(c(pal.surface))
+                                                    .child(mode_btn("Tree", FilesViewMode::Tree))
+                                                    .child(mode_btn(
+                                                        "Attention",
+                                                        FilesViewMode::Attention,
+                                                    ))
+                                                    .child(mode_btn(
+                                                        "Recent",
+                                                        FilesViewMode::Recent,
+                                                    )),
+                                            )
+                                            .child(div().flex_1())
+                                            .child(search_slot)
+                                            .child(parts::primary(
+                                                "open-new-plan",
+                                                "+ New plan",
+                                                Action::OpenNewPlan(Some(id.clone()), None),
+                                                on_action,
+                                            ))
+                                            .child(parts::plain(
+                                                "open-new-file",
+                                                "+ New file",
+                                                Action::OpenNewFile,
+                                                on_action,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("tree-scroll")
+                                            .flex_1()
+                                            .min_h_0()
+                                            .overflow_y_scroll()
+                                            .child(list_body),
+                                    ),
+                            ),
                     )
                     .child(
-                        div()
-                            .id("tree-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(list_body),
+                        resizable_panel()
+                            .size(px(420.))
+                            .size_range(px(260.)..Pixels::MAX)
+                            .fixed()
+                            .child(inspector(o, pal, on_action)),
                     ),
             )
-            .child(inspector(o, pal, on_action))
             .into_any_element(),
         ProjectTab::Sessions => div()
             .id("project-sessions-scroll")

@@ -10,10 +10,11 @@ use desktop_model::props::{
 };
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
-    TestSupportExt as _, Window, div, prelude::*, px,
+    AnyElement, App, FontWeight, IntoElement, ParentElement as _, Pixels, Role, SharedString,
+    Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
 };
 
 use crate::brand::{self, Palette, color as c};
@@ -1749,12 +1750,10 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
     let team_cb = on_action.clone();
     let add_plus_cb = on_action.clone();
     v_flex()
-        .w(px(228.))
-        .flex_none()
+        .w_full()
+        .min_w_0()
         .h_full()
         .bg(c(pal.surface))
-        .border_r_1()
-        .border_color(c(pal.line))
         // Workspace / team switcher
         .child(
             h_flex()
@@ -2084,12 +2083,25 @@ pub fn render_shell(
         .child(div().flex_1().min_h_0().child(screen));
 
     let body: AnyElement = if props.show_tabs {
-        h_flex()
+        div()
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(sidebar(props, pal, &on_action))
-            .child(main_pane)
+            .child(
+                h_resizable("shell-split")
+                    .child(
+                        resizable_panel()
+                            .size(px(228.))
+                            .size_range(px(164.)..px(360.))
+                            .fixed()
+                            .child(sidebar(props, pal, &on_action)),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(420.)..Pixels::MAX)
+                            .child(main_pane),
+                    ),
+            )
             .into_any_element()
     } else {
         v_flex()
@@ -2126,6 +2138,7 @@ pub fn render_shell(
         .text_size(brand::TEXT_13)
         .child(body)
         .child(status_bar(props, pal, &on_action))
+        .when_some(slots.try_take("fullscreen-file"), |el, fs| el.child(fs))
         .when(props.show_tabs && props.team_menu_open, |el| {
             el.child(team_popover(props, pal, &on_action))
         })

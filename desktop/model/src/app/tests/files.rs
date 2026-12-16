@@ -654,3 +654,85 @@ fn the_menu_says_when_project_files_need_you() {
     assert_eq!(menu.rows[0].action, crate::menu::MenuAction::OpenFiles);
     assert_eq!(menu.rows[1].text, "No agent is working");
 }
+
+#[test]
+fn markdown_detection_fullscreen_and_format_toggle_work() {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    let out = m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/files"),
+        files_of(
+            "p1",
+            &[("notes/rollout.md", "synced"), ("scripts/run.sh", "synced")],
+        ),
+    );
+
+    // Single click selects the Markdown file in the side inspector (Rendered by default).
+    let out = m.update(Msg::OpenFileHistory {
+        project: api::ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f-0"),
+        now: T0,
+    });
+    assert!(!out.is_empty());
+    let h = files_props(&m).open.unwrap().history.unwrap();
+    assert!(h.content.is_markdown);
+    assert_eq!(h.format, crate::files::ContentFormat::Rendered);
+    assert!(!h.full_screen);
+
+    // Clicking the already-selected row again keeps it open and does not re-fetch.
+    let again = m.update(Msg::OpenFileHistory {
+        project: api::ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f-0"),
+        now: T0,
+    });
+    assert!(again.is_empty());
+    assert!(files_props(&m).open.unwrap().history.is_some());
+
+    // Double-clicking the already-selected file opens full screen without re-fetching.
+    let fs = m.update(Msg::OpenFileFullScreen {
+        project: api::ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f-0"),
+        now: T0,
+    });
+    assert!(fs.is_empty());
+    assert!(files_props(&m).open.unwrap().history.unwrap().full_screen);
+
+    // Toggle Markdown Preview <-> Raw.
+    m.update(Msg::SetContentFormat(crate::files::ContentFormat::Raw));
+    assert_eq!(
+        files_props(&m).open.unwrap().history.unwrap().format,
+        crate::files::ContentFormat::Raw
+    );
+    m.update(Msg::SetContentFormat(crate::files::ContentFormat::Rendered));
+    assert_eq!(
+        files_props(&m).open.unwrap().history.unwrap().format,
+        crate::files::ContentFormat::Rendered
+    );
+
+    // Esc (`DismissOverlay`) exits full screen while keeping the file selected in the inspector.
+    m.update(Msg::DismissOverlay);
+    let h = files_props(&m).open.unwrap().history.unwrap();
+    assert!(!h.full_screen);
+    assert_eq!(h.file, "f-0");
+
+    // Double-clicking a different file opens it directly in full screen and loads its content.
+    let fs2 = m.update(Msg::OpenFileFullScreen {
+        project: api::ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f-1"),
+        now: T0,
+    });
+    ask_for(&fs2, "/f-1/content");
+    ask_for(&fs2, "/f-1/versions");
+    let h2 = files_props(&m).open.unwrap().history.unwrap();
+    assert_eq!(h2.file, "f-1");
+    assert!(!h2.content.is_markdown);
+    assert!(h2.full_screen);
+
+    // Explicit exit full screen button.
+    m.update(Msg::SetFileFullScreen(false));
+    assert!(!files_props(&m).open.unwrap().history.unwrap().full_screen);
+}

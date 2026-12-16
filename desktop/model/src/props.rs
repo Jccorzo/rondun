@@ -79,10 +79,16 @@ pub enum Action {
     ShowFiles,
     /// A project's id.
     OpenProject(String),
-    /// A project's id and a file's id.
+    /// A project's id and a file's id (single click: open in the side inspector).
     OpenFileHistory(String, String),
+    /// A project's id and a file's id (double click: open in the full-screen reader).
+    OpenFileFullScreen(String, String),
+    /// Toggle full-screen mode for the currently selected file.
+    SetFileFullScreen(bool),
     /// Switch between Content and Versions in the File Inspector.
     SetInspectorTab(crate::files::InspectorTab),
+    /// Switch between styled Markdown preview and raw source text.
+    SetContentFormat(crate::files::ContentFormat),
     /// Approve a provider's hooks directly (e.g. Codex trust).
     ApproveTool(String),
     /// A project's id and the choice's word (`put_back`, `delete_them`).
@@ -294,7 +300,14 @@ impl Action {
                 file: api::ProjectFileId::new(f),
                 now,
             },
+            Action::OpenFileFullScreen(p, f) => Msg::OpenFileFullScreen {
+                project: api::ProjectId::new(p),
+                file: api::ProjectFileId::new(f),
+                now,
+            },
+            Action::SetFileFullScreen(full) => Msg::SetFileFullScreen(full),
             Action::SetInspectorTab(tab) => Msg::SetInspectorTab(tab),
+            Action::SetContentFormat(fmt) => Msg::SetContentFormat(fmt),
             Action::ApproveTool(t) => Msg::ApproveTool {
                 tool: Agent::parse(&t)?,
                 now,

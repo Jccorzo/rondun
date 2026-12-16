@@ -293,6 +293,15 @@ pub fn apply(cx: &mut App) {
     t.selection = c(p.surface_2);
     t.list_hover = c(p.surface_2);
     t.list_active = c(p.surface_2);
+    t.link = c(p.wait_text);
+    t.link_hover = c(p.wait);
+    t.link_active = c(p.wait);
+    t.table = c(p.ground);
+    t.table_head = c(p.surface);
+    t.table_head_foreground = c(p.ink);
+    t.table_even = c(p.ground);
+    t.table_hover = c(p.surface);
+    t.table_row_border = c(p.line);
     t.scrollbar = c(p.ground);
     t.scrollbar_thumb = c(p.line_strong);
     t.window_border = c(p.line);

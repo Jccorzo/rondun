@@ -49,8 +49,18 @@ pub fn render_window(
     cx: &mut App,
 ) -> AnyElement {
     let pal = brand::palette(cx);
+    let fullscreen_file = match screen {
+        ScreenProps::Files(f) => f
+            .open
+            .as_ref()
+            .and_then(|o| files::render_fullscreen_file(o, &pal, &on_action)),
+        _ => None,
+    };
     let content = render_screen(screen, &pal, &mut slots, on_action.clone(), window, cx);
     let mut shell_slots = slots.with("screen", content);
+    if let Some(fs) = fullscreen_file {
+        shell_slots = shell_slots.with("fullscreen-file", fs);
+    }
     shell::render_shell(shell_props, &pal, &mut shell_slots, on_action, window, cx)
 }
 
