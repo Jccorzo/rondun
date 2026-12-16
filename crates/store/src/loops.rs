@@ -1,38 +1,61 @@
-//! A session's loop watch: counters from its hooks and from a bounded read of its conversation.
-//! Whether a session *is* looping is `rules::ledger::loop_signal`, computed on read with `now`;
-//! the row keeps only the counters and what a warning or a person did (`state`).
-//! Fingerprints are SHA-256 digests made by the reader; no command or test text is kept here.
+//! A session's loop watch: repetition counts from hooks and from a bounded read of its
+//! conversation. Whether a session *is* looping is `rules::ledger::loop_signal`, computed on read
+//! with `now` and only while the session is working; the row keeps only the repetition counters
+//! and what a warning or a person did (`state`). Fingerprints are SHA-256 digests; no command,
+//! tool input or test text is kept here.
 use crate::{Result, SessionRow, Store, tallies};
 use rules::{
     ClosedList, Code, Millis, Refusal,
     ledger::{LoopFacts, LoopMove, LoopSignal, LoopState, TallyKind, loop_signal, loop_step},
-    session::{PauseReason, SessionMove, session_step},
+    session::{Agent, PauseReason, SessionMove, SessionState, session_step},
 };
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+
+/// One tool invocation observed in an `after_tools` hook, already reduced to a SHA-256 digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDigest {
+    pub fingerprint: [u8; 32],
+    #[serde(default)]
+    pub is_shell: bool,
+    #[serde(default)]
+    pub is_edit: bool,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Watch {
     pub session: String,
     pub repository: String,
+    pub session_state: SessionState,
     /// Bytes of the conversation file already read.
     pub offset: u64,
+    /// Monotonic count of `after_tools` hook writes since the last turn reset, used to guard
+    /// `save_scan` against racing with a hook write.
+    pub hook_events: u32,
     pub facts: LoopFacts,
-    pub command: Option<[u8; 32]>,
     pub state: LoopState,
     pub warned_at: Option<Millis>,
     /// The tool process "Pause and save" interrupted: pid and start time.
     pub paused_process: Option<(i64, i64)>,
     /// The checkout folder the session works in, from its hooks.
     pub folder: Option<String>,
-    pub agent: rules::session::Agent,
+    pub agent: Agent,
     /// The conversation file the session's hooks named.
     pub transcript: Option<String>,
 }
 
 impl Watch {
-    /// The signal now, whatever the state.
+    /// The signal now, only while the session is actively working.
     pub fn signal(&self, now: Millis) -> Option<LoopSignal> {
+        if self.session_state != SessionState::Working {
+            return None;
+        }
         loop_signal(&self.facts, now)
+    }
+
+    /// Whether the core scans this session's transcript file for shell commands and test failures.
+    pub fn scans_transcript(&self) -> bool {
+        self.agent != Agent::Antigravity && self.transcript.is_some()
     }
 }
 
@@ -40,43 +63,48 @@ pub(crate) fn find(tx: &Transaction<'_>, session: &str) -> Result<Option<Watch>>
     tx.query_row(
         "SELECT w.transcript_offset, w.failing_fingerprint, w.failing_repeats,
            w.command_fingerprint, w.command_repeats, w.tool_calls_since_change,
-           w.last_change_at, w.last_tool_at, w.state, w.warned_at, w.pause_pid,
-           w.pause_started, s.repository_id, w.folder, s.agent, s.transcript_path
+           w.tool_fingerprint, w.tool_repeats, w.last_tool_at, w.state, w.warned_at,
+           w.pause_pid, w.pause_started, s.repository_id, w.folder, s.agent,
+           s.transcript_path, s.state
          FROM loop_watch w JOIN sessions s ON s.id = w.session_id WHERE w.session_id = ?1",
         [session],
         |row| {
-            let pid: Option<i64> = row.get(10)?;
-            let started: Option<i64> = row.get(11)?;
+            let pid: Option<i64> = row.get(11)?;
+            let started: Option<i64> = row.get(12)?;
             Ok((
                 Watch {
                     session: session.to_owned(),
-                    repository: row.get(12)?,
+                    repository: row.get(13)?,
+                    session_state: SessionState::Working,
                     offset: row.get::<_, i64>(0)? as u64,
+                    hook_events: row.get(5)?,
                     facts: LoopFacts {
                         failing_fingerprint: row.get(1)?,
                         failing_repeats: row.get(2)?,
+                        command_fingerprint: row.get(3)?,
                         same_command_repeats: row.get(4)?,
-                        tool_calls_since_change: row.get(5)?,
-                        last_change_at: Millis(row.get(6)?),
-                        last_tool_at: row.get::<_, Option<i64>>(7)?.map(Millis),
+                        tool_fingerprint: row.get(6)?,
+                        same_tool_repeats: row.get(7)?,
+                        last_tool_at: row.get::<_, Option<i64>>(8)?.map(Millis),
                     },
-                    command: row.get(3)?,
                     state: LoopState::Clear,
-                    warned_at: row.get::<_, Option<i64>>(9)?.map(Millis),
+                    warned_at: row.get::<_, Option<i64>>(10)?.map(Millis),
                     paused_process: pid.zip(started),
-                    folder: row.get(13)?,
-                    agent: rules::session::Agent::ClaudeCode,
-                    transcript: row.get(15)?,
+                    folder: row.get(14)?,
+                    agent: Agent::ClaudeCode,
+                    transcript: row.get(16)?,
                 },
-                row.get::<_, String>(8)?,
-                row.get::<_, String>(14)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(15)?,
+                row.get::<_, String>(17)?,
             ))
         },
     )
     .optional()?
-    .map(|(mut w, state, agent)| {
+    .map(|(mut w, state, agent, session_state)| {
         w.state = state.parse()?;
         w.agent = agent.parse()?;
+        w.session_state = session_state.parse()?;
         Ok(w)
     })
     .transpose()
@@ -86,12 +114,32 @@ pub(crate) fn get(tx: &Transaction<'_>, session: &str) -> Result<Watch> {
     find(tx, session)?.ok_or_else(|| Refusal::new(Code::NotFound).into())
 }
 
-/// A tool call, in the hook's write: counts up, and an edit resets the count.
+fn apply_edit(w: &mut Watch) {
+    // An edit ends a warning and resets command/tool repeats; a pause in progress finishes first.
+    // A warned or dismissed loop that ends with an edit also starts failing-test repeats over,
+    // so the same old runs don't warn again at once.
+    w.facts.command_fingerprint = None;
+    w.facts.same_command_repeats = 0;
+    w.facts.tool_fingerprint = None;
+    w.facts.same_tool_repeats = 0;
+    if let Ok(moved) = loop_step(w.state, LoopMove::Changed) {
+        if moved == LoopState::Clear && w.state != LoopState::Clear {
+            w.facts.failing_fingerprint = None;
+            w.facts.failing_repeats = 0;
+            w.warned_at = None;
+        }
+        w.state = moved;
+    }
+}
+
+/// A tool event, in the hook's write: folds real tool-call digests into consecutive repeat counts,
+/// resets on edits, and ignores non-tool heartbeats without inflating or breaking streaks.
 pub(crate) fn after_tools(
     tx: &Transaction<'_>,
     s: &SessionRow,
     at: Millis,
-    edited: bool,
+    edited_paths: bool,
+    digests: &[ToolDigest],
     folder: Option<&str>,
 ) -> Result<()> {
     tx.execute(
@@ -100,38 +148,116 @@ pub(crate) fn after_tools(
         params![s.id, s.started_at.0],
     )?;
     let old = get(tx, &s.id)?;
-    // An edit ends a warning; a pause in progress finishes first. A warned loop that ends
-    // with an edit starts its repeats over, so the same old runs don't warn again at once.
-    let next = if edited {
-        loop_step(old.state, LoopMove::Changed).unwrap_or(old.state)
-    } else {
-        old.state
-    };
-    let restart = next == LoopState::Clear && old.state != LoopState::Clear;
+    let mut next = old.clone();
+    let scans = old.scans_transcript();
+    let mut any_edit = false;
+    if !digests.is_empty() {
+        for d in digests {
+            if d.is_edit {
+                any_edit = true;
+                apply_edit(&mut next);
+            } else if d.is_shell {
+                next.facts.tool_fingerprint = None;
+                next.facts.same_tool_repeats = 0;
+                if !scans {
+                    if next.facts.command_fingerprint == Some(d.fingerprint) {
+                        next.facts.same_command_repeats += 1;
+                    } else {
+                        next.facts.command_fingerprint = Some(d.fingerprint);
+                        next.facts.same_command_repeats = 1;
+                    }
+                }
+            } else {
+                if !scans {
+                    next.facts.command_fingerprint = None;
+                    next.facts.same_command_repeats = 0;
+                }
+                if next.facts.tool_fingerprint == Some(d.fingerprint) {
+                    next.facts.same_tool_repeats += 1;
+                } else {
+                    next.facts.tool_fingerprint = Some(d.fingerprint);
+                    next.facts.same_tool_repeats = 1;
+                }
+            }
+        }
+    } else if edited_paths {
+        any_edit = true;
+        apply_edit(&mut next);
+    }
     let changed = tx.execute(
         "UPDATE loop_watch SET last_tool_at = max(coalesce(last_tool_at, ?2), ?2),
            last_change_at = CASE WHEN ?3 THEN max(last_change_at, ?2) ELSE last_change_at END,
-           tool_calls_since_change = CASE WHEN ?3 THEN 0 ELSE tool_calls_since_change + 1 END,
+           tool_calls_since_change = tool_calls_since_change + 1,
            state = ?4, warned_at = CASE WHEN ?4 = 'clear' THEN NULL ELSE warned_at END,
-           failing_fingerprint = CASE WHEN ?6 THEN NULL ELSE failing_fingerprint END,
-           failing_repeats = CASE WHEN ?6 THEN 0 ELSE failing_repeats END,
-           command_fingerprint = CASE WHEN ?6 THEN NULL ELSE command_fingerprint END,
-           command_repeats = CASE WHEN ?6 THEN 0 ELSE command_repeats END,
-           folder = coalesce(?7, folder)
+           failing_fingerprint = ?6, failing_repeats = ?7,
+           command_fingerprint = ?8, command_repeats = ?9,
+           tool_fingerprint = ?10, tool_repeats = ?11,
+           folder = coalesce(?12, folder)
          WHERE session_id = ?1 AND state = ?5",
         params![
             s.id,
             at.0,
-            edited,
-            next.as_str(),
+            any_edit,
+            next.state.as_str(),
             old.state.as_str(),
-            restart,
-            folder.filter(|f| !f.is_empty())
+            next.facts.failing_fingerprint,
+            next.facts.failing_repeats,
+            next.facts.command_fingerprint,
+            next.facts.same_command_repeats,
+            next.facts.tool_fingerprint,
+            next.facts.same_tool_repeats,
+            folder.filter(|f| !f.is_empty()),
         ],
     )?;
     if changed != 1 {
         return Err(Refusal::new(Code::Stale).into());
     }
+    // A multi-repo conversation shares one external_id across repositories: an edit in one
+    // repository clears command/tool repeats and active warnings on its sibling open sessions.
+    if any_edit {
+        tx.execute(
+            "UPDATE loop_watch
+                SET state = CASE WHEN state IN ('warned', 'dismissed') THEN 'clear' ELSE state END,
+                    warned_at = CASE WHEN state IN ('warned', 'dismissed') THEN NULL ELSE warned_at END,
+                    failing_fingerprint = CASE WHEN state IN ('warned', 'dismissed') THEN NULL ELSE failing_fingerprint END,
+                    failing_repeats = CASE WHEN state IN ('warned', 'dismissed') THEN 0 ELSE failing_repeats END,
+                    command_fingerprint = NULL,
+                    command_repeats = 0,
+                    tool_fingerprint = NULL,
+                    tool_repeats = 0,
+                    last_change_at = max(last_change_at, ?2)
+              WHERE session_id != ?1
+                AND session_id IN (
+                    SELECT id FROM sessions
+                     WHERE machine_id = ?3 AND agent = ?4 AND external_id = ?5
+                       AND ended_at IS NULL
+                )",
+            params![s.id, at.0, s.machine_id, s.agent.as_str(), s.external_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// A turn finished (`TurnDone`) or a new prompt started (`Prompt`): clear any live or dismissed
+/// warning and start the turn's repetition counts over, keeping `transcript_offset` and `folder`.
+/// A pause in progress or personal pause is left alone (cleared only by `resumed`).
+pub(crate) fn turn_ended(tx: &Transaction<'_>, session: &str, at: Millis) -> Result<()> {
+    let Some(old) = find(tx, session)? else {
+        return Ok(());
+    };
+    let Ok(next) = loop_step(old.state, LoopMove::TurnEnded) else {
+        return Ok(());
+    };
+    tx.execute(
+        "UPDATE loop_watch SET state = ?2, warned_at = NULL,
+           failing_fingerprint = NULL, failing_repeats = 0,
+           command_fingerprint = NULL, command_repeats = 0,
+           tool_fingerprint = NULL, tool_repeats = 0,
+           tool_calls_since_change = 0, last_tool_at = NULL,
+           last_change_at = max(last_change_at, ?3)
+         WHERE session_id = ?1 AND state = ?4",
+        params![session, next.as_str(), at.0, old.state.as_str()],
+    )?;
     Ok(())
 }
 
@@ -147,7 +273,9 @@ pub(crate) fn resumed(tx: &Transaction<'_>, session: &str, at: Millis) -> Result
     tx.execute(
         "UPDATE loop_watch SET state = ?2, warned_at = NULL, pause_pid = NULL,
            pause_started = NULL, failing_fingerprint = NULL, failing_repeats = 0,
-           command_fingerprint = NULL, command_repeats = 0, tool_calls_since_change = 0,
+           command_fingerprint = NULL, command_repeats = 0,
+           tool_fingerprint = NULL, tool_repeats = 0,
+           tool_calls_since_change = 0, last_tool_at = NULL,
            last_change_at = max(last_change_at, ?3)
          WHERE session_id = ?1 AND state = ?4",
         params![session, next.as_str(), at.0, old.state.as_str()],
@@ -187,31 +315,30 @@ impl Store {
                 "UPDATE loop_watch SET transcript_offset = ?1, failing_fingerprint = ?2,
                    failing_repeats = ?3, command_fingerprint = ?4, command_repeats = ?5
                  WHERE session_id = ?6 AND transcript_offset = ?7 AND last_tool_at IS ?8
-                   AND state = ?9 AND last_change_at = ?10 AND tool_calls_since_change = ?11",
+                   AND state = ?9 AND tool_calls_since_change = ?10",
                 params![
                     offset,
                     new.facts.failing_fingerprint,
                     new.facts.failing_repeats,
-                    new.command,
+                    new.facts.command_fingerprint,
                     new.facts.same_command_repeats,
                     old.session,
                     old.offset as i64,
                     old.facts.last_tool_at.map(|t| t.0),
                     old.state.as_str(),
-                    old.facts.last_change_at.0,
-                    old.facts.tool_calls_since_change
+                    old.hook_events,
                 ],
             )?;
             Ok(n == 1)
         })
     }
 
-    /// This machine's open sessions with a watch, and any pause still to finish.
+    /// This machine's working sessions with a watch, and any pause still to finish.
     pub fn watched_sessions(&mut self, now: Millis) -> Result<Vec<Watch>> {
         self.read(now, |tx| {
             let mut q = tx.prepare(
                 "SELECT w.session_id FROM loop_watch w JOIN sessions s ON s.id = w.session_id
-                 WHERE (s.ended_at IS NULL OR w.state = 'pausing')
+                 WHERE ((s.ended_at IS NULL AND s.state = 'working') OR w.state = 'pausing')
                    AND s.machine_id = (SELECT id FROM machine WHERE one = 1)",
             )?;
             let ids = q
@@ -222,7 +349,7 @@ impl Store {
     }
 
     /// Warns once: `clear → warned` and a `loop_warning` tally in one write, only when the
-    /// signal holds at `now` under the write lock.
+    /// session is working and a repetition signal holds at `now` under the write lock.
     pub fn warn_loop(&mut self, session: &str, now: Millis) -> Result<Option<LoopSignal>> {
         self.write(now, |tx| {
             let Some(old) = find(tx, session)? else {
@@ -298,11 +425,12 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use super::ToolDigest;
     use crate::{sessions::tests::event, test_support::*};
     use rules::{
         ClosedList, Millis,
-        ledger::{LoopState, TOOLS_WITHOUT_CHANGE},
-        session::{HookEvent, PauseReason, SessionState},
+        ledger::{LoopSignal, LoopState, SAME_COMMAND, SAME_TOOL_CALLS},
+        session::{Agent, HookEvent, PauseReason, SessionState},
     };
 
     fn tally(db: &crate::Store, kind: &str) -> i64 {
@@ -321,39 +449,159 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn fifteen_tool_calls_without_an_edit_count_up_and_an_edit_resets() {
-        let mut db = store();
-        let count = |db: &crate::Store| {
-            db.conn()
-                .query_row("SELECT tool_calls_since_change FROM loop_watch", [], |r| {
-                    r.get::<_, u32>(0)
-                })
-                .unwrap()
-        };
-        for seq in 1..=15 {
-            let after = event(HookEvent::AfterTools, seq);
-            db.apply_event(&after, T0).unwrap();
-            // The same event again counts once.
-            db.apply_event(&after, T0).unwrap();
+    fn tool(fp: u8) -> ToolDigest {
+        ToolDigest {
+            fingerprint: [fp; 32],
+            is_shell: false,
+            is_edit: false,
         }
-        assert_eq!(count(&db), 15);
-        let mut edit = event(HookEvent::AfterTools, 16);
-        edit.paths.push("src/main.rs".into());
-        db.apply_event(&edit, T0).unwrap();
-        assert_eq!(count(&db), 0);
     }
 
-    /// Tool calls far enough apart that the no-change signal holds at `now`.
+    fn shell(fp: u8) -> ToolDigest {
+        ToolDigest {
+            fingerprint: [fp; 32],
+            is_shell: true,
+            is_edit: false,
+        }
+    }
+
+    fn edit(fp: u8) -> ToolDigest {
+        ToolDigest {
+            fingerprint: [fp; 32],
+            is_shell: false,
+            is_edit: true,
+        }
+    }
+
+    /// Repeated identical non-shell tool calls so `SameToolCall` holds at `now`.
     fn looping(db: &mut crate::Store) -> (String, Millis) {
-        for seq in 1..=i64::from(TOOLS_WITHOUT_CHANGE) {
+        for seq in 1..=i64::from(SAME_TOOL_CALLS) {
             let mut e = event(HookEvent::AfterTools, seq);
-            e.at = T0.0 + seq * Millis::minutes(2).0;
+            e.at = T0.0 + seq * 1_000;
+            e.tool_digests = vec![tool(9)];
             db.apply_event(&e, Millis(e.at)).unwrap();
         }
         let id = session_id(db);
-        let now = Millis(T0.0 + i64::from(TOOLS_WITHOUT_CHANGE) * Millis::minutes(2).0);
+        let now = Millis(T0.0 + i64::from(SAME_TOOL_CALLS) * 1_000);
         (id, now)
+    }
+
+    #[test]
+    fn repeated_identical_tool_calls_count_up_and_an_edit_or_other_call_resets() {
+        let mut db = store();
+        // Distinct tool calls never build a repeat streak, even past 20 minutes.
+        for seq in 1..=25 {
+            let mut e = event(HookEvent::AfterTools, seq);
+            e.at = T0.0 + seq * Millis::minutes(1).0;
+            e.tool_digests = vec![tool(seq as u8)];
+            db.apply_event(&e, Millis(e.at)).unwrap();
+        }
+        let id = session_id(&mut db);
+        let t = Millis(T0.0 + 25 * Millis::minutes(1).0);
+        assert_eq!(db.warn_loop(&id, t).unwrap(), None);
+
+        // Five identical calls warn once as SameToolCall, even with heartbeats in between.
+        for i in 1..=i64::from(SAME_TOOL_CALLS) {
+            let mut e = event(HookEvent::AfterTools, 100 + i * 2);
+            e.at = t.0 + i * 1_000;
+            e.tool_digests = vec![tool(42)];
+            db.apply_event(&e, Millis(e.at)).unwrap();
+            // A non-tool heartbeat (empty digests) neither increments nor breaks the streak.
+            let mut hb = event(HookEvent::AfterTools, 100 + i * 2 + 1);
+            hb.at = t.0 + i * 1_000 + 500;
+            db.apply_event(&hb, Millis(hb.at)).unwrap();
+        }
+        let now = Millis(t.0 + i64::from(SAME_TOOL_CALLS) * 1_000 + 500);
+        let w = db.loop_watch(&id, now).unwrap().unwrap();
+        assert_eq!(w.facts.same_tool_repeats, SAME_TOOL_CALLS);
+        assert_eq!(
+            db.warn_loop(&id, now).unwrap(),
+            Some(LoopSignal::SameToolCall)
+        );
+
+        // An edit (even without repo code_paths, e.g. a plan file) clears the warning and count.
+        let mut ed = event(HookEvent::AfterTools, 200);
+        ed.at = now.0 + 1_000;
+        ed.tool_digests = vec![edit(1)];
+        db.apply_event(&ed, Millis(ed.at)).unwrap();
+        let w = db.loop_watch(&id, Millis(ed.at)).unwrap().unwrap();
+        assert_eq!(w.state, LoopState::Clear);
+        assert_eq!(w.facts.same_tool_repeats, 0);
+    }
+
+    #[test]
+    fn antigravity_repeated_shell_commands_warn_and_edits_reset() {
+        let mut db = store();
+        for seq in 1..=i64::from(SAME_COMMAND) {
+            let mut e = event(HookEvent::AfterTools, seq);
+            e.agent = api::Word(Agent::Antigravity);
+            e.at = T0.0 + seq * 1_000;
+            e.ran_shell = true;
+            e.tool_digests = vec![shell(7)];
+            db.apply_event(&e, Millis(e.at)).unwrap();
+        }
+        let id = session_id(&mut db);
+        let now = Millis(T0.0 + i64::from(SAME_COMMAND) * 1_000);
+        assert_eq!(
+            db.warn_loop(&id, now).unwrap(),
+            Some(LoopSignal::SameCommand)
+        );
+    }
+
+    #[test]
+    fn turn_done_and_new_prompt_clear_warnings_and_idle_sessions_never_warn() {
+        let mut db = store();
+        let (id, now) = looping(&mut db);
+        assert_eq!(
+            db.warn_loop(&id, now).unwrap(),
+            Some(LoopSignal::SameToolCall)
+        );
+        // Turn finishes ("Your turn"): warning clears and session leaves watched_sessions.
+        let mut done = event(HookEvent::TurnDone, 50);
+        done.at = now.0 + 1_000;
+        db.apply_event(&done, Millis(done.at)).unwrap();
+        let w = db.loop_watch(&id, Millis(done.at)).unwrap().unwrap();
+        assert_eq!(w.state, LoopState::Clear);
+        assert_eq!(w.facts.same_tool_repeats, 0);
+        assert!(db.watched_sessions(Millis(done.at)).unwrap().is_empty());
+
+        // Starting a new prompt resets any partial repeat count from before.
+        let mut p = event(HookEvent::Prompt, 51);
+        p.at = now.0 + 2_000;
+        db.apply_event(&p, Millis(p.at)).unwrap();
+        for i in 1..i64::from(SAME_TOOL_CALLS) {
+            let mut e = event(HookEvent::AfterTools, 51 + i);
+            e.at = now.0 + 2_000 + i * 1_000;
+            e.tool_digests = vec![tool(3)];
+            db.apply_event(&e, Millis(e.at)).unwrap();
+        }
+        let mut p2 = event(HookEvent::Prompt, 70);
+        p2.at = now.0 + 10_000;
+        db.apply_event(&p2, Millis(p2.at)).unwrap();
+        let mut one_more = event(HookEvent::AfterTools, 71);
+        one_more.at = now.0 + 11_000;
+        one_more.tool_digests = vec![tool(3)];
+        db.apply_event(&one_more, Millis(one_more.at)).unwrap();
+        let w = db.loop_watch(&id, Millis(one_more.at)).unwrap().unwrap();
+        assert_eq!(w.facts.same_tool_repeats, 1);
+        assert_eq!(db.warn_loop(&id, Millis(one_more.at)).unwrap(), None);
+    }
+
+    #[test]
+    fn editing_in_a_sibling_repo_clears_a_multi_repo_sessions_warning() {
+        let mut db = store();
+        let (id_a, now) = looping(&mut db);
+        assert!(db.warn_loop(&id_a, now).unwrap().is_some());
+        // Same conversation (conv-1) edits a file in a second repository.
+        let mut sibling = event(HookEvent::AfterTools, 100);
+        sibling.root_key = "path:/work/other".into();
+        sibling.repository_name = "other".into();
+        sibling.at = now.0 + 1_000;
+        sibling.tool_digests = vec![edit(5)];
+        db.apply_event(&sibling, Millis(sibling.at)).unwrap();
+        let w = db.loop_watch(&id_a, Millis(sibling.at)).unwrap().unwrap();
+        assert_eq!(w.state, LoopState::Clear);
+        assert_eq!(w.facts.same_tool_repeats, 0);
     }
 
     #[test]
@@ -425,7 +673,7 @@ mod tests {
         db.apply_event(&prompt, now).unwrap();
         let w = db.loop_watch(&id, now).unwrap().unwrap();
         assert_eq!(w.state, LoopState::Clear);
-        assert_eq!(w.facts.tool_calls_since_change, 0);
+        assert_eq!(w.facts.same_tool_repeats, 0);
         assert_eq!(w.paused_process, None);
     }
 

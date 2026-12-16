@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 14;
+pub const VERSION: i64 = 15;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -41,7 +41,23 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (12, version_loops),
     (13, version_loop_folder),
     (14, version_pilot),
+    (15, version_loop_tool_repeats),
 ];
+
+/// Tool-call repetition digests on `loop_watch`, clearing any stale `NoChange` warnings left by
+/// earlier versions (warned rows with neither failing-test nor command repeats).
+fn version_loop_tool_repeats() -> String {
+    r#"
+ALTER TABLE loop_watch ADD COLUMN tool_fingerprint BLOB CHECK(length(tool_fingerprint)=32);
+ALTER TABLE loop_watch ADD COLUMN tool_repeats INTEGER NOT NULL DEFAULT 0 CHECK(tool_repeats>=0);
+UPDATE loop_watch
+   SET state = 'clear', warned_at = NULL
+ WHERE state = 'warned'
+   AND failing_repeats = 0
+   AND command_repeats = 0;
+"#
+    .to_owned()
+}
 
 /// The pilot: a random id made on this machine when it joins, the sends to the product's server
 /// waiting or done, and the person's grade of each takeover's restatement. No session text.
@@ -1451,6 +1467,10 @@ INSERT INTO pilot_sends (pilot_id, kind, week, counts, made_at)
   VALUES ('00000000-0000-4000-8000-000000000001', 'counts', '2026-W53', '{}', 500);
 INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
         ),
+        (
+            15,
+            "UPDATE loop_watch SET tool_fingerprint = zeroblob(32), tool_repeats = 2 WHERE session_id = 'sess-working';",
+        ),
     ];
 
     #[test]
@@ -1481,6 +1501,39 @@ INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
                 .unwrap(),
             3
         );
+    }
+
+    #[test]
+    fn version_15_clears_stale_no_change_warnings_and_keeps_repetition_warnings() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        for (_, step) in MIGRATIONS.iter().take(14) {
+            conn.execute_batch(&step()).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO repositories(id,root_key,name) VALUES ('r','path:/shop','Shop');
+             INSERT INTO sessions(id,repository_id,agent,external_id,machine_id,state,started_at,last_event_at,last_event_seq,fresh_until)
+               VALUES ('s-stale','r','claude-code','c1','m','working',1,2,3,4),
+                      ('s-real','r','claude-code','c2','m','working',1,2,3,4);
+             INSERT INTO loop_watch(session_id,last_change_at,last_tool_at,tool_calls_since_change,state,warned_at)
+               VALUES ('s-stale',1,2,20,'warned',2);
+             INSERT INTO loop_watch(session_id,last_change_at,last_tool_at,failing_fingerprint,failing_repeats,state,warned_at)
+               VALUES ('s-real',1,2,zeroblob(32),3,'warned',2);
+             PRAGMA user_version=14;",
+        )
+        .unwrap();
+        let db = Store::setup(conn).unwrap();
+        let row = |id: &str| -> (String, Option<i64>) {
+            db.conn()
+                .query_row(
+                    "SELECT state, warned_at FROM loop_watch WHERE session_id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(row("s-stale"), ("clear".into(), None));
+        assert_eq!(row("s-real"), ("warned".into(), Some(2)));
     }
 
     #[test]

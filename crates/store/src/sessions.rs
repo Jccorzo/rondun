@@ -51,6 +51,9 @@ pub struct Event {
     /// (`before_edit`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// Tool invocations observed in `after_tools`, in order, as SHA-256 digests (no input text).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_digests: Vec<crate::loops::ToolDigest>,
     /// On `prompt`: the prompt's title, shortened and with secrets hidden by the adapter. The
     /// first one names work without a ticket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -515,6 +518,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
             &before,
             Millis(e.at),
             !e.paths.is_empty(),
+            &e.tool_digests,
             e.folder.as_deref(),
         )?;
     }
@@ -523,6 +527,8 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
         && to.is_open()
     {
         crate::loops::resumed(tx, &id, Millis(e.at))?;
+    } else if matches!(e.event.0, HookEvent::TurnDone | HookEvent::Prompt) {
+        crate::loops::turn_ended(tx, &id, Millis(e.at))?;
     }
     // After the event's own change, so the team knows the session before what it touched.
     if e.event.0 == HookEvent::AfterTools && !e.paths.is_empty() && to.is_open() {
@@ -708,6 +714,7 @@ pub(crate) mod tests {
             at: T0.0 + seq,
             seq,
             paths: vec![],
+            tool_digests: vec![],
             title: None,
             repeat_key: None,
             ran_shell: false,

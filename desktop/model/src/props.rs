@@ -841,7 +841,7 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
         .filter(|(s, _)| s == &r.session)
         .map(|(_, e)| e.as_str());
     let loop_warning = crate::saved::loop_warning(&r.tool, m.loop_of(&r.session), busy, loop_error)
-        .filter(|_| r.group != Group::Ended);
+        .filter(|_| r.group == Group::Working || busy);
     RowProps {
         id: r.session.0.clone(),
         title: r.title.clone(),

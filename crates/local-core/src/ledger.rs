@@ -204,7 +204,10 @@ pub fn local_ledger(local: &StoreLocal, n: usize) -> Result<api::local::LocalLed
         .with(|s, t| s.watched_sessions(t))
         .map_err(|e| Refusal::with_message(Code::LocalStore, e.to_string()))?
         .iter()
-        .filter(|w| w.state != rules::ledger::LoopState::Clear || w.signal(now).is_some())
+        .filter(|w| {
+            (w.state == rules::ledger::LoopState::Warned && w.signal(now).is_some())
+                || w.state == rules::ledger::LoopState::Pausing
+        })
         .map(|w| crate::loops::view(w, now))
         .collect();
     Ok(api::local::LocalLedger {
@@ -253,6 +256,7 @@ mod tests {
             at: at.0,
             seq,
             paths: vec![],
+            tool_digests: vec![],
             title: Some("Fix totals".into()),
             repeat_key: None,
             ran_shell: false,

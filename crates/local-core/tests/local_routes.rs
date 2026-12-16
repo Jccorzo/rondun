@@ -249,6 +249,7 @@ async fn connect_as_previewed_then_an_event_makes_it_connected_and_disconnect_re
         at: T0.0 + 1,
         seq: 1,
         paths: vec![],
+        tool_digests: vec![],
         title: None,
         repeat_key: None,
         ran_shell: false,

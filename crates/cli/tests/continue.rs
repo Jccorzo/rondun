@@ -124,6 +124,7 @@ fn event(agent: &FakeAgent, kind: HookEvent, seq: i64, root_key: &str) -> store:
         at: now().0,
         seq,
         paths: vec![],
+        tool_digests: vec![],
         title: None,
         repeat_key: None,
         ran_shell: false,

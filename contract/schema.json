@@ -5650,14 +5650,14 @@
     "LoopSignal": {
       "enum": [
         "same_test_failing",
-        "no_change",
-        "same_command"
+        "same_command",
+        "same_tool_call"
       ],
       "type": "string",
       "x-labels": {
-        "no_change": "Tools keep running without an edit",
         "same_command": "The same command keeps running",
-        "same_test_failing": "The same test keeps failing"
+        "same_test_failing": "The same test keeps failing",
+        "same_tool_call": "The same tool call keeps repeating"
       }
     },
     "LoopSignalOrUnknown": {
@@ -12287,12 +12287,12 @@
           "word": "same_test_failing"
         },
         {
-          "label": "Tools keep running without an edit",
-          "word": "no_change"
-        },
-        {
           "label": "The same command keeps running",
           "word": "same_command"
+        },
+        {
+          "label": "The same tool call keeps repeating",
+          "word": "same_tool_call"
         }
       ]
     },

@@ -1498,6 +1498,12 @@ fn a_refused_loop_action_says_why_and_reads_again() {
 }
 
 #[test]
+fn non_working_sessions_never_show_a_loop_warning() {
+    let m = connected_with_ledger(&[("waiting", "sess-a")], ledger_with("warned"));
+    assert_eq!(row_of(&m, "sess-a").loop_warning, None);
+}
+
+#[test]
 fn share_counts_shows_only_in_a_pilot_and_saves_the_choice() {
     let mut m = connected(&[("working", "a")]);
     assert_eq!(m.settings_props(T0).share_counts, None);

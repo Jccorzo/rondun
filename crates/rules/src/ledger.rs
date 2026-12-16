@@ -54,25 +54,27 @@ pub fn week_of(at: Millis) -> String {
 }
 
 pub const SAME_TEST_FAILS: u32 = 3;
-pub const NO_CHANGE_FOR: Millis = Millis::minutes(20);
-pub const TOOLS_WITHOUT_CHANGE: u32 = 15;
 pub const SAME_COMMAND: u32 = 5;
+pub const SAME_TOOL_CALLS: u32 = 5;
+/// An idle tool should not trigger a warning after no tool activity for this long.
+pub const LOOP_IDLE_AFTER: Millis = Millis::minutes(20);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LoopFacts {
     pub failing_repeats: u32,
     pub failing_fingerprint: Option<[u8; 32]>,
+    pub command_fingerprint: Option<[u8; 32]>,
     pub same_command_repeats: u32,
-    pub tool_calls_since_change: u32,
-    pub last_change_at: Millis,
+    pub tool_fingerprint: Option<[u8; 32]>,
+    pub same_tool_repeats: u32,
     pub last_tool_at: Option<Millis>,
 }
 
 closed_list! {
     pub enum LoopSignal("loop_signal") {
         SameTestFailing="same_test_failing","The same test keeps failing",
-        NoChange="no_change","Tools keep running without an edit",
         SameCommand="same_command","The same command keeps running",
+        SameToolCall="same_tool_call","The same tool call keeps repeating",
     }
 }
 closed_list! {
@@ -85,20 +87,19 @@ closed_list! {
     }
 }
 
+/// Whether a working session's repetition facts show a loop now.
 /// An idle tool should not trigger a warning just because time passed.
 pub fn loop_signal(f: &LoopFacts, now: Millis) -> Option<LoopSignal> {
     let last = f.last_tool_at?;
-    if last > now || last < f.last_change_at || now - last >= NO_CHANGE_FOR {
+    if last > now || now - last >= LOOP_IDLE_AFTER {
         return None;
     }
     if f.failing_fingerprint.is_some() && f.failing_repeats >= SAME_TEST_FAILS {
         Some(LoopSignal::SameTestFailing)
-    } else if f.same_command_repeats >= SAME_COMMAND {
+    } else if f.command_fingerprint.is_some() && f.same_command_repeats >= SAME_COMMAND {
         Some(LoopSignal::SameCommand)
-    } else if f.tool_calls_since_change >= TOOLS_WITHOUT_CHANGE
-        && now - f.last_change_at >= NO_CHANGE_FOR
-    {
-        Some(LoopSignal::NoChange)
+    } else if f.tool_fingerprint.is_some() && f.same_tool_repeats >= SAME_TOOL_CALLS {
+        Some(LoopSignal::SameToolCall)
     } else {
         None
     }
@@ -111,6 +112,7 @@ pub enum LoopMove {
     Pause,
     Stopped,
     Changed,
+    TurnEnded,
     Resume,
 }
 
@@ -121,7 +123,8 @@ pub fn loop_step(from: LoopState, action: LoopMove) -> Result<LoopState, crate::
         (Warned, LoopMove::Dismiss) => Ok(Dismissed),
         (Warned, LoopMove::Pause) => Ok(Pausing),
         (Pausing, LoopMove::Stopped) => Ok(Paused),
-        (Clear | Warned | Dismissed, LoopMove::Changed) | (Paused, LoopMove::Resume) => Ok(Clear),
+        (Clear | Warned | Dismissed, LoopMove::Changed | LoopMove::TurnEnded)
+        | (Paused, LoopMove::Resume) => Ok(Clear),
         _ => Err(crate::Refusal::new(crate::Code::WrongState)),
     }
 }
@@ -131,24 +134,25 @@ mod tests {
     use super::*;
     #[test]
     fn signals_start_at_the_threshold_and_expire_when_idle() {
-        let now = NO_CHANGE_FOR;
+        let now = LOOP_IDLE_AFTER;
         let mut f = LoopFacts {
             failing_fingerprint: Some([1; 32]),
             failing_repeats: SAME_TEST_FAILS - 1,
+            command_fingerprint: Some([2; 32]),
             same_command_repeats: SAME_COMMAND - 1,
-            tool_calls_since_change: TOOLS_WITHOUT_CHANGE - 1,
+            tool_fingerprint: Some([3; 32]),
+            same_tool_repeats: SAME_TOOL_CALLS - 1,
             last_tool_at: Some(now - Millis(1)),
-            ..Default::default()
         };
         assert_eq!(loop_signal(&f, now), None);
-        f.tool_calls_since_change += 1;
-        assert_eq!(loop_signal(&f, now - Millis(1)), None);
-        assert_eq!(loop_signal(&f, now), Some(LoopSignal::NoChange));
+        f.same_tool_repeats += 1;
+        assert_eq!(loop_signal(&f, now), Some(LoopSignal::SameToolCall));
         f.same_command_repeats += 1;
         assert_eq!(loop_signal(&f, now), Some(LoopSignal::SameCommand));
         f.failing_repeats += 1;
         assert_eq!(loop_signal(&f, now), Some(LoopSignal::SameTestFailing));
-        assert_eq!(loop_signal(&f, now + NO_CHANGE_FOR), None);
+        // Time passing without a new tool call expires the signal rather than creating one.
+        assert_eq!(loop_signal(&f, now + LOOP_IDLE_AFTER), None);
     }
 
     #[test]
@@ -164,10 +168,13 @@ mod tests {
             (Clear, Changed, Clear),
             (Dismissed, Changed, Clear),
             (Warned, Changed, Clear),
+            (Clear, TurnEnded, Clear),
+            (Dismissed, TurnEnded, Clear),
+            (Warned, TurnEnded, Clear),
             (Paused, Resume, Clear),
         ];
         for &state in LoopState::ALL {
-            for action in [Warn, Dismiss, Pause, Stopped, Changed, Resume] {
+            for action in [Warn, Dismiss, Pause, Stopped, Changed, TurnEnded, Resume] {
                 let expected = moves
                     .iter()
                     .find(|(s, a, _)| *s == state && *a == action)

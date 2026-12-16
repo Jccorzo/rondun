@@ -269,6 +269,7 @@ mod tests {
                     at: t0.0,
                     seq: 1,
                     paths: Vec::new(),
+                    tool_digests: Vec::new(),
                     title: Some("Fix cart".into()),
                     repeat_key: None,
                     ran_shell: false,

@@ -207,6 +207,15 @@ pub fn store_event(
         at: now.0,
         seq,
         paths: paths.to_vec(),
+        tool_digests: ev
+            .tool_actions
+            .iter()
+            .map(|a| store::ToolDigest {
+                fingerprint: local_core::loops::tool_digest(a.is_shell, &a.key),
+                is_shell: a.is_shell,
+                is_edit: a.is_edit,
+            })
+            .collect(),
         title: ev.title.clone(),
         repeat_key: ev.repeat_key(),
         ran_shell: ev.ran_shell,
