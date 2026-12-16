@@ -5748,6 +5748,25 @@
           },
           "type": "array"
         },
+        "changed": {
+          "default": [],
+          "description": "The repository files the session changed: the ones it edited, newest first, then the\nothers its newest checkpoint holds, by path. Missing from older cores: read as none.",
+          "items": {
+            "$ref": "#/$defs/SessionChangedFile"
+          },
+          "type": "array"
+        },
+        "counted_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the checkpoint the line counts come from was saved; `None` without one."
+        },
         "server_time": {
           "$ref": "#/$defs/Time"
         },
@@ -9084,6 +9103,48 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "SessionChangedFile": {
+      "description": "One repository file a session changed: one its hooks saw it edit, or one its newest\ncheckpoint holds as changed and not committed.",
+      "properties": {
+        "added": {
+          "description": "Lines added, against the commit the newest checkpoint started from. `None` when that\ncheckpoint doesn't list the file, for a binary file, and with no checkpoint (no git, or\nnot a repository).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the session last edited it; `None` when only the checkpoint lists it."
+        },
+        "path": {
+          "description": "A repository path with `/`.",
+          "type": "string"
+        },
+        "removed": {
+          "description": "Lines removed; `None` as for `added`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
     },
     "SessionFileTouch": {
       "description": "One project file read or written by a session.",

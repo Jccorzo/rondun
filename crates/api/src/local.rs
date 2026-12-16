@@ -166,6 +166,25 @@ pub struct SessionFileTouch {
     pub at: Time,
 }
 
+/// One repository file a session changed: one its hooks saw it edit, or one its newest
+/// checkpoint holds as changed and not committed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionChangedFile {
+    /// A repository path with `/`.
+    pub path: String,
+    /// When the session last edited it; `None` when only the checkpoint lists it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Time>,
+    /// Lines added, against the commit the newest checkpoint started from. `None` when that
+    /// checkpoint doesn't list the file, for a binary file, and with no checkpoint (no git, or
+    /// not a repository).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    /// Lines removed; `None` as for `added`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+}
+
 /// `GET /v0/local/sessions/{session}/workspace`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocalSessionWorkspace {
@@ -174,6 +193,13 @@ pub struct LocalSessionWorkspace {
     pub workspaces: Vec<SessionWorkspaceAccess>,
     #[serde(default)]
     pub activity: Vec<SessionFileTouch>,
+    /// The repository files the session changed: the ones it edited, newest first, then the
+    /// others its newest checkpoint holds, by path. Missing from older cores: read as none.
+    #[serde(default)]
+    pub changed: Vec<SessionChangedFile>,
+    /// When the checkpoint the line counts come from was saved; `None` without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted_at: Option<Time>,
 }
 
 /// Compact per-session plan and live project usage for the Sessions list.

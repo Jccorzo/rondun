@@ -1194,6 +1194,8 @@ pub fn session_workspace(
         session: api::SessionId::new(&session.id),
         workspaces,
         activity,
+        changed: Vec::new(),
+        counted_at: None,
     })
 }
 
