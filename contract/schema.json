@@ -12990,7 +12990,7 @@
   "remote_tools": [
     {
       "answer": "MeAnswer",
-      "description": "Your teams and their repositories: the team and repository ids the other tools take.",
+      "description": "Your teams and their repositories: the team and repository ids the other tools take. Then sync_projects shows which project holds each repository's plans and documents.",
       "input": "PlacesInput",
       "name": "sync_places"
     },
@@ -13020,13 +13020,13 @@
     },
     {
       "answer": "ProjectsAnswer",
-      "description": "The team's projects: plans, documents and scripts kept outside git, and the repositories in each.",
+      "description": "The team's projects: plans, documents and scripts kept outside git, and the repositories in each. Save a plan or document with sync_file_write in the project that lists the repository you work in.",
       "input": "ProjectsInput",
       "name": "sync_projects"
     },
     {
       "answer": "ProjectFilesAnswer",
-      "description": "List one project's files. Paths under personal/ are only yours.",
+      "description": "List one project's files. Paths under personal/ are only yours. Save a plan or document with sync_file_write.",
       "input": "RemoteFilesListInput",
       "name": "sync_files_list"
     },
@@ -13038,7 +13038,7 @@
     },
     {
       "answer": "ProjectFileWrittenAnswer",
-      "description": "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Save plans as personal/plans/<name>.md.",
+      "description": "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.",
       "input": "RemoteFileWriteInput",
       "name": "sync_file_write"
     },
@@ -14076,7 +14076,7 @@
     },
     {
       "answer": "FilesList",
-      "description": "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects.",
+      "description": "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects. Save a plan or document with sync_file_write.",
       "input": "FilesListInput",
       "name": "sync_files_list"
     },
@@ -14088,7 +14088,7 @@
     },
     {
       "answer": "FileWritten",
-      "description": "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Save plans as personal/plans/<name>.md.",
+      "description": "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.",
       "input": "FileWriteInput",
       "name": "sync_file_write"
     },

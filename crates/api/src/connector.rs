@@ -56,7 +56,7 @@ pub struct ConnectorGrantsAnswer {
 pub const REMOTE_TOOLS: &[Tool] = &[
     Tool {
         name: "sync_places",
-        description: "Your teams and their repositories: the team and repository ids the other tools take.",
+        description: "Your teams and their repositories: the team and repository ids the other tools take. Then sync_projects shows which project holds each repository's plans and documents.",
         input: "PlacesInput",
         answer: "MeAnswer",
     },
@@ -86,13 +86,13 @@ pub const REMOTE_TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_projects",
-        description: "The team's projects: plans, documents and scripts kept outside git, and the repositories in each.",
+        description: "The team's projects: plans, documents and scripts kept outside git, and the repositories in each. Save a plan or document with sync_file_write in the project that lists the repository you work in.",
         input: "ProjectsInput",
         answer: "ProjectsAnswer",
     },
     Tool {
         name: "sync_files_list",
-        description: "List one project's files. Paths under personal/ are only yours.",
+        description: "List one project's files. Paths under personal/ are only yours. Save a plan or document with sync_file_write.",
         input: "RemoteFilesListInput",
         answer: "ProjectFilesAnswer",
     },

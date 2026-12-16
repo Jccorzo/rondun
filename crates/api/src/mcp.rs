@@ -23,12 +23,43 @@ pub struct Tool {
     pub answer: &'static str,
 }
 
+/// The instructions each MCP server sends in its answer to `initialize`: the first text an agent
+/// reads about rondun, on every connection. They say when to write a project file, where, and
+/// with which tool, because many clients load a tool's description only when they call it.
+pub mod instructions {
+    /// When and where to save, the same on both servers; a macro so both texts are constants.
+    macro_rules! save {
+        () => {
+            "Save anything you write for a person that does not belong in git (a plan, a proposal, notes, a report) as a project file with sync_file_write before you say you are done, never as a file in the repository. Put plans in personal/plans/<name>.md; a Markdown checklist in a plan (- [ ] to do, - [x] done) is read as its steps."
+        };
+    }
+
+    /// When and where to save, the same on both servers.
+    pub const SAVE: &str = save!();
+
+    /// `rondun mcp`, on a machine. The repository's project is found by the server (made the
+    /// first time if the repository has none), so the tools take no project.
+    pub const LOCAL: &str = concat!(
+        "Coordinate with other agents and people on this repository. Pass your session handle from the briefing to every tool. Project files are plans and documents kept outside git, in this repository's project: sync_files_list, sync_file_read, sync_files_search. ",
+        save!()
+    );
+
+    /// The team server's connector ([`crate::connector::REMOTE_TOOLS`]). Its tools name the
+    /// project, so the text says how to pick it, and what to do when no project lists the
+    /// repository.
+    pub const REMOTE: &str = concat!(
+        "rondun coordinates agents and people on shared repositories. Start with sync_places for the team and repository ids, then sync_board for what is ready, claimed and asked. Project files are plans and documents kept outside git: sync_projects lists each project with its repositories; use the project that lists the repository you work in, then sync_files_list and sync_file_read. ",
+        save!(),
+        " If no project lists your repository, use the team's only project, or with several the one that fits the work, still under personal/, and name it in your report; if the team has no project, say so in your report and ask the person to make one."
+    );
+}
+
 /// Descriptions shared by the local tools and the connector's ([`crate::connector::REMOTE_TOOLS`]).
 pub mod descriptions {
     pub const BOARD: &str = "Ready items, live claims and your open questions.";
     pub const MESSAGE: &str = "Tell or ask whoever holds an item, one session, or everyone.";
     pub const ANSWER: &str = "Answer a question sent to you.";
-    pub const FILE_WRITE_REMOTE: &str = "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Save plans as personal/plans/<name>.md.";
+    pub const FILE_WRITE_REMOTE: &str = "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.";
 }
 
 /// Every tool.
@@ -89,7 +120,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_files_list",
-        description: "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects.",
+        description: "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects. Save a plan or document with sync_file_write.",
         input: "FilesListInput",
         answer: "FilesList",
     },
@@ -101,7 +132,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_file_write",
-        description: "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Save plans as personal/plans/<name>.md.",
+        description: "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.",
         input: "FileWriteInput",
         answer: "FileWritten",
     },
@@ -244,6 +275,38 @@ pub fn input_schema(tool: &str) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_instructions_say_when_where_and_how_to_save() {
+        for text in [instructions::LOCAL, instructions::REMOTE] {
+            assert!(text.contains(instructions::SAVE), "{text}");
+        }
+        assert!(instructions::SAVE.contains("sync_file_write before you say you are done"));
+        assert!(instructions::SAVE.contains("personal/plans/<name>.md"));
+        assert!(instructions::SAVE.contains("- [ ]"));
+        assert!(
+            instructions::REMOTE.contains("sync_projects lists each project with its repositories")
+        );
+        assert!(instructions::REMOTE.contains("If no project lists your repository"));
+        // Every tool the texts name is a tool of their server.
+        let named = |text: &str| -> Vec<String> {
+            text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|w| w.starts_with("sync_"))
+                .map(str::to_owned)
+                .collect()
+        };
+        for name in named(instructions::LOCAL) {
+            assert!(TOOLS.iter().any(|t| t.name == name), "{name}");
+        }
+        for name in named(instructions::REMOTE) {
+            assert!(
+                crate::connector::REMOTE_TOOLS
+                    .iter()
+                    .any(|t| t.name == name),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn every_tool_has_an_input_schema_with_a_session() {
