@@ -117,13 +117,14 @@ pub enum Action {
     },
     /// A card chosen on Sessions, by its id.
     SelectCard(String),
-    /// The quiet button of a card: the card's word, its subject, the mark of its subject now and
-    /// its title.
+    /// The quiet button of a card: the card's word, its subject, the mark of its subject now,
+    /// its title, and until when (a stopped card waits until its usage limit resets).
     PutAside {
         card: String,
         subject: String,
         mark: String,
         title: String,
+        until: Option<i64>,
     },
     /// [Bring back] on a card put aside: the card's word and its subject.
     BringBack {
@@ -393,11 +394,13 @@ impl Action {
                 subject,
                 mark,
                 title,
+                until,
             } => Msg::PutAside {
                 card: rules::attention::Card::parse(&card)?,
                 subject,
                 mark,
                 title,
+                until: until.map(Millis),
                 now,
             },
             Action::BringBack { card, subject } => Msg::BringBack {

@@ -509,6 +509,58 @@ fn now_changed_plain() {
     check("now-changed-plain", scene, &["notes/cart.md, edited 11:57"]);
 }
 
+/// The stopped card says when its usage limit resets, and may wait until then.
+fn now_limit_today() {
+    let scene = scenes::now_limit_today();
+    let c = stopped_card(&scene);
+    assert_eq!(c.reset.as_deref(), Some("The limit resets at 18:00."));
+    assert_eq!(c.aside.expect("Wait until").label, "Wait until 18:00");
+    check(
+        "now-limit-today",
+        scene,
+        &["The limit resets at 18:00.", "Wait until 18:00"],
+    );
+}
+
+/// A reset on another day says the day.
+fn now_limit_tomorrow() {
+    let scene = scenes::now_limit_tomorrow();
+    let c = stopped_card(&scene);
+    assert_eq!(
+        c.reset.as_deref(),
+        Some("The limit resets tomorrow at 09:00.")
+    );
+    check(
+        "now-limit-tomorrow",
+        scene,
+        &[
+            "The limit resets tomorrow at 09:00.",
+            "Wait until tomorrow 09:00",
+        ],
+    );
+}
+
+/// Once the time has passed: the line says so and the usual answers are there.
+fn now_limit_reset() {
+    let scene = scenes::now_limit_reset();
+    let c = stopped_card(&scene);
+    assert_eq!(c.reset.as_deref(), Some("The limit has reset."));
+    assert!(c.aside.is_none());
+    assert!(c.answers.iter().any(|a| a.label.starts_with("Continue in")));
+    check("now-limit-reset", scene, &["The limit has reset."]);
+}
+
+fn stopped_card(scene: &scenes::Scene) -> desktop_model::sessions::CardProps {
+    scene
+        .model
+        .now_props(scene.now)
+        .groups
+        .into_iter()
+        .flat_map(|g| g.cards)
+        .find(|c| c.id == testkit::core::STOPPED)
+        .expect("the stopped card")
+}
+
 fn now_offline() {
     check("now-offline", scenes::now_offline(), &[]);
 }
@@ -1105,6 +1157,9 @@ const TESTS: &[(&str, fn())] = &[
     ("now_keys_down", now_keys_down),
     ("now_changed", now_changed),
     ("now_changed_plain", now_changed_plain),
+    ("now_limit_today", now_limit_today),
+    ("now_limit_tomorrow", now_limit_tomorrow),
+    ("now_limit_reset", now_limit_reset),
     ("now_offline", now_offline),
     ("now_empty", now_empty),
     ("work_stopped", work_stopped),

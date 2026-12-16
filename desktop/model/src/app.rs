@@ -427,6 +427,8 @@ pub enum Msg {
         mark: String,
         /// The card's title, for the line that says it was put aside.
         title: String,
+        /// Until when; `None`: until its subject changes.
+        until: Option<Millis>,
         now: Millis,
     },
     /// [Bring back] on a card put aside.
@@ -901,6 +903,8 @@ pub struct AppModel {
     pub settings_save_error: Option<String>,
     /// Stops currently being acknowledged with `local_stop_notified` so polls don't double-notify.
     notifying_stops: BTreeSet<StopId>,
+    /// The usage limits whose reset was notified, by session and time, so each is said once.
+    pub(crate) limit_notified: BTreeSet<(SessionId, i64)>,
     pending: BTreeMap<u64, Target>,
     /// Requests made while the core was away. The link couldn't send them, so they are sent
     /// when it is back ([`Msg::Connected`]).
@@ -973,6 +977,7 @@ impl AppModel {
             settings_save_busy: false,
             settings_save_error: None,
             notifying_stops: BTreeSet::new(),
+            limit_notified: BTreeSet::new(),
             pending: BTreeMap::new(),
             unsent: Vec::new(),
             next_generation: 1,
@@ -2085,6 +2090,7 @@ impl AppModel {
                 self.now = now;
                 self.update_out(&mut out, |u| u.tick(now));
                 self.step_undo(&mut out, crate::undo::UndoEvent::Tick, now);
+                self.notify_limit_resets(&mut out, now);
                 if self.connection.may_write()
                     && !(self.last_poll + Millis(POLL_EVERY_MS)).is_after(now)
                 {
@@ -2477,10 +2483,11 @@ impl AppModel {
                 subject,
                 mark,
                 title,
+                until,
                 now,
             } => {
                 self.now = now;
-                self.put_aside(&mut out, card, subject, mark, title, now);
+                self.put_aside(&mut out, (card, subject, mark), title, until, now);
             }
             Msg::BringBack { card, subject, now } => {
                 self.now = now;

@@ -53,6 +53,8 @@ pub struct FakeFiles {
     /// the checkpoint their counts come from was saved.
     pub changed: Vec<Value>,
     pub counted_at: Option<i64>,
+    /// Sessions on the boards whose usage limit resets at a time: `(session, time)`.
+    pub limit_resets: Vec<(String, i64)>,
 }
 
 /// The project folder's path in the scenes.
@@ -440,7 +442,11 @@ impl Scene {
                 // A board's sessions that are a teammate's carry that person.
                 if let Some(sessions) = body.get_mut("sessions").and_then(Value::as_array_mut) {
                     let people = self.files.lock().unwrap().people.clone();
+                    let limits = self.files.lock().unwrap().limit_resets.clone();
                     for v in sessions {
+                        if let Some((_, at)) = limits.iter().find(|(id, _)| v["id"] == **id) {
+                            v["limit_resets_at"] = (*at).into();
+                        }
                         if let Some((_, name)) = people.iter().find(|(id, _)| v["id"] == **id) {
                             v["person"] = json!({
                                 "id": format!("0be50000-0000-4000-8000-{:012}", name.len()),
@@ -946,6 +952,29 @@ fn with_changed(changed: Value, counted_at: Option<i64>) -> Scene {
     s
 }
 
+/// [`now`] with the stopped session's usage limit resetting at 18:00, later today: the line
+/// on its card and "Wait until 18:00".
+pub fn now_limit_today() -> Scene {
+    with_limit(api::examples::NOW.0 + 6 * 3_600_000)
+}
+
+/// [`now`] with the limit resetting tomorrow at 09:00.
+pub fn now_limit_tomorrow() -> Scene {
+    with_limit(api::examples::NOW.0 + 21 * 3_600_000)
+}
+
+/// [`now`] with the limit reset five minutes ago: the card says so and has its usual answers.
+pub fn now_limit_reset() -> Scene {
+    with_limit(api::examples::NOW.0 - 5 * 60_000)
+}
+
+fn with_limit(at: i64) -> Scene {
+    let mut s = now();
+    s.files.lock().unwrap().limit_resets = vec![(STOPPED.into(), at)];
+    s.feed(api::feed::FeedKind::Session, STOPPED);
+    s
+}
+
 /// Now with the core gone: the banner, and writes off.
 pub fn now_offline() -> Scene {
     let mut s = now();
@@ -1383,6 +1412,9 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-keys-down", now_keys_down()),
         ("now-changed", now_changed()),
         ("now-changed-plain", now_changed_plain()),
+        ("now-limit-today", now_limit_today()),
+        ("now-limit-tomorrow", now_limit_tomorrow()),
+        ("now-limit-reset", now_limit_reset()),
         ("now-offline", now_offline()),
         ("now-empty", now_empty()),
         ("work-stopped", work_stopped()),

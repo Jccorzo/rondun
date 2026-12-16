@@ -10,6 +10,7 @@ use rules::Millis;
 use rules::attention::{AsideWord, Card, Dot, aside_count, word_dot};
 use rules::project_file::{CopyAnswer, PlanApproval, plan_approval, two_versions_text};
 use rules::session::Agent;
+use rules::stop::{limit_reset_line, wait_until_label};
 use rules::words::SessionWord;
 
 use crate::app::{AppModel, Screen, Section};
@@ -23,6 +24,8 @@ use crate::work::WorkScreen;
 
 /// At most this many providers get a button on one card.
 const MAX_PROVIDERS: usize = 3;
+/// A limit's reset is notified only when the app sees it come within this long.
+const LIMIT_NOTICE_WITHIN: Millis = Millis::minutes(5);
 /// At most this many changed files are listed beside the list.
 const FILES_SHOWN: usize = 8;
 
@@ -153,6 +156,9 @@ pub struct CardProps {
     pub tone: Tone,
     /// What happened, in one or two sentences.
     pub text: String,
+    /// When a usage limit resets, on a stopped card that knows it: "The limit resets at 18:00.",
+    /// or "The limit has reset." once the time has passed.
+    pub reset: Option<String>,
     pub bar: Option<BarProps>,
     pub answers: Vec<AnswerProps>,
     /// One line under the buttons: why an answer can't be given now, or why the last one
@@ -461,6 +467,42 @@ impl AppModel {
             .collect()
     }
 
+    /// Until when a stopped card of the person's own may wait: its usage limit's reset time,
+    /// while that is still ahead.
+    pub fn wait_until(&self, e: &Entry) -> Option<Millis> {
+        if e.card != Some(Card::Stopped) {
+            return None;
+        }
+        let at = Millis::from(e.row.as_ref()?.session_view.limit_resets_at?);
+        at.is_after(self.now).then_some(at)
+    }
+
+    /// A system notification when the usage limit of the person's own stopped session resets,
+    /// once per session and time, and only when the app sees the time come (within
+    /// [`LIMIT_NOTICE_WITHIN`]), never for one long past when the app opens.
+    pub(crate) fn notify_limit_resets(&mut self, out: &mut Vec<crate::app::Out>, now: Millis) {
+        for r in self.filtered_rows() {
+            let Some(at) = r.session_view.limit_resets_at.map(Millis::from) else {
+                continue;
+            };
+            let stopped = r.session_view.word.known() == Some(SessionWord::Stopped);
+            if r.person.is_some()
+                || !stopped
+                || at.is_after(now)
+                || now - at > LIMIT_NOTICE_WITHIN
+                || !self.limit_notified.insert((r.session.clone(), at.0))
+            {
+                continue;
+            }
+            out.push(crate::app::Out::Notify {
+                title: format!("{}: the limit has reset", r.tool),
+                body: format!("{} can continue.", r.title),
+                tag: crate::notifications::session_tag(&r.session),
+                action: None,
+            });
+        }
+    }
+
     /// The session selected on the Sessions screen, when the list still shows it.
     pub(crate) fn keep_selection(&mut self, out: &mut Vec<crate::app::Out>) {
         if self.screen != Screen::Section(Section::Now) {
@@ -753,12 +795,16 @@ impl AppModel {
 
     fn card_props(&self, e: &Entry, teams: bool, now: Millis) -> CardProps {
         let mut c = self.card_props_only(e, teams, now);
+        let until = self.wait_until(e);
         if let Some((card, subject, mark)) = self.aside_of(e)
-            && let Some(word) = card.aside_word()
+            && let Some(label) = card
+                .aside_word()
+                .map(|w| w.label().to_owned())
+                .or_else(|| wait_until_label(until?, now, self.offset.0))
         {
             c.aside = Some(AnswerProps {
                 id: format!("aside-{}", c.id),
-                label: word.label().into(),
+                label,
                 key: (c.answers.len() + 1).to_string(),
                 primary: false,
                 agent_word: None,
@@ -767,6 +813,7 @@ impl AppModel {
                     subject,
                     mark,
                     title: c.title.clone(),
+                    until: until.map(|u| u.0),
                 },
                 enabled: self.connection.may_write(),
             });
@@ -824,6 +871,10 @@ impl AppModel {
                     status,
                     tone,
                     text: self.session_text(e, r, now),
+                    reset: (e.card == Some(Card::Stopped))
+                        .then_some(r.session_view.limit_resets_at)
+                        .flatten()
+                        .map(|at| limit_reset_line(at.into(), now, self.offset.0)),
                     bar: self.bar(r),
                     answers,
                     note: None,
@@ -871,6 +922,7 @@ impl AppModel {
                     status,
                     tone,
                     text,
+                    reset: None,
                     bar: None,
                     answers,
                     note: n.and_then(|n| self.file_note(e, n)),

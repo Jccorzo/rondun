@@ -61,7 +61,7 @@ impl AppModel {
     /// The card, subject and mark an entry would be put aside with; `None` when its card can't
     /// be put aside.
     pub fn aside_of(&self, e: &Entry) -> Option<(Card, String, String)> {
-        let card = e.card.filter(|c| c.aside_word().is_some())?;
+        let card = e.card.filter(|c| c.may_put_aside(self.wait_until(e)))?;
         let (subject, mark) = match (card, &e.row, &e.need) {
             (Card::PlanToApprove, Some(r), _) => {
                 let p = e.plan.as_ref()?;
@@ -120,13 +120,12 @@ impl AppModel {
     pub(crate) fn put_aside(
         &mut self,
         out: &mut Vec<Out>,
-        card: Card,
-        subject: String,
-        mark: String,
+        (card, subject, mark): (Card, String, String),
         title: String,
+        until: Option<Millis>,
         now: Millis,
     ) {
-        if !self.connection.may_write() || card.aside_word().is_none() {
+        if !self.connection.may_write() || !card.may_put_aside(until) {
             return;
         }
         self.step_undo(
@@ -144,7 +143,7 @@ impl AppModel {
             card: Word(card),
             subject: subject.clone(),
             mark: mark.clone(),
-            until: None,
+            until: until.map(Into::into),
         };
         let g = self.ask_route(
             out,
@@ -158,7 +157,7 @@ impl AppModel {
                 card: card.into(),
                 subject,
                 mark,
-                until: None,
+                until: until.map(Into::into),
                 at: now.into(),
             }),
         );

@@ -609,6 +609,19 @@ fn card(k: &CardProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>
                     .child(k.text.clone()),
             )
         })
+        .when_some(k.reset.clone(), |el, line| {
+            el.child(
+                div()
+                    .id(SharedString::from(format!("reset-{}", k.id)))
+                    .test_support()
+                    .role(Role::Status)
+                    .aria_label(SharedString::from(line.clone()))
+                    .text_size(brand::TEXT_13)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(pal.ink))
+                    .child(line),
+            )
+        })
         .when_some(k.bar.as_ref(), |el, b| {
             el.child(
                 h_flex()

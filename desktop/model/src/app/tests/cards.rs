@@ -406,3 +406,91 @@ fn a_stopped_card_and_a_pill_keep_their_counts_and_buttons() {
     assert_eq!(pill(&m, "Your turn"), 0);
     assert_eq!(pill(&m, "Needs you"), 1);
 }
+
+/// [`connected`], with the stopped session `s` knowing when its usage limit resets.
+fn limited(resets_at: Millis) -> AppModel {
+    let mut m = connected(&[("stopped", "s")]);
+    let repo = m.boards.keys().next().unwrap().clone();
+    let out = m.update(Msg::Event {
+        repository: repo,
+        kind: FeedKind::Session.into(),
+        entity: "s".into(),
+        now: T0,
+    });
+    let mut b = board_with(&[("stopped", "s")]);
+    b["sessions"][0]["limit_resets_at"] = resets_at.0.into();
+    answer(&mut m, &ask_for(&out, "/board"), b);
+    m
+}
+
+#[test]
+fn a_stopped_card_says_when_its_limit_resets_and_may_wait_until_then() {
+    // T0 is 12:00 UTC; the limit resets at 18:00.
+    let at = T0 + Millis::hours(6);
+    let mut m = limited(at);
+    let c = card(&m, "s").expect("the stopped card");
+    assert_eq!(c.reset.as_deref(), Some("The limit resets at 18:00."));
+    let wait = c.aside.expect("Wait until");
+    assert_eq!(wait.label, "Wait until 18:00");
+    assert_eq!(wait.key, (c.answers.len() + 1).to_string());
+    let out = press(&mut m, wait.action);
+    let ask = ask_for(&out, "/v0/local/cards/aside");
+    let body = ask.body.clone().unwrap();
+    assert_eq!(body["card"], "stopped");
+    assert_eq!(body["subject"], "s");
+    assert_eq!(body["until"], at.0);
+    assert!(card(&m, "s").is_none());
+    let undo = now(&m).undo.expect("the undo line");
+    assert_eq!(undo.text, format!("Put aside: {}", c.title));
+    let row =
+        json!({"card": "stopped", "subject": "s", "mark": body["mark"], "until": at.0, "at": T0.0});
+    answer(&mut m, &ask, listed(json!([row])));
+    assert!(card(&m, "s").is_none());
+
+    // Nothing is said before the time.
+    let out = tick(&mut m, at - Millis(1));
+    assert!(card(&m, "s").is_none());
+    assert!(!out.iter().any(|o| matches!(o, Out::Notify { .. })));
+    // The time has come: the card is back, with its usual answers, and one notification.
+    let out = tick(&mut m, at + Millis(1_000));
+    let c = card(&m, "s").expect("back");
+    assert_eq!(c.reset.as_deref(), Some("The limit has reset."));
+    assert!(c.aside.is_none());
+    assert!(!c.answers.is_empty());
+    let said: Vec<_> = out
+        .iter()
+        .filter_map(|o| match o {
+            Out::Notify { title, body, .. } => Some((title.clone(), body.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].0.ends_with(": the limit has reset"), "{said:?}");
+    assert_eq!(said[0].1, format!("{} can continue.", c.title));
+    let out = tick(&mut m, at + Millis(2_000));
+    assert!(!out.iter().any(|o| matches!(o, Out::Notify { .. })));
+}
+
+#[test]
+fn a_limit_that_resets_on_another_day_says_the_day_and_one_long_past_is_not_notified() {
+    // Tomorrow at 09:00.
+    let m = limited(T0 + Millis::hours(21));
+    let c = card(&m, "s").unwrap();
+    assert_eq!(
+        c.reset.as_deref(),
+        Some("The limit resets tomorrow at 09:00.")
+    );
+    assert_eq!(c.aside.unwrap().label, "Wait until tomorrow 09:00");
+    // Reset an hour ago when the app opened: the line says so, and no notification.
+    let mut m = limited(T0 - Millis::hours(1));
+    let c = card(&m, "s").unwrap();
+    assert_eq!(c.reset.as_deref(), Some("The limit has reset."));
+    assert!(c.aside.is_none());
+    let out = tick(&mut m, T0 + Millis(1_000));
+    assert!(!out.iter().any(|o| matches!(o, Out::Notify { .. })));
+    // With no time known the card is as it was.
+    let m = connected(&[("stopped", "s")]);
+    let c = card(&m, "s").unwrap();
+    assert!(c.reset.is_none());
+    assert!(c.aside.is_none());
+}
