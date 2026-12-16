@@ -174,6 +174,25 @@ fn rename_project(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
         "UPDATE project_files SET project_id = ?2 WHERE project_id = ?1",
         params![from, to],
     )?;
+    tx.execute(
+        "UPDATE session_project_access SET project_id = ?2 WHERE project_id = ?1",
+        params![from, to],
+    )?;
+    move_shortcuts(tx, from, to)
+}
+
+/// Shortcuts that show `from` show `to` instead. One that would be the second active shortcut
+/// of a repository to the same folder of `to` goes: the repository already has it.
+fn move_shortcuts(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE OR IGNORE project_shortcuts SET source_project_id = ?2
+         WHERE source_project_id = ?1",
+        params![from, to],
+    )?;
+    tx.execute(
+        "DELETE FROM project_shortcuts WHERE source_project_id = ?1",
+        [from],
+    )?;
     Ok(())
 }
 
@@ -206,6 +225,19 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     tx.execute(
         "UPDATE project_repositories SET project_id = ?2 WHERE project_id = ?1",
         params![from, to],
+    )?;
+    // What sessions read and wrote moves too. A row `to` already has stays as it is, and the
+    // delete below takes the one left on `from`.
+    tx.execute(
+        "UPDATE OR IGNORE session_project_access SET project_id = ?2 WHERE project_id = ?1",
+        params![from, to],
+    )?;
+    move_shortcuts(tx, from, to)?;
+    // A shortcut shows another project, never the repository's own.
+    tx.execute(
+        "DELETE FROM project_shortcuts WHERE source_project_id = ?1 AND repository_id IN
+           (SELECT repository_id FROM project_repositories WHERE project_id = ?1)",
+        [to],
     )?;
     tx.execute("DELETE FROM projects WHERE id = ?1", [from])?;
     Ok(())
@@ -755,7 +787,7 @@ pub(crate) fn save_shortcuts(
     repository: &str,
     all: &[api::project::ShortcutView],
 ) -> Result<()> {
-    let mut keep = Vec::new();
+    let mut listed = Vec::new();
     for s in all {
         let status = s.status.known().ok_or_else(|| {
             StoreError::Refused(Refusal::with_message(
@@ -766,6 +798,29 @@ pub(crate) fn save_shortcuts(
                 ),
             ))
         })?;
+        listed.push((s, status));
+    }
+    // What the list no longer has goes first, then the removed ones, then the rest: a shortcut
+    // made again has a new id and the same repository, project and folder as the one it
+    // replaces, and only one of them may be active at a time.
+    // A removed one stays, so a later stale answer that still lists it can't make it again.
+    let ids: Vec<String> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id FROM project_shortcuts WHERE repository_id = ?1 AND state <> ?2",
+        )?;
+        stmt.query_map(params![repository, ShortcutState::Removed.as_str()], |r| {
+            r.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    for id in ids
+        .iter()
+        .filter(|id| !listed.iter().any(|(s, _)| s.id.as_str() == id.as_str()))
+    {
+        tx.execute("DELETE FROM project_shortcuts WHERE id = ?1", [id])?;
+    }
+    listed.sort_by_key(|(_, status)| *status != ShortcutStatus::Removed);
+    for (s, status) in listed {
         let state = if status == ShortcutStatus::Removed {
             ShortcutState::Removed
         } else {
@@ -794,19 +849,6 @@ pub(crate) fn save_shortcuts(
                 ShortcutState::Removed.as_str(),
             ],
         )?;
-        keep.push(s.id.as_str().to_owned());
-    }
-    // A removed one stays, so a later stale answer that still lists it can't make it again.
-    let mut stmt = tx.prepare_cached(
-        "SELECT id FROM project_shortcuts WHERE repository_id = ?1 AND state <> ?2",
-    )?;
-    let ids: Vec<String> = stmt
-        .query_map(params![repository, ShortcutState::Removed.as_str()], |r| {
-            r.get(0)
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    for id in ids.iter().filter(|id| !keep.contains(id)) {
-        tx.execute("DELETE FROM project_shortcuts WHERE id = ?1", [id])?;
     }
     Ok(())
 }
@@ -856,6 +898,116 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(s.project_repositories("p-mine").unwrap(), vec![r.id]);
+    }
+
+    fn other_repo(s: &mut crate::Store, name: &str) -> crate::RepositoryRow {
+        s.ensure_repository(
+            &crate::RepositorySpec {
+                root_key: format!("path:/work/{name}"),
+                name: name.into(),
+            },
+            T0,
+        )
+        .unwrap()
+    }
+
+    /// A project takes the team's id when it joins. The files a session read name the project
+    /// too, with a foreign key: left on the old id, the commit failed and the project stayed
+    /// `joining`. A shortcut that shows the project names it as well.
+    #[test]
+    fn a_project_that_takes_another_id_keeps_what_sessions_read_and_its_shortcuts() {
+        use crate::sessions::tests::event;
+        use rules::session::HookEvent;
+        let mut s = store();
+        let r = repo(&mut s);
+        let mine = s.ensure_project(&r.id, &folder, "p-mine", T0).unwrap();
+        let session = s
+            .apply_event(&event(HookEvent::Start, 1), T0)
+            .unwrap()
+            .session
+            .unwrap();
+        s.record_session_access(&session.id, &mine.id, "a.md", "read", "tool", T0)
+            .unwrap();
+        let web = other_repo(&mut s, "web");
+        s.put_shortcut("sc-1", &web.id, &mine.id, "design/")
+            .unwrap();
+
+        // No project has the team's id yet: this one takes it.
+        s.adopt_project(&mine.id, "p-team").unwrap();
+        let read = s.session_access(&session.id).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(
+            (read[0].project_id.as_str(), read[0].path.as_str()),
+            ("p-team", "a.md")
+        );
+        assert_eq!(s.shortcuts(&web.id).unwrap()[0].source_project_id, "p-team");
+
+        // A project with the next id is already here: this one goes into it.
+        s.create_project("p-next", "next", "next").unwrap();
+        s.record_session_access(&session.id, "p-next", "a.md", "read", "tool", T0)
+            .unwrap();
+        s.record_session_access(&session.id, "p-team", "b.md", "write", "tool", T0)
+            .unwrap();
+        s.adopt_project("p-team", "p-next").unwrap();
+        let mut read: Vec<(String, String)> = s
+            .session_access(&session.id)
+            .unwrap()
+            .into_iter()
+            .map(|a| (a.project_id, a.path))
+            .collect();
+        read.sort();
+        assert_eq!(
+            read,
+            [
+                ("p-next".to_owned(), "a.md".to_owned()),
+                ("p-next".to_owned(), "b.md".to_owned())
+            ]
+        );
+        assert_eq!(s.shortcuts(&web.id).unwrap()[0].source_project_id, "p-next");
+    }
+
+    /// The team's list of shortcuts replaces this machine's copy. One made again has a new id
+    /// and the same repository, project and folder as the one it replaces: the old one goes
+    /// first, or the index that allows one active shortcut of a kind refuses the new one.
+    #[test]
+    fn a_shortcut_made_again_under_a_new_id_replaces_the_old_one() {
+        use rules::project::ShortcutStatus;
+        let mut s = store();
+        let r = repo(&mut s);
+        let shortcut = |id: &str, status| {
+            let mut v = api::examples::shortcut(status);
+            v.id = api::common::ShortcutId::new(id);
+            v
+        };
+        s.save_shortcuts(&r.id, &[shortcut("sc-old", ShortcutStatus::Active)])
+            .unwrap();
+        // The old one is gone from the list.
+        s.save_shortcuts(&r.id, &[shortcut("sc-new", ShortcutStatus::Active)])
+            .unwrap();
+        let ids: Vec<String> = s
+            .shortcuts(&r.id)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+        assert_eq!(ids, ["sc-new"]);
+        // The old one is still listed, as removed, after the new one.
+        s.save_shortcuts(
+            &r.id,
+            &[
+                shortcut("sc-newer", ShortcutStatus::Active),
+                shortcut("sc-new", ShortcutStatus::Removed),
+            ],
+        )
+        .unwrap();
+        let active: Vec<String> = s
+            .shortcuts(&r.id)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.status == ShortcutStatus::Active)
+            .map(|x| x.id)
+            .collect();
+        assert_eq!(active, ["sc-newer"]);
     }
 
     #[test]
