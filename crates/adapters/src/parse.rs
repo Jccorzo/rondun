@@ -116,6 +116,7 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
         title: None,
         prompt: None,
         pause: None,
+        limit_phrase: None,
         ran_shell: false,
         attended: None,
         source: text(&v, &["source"]).map(str::to_string),
@@ -137,6 +138,9 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
     match event {
         Ok(e) => {
             ev.event = e;
+            if e == HookEvent::TurnFailed && ev.pause == Some(PauseReason::RateLimit) {
+                ev.limit_phrase = limit_phrase(&v);
+            }
             Parsed::Event(Box::new(ev))
         }
         Err(why) => Parsed::Ignored(why),
@@ -358,6 +362,33 @@ fn cursor(name: &str, v: &Value, env: Env<'_>, ev: &mut Event) -> Result<HookEve
         "sessionEnd" => Ok(HookEvent::End),
         _ => Err("an event rondun doesn't use"),
     }
+}
+
+/// How much of each text is searched for a reset time: a limit's message says it early, and the
+/// hook stays inside its time budget whatever a tool sends.
+const LIMIT_TEXT_MAX: usize = 8 * 1024;
+
+/// The words that say when a usage limit resets, from the texts a failed turn carries (Claude
+/// Code's and Grok Build's `error_details` and last message, Codex's and Antigravity's
+/// `error`). Only those words are kept.
+fn limit_phrase(v: &Value) -> Option<String> {
+    [
+        "error_details",
+        "errorDetails",
+        "error",
+        "last_assistant_message",
+        "lastAssistantMessage",
+    ]
+    .iter()
+    .filter_map(|k| text(v, &[k]))
+    .find_map(|t| {
+        let mut end = t.len().min(LIMIT_TEXT_MAX);
+        while !t.is_char_boundary(end) {
+            end -= 1;
+        }
+        rules::stop::reset_phrase(&t[..end])
+    })
+    .map(str::to_owned)
 }
 
 /// Why a turn stopped, from an error's text: a usage limit, billing, or anything else.

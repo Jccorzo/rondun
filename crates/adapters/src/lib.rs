@@ -77,6 +77,10 @@ pub struct Event {
     pub prompt: Option<String>,
     /// For a failed turn: why, as far as the tool says. Unknown reasons are `error`.
     pub pause: Option<PauseReason>,
+    /// For a turn that failed on a usage limit: only the words of the tool's message that say
+    /// when the limit resets (`rules::stop::reset_phrase`), such as "resets at 6pm". The time
+    /// is read from them where the event is recorded; the rest of the message is not kept.
+    pub limit_phrase: Option<String>,
     /// A shell command ran: files may have changed without an edit event.
     pub ran_shell: bool,
     /// Whether a person is there to answer. `None` when the tool doesn't say.

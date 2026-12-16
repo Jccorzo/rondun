@@ -57,6 +57,7 @@ fn every_sample_parses_as_it_expects() {
             ev.turn.as_deref().filter(|_| want.get("turn").is_some()),
         );
         opt("pause", ev.pause.map(|p| p.as_str()));
+        opt("limit_phrase", ev.limit_phrase.as_deref());
         if let Some(a) = want.get("attended") {
             assert_eq!(
                 ev.attended.map(Value::from).unwrap_or(Value::Null),
@@ -472,4 +473,66 @@ fn antigravity_captures_title_on_later_invocations_too() {
     };
     assert_eq!(ev.event, HookEvent::AfterTools);
     assert_eq!(ev.title.as_deref(), Some("Fix the popover layering bug"));
+}
+
+/// A turn that failed on a usage limit keeps only the words that say when it resets, from
+/// whichever text says it; a turn that failed for another reason keeps none. The texts here are
+/// the shapes reported for each tool, not seen on a real limit.
+#[test]
+fn a_limit_keeps_only_the_words_about_its_reset() {
+    let claude = |details: &str, last: &str| {
+        let input = json!({
+            "session_id": "s1",
+            "cwd": "/Users/someone/work/shop",
+            "hook_event_name": "StopFailure",
+            "error": "rate_limit",
+            "error_details": details,
+            "last_assistant_message": last,
+        });
+        let Parsed::Event(ev) = parse(
+            Agent::ClaudeCode,
+            "StopFailure",
+            input.to_string().as_bytes(),
+            Env(&[]),
+        ) else {
+            panic!("an event")
+        };
+        ev.limit_phrase
+    };
+    assert_eq!(
+        claude(
+            "429 Too Many Requests",
+            "Claude usage limit reached. Your limit resets at 6pm (Europe/Madrid)."
+        )
+        .as_deref(),
+        Some("resets at 6pm (Europe/Madrid)")
+    );
+    assert_eq!(
+        claude("You've hit your limit · resets 6pm", "").as_deref(),
+        Some("resets 6pm")
+    );
+    assert_eq!(claude("429 Too Many Requests", "API Error"), None);
+
+    // Billing and other errors keep nothing, even with words that look like a time.
+    let input = json!({
+        "session_id": "s1",
+        "cwd": "/Users/someone/work/shop",
+        "hook_event_name": "StopFailure",
+        "error": "billing_error",
+        "error_details": "Your credit balance is too low. It resets at 6pm.",
+    });
+    let Parsed::Event(ev) = parse(
+        Agent::ClaudeCode,
+        "StopFailure",
+        input.to_string().as_bytes(),
+        Env(&[]),
+    ) else {
+        panic!("an event")
+    };
+    assert_eq!(ev.pause, Some(PauseReason::Billing));
+    assert_eq!(ev.limit_phrase, None);
+
+    // A very long message is searched only at its start.
+    let long = format!("{} resets 6pm", "x".repeat(20_000));
+    assert_eq!(claude(&long, ""), None);
 }
