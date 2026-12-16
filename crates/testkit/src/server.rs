@@ -141,6 +141,12 @@ impl FakeServer {
         self.reachable.store(on, Ordering::SeqCst);
     }
 
+    /// The next batch applies nothing: each change it carries is answered with `status` and no
+    /// error, and is not remembered, so it is applied when it is sent again.
+    pub fn answer_changes_once(&self, status: u16) {
+        self.with(|w| w.change_status_once = Some(status));
+    }
+
     fn with<T>(&self, f: impl FnOnce(&mut World) -> T) -> T {
         f(&mut self.world.lock().expect("world lock"))
     }
@@ -469,6 +475,8 @@ struct World {
     bucket: HashMap<String, Vec<u8>>,
     /// The answer to each change, by machine and change id.
     changes: HashMap<(MachineId, ChangeId), ChangeResult>,
+    /// Set by [`FakeServer::answer_changes_once`].
+    change_status_once: Option<u16>,
     counts: HashMap<String, usize>,
     /// Projects and their files.
     files: files::Files,
@@ -536,6 +544,7 @@ impl World {
             checkpoints: BTreeMap::new(),
             bucket: HashMap::new(),
             changes: HashMap::new(),
+            change_status_once: None,
             counts: HashMap::new(),
             files: files::Files::default(),
             bodies: Vec::new(),
@@ -1392,6 +1401,24 @@ fn batch(
 ) -> Answer {
     if req.changes.len() > BATCH_MAX || req.machine != caller.machine {
         return refusal(Refusal::new(Code::BadInput));
+    }
+    if let Some(status) = w.change_status_once.take() {
+        let results = req
+            .changes
+            .iter()
+            .map(|change| ChangeResult {
+                id: change.id.clone(),
+                status,
+                error: None,
+            })
+            .collect();
+        return (
+            200,
+            json(&BatchAnswer {
+                server_time: now.into(),
+                results,
+            }),
+        );
     }
     let mut results = Vec::new();
     for change in req.changes {
