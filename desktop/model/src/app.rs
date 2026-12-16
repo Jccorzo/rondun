@@ -1802,6 +1802,7 @@ impl AppModel {
                 }
                 if self.files.history.is_some() {
                     self.read_versions(&mut out, now);
+                    self.read_content(&mut out, now);
                 }
                 let repos: Vec<RepositoryId> = self.boards.keys().cloned().collect();
                 for r in repos {
@@ -2303,7 +2304,9 @@ impl AppModel {
                     .as_ref()
                     .is_some_and(|h| h.project == project)
                 {
+                    // The open file's text changes with its history: read both.
                     self.read_versions(&mut out, now);
+                    self.read_content(&mut out, now);
                 }
             }
             Msg::OpenProject { project, now } => {

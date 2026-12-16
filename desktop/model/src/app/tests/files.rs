@@ -736,3 +736,89 @@ fn markdown_detection_fullscreen_and_format_toggle_work() {
     m.update(Msg::SetFileFullScreen(false));
     assert!(!files_props(&m).open.unwrap().history.unwrap().full_screen);
 }
+
+/// A model with project p1 open and its file f-0 open in the inspector, text and history shown.
+fn with_open_file() -> AppModel {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    let out = m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/files"),
+        files_of("p1", &[("plans/rollout.md", "synced")]),
+    );
+    let out = m.update(Msg::OpenFileHistory {
+        project: api::ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f-0"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/f-0/versions"),
+        testkit::example("local.file_versions"),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/f-0/content"),
+        content_of("- [ ] one"),
+    );
+    m
+}
+
+/// The text of file f-0, as the core answers a read of it.
+fn content_of(text: &str) -> Value {
+    json!({
+        "server_time": T0.0,
+        "file": files_of("p1", &[("plans/rollout.md", "synced")])["files"][0],
+        "text": text,
+        "size": text.len(),
+    })
+}
+
+fn open_text(m: &AppModel) -> Option<String> {
+    m.files
+        .history
+        .as_ref()
+        .and_then(|h| h.content.data())
+        .and_then(|c| c.text.clone())
+}
+
+#[test]
+fn a_files_event_reads_the_open_files_text_again() {
+    let mut m = with_open_file();
+    assert_eq!(open_text(&m).as_deref(), Some("- [ ] one"));
+    // An agent ticks the step; the core says the project's files changed.
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    ask_for(&out, "/f-0/versions");
+    let read = ask_for(&out, "/f-0/content");
+    // The old text stays on screen until the new one arrives.
+    assert_eq!(open_text(&m).as_deref(), Some("- [ ] one"));
+    answer(&mut m, &read, content_of("- [x] one"));
+    assert_eq!(open_text(&m).as_deref(), Some("- [x] one"));
+    // Another project's change reads nothing of this file.
+    let other = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p2"),
+        now: T0,
+    });
+    assert!(asks(&other).iter().all(|a| !a.path.contains("/f-0/")));
+}
+
+#[test]
+fn the_open_files_text_is_read_again_when_the_core_is_back() {
+    let mut m = with_open_file();
+    m.update(Msg::Disconnected { now: T0 });
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    ask_for(&out, "/f-0/versions");
+    let read = ask_for(&out, "/f-0/content");
+    answer(&mut m, &read, content_of("- [x] one"));
+    assert_eq!(open_text(&m).as_deref(), Some("- [x] one"));
+}
