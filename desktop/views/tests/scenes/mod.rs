@@ -905,6 +905,28 @@ pub fn now_wide_mine() -> Scene {
     s
 }
 
+/// The session that waits for Ana's next message, selected in a wide window: its card and its
+/// pane each offer "Ask Antigravity to review", with the number of its key.
+pub fn now_ask_review() -> Scene {
+    let mut s = now();
+    s.wide = true;
+    s.send(Msg::SelectSession(api::SessionId::new(WAITING)));
+    s
+}
+
+/// [`now_ask_review`] after the review could not start: the card and the pane say why.
+pub fn now_ask_review_refused() -> Scene {
+    let mut s = now_ask_review();
+    s.model.review_error = Some((
+        api::SessionId::new(WAITING),
+        "Antigravity was not found on this computer.".into(),
+    ));
+    s
+}
+
+/// The session of the demo that waits for Ana's next message.
+pub const WAITING: &str = "5e55a1c0-0000-4000-8000-0000000000a5";
+
 /// [`now_wide_mine`] with the files the selected session changed: each with the lines added
 /// and removed at its checkpoint, a binary file without, and a file only the checkpoint lists.
 pub fn now_changed() -> Scene {
@@ -1414,6 +1436,8 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-cards", now_cards()),
         ("now-wide", now_wide()),
         ("now-wide-mine", now_wide_mine()),
+        ("now-ask-review", now_ask_review()),
+        ("now-ask-review-refused", now_ask_review_refused()),
         ("now-aside", now_aside()),
         ("now-aside-shown", now_aside_shown()),
         ("now-sharing", now_sharing()),

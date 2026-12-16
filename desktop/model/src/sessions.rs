@@ -7,7 +7,9 @@
 use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
-use rules::attention::{AsideWord, Card, Dot, aside_count, word_dot};
+use rules::attention::{
+    AsideWord, Card, Dot, ReviewSpot, aside_count, offers_review, review_label, reviewers, word_dot,
+};
 use rules::project_file::{CopyAnswer, PlanApproval, plan_approval, two_versions_text};
 use rules::session::Agent;
 use rules::stop::{limit_reset_line, wait_until_label};
@@ -295,6 +297,11 @@ pub struct SelectedProps {
     pub hand_over: Vec<AnswerProps>,
     /// What the next agent gets, or why there is no hand over.
     pub hand_over_note: String,
+    /// "Ask <provider> to review", for a session of your own that waits for you or stopped,
+    /// numbered after the selected card's buttons (the same number when the card has it too).
+    pub review: Vec<AnswerProps>,
+    /// Why the last review asked for did not start.
+    pub review_note: Option<String>,
 }
 
 /// One session in the list of agents of the left panel.
@@ -677,6 +684,11 @@ impl AppModel {
                         .collect()
                 }
             }
+            Some(Card::YourTurn) => {
+                let mut v = vec![open("Open")];
+                v.extend(self.review_answers(r, e.card, ReviewSpot::Card));
+                v
+            }
             Some(Card::PlanToApprove) => {
                 let mut v = Vec::new();
                 if let Some(p) = &e.plan {
@@ -701,6 +713,43 @@ impl AppModel {
             answers.push(open("Open"));
         }
         answers
+    }
+
+    /// "Ask <provider> to review" for a session whose card is `card`, at `spot`: one button per
+    /// provider ready here that is not the session's own (`rules::attention`). The keys are set
+    /// where the buttons are drawn.
+    fn review_answers(&self, r: &Row, card: Option<Card>, spot: ReviewSpot) -> Vec<AnswerProps> {
+        if r.person.is_some() || !offers_review(card, spot) {
+            return Vec::new();
+        }
+        let own = r.session_view.agent.known();
+        reviewers(own, self.continue_tools(own))
+            .into_iter()
+            .take(MAX_PROVIDERS)
+            .map(|a| AnswerProps {
+                id: match spot {
+                    ReviewSpot::Card => format!("review-{}-{}", a.as_str(), r.session.0),
+                    ReviewSpot::Pane => format!("pane-review-{}", a.as_str()),
+                },
+                label: review_label(a),
+                key: String::new(),
+                primary: false,
+                agent_word: Some(a.as_str().into()),
+                action: Action::AskReview {
+                    session: r.session.0.clone(),
+                    tool: a.as_str().into(),
+                },
+                enabled: self.review_busy.is_none() && self.connection.may_write(),
+            })
+            .collect()
+    }
+
+    /// Why the last review asked for this session did not start.
+    fn review_error_of(&self, session: &api::SessionId) -> Option<String> {
+        self.review_error
+            .as_ref()
+            .filter(|(s, _)| s == session)
+            .map(|(_, e)| e.clone())
     }
 
     /// The sentence of a session's card.
@@ -877,7 +926,7 @@ impl AppModel {
                         .map(|at| limit_reset_line(at.into(), now, self.offset.0)),
                     bar: self.bar(r),
                     answers,
-                    note: None,
+                    note: self.review_error_of(&r.session),
                     aside: None,
                     selected: selected(&r.session),
                     keys: false,
@@ -1156,6 +1205,11 @@ impl AppModel {
                 Vec::new()
             },
         });
+        let selected = self.selected_props(rows, teams, now).map(|mut sel| {
+            let card = groups.iter().flat_map(|g| &g.cards).find(|c| c.selected);
+            number_pane_reviews(&mut sel.review, card);
+            sel
+        });
         SessionsScreen {
             aside,
             undo: self.undo_line_props(now),
@@ -1166,7 +1220,7 @@ impl AppModel {
             }),
             pills,
             groups,
-            selected: self.selected_props(rows, teams, now),
+            selected,
             has_teammates: teams,
         }
     }
@@ -1270,6 +1324,12 @@ impl AppModel {
         } else {
             "No other provider is connected to hand this session over to.".into()
         };
+        let card = self
+            .all_entries(rows)
+            .into_iter()
+            .find(|e| e.row.as_ref().is_some_and(|x| x.session == r.session))
+            .and_then(|e| e.card);
+        let review = self.review_answers(r, card, ReviewSpot::Pane);
         let who = Self::who(r, teams);
         Some(SelectedProps {
             session: r.session.0.clone(),
@@ -1296,6 +1356,8 @@ impl AppModel {
             saved,
             hand_over,
             hand_over_note,
+            review,
+            review_note: self.review_error_of(&r.session),
         })
     }
 
@@ -1363,6 +1425,41 @@ impl AppModel {
                 .collect(),
         }
     }
+}
+
+/// Numbers the review buttons of the selected session's pane for the keys: the number of the
+/// selected card's button that does the same, else the numbers after the card's buttons, in
+/// the order [`pane_buttons`] presses them.
+fn number_pane_reviews(review: &mut [AnswerProps], card: Option<&CardProps>) {
+    let on_card: Vec<&AnswerProps> = card
+        .map(|c| c.answers.iter().chain(&c.aside).collect())
+        .unwrap_or_default();
+    let mut next = on_card.len();
+    for a in review.iter_mut() {
+        a.key = match on_card.iter().find(|b| b.action == a.action) {
+            Some(b) => b.key.clone(),
+            None => {
+                next += 1;
+                next.to_string()
+            }
+        };
+    }
+}
+
+/// The buttons the number keys press while `card` is selected: its answers, its quiet button,
+/// then the review buttons of the pane that the card does not have.
+pub(crate) fn pane_buttons(card: CardProps, pane: Option<SelectedProps>) -> Vec<AnswerProps> {
+    let extra: Vec<AnswerProps> = pane
+        .map(|p| p.review)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| !card.answers.iter().any(|b| b.action == a.action))
+        .collect();
+    card.answers
+        .into_iter()
+        .chain(card.aside)
+        .chain(extra)
+        .collect()
 }
 
 fn is_open(a: &Action) -> bool {

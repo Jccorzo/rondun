@@ -62,6 +62,11 @@ pub enum Action {
         session: String,
         tool: Option<String>,
     },
+    /// "Ask <provider> to review": a session id and the provider's word.
+    AskReview {
+        session: String,
+        tool: String,
+    },
     /// "Pause and save" on a session's loop warning.
     PauseAndSave(String),
     /// "Dismiss" on a session's loop warning.
@@ -310,6 +315,11 @@ impl Action {
                     Some(w) => Some(Agent::parse(&w)?),
                     None => None,
                 },
+                now,
+            },
+            Action::AskReview { session, tool } => Msg::AskReview {
+                session: api::SessionId::new(session),
+                tool: Agent::parse(&tool)?,
                 now,
             },
             Action::PauseAndSave(session) => Msg::PauseAndSave {

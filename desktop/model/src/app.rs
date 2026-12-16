@@ -11,9 +11,10 @@ use api::error::{Current, ErrorBody};
 use api::feed::{FeedKind, POLL_EVERY_MS};
 use api::local::{
     ContinueStart, ContinueStarted, LocalFileCreate, LocalFileMove, LocalLedger, LocalRepository,
-    LocalRepositoryAdd, LocalRepositoryJoin, LocalSessionPlan, LocalSessionWorkspace,
-    LocalSessionsSummary, LocalStops, MachineSettings, MachineSettingsChange, RepositoriesAnswer,
-    ScanRepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView,
+    LocalRepositoryAdd, LocalRepositoryJoin, LocalReviewStart, LocalReviewStarted,
+    LocalSessionPlan, LocalSessionWorkspace, LocalSessionsSummary, LocalStops, MachineSettings,
+    MachineSettingsChange, RepositoriesAnswer, ScanRepositoriesAnswer, SetupApply,
+    SetupPreviewRequest, SetupPreviewView,
 };
 use api::project::{
     FolderDecision, FollowSet, LocalFileContent, LocalFileRestore, LocalFileVersions,
@@ -218,6 +219,8 @@ pub enum Target {
     MachineSettingsChange,
     /// One-click fenced handover (`POST /v0/local/continue/start`).
     ContinueStart,
+    /// Another provider asked to review a session (`POST /v0/local/review/start`).
+    ReviewStart(SessionId),
     /// A card put aside or brought back (`local_card_aside`, `local_card_back`).
     CardAside,
 }
@@ -368,6 +371,13 @@ pub enum Msg {
     QuickContinue {
         session: SessionId,
         tool: Option<Agent>,
+        now: Millis,
+    },
+    /// "Ask <provider> to review" on a your-turn card or in a session's pane. It starts at once,
+    /// with no undo: nothing of the session moves.
+    AskReview {
+        session: SessionId,
+        tool: Agent,
         now: Millis,
     },
     /// The app opened (or attempted to open) Terminal for the current handover.
@@ -894,6 +904,10 @@ pub struct AppModel {
     /// asked after the answer. Busy until that read shows the move.
     pub loop_busy: BTreeMap<SessionId, Option<u64>>,
     pub loop_error: Option<(SessionId, String)>,
+    /// A review asked for (`local_review_start`), until the core answers. One at a time.
+    pub review_busy: Option<SessionId>,
+    /// Why the last review asked for did not start, by session.
+    pub review_error: Option<(SessionId, String)>,
     /// A grade sent: `None` until the core answers, then the ledger read asked after it.
     pub grade_busy: Option<(api::TakeoverId, Option<u64>)>,
     pub grade_error: Option<String>,
@@ -971,6 +985,8 @@ impl AppModel {
             ledger: Load::Idle,
             loop_busy: BTreeMap::new(),
             loop_error: None,
+            review_busy: None,
+            review_error: None,
             grade_busy: None,
             grade_error: None,
             machine_settings: Load::Idle,
@@ -2357,6 +2373,24 @@ impl AppModel {
                 }
                 if let Some(t) = tool {
                     self.start_local_continue(&mut out, Some(t), now);
+                }
+            }
+            Msg::AskReview { session, tool, now } => {
+                self.now = now;
+                if self.connection.may_write() && self.review_busy.is_none() {
+                    self.review_error = None;
+                    self.review_busy = Some(session.clone());
+                    let body = LocalReviewStart {
+                        session: session.clone(),
+                        with: tool.into(),
+                    };
+                    self.ask(
+                        &mut out,
+                        Target::ReviewStart(session),
+                        "local_review_start",
+                        &[],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
                 }
             }
             Msg::TerminalOpened => {
@@ -4295,6 +4329,16 @@ impl AppModel {
                         }
                         self.settings_save_error = Some(f.message);
                     }
+                }
+            }
+            Target::ReviewStart(session) => {
+                self.review_busy = None;
+                match parse::<LocalReviewStarted>(result) {
+                    Ok(started) => out.push(Out::OpenTerminal {
+                        folder: started.folder,
+                        command: started.command,
+                    }),
+                    Err((f, _)) => self.review_error = Some((session, f.message)),
                 }
             }
             Target::ContinueStart => match parse::<ContinueStarted>(result) {

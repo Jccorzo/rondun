@@ -460,11 +460,16 @@ impl AppModel {
                 (None, None) => return,
             },
             SessionsKey::Number(n) => {
-                let Some(card) = self.selected_card(now) else {
+                let p = self.now_props(now);
+                let Some(card) = p
+                    .groups
+                    .into_iter()
+                    .flat_map(|g| g.cards)
+                    .find(|c| c.selected)
+                else {
                     return;
                 };
-                let buttons: Vec<AnswerProps> =
-                    card.answers.into_iter().chain(card.aside).collect();
+                let buttons: Vec<AnswerProps> = crate::sessions::pane_buttons(card, p.selected);
                 let Some(a) = usize::from(n)
                     .checked_sub(1)
                     .and_then(|i| buttons.into_iter().nth(i))

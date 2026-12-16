@@ -386,6 +386,68 @@ fn now_wide_mine() {
     check("now-wide-mine", scenes::now_wide_mine(), &[]);
 }
 
+/// The session that waits for its next message offers a review by another provider, on its
+/// card and in its pane, with the same key.
+fn now_ask_review() {
+    let scene = scenes::now_ask_review();
+    let p = scene.model.now_props(scene.now);
+    let pane = p
+        .selected
+        .as_ref()
+        .expect("the waiting session is selected");
+    assert_eq!(pane.session, scenes::WAITING);
+    let card = p
+        .groups
+        .iter()
+        .flat_map(|g| &g.cards)
+        .find(|c| c.selected)
+        .expect("its card is selected");
+    let on_card: Vec<_> = card
+        .answers
+        .iter()
+        .map(|a| (a.key.as_str(), a.label.as_str()))
+        .collect();
+    assert_eq!(on_card, [("1", "Open"), ("2", "Ask Antigravity to review")]);
+    assert_eq!(pane.review.len(), 1);
+    assert_eq!(pane.review[0].key, "2");
+    let mut cx = context();
+    let window = open(&mut cx, &scene);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        shoot(&mut cx, window, "now-ask-review", mode);
+    }
+    cx.update_window(window, |_, window, _| {
+        // One on the card, one in the pane.
+        assert_eq!(
+            window.find_all_by_label("Ask Antigravity to review").len(),
+            2
+        );
+        assert!(window.try_find("answer-pane-review-antigravity").is_some());
+    })
+    .unwrap();
+}
+
+/// The review could not start: one plain line says why, on the card and in the pane.
+fn now_ask_review_refused() {
+    let said = "Antigravity was not found on this computer.";
+    let scene = scenes::now_ask_review_refused();
+    let p = scene.model.now_props(scene.now);
+    assert_eq!(p.selected.unwrap().review_note.as_deref(), Some(said));
+    let mut cx = context();
+    let window = open(&mut cx, &scene);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        shoot(&mut cx, window, "now-ask-review-refused", mode);
+    }
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("pane-review-note").is_some());
+        assert!(
+            window
+                .try_find(format!("card-note-{}", scenes::WAITING))
+                .is_some()
+        );
+    })
+    .unwrap();
+}
+
 /// Clear on the session that waits: it leaves the list and the counts, and Undo shows.
 fn now_aside() {
     let scene = scenes::now_aside();
@@ -1172,6 +1234,8 @@ const TESTS: &[(&str, fn())] = &[
     ("now_cards", now_cards),
     ("now_wide", now_wide),
     ("now_wide_mine", now_wide_mine),
+    ("now_ask_review", now_ask_review),
+    ("now_ask_review_refused", now_ask_review_refused),
     ("now_aside", now_aside),
     ("now_aside_shown", now_aside_shown),
     ("now_sharing", now_sharing),

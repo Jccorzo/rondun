@@ -1115,6 +1115,25 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
                 .text_color(c(pal.ink_3))
                 .child(sel.hand_over_note.clone()),
         )
+        .when(!sel.review.is_empty(), |el| {
+            el.child(pane_heading("Review", pal)).child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(sel.review.iter().map(|a| answer(a, true, pal, on_action))),
+            )
+        })
+        .when_some(sel.review_note.clone(), |el, note| {
+            el.child(
+                div()
+                    .id("pane-review-note")
+                    .test_support()
+                    .pt_2()
+                    .text_size(brand::TEXT_12)
+                    .text_color(c(pal.ink_2))
+                    .child(note),
+            )
+        })
         .into_any_element()
 }
 

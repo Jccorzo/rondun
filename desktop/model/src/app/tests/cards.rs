@@ -494,3 +494,122 @@ fn a_limit_that_resets_on_another_day_says_the_day_and_one_long_past_is_not_noti
     assert!(c.reset.is_none());
     assert!(c.aside.is_none());
 }
+
+/// [`connected`], with the four tools connected on this machine.
+fn with_four_tools(words: &[(&str, &str)]) -> AppModel {
+    let mut m = connected(words);
+    m.tools = Load::Shown(crate::load::Shown {
+        data: serde_json::from_value(super::four_tools("connected")).unwrap(),
+        at: T0,
+        generation: 0,
+    });
+    m
+}
+
+fn labels(answers: &[crate::sessions::AnswerProps]) -> Vec<(String, String)> {
+    answers
+        .iter()
+        .map(|a| (a.key.clone(), a.label.clone()))
+        .collect()
+}
+
+#[test]
+fn a_your_turn_card_and_the_pane_ask_another_provider_to_review() {
+    let mut m = with_four_tools(&[("stopped", "s"), ("waiting", "y")]);
+    let pair = |k: &str, l: &str| (k.to_owned(), l.to_owned());
+    // The your-turn card: Open, then one button per other provider, then Clear.
+    let y = card(&m, "y").unwrap();
+    assert_eq!(
+        labels(&y.answers),
+        [
+            pair("1", "Open"),
+            pair("2", "Ask Antigravity to review"),
+            pair("3", "Ask Codex to review"),
+            pair("4", "Ask Grok Build to review"),
+        ]
+    );
+    assert_eq!(y.aside.unwrap().key, "5");
+    // A stopped card offers to continue, not to review.
+    let s = card(&m, "s").unwrap();
+    assert!(
+        s.answers.iter().all(|a| !a.label.starts_with("Ask")),
+        "{s:?}"
+    );
+    // Its pane does, numbered after the card's buttons.
+    let pane = now(&m).selected.unwrap();
+    assert_eq!(pane.session, "s");
+    let after = s.answers.len() + usize::from(s.aside.is_some());
+    assert_eq!(
+        labels(&pane.review),
+        [
+            pair(&(after + 1).to_string(), "Ask Antigravity to review"),
+            pair(&(after + 2).to_string(), "Ask Codex to review"),
+            pair(&(after + 3).to_string(), "Ask Grok Build to review"),
+        ]
+    );
+    // The key runs it at once: no undo, and nothing else is asked.
+    let out = key(&mut m, SessionsKey::Number(after as u8 + 2));
+    let ask = ask_for(&out, "/local/review/start");
+    assert_eq!(
+        ask.body,
+        Some(json!({"session": "s", "with": "codex"})),
+        "{ask:?}"
+    );
+    assert_eq!(asks(&out).len(), 1);
+    assert!(now(&m).undo.is_none());
+    // While it is asked, the buttons wait.
+    assert!(now(&m).selected.unwrap().review.iter().all(|a| !a.enabled));
+    let out = answer(
+        &mut m,
+        &ask,
+        json!({
+            "script": "/w/shop/.rondun/review/start.sh",
+            "folder": "/w/shop",
+            "command": "sh /w/shop/.rondun/review/start.sh",
+            "file": "reviews/2026-12-16-fix-the-login-page.md"
+        }),
+    );
+    assert!(
+        out.contains(&Out::OpenTerminal {
+            folder: "/w/shop".into(),
+            command: "sh /w/shop/.rondun/review/start.sh".into(),
+        }),
+        "{out:?}"
+    );
+    assert!(now(&m).selected.unwrap().review.iter().all(|a| a.enabled));
+
+    // On the your-turn card, its pane shows the card's own numbers; a refusal says why on both.
+    key(&mut m, SessionsKey::Down);
+    let pane = now(&m).selected.unwrap();
+    assert_eq!(pane.session, "y");
+    assert_eq!(
+        labels(&pane.review),
+        [
+            pair("2", "Ask Antigravity to review"),
+            pair("3", "Ask Codex to review"),
+            pair("4", "Ask Grok Build to review"),
+        ]
+    );
+    let out = key(&mut m, SessionsKey::Number(4));
+    let ask = ask_for(&out, "/local/review/start");
+    assert_eq!(ask.body, Some(json!({"session": "y", "with": "cursor"})));
+    let said = "Grok Build was not found on this computer.";
+    let out = m.update(Msg::Answer {
+        id: ask.id,
+        status: 403,
+        body: json!({"error": {"code": "not_allowed", "message": said}}),
+        now: T0,
+    });
+    assert!(!out.iter().any(|o| matches!(o, Out::OpenTerminal { .. })));
+    assert_eq!(card(&m, "y").unwrap().note.as_deref(), Some(said));
+    assert_eq!(now(&m).selected.unwrap().review_note.as_deref(), Some(said));
+}
+
+#[test]
+fn a_review_is_not_offered_without_another_ready_provider() {
+    // Only Claude Code is connected, and the session is Claude Code's.
+    let m = connected(&[("waiting", "y")]);
+    let y = card(&m, "y").unwrap();
+    assert_eq!(labels(&y.answers), [("1".to_owned(), "Open".to_owned())]);
+    assert!(now(&m).selected.unwrap().review.is_empty());
+}
