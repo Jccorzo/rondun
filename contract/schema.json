@@ -1,4 +1,29 @@
 {
+  "calendar_words": {
+    "months": [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec"
+    ],
+    "weekdays": [
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat",
+      "Sun"
+    ]
+  },
   "contract": "rondun",
   "definitions": {
     "AccountAnswer": {
@@ -14875,6 +14900,83 @@
     "project_file_held",
     "shortcut_status",
     "project_folder"
+  ],
+  "templates": [
+    {
+      "doc": "stop::limit_reset_line, once the reset time has passed",
+      "name": "limit_has_reset",
+      "text": "The limit has reset."
+    },
+    {
+      "doc": "stop::limit_reset_line, later today; {time} is HH:MM on the reader's clock",
+      "name": "limit_resets_today",
+      "text": "The limit resets at {time}."
+    },
+    {
+      "doc": "stop::limit_reset_line, tomorrow on the reader's clock",
+      "name": "limit_resets_tomorrow",
+      "text": "The limit resets tomorrow at {time}."
+    },
+    {
+      "doc": "stop::limit_reset_line, a later day; {day} is reset_day",
+      "name": "limit_resets_on",
+      "text": "The limit resets on {day} at {time}."
+    },
+    {
+      "doc": "stop::wait_until_label, later today",
+      "name": "wait_until_today",
+      "text": "Wait until {time}"
+    },
+    {
+      "doc": "stop::wait_until_label, tomorrow",
+      "name": "wait_until_tomorrow",
+      "text": "Wait until tomorrow {time}"
+    },
+    {
+      "doc": "stop::wait_until_label, a later day; {day} is reset_day",
+      "name": "wait_until_on",
+      "text": "Wait until {day} {time}"
+    },
+    {
+      "doc": "a later day: {weekday} from calendar_words.weekdays (Monday first), {date} the day of the month without a leading zero, {month} from calendar_words.months",
+      "name": "reset_day",
+      "text": "{weekday} {date} {month}"
+    },
+    {
+      "doc": "people::trial_line, two days or more left; {days} is whole days, rounded up",
+      "name": "trial_days_left",
+      "text": "{days} days left in the trial"
+    },
+    {
+      "doc": "people::trial_line, one day or less left",
+      "name": "trial_last_day",
+      "text": "Last day of the trial"
+    },
+    {
+      "doc": "people::trial_line, once the trial ended",
+      "name": "trial_ended",
+      "text": "The cloud trial ended."
+    },
+    {
+      "doc": "people::may_use_cloud for a team; {team} is its name",
+      "name": "cloud_ended_team",
+      "text": "The cloud trial ended for {team}. Work is kept on this machine and sent when the cloud is on again."
+    },
+    {
+      "doc": "moves::moving_line, while a move waits for the server",
+      "name": "moving_to",
+      "text": "Moving to {team}"
+    },
+    {
+      "doc": "attention::team_copy_question, the question of the card team_has_it",
+      "name": "team_copy_question",
+      "text": "Work on it in {team}?"
+    },
+    {
+      "doc": "attention::work_in_team_label, the button of the answer team",
+      "name": "work_in_team",
+      "text": "Work on it in {team}"
+    }
   ],
   "tools": [
     {

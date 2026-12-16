@@ -121,13 +121,19 @@ closed_list! {
 /// person has the repository, the card names the first of them by name; the person can join
 /// another from the repository's menu.
 pub fn team_copy_question(team: &str) -> String {
-    format!("Work on it in {team}?")
+    crate::words::fill(TEAM_COPY_QUESTION, &[("team", team)])
 }
+
+/// The text of [`team_copy_question`].
+pub const TEAM_COPY_QUESTION: &str = "Work on it in {team}?";
 
 /// The button of [`TeamCopyAnswer::Team`]: "Work on it in Acme".
 pub fn work_in_team_label(team: &str) -> String {
-    format!("Work on it in {team}")
+    crate::words::fill(WORK_IN_TEAM, &[("team", team)])
 }
+
+/// The text of [`work_in_team_label`].
+pub const WORK_IN_TEAM: &str = "Work on it in {team}";
 
 closed_list! {
     /// The one dot a session or a card shows on the Sessions screen, in the menu bar and in the

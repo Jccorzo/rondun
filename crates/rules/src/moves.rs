@@ -160,8 +160,11 @@ pub fn move_check(f: &MoveFacts<'_>) -> Result<(), Refusal> {
 /// The line a repository shows while its move waits for the server (its move row is
 /// `UploadState::Pending`): "Moving to Acme". Derived from the row; there is no `Home` for it.
 pub fn moving_line(team: &str) -> String {
-    format!("Moving to {team}")
+    crate::words::fill(MOVING_TO, &[("team", team)])
 }
+
+/// The text of [`moving_line`].
+pub const MOVING_TO: &str = "Moving to {team}";
 
 // ---- What stays the person's own after a move "from now on" ----
 

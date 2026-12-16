@@ -220,6 +220,8 @@ pub fn document() -> Value {
         "version": crate::THIS_VERSION,
         "lists": lists,
         "screen_lists": rules::words::screen_words().iter().map(|l| l.list).collect::<Vec<_>>(),
+        "templates": rules::words::templates().iter().map(|t| json!({"name": t.name, "text": t.text, "doc": t.doc})).collect::<Vec<_>>(),
+        "calendar_words": rules::words::calendar_words().iter().map(|(name, words)| (name.to_string(), json!(words))).collect::<serde_json::Map<_, _>>(),
         "routes": crate::routes::ROUTES,
         "tools": TOOLS,
         "remote_tools": REMOTE_TOOLS,

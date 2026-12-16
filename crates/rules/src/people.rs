@@ -470,12 +470,13 @@ pub fn may_use_cloud(access: CloudAccess, team: Option<&str>) -> Result<(), Refu
         (false, None) => refuse(Code::CloudEnded),
         (false, Some(team)) => Err(Refusal::with_message(
             Code::CloudEnded,
-            format!(
-                "The cloud trial ended for {team}. Work is kept on this machine and sent when the cloud is on again."
-            ),
+            crate::words::fill(CLOUD_ENDED_TEAM, &[("team", team)]),
         )),
     }
 }
+
+/// The sentence of `cloud_ended` for a team ([`may_use_cloud`]).
+pub const CLOUD_ENDED_TEAM: &str = "The cloud trial ended for {team}. Work is kept on this machine and sent when the cloud is on again.";
 
 /// The line about the trial that the Sessions screen and the account show: "12 days left in
 /// the trial", "Last day of the trial", "The cloud trial ended."; `None` when there is nothing
@@ -491,13 +492,15 @@ pub fn trial_line(cloud: Cloud, now: Millis) -> Option<String> {
             Some(if days <= 1 {
                 TRIAL_LAST_DAY.to_owned()
             } else {
-                format!("{days} days left in the trial")
+                crate::words::fill(TRIAL_DAYS_LEFT, &[("days", &days.to_string())])
             })
         }
         (CloudAccess::Trial, None) => None,
     }
 }
 
+/// [`trial_line`] with two days or more left.
+pub const TRIAL_DAYS_LEFT: &str = "{days} days left in the trial";
 /// [`trial_line`] on the trial's last day.
 pub const TRIAL_LAST_DAY: &str = "Last day of the trial";
 /// [`trial_line`] once the trial ended.

@@ -67,46 +67,74 @@ pub fn should_notify(state: StopState, notified_at: Option<Millis>) -> bool {
 
 /// The line on a stopped card once the limit's reset time has passed.
 pub const LIMIT_HAS_RESET: &str = "The limit has reset.";
+/// [`limit_reset_line`] for a reset later today; `{time}` is `HH:MM` on the person's clock.
+pub const LIMIT_RESETS_TODAY: &str = "The limit resets at {time}.";
+/// [`limit_reset_line`] for a reset tomorrow.
+pub const LIMIT_RESETS_TOMORROW: &str = "The limit resets tomorrow at {time}.";
+/// [`limit_reset_line`] for a later day; `{day}` is [`RESET_DAY`].
+pub const LIMIT_RESETS_ON: &str = "The limit resets on {day} at {time}.";
+/// [`wait_until_label`] for a reset later today (its first words are `AsideWord::WaitUntil`).
+pub const WAIT_UNTIL_TODAY: &str = "Wait until {time}";
+/// [`wait_until_label`] for a reset tomorrow.
+pub const WAIT_UNTIL_TOMORROW: &str = "Wait until tomorrow {time}";
+/// [`wait_until_label`] for a later day.
+pub const WAIT_UNTIL_ON: &str = "Wait until {day} {time}";
+/// A later day in the reset words: "Fri 18 Dec". `{weekday}` is one of [`WEEKDAYS`], `{date}`
+/// the day of the month without a leading zero, `{month}` one of [`MONTHS`].
+pub const RESET_DAY: &str = "{weekday} {date} {month}";
+/// The days of the week as the reset words write them, Monday first.
+pub const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/// The months as the reset words write them, January first.
+pub const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
-/// When a limit resets, as the person reads it: "18:00" today, "tomorrow at 09:00", or "on Wed
-/// 23 Dec at 09:00". `offset_minutes`: the person's offset from UTC at `now`.
-fn reset_when(resets_at: Millis, now: Millis, offset_minutes: i32, at: &str) -> String {
-    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
+/// When a limit resets, on the person's clock: today, tomorrow or a later day, with `HH:MM`.
+enum ResetWhen {
+    Today(String),
+    Tomorrow(String),
+    On(String, String),
+}
+
+/// `offset_minutes`: the person's offset from UTC at `now`.
+fn reset_when(resets_at: Millis, now: Millis, offset_minutes: i32) -> ResetWhen {
     let offset = Millis::minutes(i64::from(offset_minutes));
     let day = |t: Millis| (t + offset).0.div_euclid(Millis::DAY.0);
     let local = (resets_at + offset).0.rem_euclid(Millis::DAY.0) / Millis::MINUTE.0;
     let clock = format!("{:02}:{:02}", local / 60, local % 60);
     let (d, n) = (day(resets_at), day(now));
     if d == n {
-        clock
+        ResetWhen::Today(clock)
     } else if d == n + 1 {
-        format!("tomorrow {at}{clock}")
+        ResetWhen::Tomorrow(clock)
     } else {
         let (_, month, date) = reset::civil_from_days(d);
-        format!(
-            "on {} {date} {} {at}{clock}",
-            DAYS[d.rem_euclid(7) as usize],
-            MONTHS[month as usize - 1]
-        )
+        // 1970-01-01, day 0, was a Thursday: Monday-first index 3.
+        let weekday = WEEKDAYS[(d + 3).rem_euclid(7) as usize];
+        let day = crate::words::fill(
+            RESET_DAY,
+            &[
+                ("weekday", weekday),
+                ("date", &date.to_string()),
+                ("month", MONTHS[month as usize - 1]),
+            ],
+        );
+        ResetWhen::On(day, clock)
     }
 }
 
 /// The line on a stopped card that says when its usage limit resets: "The limit resets at
 /// 18:00.", "The limit resets tomorrow at 09:00.", "The limit resets on Wed 23 Dec at 09:00.";
-/// [`LIMIT_HAS_RESET`] once the time has passed.
+/// [`LIMIT_HAS_RESET`] once the time has passed. The templates are in the generated lists
+/// (`words::templates`), so the web writes the same words.
 pub fn limit_reset_line(resets_at: Millis, now: Millis, offset_minutes: i32) -> String {
     if !resets_at.is_after(now) {
         return LIMIT_HAS_RESET.to_owned();
     }
-    let when = reset_when(resets_at, now, offset_minutes, "at ");
-    if when.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("The limit resets at {when}.")
-    } else {
-        format!("The limit resets {when}.")
-    }
+    when_words(
+        reset_when(resets_at, now, offset_minutes),
+        [LIMIT_RESETS_TODAY, LIMIT_RESETS_TOMORROW, LIMIT_RESETS_ON],
+    )
 }
 
 /// The button that puts a stopped card aside until its limit resets: "Wait until 18:00", "Wait
@@ -115,12 +143,19 @@ pub fn wait_until_label(resets_at: Millis, now: Millis, offset_minutes: i32) -> 
     if !resets_at.is_after(now) {
         return None;
     }
-    let when = reset_when(resets_at, now, offset_minutes, "");
-    let when = when.strip_prefix("on ").unwrap_or(&when);
-    Some(format!(
-        "{} {when}",
-        crate::ClosedList::label(crate::attention::AsideWord::WaitUntil)
+    Some(when_words(
+        reset_when(resets_at, now, offset_minutes),
+        [WAIT_UNTIL_TODAY, WAIT_UNTIL_TOMORROW, WAIT_UNTIL_ON],
     ))
+}
+
+fn when_words(when: ResetWhen, [today, tomorrow, on]: [&str; 3]) -> String {
+    use crate::words::fill;
+    match when {
+        ResetWhen::Today(time) => fill(today, &[("time", &time)]),
+        ResetWhen::Tomorrow(time) => fill(tomorrow, &[("time", &time)]),
+        ResetWhen::On(day, time) => fill(on, &[("day", &day), ("time", &time)]),
+    }
 }
 
 #[cfg(test)]
@@ -164,6 +199,14 @@ mod tests {
             limit_reset_line(now + Millis::minutes(390), now, 60),
             "The limit resets tomorrow at 00:30."
         );
+        // Every day of a week, in its own words.
+        let days: Vec<String> = (2..9)
+            .map(|d| limit_reset_line(at(24 * d), now, 60))
+            .collect();
+        assert_eq!(days[0], "The limit resets on Fri 18 Dec at 18:00.");
+        assert_eq!(days[3], "The limit resets on Mon 21 Dec at 18:00.");
+        assert_eq!(days[6], "The limit resets on Thu 24 Dec at 18:00.");
+        assert!(WAIT_UNTIL_TODAY.starts_with(crate::attention::AsideWord::WaitUntil.label()));
     }
 
     #[test]
