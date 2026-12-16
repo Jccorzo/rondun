@@ -686,6 +686,119 @@ pub fn parse_plan_steps(markdown: &str) -> ParsedPlan {
     ParsedPlan { approved, steps }
 }
 
+// ---- The nudge at a turn's end ----
+
+/// The words that make a Markdown file in the repository read as a plan or a document for a
+/// person, when they are a word of its path or of its first heading.
+pub const DOCUMENT_WORDS: &[&str] = &[
+    "plan",
+    "plans",
+    "proposal",
+    "proposals",
+    "notes",
+    "design",
+    "roadmap",
+    "todo",
+];
+
+/// File names that are never a document for the person, whatever they hold (letter case
+/// ignored): the files a repository keeps about itself, and the agents' instruction files.
+pub const NOT_DOCUMENTS: &[&str] = &[
+    "readme.md",
+    "changelog.md",
+    "changes.md",
+    "history.md",
+    "license.md",
+    "contributing.md",
+    "code_of_conduct.md",
+    "security.md",
+    "agents.md",
+    "claude.md",
+    "gemini.md",
+];
+
+/// Folders whose Markdown is never the agent's document: other people's code.
+const NOT_DOCUMENT_FOLDERS: &[&str] = &["node_modules", "vendor", "third_party"];
+
+/// The most bytes of a file [`plan_like`] needs: its first heading and its checklist are near
+/// the top.
+pub const PLAN_LIKE_READ_MAX: usize = 64 * 1024;
+
+/// Whether a Markdown file the session changed in the repository reads as a plan or a document
+/// for a person, which belongs in the project files (the nudge at a turn's end). `path`: the
+/// repository path, with `/`; `text`: the file's first bytes ([`PLAN_LIKE_READ_MAX`]), `None`
+/// when it can't be read (gone, or not text).
+///
+/// The rule, cheap and with few false alarms:
+///
+/// - Only `.md` and `.markdown` files, and none that is gone.
+/// - Never a file named in [`NOT_DOCUMENTS`], never under a folder whose name starts with a dot
+///   (`.github/`, `.rondun/`, a tool's own folder), and never under `node_modules/`, `vendor/`
+///   or `third_party/`.
+/// - Then it is plan-like when a word of its path (folders and name, split at anything but a
+///   letter or digit) or of its first heading is one of [`DOCUMENT_WORDS`], or when it holds a
+///   Markdown checklist of at least two steps ([`parse_plan_steps`]).
+///
+/// Ordinary docs of the repository (`docs/api.md`, `docs/open-questions.md`) are not plan-like
+/// unless their name, heading or checklist says so.
+pub fn plan_like(path: &str, text: Option<&str>) -> bool {
+    let Some(text) = text else {
+        return false;
+    };
+    let lower = path.to_lowercase();
+    if !(lower.ends_with(".md") || lower.ends_with(".markdown")) {
+        return false;
+    }
+    let mut parts: Vec<&str> = lower.split('/').filter(|p| !p.is_empty()).collect();
+    let Some(name) = parts.pop() else {
+        return false;
+    };
+    if NOT_DOCUMENTS.contains(&name)
+        || parts
+            .iter()
+            .any(|d| d.starts_with('.') || NOT_DOCUMENT_FOLDERS.contains(d))
+    {
+        return false;
+    }
+    let says = |t: &str| {
+        words(t)
+            .iter()
+            .any(|w| DOCUMENT_WORDS.contains(&w.as_str()))
+    };
+    let stem = name
+        .strip_suffix(".markdown")
+        .or_else(|| name.strip_suffix(".md"))
+        .unwrap_or(name);
+    if parts.iter().any(|d| says(d)) || says(stem) {
+        return true;
+    }
+    let heading = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('#'))
+        .map(|l| l.trim_start_matches('#'));
+    if heading.is_some_and(says) {
+        return true;
+    }
+    parse_plan_steps(text).steps.len() >= 2
+}
+
+/// The most files [`save_nudge`] names.
+pub const SAVE_NUDGE_FILES_MAX: usize = 3;
+
+/// What the agent is told, once, after a turn in which it changed plan-like Markdown in the
+/// repository and saved no project file. `paths` is not empty.
+pub fn save_nudge(paths: &[String]) -> String {
+    let shown = paths.len().min(SAVE_NUDGE_FILES_MAX);
+    let mut list = paths[..shown].join(", ");
+    if paths.len() > shown {
+        list.push_str(&format!(" and {} more", paths.len() - shown));
+    }
+    format!(
+        "rondun: you wrote {list} in the repository and saved no project file. If it is a plan, a proposal, notes or another document for a person, save it as a project file with sync_file_write (or in the project's folder named at the session's start; plans as personal/plans/<name>.md); if it belongs in git, ignore this."
+    )
+}
+
 /// The words a list of plans shows for one plan (the desktop app's Plans screen).
 ///
 /// - A session's saved plan (`# Plan`, then `Session s_ab12cd, Claude Code. Item #42 "Add CSV
@@ -2206,6 +2319,71 @@ mod tests {
         assert_eq!(plan_title("plans/2026-12-13.md", None), "2026 12 13");
         assert_eq!(plan_title("plans/---.md", None), "Plan");
         assert_eq!(plan_title("plans/élan.md", None), "Élan");
+    }
+
+    #[test]
+    fn plan_like_markdown_is_told_by_its_path_its_heading_or_its_checklist() {
+        let plain = Some("Some text.\n");
+        // By a word of the path.
+        assert!(plan_like("docs/gtm-plan.md", plain));
+        assert!(plan_like("Plans/q3.md", plain));
+        assert!(plan_like("design/auth.markdown", plain));
+        assert!(plan_like("NOTES.md", plain));
+        assert!(plan_like("roadmap.md", plain));
+        // By the first heading.
+        assert!(plan_like("docs/q3.md", Some("\n# Proposal: one inbox\n")));
+        assert!(plan_like("x.md", Some("## Design notes\ntext")));
+        // By a checklist of two steps.
+        assert!(plan_like("work.md", Some("# Work\n- [x] one\n- [ ] two\n")));
+    }
+
+    #[test]
+    fn plan_like_leaves_ordinary_docs_and_others_files_alone() {
+        let plain = Some("Some text.\n");
+        let checklist = Some("# Plan\n- [ ] one\n- [ ] two\n");
+        // Ordinary docs: nothing in the name, the heading or a checklist says so.
+        assert!(!plan_like("docs/open-questions.md", plain));
+        assert!(!plan_like("docs/api.md", Some("# The API\n")));
+        // A single checkbox is not a plan.
+        assert!(!plan_like("notes-free.txt", checklist));
+        assert!(!plan_like("x.md", Some("- [ ] milk\n")));
+        // Words must be whole: planner, designer, notebook.
+        assert!(!plan_like("planner.md", plain));
+        assert!(!plan_like("docs/designer.md", plain));
+        // The repository's own files and the agents' instruction files, whatever they hold.
+        for name in [
+            "README.md",
+            "docs/README.md",
+            "CHANGELOG.md",
+            "LICENSE.md",
+            "CONTRIBUTING.md",
+            "AGENTS.md",
+            "CLAUDE.md",
+        ] {
+            assert!(!plan_like(name, checklist), "{name}");
+        }
+        // Hidden folders, project files, other people's code.
+        assert!(!plan_like(".github/plan.md", checklist));
+        assert!(!plan_like(".rondun/files/shop/plan.md", checklist));
+        assert!(!plan_like("node_modules/x/plan.md", checklist));
+        assert!(!plan_like("vendor/plan.md", checklist));
+        // Not Markdown, or gone.
+        assert!(!plan_like("plan.txt", checklist));
+        assert!(!plan_like("plan.md", None));
+    }
+
+    #[test]
+    fn the_save_nudge_names_three_files_and_the_tool() {
+        let one = save_nudge(&["docs/gtm-plan.md".into()]);
+        assert!(
+            one.contains("you wrote docs/gtm-plan.md in the repository"),
+            "{one}"
+        );
+        assert!(one.contains("sync_file_write"), "{one}");
+        assert!(one.contains("personal/plans/<name>.md"), "{one}");
+        let many: Vec<String> = (0..5).map(|i| format!("p{i}.md")).collect();
+        let text = save_nudge(&many);
+        assert!(text.contains("p0.md, p1.md, p2.md and 2 more"), "{text}");
     }
 
     #[test]
