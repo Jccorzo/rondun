@@ -143,6 +143,7 @@ routes! {
     "local_settings" Get "/v0/local/settings" - => "MachineSettings" Local,
     "local_settings_change" Put "/v0/local/settings" "MachineSettingsChange" => "MachineSettings" Local,
     "local_continue_start" Post "/v0/local/continue/start" "ContinueStart" => "ContinueStarted" Local,
+    "local_review_start" Post "/v0/local/review/start" "LocalReviewStart" => "LocalReviewStarted" Local,
     "local_sessions_summary" Get "/v0/local/sessions/summary" - => "LocalSessionsSummary" Local,
     "local_card_aside" Post "/v0/local/cards/aside" "LocalCardAside" => "LocalAsides" Local,
     "local_card_back" Post "/v0/local/cards/back" "LocalCardBack" => "LocalAsides" Local,

@@ -5732,6 +5732,51 @@
       ],
       "type": "object"
     },
+    "LocalReviewStart": {
+      "additionalProperties": false,
+      "description": "Ask another provider to review a session's work (`local_review_start`). The core saves a\ncheckpoint of the session, writes the brief and a start script under `.rondun/review/`, and\nstarts no takeover: the session keeps its claim.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "with": {
+          "$ref": "#/$defs/Agent",
+          "description": "The provider that reviews; `rules::attention::reviewers` says which may."
+        }
+      },
+      "required": [
+        "session",
+        "with"
+      ],
+      "type": "object"
+    },
+    "LocalReviewStarted": {
+      "description": "The review is ready to start: run `command` in `folder`.",
+      "properties": {
+        "command": {
+          "description": "The command a terminal runs: `sh <script>`.",
+          "type": "string"
+        },
+        "file": {
+          "description": "The project file the reviewer is asked to write, `reviews/<date>-<name>.md`.",
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "script": {
+          "description": "The start script, `<folder>/.rondun/review/start.sh`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "script",
+        "folder",
+        "command",
+        "file"
+      ],
+      "type": "object"
+    },
     "LocalSessionPlanAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
@@ -14340,6 +14385,14 @@
       "name": "local_continue_start",
       "path": "/v0/local/continue/start",
       "request": "ContinueStart"
+    },
+    {
+      "answer": "LocalReviewStarted",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_review_start",
+      "path": "/v0/local/review/start",
+      "request": "LocalReviewStart"
     },
     {
       "answer": "LocalSessionsSummary",

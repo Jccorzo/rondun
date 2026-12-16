@@ -469,6 +469,29 @@ pub struct ContinueStarted {
     pub folder: String,
 }
 
+/// Ask another provider to review a session's work (`local_review_start`). The core saves a
+/// checkpoint of the session, writes the brief and a start script under `.rondun/review/`, and
+/// starts no takeover: the session keeps its claim.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocalReviewStart {
+    pub session: SessionId,
+    /// The provider that reviews; `rules::attention::reviewers` says which may.
+    pub with: Word<Agent>,
+}
+
+/// The review is ready to start: run `command` in `folder`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalReviewStarted {
+    /// The start script, `<folder>/.rondun/review/start.sh`.
+    pub script: String,
+    pub folder: String,
+    /// The command a terminal runs: `sh <script>`.
+    pub command: String,
+    /// The project file the reviewer is asked to write, `reviews/<date>-<name>.md`.
+    pub file: String,
+}
+
 /// A private socket identifies the launch. Its caller never chooses a repository,
 /// store session, takeover, transcript path or checkpoint folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

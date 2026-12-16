@@ -88,6 +88,8 @@ pub fn document() -> Value {
         MachineSettingsChange,
         ContinueStart,
         ContinueStarted,
+        LocalReviewStart,
+        LocalReviewStarted,
         LocalSessionsSummary,
         LocalCardAside,
         LocalCardBack,
