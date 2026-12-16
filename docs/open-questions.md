@@ -617,6 +617,23 @@ R8. **The server's lowest version, in a sandbox.** The cloud install script asks
     `<server>/v0/version` without a key, so that route must answer without one (it is `Both`
     in `api::ROUTES`). `connect --cloud --server <url>` names the server until the team
     commands store it.
+R9. **Claude Code cloud pairs through the connector** (`rules::cloud_pair`,
+    `local_core::cloud_pair`). Claude's proxy signs only network secrets, never a hook's request
+    with the connector's grant (tested 2026-12-16). So without a cloud key, the hook makes a
+    secret at `SessionStart`, keeps it in `~/.rondun/cloud/pair-<session>` (mode 600), tells the
+    agent to call `sync_pair`, and sends each event that moves the session to
+    `/v0/cloud/sessions/{CLAUDE_CODE_REMOTE_SESSION_ID}/events` with the secret in a header.
+    Open points:
+    - Whether a cloud key reaches the sandbox is asked at the start (`GET /v0/cloud-key`: 401
+      means none). A key wins. With a key, sessions still don't reach the board: a cloud key has
+      no machine, so `batch` refuses it; only pairing puts a cloud session on the board today.
+    - The checkout's `origin` is assumed to be the sandbox's git proxy,
+      `http://…@127.0.0.1:<port>/git/<owner>/<name>`, read as `github.com/<owner>/<name>`
+      (`cloud_root_key`). Not seen in a real session yet; the owner's check confirms it. The
+      server then needs that repository in one of the person's teams.
+    - Before an edit isn't sent (it would hold the edit up), and the outbox keeps at most 200
+      events. A `SessionEnd` gets 1.5 seconds from Claude Code, so its send may be cut.
+    - The secret is in the agent's context by design: one session, 30 minutes, one pairing.
 
 ## GitHub App and merge gate (from server-github, 2026-12-13)
 
