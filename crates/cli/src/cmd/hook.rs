@@ -263,7 +263,7 @@ fn handle(
             && let Some(rt) = runtime()
         {
             deadline.extend_to(Instant::now() + cloud_pair::REQUEST_WAIT + PAIR_MARGIN);
-            if let Some(line) = rt.block_on(p.start(url)) {
+            if let Some(line) = rt.block_on(p.start(url, local_core::daemon::system_now())) {
                 reply.context = Some(match reply.context.take() {
                     Some(c) => format!("{c}\n\n{line}"),
                     None => line,
@@ -311,7 +311,12 @@ fn handle(
         && let Some(rt) = runtime()
     {
         deadline.extend_to(Instant::now() + cloud_pair::REQUEST_WAIT + PAIR_MARGIN);
-        rt.block_on(p.send(url, &repo.root_key, &repo.name));
+        rt.block_on(p.send(
+            url,
+            &repo.root_key,
+            &repo.name,
+            local_core::daemon::system_now(),
+        ));
     }
     Some(())
 }

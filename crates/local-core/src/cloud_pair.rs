@@ -15,6 +15,12 @@
 //!   is queued or sent.
 //!
 //! A cloud key, when there is one, wins: no secret is made, and nothing here runs.
+//!
+//! The environment's network access must allow the team server's host; only the person can do
+//! that, once per environment. When the sandbox's proxy refuses the host (a 403 that isn't the
+//! server's own answer, or no connection at all), the hook says so once, at a start, and asks
+//! for the host; it isn't taken for "signed out". Requests then wait longer each time (from 30
+//! seconds up to 10 minutes) instead of being tried at every event.
 
 use crate::net::{NetConfig, Reply, http_client, sort};
 use api::connector::{CloudEventsAnswer, CloudEventsRequest, PAIR_SECRET_HEADER};
@@ -23,7 +29,7 @@ use api::word::Word;
 use api::{ChangeId, SessionId, Time, VERSION_HEADER};
 use platform::Folders;
 use rules::Millis;
-use rules::cloud_pair::{PairState, pair_instruction, secret_ok, session_id_ok};
+use rules::cloud_pair::{PairState, host_instruction, pair_instruction, secret_ok, session_id_ok};
 use rules::session::{Agent, HookEvent, PauseReason};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -55,6 +61,56 @@ pub struct PairFile {
     /// The server refused the session for good: nothing more is sent.
     #[serde(default)]
     pub ended: bool,
+    /// The last request couldn't reach the team server's host.
+    #[serde(default)]
+    pub blocked: bool,
+    /// The agent was told to ask for the host: it is said once.
+    #[serde(default)]
+    pub host_told: bool,
+    /// Requests that didn't reach the server in a row, and when the next may go (the machine's
+    /// milliseconds).
+    #[serde(default)]
+    pub misses: u32,
+    #[serde(default)]
+    pub quiet_until: Option<i64>,
+}
+
+/// The first wait after a request that didn't reach the server, and the longest.
+pub const FIRST_WAIT: Millis = Millis(30_000);
+pub const LONGEST_WAIT: Millis = Millis::minutes(10);
+
+impl PairFile {
+    /// Whether a request may go at `now`.
+    pub fn may_send(&self, now: Millis) -> bool {
+        !self.ended && self.quiet_until.is_none_or(|t| now.0 >= t)
+    }
+
+    /// Records whether a request reached the team server.
+    fn reached(&mut self, reached: bool, blocked: bool, now: Millis) {
+        if reached {
+            self.misses = 0;
+            self.quiet_until = None;
+            self.blocked = false;
+            return;
+        }
+        self.misses = self.misses.saturating_add(1);
+        let wait = FIRST_WAIT
+            .0
+            .saturating_mul(1i64 << self.misses.saturating_sub(1).min(16))
+            .min(LONGEST_WAIT.0);
+        self.quiet_until = Some(now.0.saturating_add(wait));
+        self.blocked = blocked;
+    }
+}
+
+/// How a request ended.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)] // one per hook run, on the stack briefly
+pub enum Sent<T> {
+    /// The sandbox's proxy refused the host, or no connection could be made.
+    Blocked(String),
+    /// The team server answered (or a gateway in front of it did, with an error).
+    Answered(Reply<T>),
 }
 
 /// What [`probe`] found out about the sandbox.
@@ -64,6 +120,8 @@ pub enum KeyProbe {
     Key,
     /// No credential reaches the server: pair.
     NoKey,
+    /// The environment's network access doesn't let the sandbox reach the host.
+    Blocked,
     /// The server didn't say.
     Unknown,
 }
@@ -163,27 +221,55 @@ impl Pairing {
         })
     }
 
-    /// At a session's start: the line for the agent, when it should pair. Asks the server
-    /// whether a cloud key reaches it first; with one, nothing is made.
-    pub async fn start(&self, server_url: &str) -> Option<String> {
+    /// At a session's start: the lines for the agent. Asks the server whether a cloud key
+    /// reaches it first, unless the session has its secret already; with a key, nothing is made.
+    /// When the host is blocked, the agent is asked, once, to have the person allow it.
+    pub async fn start(&self, server_url: &str, now: Millis) -> Option<String> {
         let state = self.load();
         if state.paired || state.ended {
             return None;
         }
-        if self.secret().is_none() && probe(server_url).await == KeyProbe::Key {
-            return None;
+        let mut blocked = state.blocked;
+        if self.secret().is_none() && state.may_send(now) {
+            match probe(server_url).await {
+                KeyProbe::Key => {
+                    let _ = self.edit(|f| f.reached(true, false, now));
+                    return None;
+                }
+                KeyProbe::Blocked => {
+                    let _ = self.edit(|f| f.reached(false, true, now));
+                    blocked = true;
+                }
+                KeyProbe::NoKey => {
+                    let _ = self.edit(|f| f.reached(true, false, now));
+                }
+                KeyProbe::Unknown => {}
+            }
         }
         let secret = self.make_secret().ok()?;
-        Some(pair_instruction(&self.session, &secret))
+        let mut lines = Vec::new();
+        if blocked && !state.host_told {
+            let host = host_of(server_url).unwrap_or_else(|| server_url.to_owned());
+            lines.push(host_instruction(&host));
+            let _ = self.edit(|f| f.host_told = true);
+        }
+        lines.push(pair_instruction(&self.session, &secret));
+        Some(lines.join("\n\n"))
     }
 
-    /// Sends the queue, then settles it with the answer.
-    pub async fn send(&self, server_url: &str, repository: &str, repository_name: &str) {
+    /// Sends the queue, then settles it with the answer. Waits out [`PairFile::quiet_until`].
+    pub async fn send(
+        &self,
+        server_url: &str,
+        repository: &str,
+        repository_name: &str,
+        now: Millis,
+    ) {
         let Some(secret) = self.secret() else {
             return;
         };
         let state = self.load();
-        if state.ended || state.queue.is_empty() {
+        if !state.may_send(now) || state.queue.is_empty() {
             return;
         }
         let req = CloudEventsRequest {
@@ -192,8 +278,16 @@ impl Pairing {
             changes: state.queue,
         };
         let reply = post(server_url, &self.session, &secret, &req).await;
-        let _ = self.edit(|f| settle(f, &reply));
+        let _ = self.edit(|f| settle(f, &reply, now));
     }
+}
+
+/// The host of the team server's address, as the environment's network access names it.
+pub fn host_of(server_url: &str) -> Option<String> {
+    reqwest::Url::parse(server_url)
+        .ok()?
+        .host_str()
+        .map(str::to_owned)
 }
 
 /// A new secret: 256 bits, as 64 small hexadecimal digits. The bits come from the system's
@@ -222,11 +316,21 @@ pub fn cloud_root_key(key: &str) -> String {
     key.to_owned()
 }
 
-/// What one sent queue's answer does to the state file.
-/// Only the changes the answer names leave the queue; a change queued since stays.
-pub fn settle(file: &mut PairFile, reply: &Reply<CloudEventsAnswer>) {
+/// What one sent queue's answer does to the state file. Only the changes the answer names leave
+/// the queue; a change queued since stays.
+pub fn settle(file: &mut PairFile, sent: &Sent<CloudEventsAnswer>, now: Millis) {
+    let reply = match sent {
+        Sent::Blocked(_) => {
+            file.reached(false, true, now);
+            return;
+        }
+        Sent::Answered(r) => r,
+    };
+    // A refusal in the server's own words; anything else came from in between.
+    let ours = |body: &api::ErrorBody| body.error.code.known().is_some();
     match reply {
         Reply::Done { answer, .. } => {
+            file.reached(true, false, now);
             if answer.state.known() == Some(PairState::Paired) {
                 file.paired = true;
             }
@@ -241,16 +345,19 @@ pub fn settle(file: &mut PairFile, reply: &Reply<CloudEventsAnswer>) {
         }
         // The whole session is refused: another secret owns it, it expired, or its person's
         // authority lapsed. Nothing more is sent.
-        Reply::Refused { status, .. } if (400..500).contains(status) && *status != 429 => {
+        Reply::Refused { status, body } if (400..500).contains(status) && ours(body) => {
+            file.reached(true, false, now);
             file.ended = true;
             file.queue.clear();
         }
-        Reply::NotMember(_) | Reply::SignedOut => {
+        Reply::NotMember(body) if ours(body) => {
+            file.reached(true, false, now);
             file.ended = true;
             file.queue.clear();
         }
-        // No answer, a busy server, an update needed: the queue waits for the next event.
-        _ => {}
+        // No answer, a busy server, an answer not in the server's words, an update needed:
+        // the queue waits, longer each time.
+        _ => file.reached(false, false, now),
     }
 }
 
@@ -292,25 +399,61 @@ pub fn sends(event: HookEvent) -> bool {
 }
 
 /// Asks the team server who this sandbox is, without a key of its own: 401 means no cloud key
-/// reaches it.
+/// reaches it; a refused host means the environment's network access blocks it.
 pub async fn probe(server_url: &str) -> KeyProbe {
-    let Ok(server) = crate::net::Server::for_cloud(server_url, None) else {
-        return KeyProbe::Unknown;
-    };
-    let reply: Reply<serde_json::Value> = match tokio::time::timeout(
-        REQUEST_WAIT,
-        server.route::<(), _>("cloud_key_scope", &[], None, None),
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(_) => return KeyProbe::Unknown,
-    };
-    match reply {
-        Reply::Done { .. } => KeyProbe::Key,
-        Reply::SignedOut => KeyProbe::NoKey,
-        _ => KeyProbe::Unknown,
+    let route = api::routes::route("cloud_key_scope").expect("the route exists");
+    let url = format!("{}{}", server_url.trim_end_matches('/'), route.path);
+    match request::<serde_json::Value>(reqwest::Method::GET, &url, None, None).await {
+        Sent::Blocked(_) => KeyProbe::Blocked,
+        Sent::Answered(Reply::Done { .. }) => KeyProbe::Key,
+        Sent::Answered(Reply::SignedOut) => KeyProbe::NoKey,
+        Sent::Answered(_) => KeyProbe::Unknown,
     }
+}
+
+/// One request from the sandbox, sorted. A connection that can't be made (the proxy refused the
+/// tunnel, the connection was refused, or no answer in time), or a 403 or 407 that isn't in the
+/// server's words, is [`Sent::Blocked`]: the sandbox's proxy stands between.
+async fn request<T: serde::de::DeserializeOwned>(
+    method: reqwest::Method,
+    url: &str,
+    secret: Option<&str>,
+    body: Option<Vec<u8>>,
+) -> Sent<T> {
+    let http = match NetConfig::from_env().and_then(|c| http_client(&c)) {
+        Ok(h) => h,
+        Err(e) => return Sent::Answered(Reply::NoAnswer(e.to_string())),
+    };
+    let mut req = http
+        .request(method, url)
+        .header(VERSION_HEADER, api::THIS_VERSION)
+        .timeout(REQUEST_WAIT);
+    if let Some(s) = secret {
+        req = req.header(PAIR_SECRET_HEADER, s);
+    }
+    if let Some(b) = body {
+        req = req
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(b);
+    }
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => return Sent::Blocked(e.to_string()),
+    };
+    let status = resp.status().as_u16();
+    let bytes = match resp.bytes().await {
+        Ok(b) => b,
+        Err(e) => return Sent::Answered(Reply::NoAnswer(e.to_string())),
+    };
+    if matches!(status, 403 | 407)
+        && serde_json::from_slice::<api::ErrorBody>(&bytes)
+            .ok()
+            .and_then(|b| b.error.code.known())
+            .is_none()
+    {
+        return Sent::Blocked(format!("{status} from the sandbox's proxy"));
+    }
+    Sent::Answered(sort(status, &bytes))
 }
 
 async fn post(
@@ -318,11 +461,7 @@ async fn post(
     session: &str,
     secret: &str,
     req: &CloudEventsRequest,
-) -> Reply<CloudEventsAnswer> {
-    let http = match NetConfig::from_env().and_then(|c| http_client(&c)) {
-        Ok(h) => h,
-        Err(e) => return Reply::NoAnswer(e.to_string()),
-    };
+) -> Sent<CloudEventsAnswer> {
     let route = api::routes::route("cloud_session_events").expect("the route exists");
     let url = format!(
         "{}{}",
@@ -330,26 +469,9 @@ async fn post(
         api::routes::fill(route.path, &[session])
     );
     let Ok(body) = serde_json::to_vec(req) else {
-        return Reply::NoAnswer("request body".into());
+        return Sent::Answered(Reply::NoAnswer("request body".into()));
     };
-    let sent = http
-        .post(url)
-        .header(VERSION_HEADER, api::THIS_VERSION)
-        .header(PAIR_SECRET_HEADER, secret)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .timeout(REQUEST_WAIT)
-        .body(body)
-        .send()
-        .await;
-    let resp = match sent {
-        Ok(r) => r,
-        Err(e) => return Reply::NoAnswer(e.to_string()),
-    };
-    let status = resp.status().as_u16();
-    match resp.bytes().await {
-        Ok(bytes) => sort(status, &bytes),
-        Err(e) => Reply::NoAnswer(e.to_string()),
-    }
+    request(reqwest::Method::POST, &url, Some(secret), Some(body)).await
 }
 
 #[cfg(test)]
@@ -433,15 +555,7 @@ mod tests {
         assert!(secret_ok(&s), "{s}");
         assert_eq!(p.make_secret().unwrap(), s, "a second start keeps it");
         assert_eq!(p.secret().as_deref(), Some(s.as_str()));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(p.secret_path())
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
+        assert_ne!(platform::is_private(&p.secret_path()).unwrap(), Some(false));
         assert_ne!(new_secret(), new_secret());
         let _ = std::fs::remove_dir_all(home);
     }
@@ -470,12 +584,13 @@ mod tests {
                 results: vec![result(&a, 202), result(&b, 503)],
             },
         };
-        p.edit(|file| settle(file, &reply)).unwrap();
+        p.edit(|file| settle(file, &Sent::Answered(reply), T0))
+            .unwrap();
         let left: Vec<ChangeId> = p.load().queue.iter().map(|c| c.id.clone()).collect();
         assert_eq!(left, vec![b.id.clone(), c.id.clone()]);
         assert!(!p.load().paired);
         // No answer: nothing moves.
-        p.edit(|file| settle(file, &Reply::NoAnswer("down".into())))
+        p.edit(|file| settle(file, &Sent::Answered(Reply::NoAnswer("down".into())), T0))
             .unwrap();
         assert_eq!(p.load().queue.len(), 2);
         // Paired: said so.
@@ -487,7 +602,8 @@ mod tests {
                 results: vec![result(&b, 200), result(&c, 200)],
             },
         };
-        p.edit(|file| settle(file, &paired)).unwrap();
+        p.edit(|file| settle(file, &Sent::Answered(paired), T0))
+            .unwrap();
         assert!(p.load().paired && p.load().queue.is_empty());
         // Refused as a whole: ended, and nothing more is queued.
         let refused = Reply::Refused {
@@ -495,10 +611,64 @@ mod tests {
             body: api::ErrorBody::from_refusal(&rules::Refusal::new(rules::Code::Expired), None),
         };
         p.queue(change(4)).unwrap();
-        p.edit(|file| settle(file, &refused)).unwrap();
+        p.edit(|file| settle(file, &Sent::Answered(refused), T0))
+            .unwrap();
         p.queue(change(5)).unwrap();
         assert!(p.load().ended && p.load().queue.is_empty());
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    const T0: Millis = Millis(1_000_000);
+
+    #[test]
+    fn a_blocked_host_waits_longer_each_time_and_isnt_signed_out() {
+        let mut f = PairFile::default();
+        assert!(f.may_send(T0));
+        settle(
+            &mut f,
+            &Sent::Blocked("403 from the sandbox's proxy".into()),
+            T0,
+        );
+        assert!(f.blocked && !f.ended, "a blocked host isn't a refusal");
+        assert!(!f.may_send(T0) && !f.may_send(Millis(T0.0 + 29_000)));
+        assert!(f.may_send(Millis(T0.0 + FIRST_WAIT.0)));
+        settle(&mut f, &Sent::Blocked("refused".into()), T0);
+        assert_eq!(f.quiet_until, Some(T0.0 + 2 * FIRST_WAIT.0));
+        for _ in 0..20 {
+            settle(&mut f, &Sent::Blocked("refused".into()), T0);
+        }
+        assert_eq!(f.quiet_until, Some(T0.0 + LONGEST_WAIT.0));
+        // A 403 or 401 that isn't in the server's words doesn't end the session either.
+        let other = Reply::Refused {
+            status: 403,
+            body: serde_json::from_str(r#"{"error":{"code":"proxy_says_no","message":"x"}}"#)
+                .unwrap(),
+        };
+        settle(&mut f, &Sent::Answered(other), T0);
+        assert!(!f.ended);
+        // Reaching the server again clears the wait.
+        let answer = Reply::Done {
+            status: 200,
+            answer: CloudEventsAnswer {
+                server_time: Time(0),
+                state: PairState::Pending.into(),
+                results: vec![],
+            },
+        };
+        settle(&mut f, &Sent::Answered(answer), T0);
+        assert!(f.may_send(T0) && !f.blocked && f.misses == 0);
+    }
+
+    #[test]
+    fn the_host_is_named_as_the_network_access_list_names_it() {
+        assert_eq!(
+            host_of("https://api.rondun.com").as_deref(),
+            Some("api.rondun.com")
+        );
+        assert_eq!(
+            host_of("http://127.0.0.1:8080/").as_deref(),
+            Some("127.0.0.1")
+        );
     }
 
     #[test]

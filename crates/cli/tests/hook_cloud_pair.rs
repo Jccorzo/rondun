@@ -65,7 +65,10 @@ impl Fake {
                 let mut body = vec![0; length];
                 let _ = reader.read_exact(&mut body);
                 let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                let (status, answer) = if path.starts_with("/v0/cloud-key") {
+                let (status, answer) = if probe == 403 {
+                    // A sandbox's proxy that doesn't allow the host: not the server's words.
+                    (403, json!("Forbidden by the egress proxy"))
+                } else if path.starts_with("/v0/cloud-key") {
                     (
                         probe,
                         if probe == 401 {
@@ -107,6 +110,10 @@ impl Fake {
             }
         });
         Fake { url, got }
+    }
+
+    fn all(&self) -> usize {
+        self.got.lock().unwrap().len()
     }
 
     fn events(&self) -> Vec<Got> {
@@ -170,6 +177,11 @@ impl World {
 
     /// Sends a saved Claude Code event in a cloud sandbox of `fake`; returns stdout.
     fn send(&self, fake: &Fake, name: &str) -> String {
+        self.send_to(&fake.url, name)
+    }
+
+    /// `send`, to the team server at `url`.
+    fn send_to(&self, url: &str, name: &str) -> String {
         let s = sample(name);
         let root = self.repo().to_string_lossy().into_owned();
         let input = String::from_utf8(s.input.clone())
@@ -189,7 +201,7 @@ impl World {
             .env("HOME", self.dir.join("home"))
             .env("CLAUDE_CODE_REMOTE", "true")
             .env("CLAUDE_CODE_REMOTE_SESSION_ID", CLOUD_SESSION)
-            .env("RONDUN_SERVER", &fake.url)
+            .env("RONDUN_SERVER", url)
             .envs(
                 s.env
                     .iter()
@@ -228,15 +240,8 @@ fn a_session_without_a_key_is_told_to_pair_and_sends_its_events_with_the_secret(
     assert_eq!(secret.len(), 64);
     assert!(out.contains(&secret), "the agent is told the secret");
     assert!(out.contains(CLOUD_SESSION));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(w.secret_file())
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
+    let private = platform::is_private(&w.secret_file()).unwrap();
+    assert_ne!(private, Some(false), "only this user reads the secret");
     let sent = fake.events();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].secret.as_deref(), Some(secret.as_str()));
@@ -271,4 +276,51 @@ fn a_cloud_key_wins_and_nothing_is_paired() {
     assert!(!w.secret_file().exists());
     w.send(&fake, "claude-code/user-prompt-submit");
     assert!(fake.events().is_empty(), "{:?}", fake.events());
+}
+
+fn told_count(out: &str, what: &str) -> usize {
+    out.matches(what).count()
+}
+
+#[test]
+fn a_host_the_proxy_refuses_is_asked_for_once_and_not_tried_at_every_event() {
+    let fake = Fake::start(403);
+    let w = World::new();
+    let out = w.send(&fake, "claude-code/session-start");
+    let host = "127.0.0.1";
+    assert!(
+        out.contains(&format!("allow {host}")),
+        "the person is asked to allow the host: {out}"
+    );
+    assert!(out.contains("sync_pair"), "pairing is still offered: {out}");
+    assert!(
+        !out.contains("Sign in"),
+        "a blocked host isn't signed out: {out}"
+    );
+    // Pairing's probe, and the project files' own (their step asks at a start and a prompt).
+    let tries = fake.all();
+    assert_eq!(tries, 2, "{:?}", fake.got.lock().unwrap());
+    // The next events in the wait send nothing: no events are posted while the host is blocked.
+    w.send(&fake, "claude-code/post-tool-use-edit");
+    w.send(&fake, "claude-code/stop");
+    w.send(&fake, "claude-code/session-end");
+    assert_eq!(fake.all(), tries, "{:?}", fake.got.lock().unwrap());
+    assert!(fake.events().is_empty());
+    // A resumed start doesn't ask again.
+    let again = w.send(&fake, "claude-code/session-start");
+    assert_eq!(told_count(&again, "allow 127.0.0.1"), 0, "{again}");
+    assert!(again.contains("sync_pair"));
+}
+
+#[test]
+fn a_host_with_no_connection_is_asked_for_too() {
+    // A port nothing listens on: the connection is refused.
+    let url = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", l.local_addr().unwrap())
+    };
+    let w = World::new();
+    let out = w.send_to(&url, "claude-code/session-start");
+    assert!(out.contains("allow 127.0.0.1"), "{out}");
+    assert!(out.contains("sync_pair"), "{out}");
 }
