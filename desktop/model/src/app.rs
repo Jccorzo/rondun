@@ -104,9 +104,9 @@ pub enum SettingsTab {
 /// The appearance preference in Settings → General.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
 pub enum ThemeChoice {
+    #[default]
     System,
     Light,
-    #[default]
     Dark,
 }
 
@@ -896,7 +896,7 @@ impl AppModel {
             settings_tab: SettingsTab::General,
             settings_repo: None,
             repo_settings: BTreeMap::new(),
-            theme_choice: ThemeChoice::Dark,
+            theme_choice: ThemeChoice::System,
             add_repo: AddRepoState::default(),
             create_team: CreateTeamState::default(),
             new_file: NewFileState::default(),
