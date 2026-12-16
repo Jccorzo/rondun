@@ -782,7 +782,7 @@ fn repositories_tab(
                             })
                             .when(r.is_local_only, |row| {
                                 row.child(parts::quiet("Local only", pal)).children(
-                                    props.available_teams.iter().take(2).map(|(tid, tname)| {
+                                    props.available_teams.iter().map(|(tid, tname)| {
                                         parts::ghost(
                                             SharedString::from(format!(
                                                 "settings-join-{}-{tid}",
@@ -800,6 +800,14 @@ fn repositories_tab(
                                 )
                             }),
                     )
+                    .when_some(r.refused.clone(), |el, why| {
+                        el.child(parts::banner(
+                            &format!("settings-refused-{}", r.id),
+                            &why,
+                            Tone::Stop,
+                            pal,
+                        ))
+                    })
             })))
         })
         .into_any_element()

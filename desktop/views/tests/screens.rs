@@ -784,6 +784,18 @@ fn files_share_offer() {
     );
 }
 
+/// The team refused the last share: the offer says why in one line.
+fn files_share_refused() {
+    check(
+        "files-share-refused",
+        scenes::files_share_refused(),
+        &[
+            "Share with Acme",
+            "Not shared: the team refused it. Another project of this team has that name.",
+        ],
+    );
+}
+
 /// Share with Acme on Projects is held as on Sessions: the offer left, and the line says so.
 fn files_sharing() {
     let scene = scenes::files_sharing();
@@ -997,6 +1009,18 @@ fn new_project_modal() {
     );
 }
 
+/// Five teams: each is offered, and the refused join says why under the buttons.
+fn settings_share_refused() {
+    let scene = scenes::settings_share_refused();
+    let p = scene.model.settings_props(scene.now);
+    assert_eq!(p.available_teams.len(), 5, "{:?}", p.available_teams);
+    check(
+        "settings-share-refused",
+        scene,
+        &["Not shared: the team refused it. Only an owner of Acme adds a repository."],
+    );
+}
+
 fn settings_repositories() {
     check(
         "settings-repositories",
@@ -1187,6 +1211,7 @@ const TESTS: &[(&str, fn())] = &[
     ("files_offline", files_offline),
     ("files_share_offer", files_share_offer),
     ("files_sharing", files_sharing),
+    ("files_share_refused", files_share_refused),
     ("files_history", files_history),
     ("files_fullscreen", files_fullscreen),
     (
@@ -1203,6 +1228,7 @@ const TESTS: &[(&str, fn())] = &[
     ("projects_multi", projects_multi),
     ("new_project_modal", new_project_modal),
     ("settings_repositories", settings_repositories),
+    ("settings_share_refused", settings_share_refused),
     ("settings_notifications_off", settings_notifications_off),
     (
         "create_team_input_does_not_reenter_root",

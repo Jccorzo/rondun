@@ -934,9 +934,18 @@ impl AppModel {
         }
     }
 
-    /// The line under the buttons of a project file's card: for two versions, why the last
-    /// answer didn't happen, why none can be given now, or why one of them can't.
+    /// The line under the buttons of a project file's card: for a share, why the last one
+    /// didn't happen; for two versions, why the last answer didn't happen, why none can be
+    /// given now, or why one of them can't.
     fn file_note(&self, e: &Entry, n: &Need) -> Option<String> {
+        if e.card == Some(Card::ShareOffer) {
+            // Why the last share didn't happen: the core's answer, or the team's refusal.
+            return self.files.share_said(&n.project).or_else(|| {
+                self.files
+                    .project(&n.project)
+                    .and_then(crate::files::share_refused_line)
+            });
+        }
         if e.card != Some(Card::TwoVersions) {
             return None;
         }

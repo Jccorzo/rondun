@@ -1190,6 +1190,17 @@ pub fn files_share_offer() -> Scene {
     files_with(vec![p], synced_files(), false)
 }
 
+/// [`files_share_offer`] after the team refused the last share: the offer is back, and says why
+/// in one line under its text.
+pub fn files_share_refused() -> Scene {
+    let mut p = machine_project();
+    p["repositories"][0]["home"] = "team".into();
+    p["share_to"] = json!({"id": "7ea70000-0000-4000-8000-000000000001", "name": "Acme"});
+    p["share_refused"] =
+        json!({"code": "name_taken", "message": "Another project of this team has that name."});
+    files_with(vec![p], synced_files(), false)
+}
+
 /// [`files_share_offer`] after Share with Acme: the offer leaves at once and the share waits for
 /// the time to undo it, with the same line as on Sessions ("Sharing shop with Acme · Undo").
 pub fn files_sharing() -> Scene {
@@ -1439,6 +1450,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("files-offline", files_offline()),
         ("files-share-offer", files_share_offer()),
         ("files-sharing", files_sharing()),
+        ("files-share-refused", files_share_refused()),
         ("files-history", files_history()),
         ("files-fullscreen", files_fullscreen()),
         ("work-with-plan", work_with_plan()),
@@ -1447,6 +1459,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("projects-multi", projects_multi()),
         ("new-project-modal", new_project_modal()),
         ("settings-repositories", settings_repositories()),
+        ("settings-share-refused", settings_share_refused()),
     ]
 }
 
@@ -1786,6 +1799,53 @@ pub fn new_project_modal() -> Scene {
 pub fn settings_repositories() -> Scene {
     let mut s = projects_multi();
     let now = s.now;
+    s.send(Msg::OpenSettingsRepositories { now });
+    s
+}
+
+/// Ana in five teams: her workspace, Acme and three more.
+pub fn ana_in_five_teams() -> api::local::AccountAnswer {
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana_signed_in() else {
+        unreachable!("signed in")
+    };
+    let acme = me.teams[1].clone();
+    for (i, name) in ["Design guild", "Mobile", "Platform infrastructure"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut t = acme.clone();
+        t.id = api::TeamId::new(format!("7ea70000-0000-4000-8000-00000000001{i}"));
+        t.name = name.into();
+        me.teams.push(t);
+    }
+    api::local::AccountAnswer::SignedIn { server, me }
+}
+
+/// Settings → Repositories with Ana in five teams: a repository only on this computer offers
+/// each team (the buttons wrap), and the one whose join Acme refused says why under them.
+pub fn settings_share_refused() -> Scene {
+    let (projects, mut repos) = multi_projects_data();
+    repos[1]["refused"] = json!({
+        "code": "not_allowed",
+        "message": "Only an owner of Acme adds a repository."
+    });
+    let mut s = now();
+    s.account = ana_in_five_teams();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.projects = projects;
+        f.lists = vec![(PROJECT.into(), synced_files())];
+        f.repositories = Some(repos);
+    }
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::SetSettingsTab {
+        tab: desktop_model::app::SettingsTab::Account,
+        now,
+    });
     s.send(Msg::OpenSettingsRepositories { now });
     s
 }

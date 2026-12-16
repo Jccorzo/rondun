@@ -1629,7 +1629,7 @@ fn repo_detail_row(
                         }))
                     })
                     .when(enabled && !is_team_repo && !available_teams.is_empty(), |row| {
-                        row.children(available_teams.iter().take(2).map(|(tid, tname)| {
+                        row.children(available_teams.iter().map(|(tid, tname)| {
                             parts::ghost(
                                 SharedString::from(format!("join-repo-{}-to-{tid}", r.id)),
                                 format!("Share with {tname}"),
@@ -1658,6 +1658,14 @@ fn repo_detail_row(
                         ))
                     }),
             )
+        })
+        .when_some(r.refused.clone(), |el, why| {
+            el.child(div().pl(px(44.)).child(parts::banner(
+                &format!("repo-refused-{}", r.id),
+                &why,
+                Tone::Stop,
+                pal,
+            )))
         })
         .into_any_element()
 }

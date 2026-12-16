@@ -909,3 +909,67 @@ fn the_open_files_text_is_read_again_when_the_core_is_back() {
     answer(&mut m, &read, content_of("- [x] one"));
     assert_eq!(open_text(&m).as_deref(), Some("- [x] one"));
 }
+
+/// A share or a join the team refused says why, in one line, where it was offered: the offer
+/// on Projects, its card on Sessions, the repository's row of the project and of Settings.
+#[test]
+fn a_refused_share_or_join_says_why_where_it_was_offered() {
+    let mut p = project("p1", "shop", &["r1"], "ok");
+    p["home"] = "machine".into();
+    p["team"] = Value::Null;
+    p["share_to"] = json!({"id": "t1", "name": "Acme"});
+    p["share_refused"] =
+        json!({"code": "name_taken", "message": "Another project of this team has that name."});
+    p["repository_details"] = json!([{
+        "id": "r1", "name": "shop", "home": "machine", "is_git": true,
+        "refused": {"code": "not_allowed", "message": "Only an owner adds a repository."}
+    }]);
+    let mut m = with_projects(&[], &[p]);
+    let share_line = "Not shared: the team refused it. Another project of this team has that name.";
+    let props = files_props(&m);
+    assert_eq!(props.needs[0].said.as_deref(), Some(share_line));
+    assert_eq!(
+        props.projects[0].repo_details[0].refused.as_deref(),
+        Some("Not shared: the team refused it. Only an owner adds a repository.")
+    );
+    let card = m
+        .now_props(T0)
+        .groups
+        .into_iter()
+        .flat_map(|g| g.cards)
+        .find(|c| c.title == "Share project shop with Acme?")
+        .expect("the offer's card");
+    assert_eq!(card.note.as_deref(), Some(share_line));
+
+    // Settings: the repository's row says why, and every team is offered.
+    let mut list = testkit::example("local.repositories");
+    list["repositories"][0]["refused"] =
+        json!({"code": "not_allowed", "message": "Only an owner adds a repository."});
+    let out = m.update(Msg::Tick {
+        now: T0 + Millis(api::feed::POLL_EVERY_MS),
+    });
+    answer(&mut m, &ask_for(&out, "/local/repositories"), list);
+    let mut me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    let first = me.teams[0].clone();
+    me.teams = (1..=5)
+        .map(|i| {
+            let mut t = first.clone();
+            t.id = api::TeamId::new(format!("t{i}"));
+            t.name = format!("Team {i}");
+            t
+        })
+        .collect();
+    super::account_read(
+        &mut m,
+        api::local::AccountAnswer::SignedIn {
+            server: "https://sync.example.com".into(),
+            me,
+        },
+    );
+    let s = m.settings_props(T0);
+    assert_eq!(s.available_teams.len(), 5);
+    assert_eq!(
+        s.repos[0].refused.as_deref(),
+        Some("Not shared: the team refused it. Only an owner adds a repository.")
+    );
+}

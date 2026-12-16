@@ -1075,6 +1075,9 @@ pub struct SettingsRepoItemProps {
     pub selected: bool,
     pub cloud_agents: Vec<String>,
     pub cloud_keys_url: Option<String>,
+    /// Why the team refused its last join or its project's share, in one line, under its
+    /// [Share with <team>].
+    pub refused: Option<String>,
 }
 
 /// Read-only live policy details for the selected repository in Settings → Policies.
@@ -2258,6 +2261,10 @@ impl AppModel {
                     selected: selected_id == Some(&l.repository.id),
                     cloud_agents: l.cloud_agents.clone(),
                     cloud_keys_url,
+                    refused: l
+                        .refused
+                        .as_ref()
+                        .map(|e| rules::repository::refused_line(&e.message)),
                 }
             })
             .collect();

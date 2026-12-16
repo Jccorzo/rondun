@@ -332,6 +332,14 @@ pub struct CopyNeed {
     pub answers: Vec<CopyAnswerView>,
 }
 
+/// Why the team refused the project's last share, in one line, while it is on this machine
+/// again: said where the share is offered.
+pub fn share_refused_line(v: &LocalProjectView) -> Option<String> {
+    v.share_refused
+        .as_ref()
+        .map(|e| rules::repository::refused_line(&e.message))
+}
+
 /// The tone of a file's word. Green only for what is true right now: the file is up to date.
 pub fn word_tone(word: &OpenWord<FileWord>) -> Tone {
     match word.known() {
@@ -646,6 +654,11 @@ impl Files {
         self.act(id, Button::Share).is_some_and(Act::busy)
     }
 
+    /// What the last press of the project's Share ended with, when it didn't happen.
+    pub fn share_said(&self, id: &ProjectId) -> Option<String> {
+        self.act(id, Button::Share).and_then(Act::sentence)
+    }
+
     /// The answer to the two versions of `copy`, while it waits for the core and for the
     /// fresh list of files after it.
     pub fn resolve_busy(&self, project: &ProjectId, copy: &ProjectFileId) -> bool {
@@ -733,6 +746,10 @@ impl Files {
                         team_id: is_team.then(|| team_str.clone()).flatten(),
                         can_unlink: is_local_only,
                         cloud_keys_url,
+                        refused: r
+                            .refused
+                            .as_ref()
+                            .map(|e| rules::repository::refused_line(&e.message)),
                     }
                 })
                 .collect()
@@ -768,6 +785,7 @@ impl Files {
                         team_id: is_team.then(|| team_str.clone()).flatten(),
                         can_unlink: is_local_only,
                         cloud_keys_url,
+                        refused: None,
                     }
                 })
                 .collect()
@@ -1060,7 +1078,11 @@ impl Files {
                         .map(|t| (t.id.as_str().to_owned(), format!("Share with {}", t.name))),
                     names: n.names,
                     busy: act.is_some_and(Act::busy),
-                    said: act.and_then(Act::sentence),
+                    said: act.and_then(Act::sentence).or_else(|| {
+                        (n.kind == NeedKind::ShareOffer)
+                            .then(|| v.and_then(share_refused_line))
+                            .flatten()
+                    }),
                     enabled,
                     text: n.text,
                 }
@@ -1228,6 +1250,8 @@ pub struct ProjectRepoProps {
     pub can_unlink: bool,
     /// Direct link to this repository's Cloud Keys & settings page in the web dashboard.
     pub cloud_keys_url: Option<String>,
+    /// Why the team refused its last join, in one line, under its [Share with <team>].
+    pub refused: Option<String>,
 }
 
 /// One project of this machine.
