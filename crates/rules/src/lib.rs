@@ -246,6 +246,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<project_file::FileWord>(),
         info::<project_file::HeldBack>(),
         info::<project_file::ResolveAction>(),
+        info::<project_file::CopyAnswer>(),
         info::<project_file::PlanStep>(),
         info::<project_file::PlanApproval>(),
         info::<project_file::VersionSource>(),

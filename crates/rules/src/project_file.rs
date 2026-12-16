@@ -1454,6 +1454,153 @@ pub fn version_actions(
     vec![verdict]
 }
 
+// ---- The two versions of a file, answered by a person on this machine (3.7) ----
+
+closed_list! {
+    /// A person's answer to the two versions of a file: the file, and a conflict copy beside
+    /// it. Each is one request to the team server ([`CopyAnswer::request`]), and none can be
+    /// taken back once it is sent.
+    pub enum CopyAnswer("conflict_copy_answer") {
+        /// The copy's content becomes the file's next version, and the copy goes.
+        UseCopy = "use_copy", "Use the copy",
+        /// The file stays as it is, and the copy is deleted.
+        KeepFile = "keep_file", "Keep the file",
+        /// Both stay, as two ordinary files.
+        KeepBoth = "keep_both", "Keep both",
+    }
+}
+
+/// What an answer asks of the team server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyRequest {
+    /// `project_file_resolve` on the copy, with this action. `seen_original` is the version of
+    /// the file this machine has on disk.
+    Resolve(ResolveAction),
+    /// `project_file_delete` on the copy, with the copy's version as `seen_version`. Deleting a
+    /// copy is a person's delete like any other ([`file_actions`]); it ends the conflict.
+    DeleteCopy,
+}
+
+impl CopyAnswer {
+    /// The request this answer makes.
+    pub fn request(self) -> CopyRequest {
+        match self {
+            CopyAnswer::UseCopy => CopyRequest::Resolve(ResolveAction::UseCopy),
+            CopyAnswer::KeepFile => CopyRequest::DeleteCopy,
+            CopyAnswer::KeepBoth => CopyRequest::Resolve(ResolveAction::KeepBoth),
+        }
+    }
+
+    /// The words on the button. "Keep mine" and "Keep theirs" are true only when this machine
+    /// made the copy (`made_here`): its save came second, so the copy holds what it wrote and
+    /// the file holds the version that came first. Otherwise the neutral words of the list.
+    pub fn button(self, made_here: bool) -> &'static str {
+        match (self, made_here) {
+            (CopyAnswer::UseCopy, true) => "Keep mine",
+            (CopyAnswer::KeepFile, true) => "Keep theirs",
+            (a, _) => crate::ClosedList::label(a),
+        }
+    }
+
+    /// The line while the answer is held for its undo: "Keeping your version of
+    /// notes/rollout.md". Nothing is sent until the time to undo it is over.
+    pub fn held_line(self, made_here: bool, path: &str) -> String {
+        match (self, made_here) {
+            (CopyAnswer::UseCopy, true) => format!("Keeping your version of {path}"),
+            (CopyAnswer::KeepFile, true) => format!("Keeping their version of {path}"),
+            (CopyAnswer::UseCopy, false) => format!("Using the copy of {path}"),
+            (CopyAnswer::KeepFile, false) => format!("Keeping {path} and deleting its copy"),
+            (CopyAnswer::KeepBoth, _) => format!("Keeping both versions of {path}"),
+        }
+    }
+}
+
+/// What this machine knows of a conflict copy and of its file, read when the answers are
+/// listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyFacts {
+    /// Where the project lives. Only a team's project has a server to answer.
+    pub home: Home,
+    /// The copy's sync here.
+    pub copy: FileSync,
+    /// The file's sync here and whether the team's newest version of it is a delete; `None`
+    /// when this machine has no row for it.
+    pub file: Option<(FileSync, bool)>,
+}
+
+/// One answer, and whether it may be given now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyVerdict {
+    pub answer: CopyAnswer,
+    pub allowed: bool,
+    /// Why not, in plain words.
+    pub reason: Option<&'static str>,
+}
+
+/// The answers the card of two versions offers, in the order drawn: use the copy, keep the
+/// file, keep both. The server decides again with [`resolve`] and [`file_step`]; this only
+/// leaves out what it would refuse, and what would lose an edit not sent yet.
+pub fn copy_answers(f: &CopyFacts) -> Vec<CopyVerdict> {
+    const COPY_EDITED: &str = "The copy has an edit that isn't sent yet.";
+    const FILE_EDITED: &str = "The file has an edit that isn't sent yet.";
+    const FILE_GONE: &str = "The file was deleted. Keep both, or restore the file first.";
+    let verdict = |answer, why: Option<&'static str>| CopyVerdict {
+        answer,
+        allowed: why.is_none(),
+        reason: why,
+    };
+    let away = match f.home {
+        Home::Team => None,
+        Home::Machine => Some("This project is only on this computer."),
+        Home::Joining => Some("This project is still joining its team."),
+        Home::Leaving => Some("This project is leaving its team."),
+    };
+    let copy_clean = f.copy == FileSync::Synced;
+    let use_copy = match f.file {
+        _ if away.is_some() => away,
+        _ if !copy_clean => Some(COPY_EDITED),
+        None | Some((_, true)) => Some(FILE_GONE),
+        Some((sync, false)) if sync != FileSync::Synced => Some(FILE_EDITED),
+        Some(_) => None,
+    };
+    let keep_file = match away {
+        Some(why) => Some(why),
+        None if !copy_clean => Some(COPY_EDITED),
+        None => None,
+    };
+    let keep_both = away;
+    vec![
+        verdict(CopyAnswer::UseCopy, use_copy),
+        verdict(CopyAnswer::KeepFile, keep_file),
+        verdict(CopyAnswer::KeepBoth, keep_both),
+    ]
+}
+
+/// The sentence of the card of two versions.
+pub fn two_versions_text(project: &str, made_here: bool) -> String {
+    if made_here {
+        format!(
+            "Two saves met in project {project}. The file has the one that came first; the copy beside it has yours from this computer."
+        )
+    } else {
+        format!(
+            "Two saves met in project {project}, so both were kept: the file, and a copy beside it."
+        )
+    }
+}
+
+/// The line under the answers when the team server refused one with `stale` or `wrong_state`:
+/// someone changed the file or its copy since this machine read them.
+pub fn copy_moved_line(path: &str) -> String {
+    format!("{path} or its copy changed meanwhile, so nothing was done. Look at both again.")
+}
+
+/// The line under the answers while this computer isn't signed in to the project's team.
+pub const COPY_SIGNED_OUT: &str = "Sign in to the team to choose. Until then both stay.";
+
+/// The line under the answers while the team server doesn't answer.
+pub const COPY_NO_ANSWER: &str = "The team server isn't answering. Until it does, both stay.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1496,6 +1643,7 @@ mod tests {
             FileWord::LIST,
             HeldBack::LIST,
             ResolveAction::LIST,
+            CopyAnswer::LIST,
             PlanStep::LIST,
             VersionSource::LIST,
             crate::project::ProjectState::LIST,
@@ -2464,5 +2612,103 @@ Fix checkout when cart is empty.
         assert_eq!(refused.counts().done, 1);
         assert_eq!(refused.counts().pending, 1);
         assert_eq!(refused.counts().current_step.as_deref(), Some("Step B"));
+    }
+
+    #[test]
+    fn the_answers_to_two_versions_say_mine_and_theirs_only_for_a_copy_made_here() {
+        let words = |made_here: bool| -> Vec<&str> {
+            CopyAnswer::ALL
+                .iter()
+                .map(|a| a.button(made_here))
+                .collect()
+        };
+        assert_eq!(words(true), ["Keep mine", "Keep theirs", "Keep both"]);
+        assert_eq!(words(false), ["Use the copy", "Keep the file", "Keep both"]);
+        assert_eq!(
+            CopyAnswer::UseCopy.request(),
+            CopyRequest::Resolve(ResolveAction::UseCopy)
+        );
+        assert_eq!(CopyAnswer::KeepFile.request(), CopyRequest::DeleteCopy);
+        assert_eq!(
+            CopyAnswer::KeepBoth.request(),
+            CopyRequest::Resolve(ResolveAction::KeepBoth)
+        );
+        assert_eq!(
+            CopyAnswer::UseCopy.held_line(true, "notes/rollout.md"),
+            "Keeping your version of notes/rollout.md"
+        );
+        assert_eq!(
+            CopyAnswer::KeepFile.held_line(true, "notes/rollout.md"),
+            "Keeping their version of notes/rollout.md"
+        );
+        assert_eq!(
+            CopyAnswer::UseCopy.held_line(false, "a.md"),
+            "Using the copy of a.md"
+        );
+        assert_eq!(
+            CopyAnswer::KeepFile.held_line(false, "a.md"),
+            "Keeping a.md and deleting its copy"
+        );
+        assert_eq!(
+            CopyAnswer::KeepBoth.held_line(false, "a.md"),
+            "Keeping both versions of a.md"
+        );
+        assert!(two_versions_text("shop", true).contains("yours from this computer"));
+        assert!(!two_versions_text("shop", false).contains("yours"));
+    }
+
+    #[test]
+    fn the_answers_to_two_versions_never_lose_an_edit_not_sent() {
+        let allowed = |f: CopyFacts| -> Vec<(CopyAnswer, bool)> {
+            copy_answers(&f)
+                .into_iter()
+                .map(|v| {
+                    assert_eq!(v.allowed, v.reason.is_none(), "{v:?}");
+                    (v.answer, v.allowed)
+                })
+                .collect()
+        };
+        use CopyAnswer::*;
+        let clean = CopyFacts {
+            home: Home::Team,
+            copy: FileSync::Synced,
+            file: Some((FileSync::Synced, false)),
+        };
+        assert_eq!(
+            allowed(clean),
+            [(UseCopy, true), (KeepFile, true), (KeepBoth, true)]
+        );
+        // The file was edited here and not sent: using the copy would write over it.
+        let file_edited = CopyFacts {
+            file: Some((FileSync::Pending, false)),
+            ..clean
+        };
+        assert_eq!(
+            allowed(file_edited),
+            [(UseCopy, false), (KeepFile, true), (KeepBoth, true)]
+        );
+        // The copy was edited here: deleting it or using what the team has of it loses that.
+        let copy_edited = CopyFacts {
+            copy: FileSync::Pending,
+            ..clean
+        };
+        assert_eq!(
+            allowed(copy_edited),
+            [(UseCopy, false), (KeepFile, false), (KeepBoth, true)]
+        );
+        // The file is deleted on the team: only keep both, as the server says.
+        let gone = CopyFacts {
+            file: Some((FileSync::Synced, true)),
+            ..clean
+        };
+        assert_eq!(
+            allowed(gone),
+            [(UseCopy, false), (KeepFile, true), (KeepBoth, true)]
+        );
+        // No team: nothing.
+        for home in [Home::Machine, Home::Joining, Home::Leaving] {
+            let f = CopyFacts { home, ..clean };
+            assert!(copy_answers(&f).iter().all(|v| !v.allowed), "{home:?}");
+        }
     }
 }
