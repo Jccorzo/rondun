@@ -595,7 +595,7 @@ fn move_examples(out: &mut Vec<Example>) {
     };
     let refusal = rules::moves::move_check(&facts).expect_err("the team has it");
     let mut has_it = ErrorBody::from_refusal(&refusal, None);
-    has_it.team_copy = Some(team_copy());
+    has_it.team_copy = Some(Box::new(team_copy()));
     push(out, "error.move_team_has_it".into(), &has_it);
     push(
         out,

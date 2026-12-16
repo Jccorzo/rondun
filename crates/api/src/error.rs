@@ -18,7 +18,7 @@ pub struct ErrorBody {
     /// A field of its own, not a `current`, because a client that doesn't know a `current`
     /// can't read the body at all; one that doesn't know this field skips it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub team_copy: Option<crate::views::TeamCopy>,
+    pub team_copy: Option<Box<crate::views::TeamCopy>>,
 }
 
 /// The code and its sentence.

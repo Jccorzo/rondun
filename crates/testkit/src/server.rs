@@ -1701,7 +1701,7 @@ fn move_repositories(
     if let Err(r) = rules::moves::move_check(&facts) {
         let mut body = ErrorBody::from_refusal(&r, None);
         if copy.is_some() && r.code == Code::WrongState && facts.target_has_it && !facts.same_team {
-            body.team_copy = copy;
+            body.team_copy = copy.map(Box::new);
         }
         return (body.http_status(), json(&body));
     }
