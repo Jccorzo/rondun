@@ -1353,6 +1353,13 @@ SE12. **Open: what an aside's mark follows.** A your-turn card or a teammate's c
     when the plan file changes; a share offer when the offered team changes. A card put aside
     with "Clear" therefore comes back after the next turn ends. Is that the wanted rhythm?
 
+SE13. **Open: which files the selected pane lists, and their counts.** The pane lists what the
+    session's hooks saw it edit, newest first, then every other file its newest checkpoint
+    holds as changed and not committed. Those others may be changes the person or another
+    session made in the same folder before or beside it. The counts are against the commit
+    the checkpoint started from, so a file the session committed has none. Should the pane
+    list only what the session edited? The times use the app's 24-hour clock, as elsewhere.
+
 SE8. **Appearance.** The app follows the system's light or dark when its window opens, as
     before. Settings still has System / Light / Dark, which changes the open window but is not
     saved between runs (the core's settings have no field for it); that is as it was.
