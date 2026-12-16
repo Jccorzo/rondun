@@ -239,7 +239,8 @@ pub enum Out {
         folder: String,
         command: String,
     },
-    /// A system notification; `tag` is the session it is about, and `action` is an optional
+    /// A system notification; `tag` names what it is about
+    /// ([`crate::notifications::session_tag`] for a session), and `action` is an optional
     /// `(action_id, label)` button (for example `("continue:codex", "Continue in Codex")`).
     Notify {
         title: String,
@@ -1779,7 +1780,7 @@ impl AppModel {
                         "Start prompt copied for {rel_path}. Paste it into {} to begin.",
                         provider.label()
                     ),
-                    tag: "start-plan".into(),
+                    tag: crate::notifications::START_PLAN_TAG.into(),
                     action: None,
                 });
             }
@@ -4115,7 +4116,7 @@ impl AppModel {
             out.push(Out::Notify {
                 title,
                 body,
-                tag: stop.session.0.clone(),
+                tag: crate::notifications::session_tag(&stop.session),
                 action,
             });
             if self.connection.may_write() {

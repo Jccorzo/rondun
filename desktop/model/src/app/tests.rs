@@ -210,7 +210,7 @@ fn a_limit_stop_notification_has_a_continue_action() {
         after_settings.iter().any(|o| matches!(
             o,
             Out::Notify { title, body, tag, action }
-                if tag == "sess-a"
+                if tag == "session:sess-a"
                     && title.contains("Claude Code")
                     && body.contains("usage limit")
                     && body.contains("shop")
@@ -1600,7 +1600,7 @@ fn baseline_phase_hides_the_continue_action_but_counts_stops() {
     assert!(
         notified.iter().any(|o| matches!(
             o,
-            Out::Notify { tag, action: None, .. } if tag == "sess-a"
+            Out::Notify { tag, action: None, .. } if tag == "session:sess-a"
         )),
         "a notification without a Continue action, got {notified:?}"
     );

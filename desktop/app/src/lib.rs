@@ -18,6 +18,7 @@ use desktop_link::{Link, LinkEvent};
 use desktop_model::app::{Section, ThemeChoice};
 use desktop_model::clock::Offset;
 use desktop_model::menu::{MenuAction, menu_rich, with_update};
+use desktop_model::notifications;
 use desktop_model::{AppModel, Msg, Out};
 use desktop_native::StatusItem;
 use desktop_views::{Action, Root, UiCallback, brand};
@@ -26,7 +27,7 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem, Entity, Global, QuitMode,
     SystemNotification, SystemNotificationAction, WindowBounds, WindowOptions, px, size,
 };
-use rules::{ClosedList as _, Millis};
+use rules::Millis;
 
 /// The environment variable that points the app at another core (tests, the demo core): a
 /// socket's path, or a pipe's name on Windows. When it is set the app starts no core.
@@ -238,23 +239,11 @@ pub fn run() {
         }
         cx.on_system_notification_response(|response, cx| {
             show_window(cx);
-            let session = api::SessionId::new(response.tag.to_string());
-            let msg = match response.action_id.as_deref() {
-                Some("continue:ask") => Msg::OpenWorkHandover { session },
-                Some(id) => match id
-                    .strip_prefix("continue:")
-                    .and_then(rules::session::Agent::parse)
-                {
-                    Some(tool) => Msg::QuickContinue {
-                        session,
-                        tool: Some(tool),
-                        now: now(),
-                    },
-                    None => Msg::OpenWork { session },
-                },
-                None => Msg::OpenWork { session },
-            };
-            send(cx, msg);
+            // Only a notification about a session opens one; the others just show the window.
+            let action = response.action_id.as_deref();
+            if let Some(msg) = notifications::response(&response.tag, action, now()) {
+                send(cx, msg);
+            }
         });
         cx.spawn(async move |cx| {
             loop {
@@ -418,7 +407,7 @@ fn apply(cx: &mut App, msg: Msg) {
             Out::OpenTerminal { folder, command } => {
                 if let Err(e) = desktop_native::open_terminal(&folder, &command) {
                     cx.show_system_notification(SystemNotification {
-                        tag: "terminal".into(),
+                        tag: notifications::TERMINAL_TAG.into(),
                         title: "No terminal opened".into(),
                         body: format!("{e}. Copy the command from the window instead.").into(),
                         actions: Vec::new(),
