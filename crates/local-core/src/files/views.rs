@@ -1359,5 +1359,6 @@ pub fn sessions_summary(
     Ok(LocalSessionsSummary {
         server_time: Time(now.0),
         sessions,
+        asides: Vec::new(),
     })
 }

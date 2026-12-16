@@ -10,6 +10,7 @@ use crate::common::*;
 use crate::project::ProjectRef;
 use crate::views::RepositoryRef;
 use crate::word::{OpenWord, Word};
+use rules::attention::Card;
 use rules::project_file::{PlanStep, Visibility};
 use rules::session::Agent;
 use rules::settings::{ContinueWith, PilotPhase, ShareCounts, TeamFeatures};
@@ -192,6 +193,49 @@ pub struct SessionActivitySummary {
 pub struct LocalSessionsSummary {
     pub server_time: Time,
     pub sessions: Vec<SessionActivitySummary>,
+    /// The cards of the Sessions screen put aside on this machine. Whether each is still aside
+    /// is `rules::attention::still_aside`, decided by the reader from the card's subject now.
+    #[serde(default)]
+    pub asides: Vec<CardAside>,
+}
+
+/// A card of the Sessions screen put aside: which card, what it is about, the mark of its
+/// subject when it was put aside (`rules::attention::AsideSubject::mark`), and until when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardAside {
+    pub card: OpenWord<Card>,
+    /// The session's id, or the project's for a project's card.
+    pub subject: String,
+    pub mark: String,
+    /// `None`: until its subject changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Time>,
+    pub at: Time,
+}
+
+/// `POST /v0/local/cards/aside`: puts a card aside, or puts it aside again with a new mark.
+/// Only a card with `rules::attention::Card::aside_word` may be put aside.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalCardAside {
+    pub card: Word<Card>,
+    pub subject: String,
+    pub mark: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Time>,
+}
+
+/// `POST /v0/local/cards/back`: brings a card put aside back into the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalCardBack {
+    pub card: Word<Card>,
+    pub subject: String,
+}
+
+/// The answer of `local_card_aside` and `local_card_back`: every card put aside, as stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalAsides {
+    pub server_time: Time,
+    pub asides: Vec<CardAside>,
 }
 
 /// One plan this machine has: a Markdown project file under a `plans/` folder, or the file a

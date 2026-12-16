@@ -446,6 +446,42 @@
       ],
       "type": "object"
     },
+    "CardAside": {
+      "description": "A card of the Sessions screen put aside: which card, what it is about, the mark of its\nsubject when it was put aside (`rules::attention::AsideSubject::mark`), and until when.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "card": {
+          "$ref": "#/$defs/SessionCardOrUnknown"
+        },
+        "mark": {
+          "type": "string"
+        },
+        "subject": {
+          "description": "The session's id, or the project's for a project's card.",
+          "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None`: until its subject changes."
+        }
+      },
+      "required": [
+        "card",
+        "subject",
+        "mark",
+        "at"
+      ],
+      "type": "object"
+    },
     "Change": {
       "description": "One outbox change: its id, the machine's number (newer events win), and what changed.",
       "oneOf": [
@@ -4538,6 +4574,71 @@
       ],
       "type": "object"
     },
+    "LocalAsides": {
+      "description": "The answer of `local_card_aside` and `local_card_back`: every card put aside, as stored.",
+      "properties": {
+        "asides": {
+          "items": {
+            "$ref": "#/$defs/CardAside"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "asides"
+      ],
+      "type": "object"
+    },
+    "LocalCardAside": {
+      "description": "`POST /v0/local/cards/aside`: puts a card aside, or puts it aside again with a new mark.\nOnly a card with `rules::attention::Card::aside_word` may be put aside.",
+      "properties": {
+        "card": {
+          "$ref": "#/$defs/SessionCard"
+        },
+        "mark": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "card",
+        "subject",
+        "mark"
+      ],
+      "type": "object"
+    },
+    "LocalCardBack": {
+      "description": "`POST /v0/local/cards/back`: brings a card put aside back into the list.",
+      "properties": {
+        "card": {
+          "$ref": "#/$defs/SessionCard"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "card",
+        "subject"
+      ],
+      "type": "object"
+    },
     "LocalFileContentAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
@@ -5563,6 +5664,14 @@
     "LocalSessionsSummary": {
       "description": "`GET /v0/local/sessions/summary`.",
       "properties": {
+        "asides": {
+          "default": [],
+          "description": "The cards of the Sessions screen put aside on this machine. Whether each is still aside\nis `rules::attention::still_aside`, decided by the reader from the card's subject now.",
+          "items": {
+            "$ref": "#/$defs/CardAside"
+          },
+          "type": "array"
+        },
         "server_time": {
           "$ref": "#/$defs/Time"
         },
@@ -8838,6 +8947,36 @@
         "session"
       ],
       "type": "object"
+    },
+    "SessionCard": {
+      "enum": [
+        "stopped",
+        "take_over",
+        "plan_to_approve",
+        "two_versions",
+        "share_offer",
+        "your_turn"
+      ],
+      "type": "string",
+      "x-labels": {
+        "plan_to_approve": "Plan to approve",
+        "share_offer": "Share with the team?",
+        "stopped": "Stopped",
+        "take_over": "Can be taken over",
+        "two_versions": "Two versions",
+        "your_turn": "Your turn"
+      }
+    },
+    "SessionCardOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionCard"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "SessionFileTouch": {
       "description": "One project file read or written by a session.",
@@ -13856,6 +13995,22 @@
       "name": "local_sessions_summary",
       "path": "/v0/local/sessions/summary",
       "request": null
+    },
+    {
+      "answer": "LocalAsides",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_card_aside",
+      "path": "/v0/local/cards/aside",
+      "request": "LocalCardAside"
+    },
+    {
+      "answer": "LocalAsides",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_card_back",
+      "path": "/v0/local/cards/back",
+      "request": "LocalCardBack"
     },
     {
       "answer": "LocalPlans",
