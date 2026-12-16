@@ -291,6 +291,16 @@ fn codex_patches_name_every_file_they_touch() {
 fn limits_and_billing_are_told_apart_from_other_errors() {
     use rules::session::PauseReason as P;
     assert_eq!(parse::classify("429 Too Many Requests"), P::RateLimit);
+    assert_eq!(parse::classify("HTTP 429"), P::RateLimit);
+    assert_eq!(parse::classify("status=429, retry later"), P::RateLimit);
+    assert_eq!(parse::classify("unexpected status (429)"), P::RateLimit);
+    // The digits inside a longer number or an id are not the status.
+    assert_eq!(parse::classify("timed out after 4290 ms"), P::Error);
+    assert_eq!(
+        parse::classify("stream closed (request req_0a429f1c)"),
+        P::Error
+    );
+    assert_eq!(parse::classify("read 14291 bytes, then EOF"), P::Error);
     assert_eq!(parse::classify("RESOURCE_EXHAUSTED: quota"), P::RateLimit);
     assert_eq!(parse::classify("Credit balance is too low"), P::Billing);
     assert_eq!(parse::classify("insufficient_quota"), P::Billing);

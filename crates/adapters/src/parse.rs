@@ -376,17 +376,28 @@ pub(crate) fn classify(error: &str) -> PauseReason {
         "rate limit",
         "rate_limit",
         "ratelimit",
-        "429",
         "quota",
         "resource_exhausted",
         "usage limit",
         "too many requests",
         "exhausted your capacity",
-    ]) {
+    ]) || has_status_429(&e)
+    {
         PauseReason::RateLimit
     } else {
         PauseReason::Error
     }
+}
+
+/// Whether the text has the HTTP status 429 as a number of its own: not the digits inside a
+/// longer number or an id (`4290 ms`, `req_a429b`).
+fn has_status_429(text: &str) -> bool {
+    text.match_indices("429").any(|(at, m)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + m.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+    })
 }
 
 fn is_edit(tool: &str) -> bool {
