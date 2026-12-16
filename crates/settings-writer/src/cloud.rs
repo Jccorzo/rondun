@@ -1028,6 +1028,87 @@ mod tests {
         Some(String::from_utf8(out.stdout).unwrap())
     }
 
+    /// Runs the hook script where it has nothing to run: on a laptop (`installed` false: no
+    /// install step ran and no cloud variable is set), or in a sandbox whose install left no
+    /// program. `None` where no `sh` runs.
+    fn run_hook_sh_with_no_program(installed: bool, args: &[&str]) -> Option<String> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("as-hook-quiet-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("cloud")).unwrap();
+        let hook = dir.join("hook.sh");
+        std::fs::write(&hook, hook_script(&opts())).unwrap();
+        // An install step that leaves no program.
+        std::fs::write(dir.join("install.sh"), "exit 0\n").unwrap();
+        if installed {
+            std::fs::write(home.join("cloud/installed"), "").unwrap();
+        }
+        let out = std::process::Command::new("sh")
+            .arg(&hook)
+            .args(args)
+            .env("RONDUN_HOME", &home)
+            .env_remove("CLAUDE_CODE_REMOTE")
+            .env_remove("RONDUN_CLOUD")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = out?;
+        assert!(out.status.success(), "{out:?}");
+        Some(String::from_utf8(out.stdout).unwrap())
+    }
+
+    /// Grok Build's desktop app blocks a `preToolUse` whose output isn't JSON. The script ended
+    /// with no output on a laptop and after a failed install, so every tool call was blocked
+    /// there. It answers as `rondun hook` does when it has nothing to say
+    /// (`adapters::answer::quiet`), and prints nothing for the other tools.
+    #[test]
+    fn hook_sh_with_nothing_to_run_still_answers_grok_build() {
+        if run_hook_sh_with_no_program(false, &["hook", "stop", "--agent", "cursor"]).is_none() {
+            return; // No `sh` on this machine.
+        }
+        for installed in [false, true] {
+            for (args, want) in [
+                (
+                    ["hook", "preToolUse", "--agent", "cursor"],
+                    r#"{"permission":"allow"}"#,
+                ),
+                (
+                    ["hook", "beforeSubmitPrompt", "--agent", "cursor"],
+                    r#"{"continue":true}"#,
+                ),
+                (["hook", "postToolUse", "--agent", "cursor"], "{}"),
+                (["hook", "afterShellExecution", "--agent", "cursor"], "{}"),
+                (["hook", "stop", "--agent", "cursor"], "{}"),
+                (["hook", "PreToolUse", "--agent", "claude-code"], ""),
+                (["hook", "Stop", "--agent", "claude-code"], ""),
+            ] {
+                assert_eq!(
+                    run_hook_sh_with_no_program(installed, &args).unwrap(),
+                    want,
+                    "{args:?} installed: {installed}"
+                );
+            }
+            assert_eq!(
+                run_hook_sh_with_no_program(installed, &["files", "pull"]).unwrap(),
+                ""
+            );
+        }
+        // Every event the committed hooks file runs has an answer.
+        for ch in CURSOR_HOOKS {
+            let args = ["hook", ch.event, "--agent", "cursor"];
+            assert!(
+                run_hook_sh_with_no_program(false, &args)
+                    .unwrap()
+                    .starts_with('{'),
+                "{}",
+                ch.event
+            );
+        }
+    }
+
     #[test]
     fn hook_sh_exports_the_servers_address() {
         let filled = hook_script(&opts());
