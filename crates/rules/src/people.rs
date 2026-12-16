@@ -856,7 +856,10 @@ mod tests {
             access: CloudAccess::Ended,
             trial_ends: Some(now),
         };
-        assert_eq!(trial_line(ended, now).as_deref(), Some("The cloud trial ended."));
+        assert_eq!(
+            trial_line(ended, now).as_deref(),
+            Some("The cloud trial ended.")
+        );
         let free = Cloud {
             access: CloudAccess::Free,
             trial_ends: None,

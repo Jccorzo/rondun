@@ -12339,6 +12339,56 @@
       ]
     },
     {
+      "list": "new_repositories",
+      "type": "NewRepositories",
+      "words": [
+        {
+          "label": "My workspace in the cloud",
+          "word": "cloud"
+        },
+        {
+          "label": "This machine only",
+          "word": "machine"
+        }
+      ]
+    },
+    {
+      "list": "move_history",
+      "type": "MoveHistory",
+      "words": [
+        {
+          "label": "Only from now on",
+          "word": "from_now"
+        },
+        {
+          "label": "Past sessions too",
+          "word": "all"
+        }
+      ]
+    },
+    {
+      "list": "past_kind",
+      "type": "PastKind",
+      "words": [
+        {
+          "label": "Session",
+          "word": "session"
+        },
+        {
+          "label": "Work item",
+          "word": "local_item"
+        },
+        {
+          "label": "Message",
+          "word": "message"
+        },
+        {
+          "label": "Note",
+          "word": "note"
+        }
+      ]
+    },
+    {
       "list": "item_source",
       "type": "ItemSource",
       "words": [
@@ -14784,6 +14834,9 @@
     "team_features",
     "share_counts",
     "pilot_phase",
+    "new_repositories",
+    "move_history",
+    "cloud_access",
     "item_status",
     "claim_status",
     "share_status",

@@ -200,6 +200,10 @@ pub enum ProjectHomeMove {
     Leave,
     /// Clean copies of the team's files are removed from this machine. `leaving → machine`.
     LeftCleared,
+    /// The project moved to another team with its repositories (`crate::moves`), once the
+    /// server accepted the move. `team → team`, with another team; the store's write carries
+    /// the old team in its `WHERE`, as `repository::HomeMove::Rehome`'s does.
+    Rehome,
 }
 
 /// The one function that moves a project's home on a machine. The store puts `from` in its
@@ -212,6 +216,7 @@ pub fn project_home_step(from: Home, mv: ProjectHomeMove) -> Result<Home, Refusa
         (Home::Joining, M::JoinRefused) => Ok(Home::Machine),
         (Home::Team | Home::Leaving, M::Leave) => Ok(Home::Leaving),
         (Home::Leaving, M::LeftCleared) => Ok(Home::Machine),
+        (Home::Team, M::Rehome) => Ok(Home::Team),
         _ => refuse(Code::WrongState),
     }
 }
@@ -997,6 +1002,8 @@ mod tests {
         assert!(project_home_step(Home::Machine, M::Joined).is_err());
         assert!(project_home_step(Home::Team, M::Share).is_err());
         assert!(project_home_step(Home::Machine, M::Leave).is_err());
+        assert_eq!(project_home_step(Home::Team, M::Rehome), Ok(Home::Team));
+        assert!(project_home_step(Home::Joining, M::Rehome).is_err());
     }
 
     #[test]

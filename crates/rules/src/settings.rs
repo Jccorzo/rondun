@@ -61,6 +61,20 @@ impl PilotPhase {
     }
 }
 
+closed_list! {
+    /// Where a repository rondun sees for the first time goes, once this machine is signed in
+    /// (`moves::new_repository_step`). Not signed in, every repository stays on the machine,
+    /// whatever this says. A machine setting, kept with the others (`MachineSettings`).
+    #[derive(Default)]
+    pub enum NewRepositories("new_repositories") {
+        /// The person's own workspace on the team server.
+        #[default]
+        Cloud = "cloud", "My workspace in the cloud",
+        /// This machine only, until the person moves it.
+        Machine = "machine", "This machine only",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,6 +86,8 @@ mod tests {
         assert_eq!(TeamFeatures::default(), TeamFeatures::Off);
         assert_eq!(ShareCounts::default(), ShareCounts::Off);
         assert_eq!(PilotPhase::default(), PilotPhase::None);
+        assert_eq!(NewRepositories::default(), NewRepositories::Cloud);
+        assert_eq!(NewRepositories::Machine.label(), "This machine only");
         assert!(!PilotPhase::Baseline.offers_continue());
         assert!(PilotPhase::None.offers_continue() && PilotPhase::Continue.offers_continue());
         for &agent in Agent::ALL {

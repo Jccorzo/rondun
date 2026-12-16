@@ -32,6 +32,7 @@ pub mod job;
 pub mod launch;
 pub mod ledger;
 pub mod message;
+pub mod moves;
 pub mod note;
 pub mod people;
 pub mod project;
@@ -197,6 +198,9 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<settings::TeamFeatures>(),
         info::<settings::ShareCounts>(),
         info::<settings::PilotPhase>(),
+        info::<settings::NewRepositories>(),
+        info::<moves::MoveHistory>(),
+        info::<moves::PastKind>(),
         info::<item::Source>(),
         info::<item::TrackerState>(),
         info::<item::Intake>(),

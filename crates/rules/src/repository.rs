@@ -31,6 +31,13 @@ pub enum HomeMove {
     Leave,
     /// Copies of other people's data are deleted; own records stay. `leaving → machine`.
     LeftCleared,
+    /// The repository moved to another team (`crate::moves`): the server accepted a move.
+    /// `team → team`, with another team. Only the answer of an accepted move takes it: the
+    /// store's write carries the old team in its `WHERE`
+    /// (`… SET team = <new> WHERE id = ? AND home = 'team' AND team = <old>`), so an answer
+    /// that comes twice, or after the person left, changes nothing. The server's write is the
+    /// same: `UPDATE repositories SET team_id = <to> WHERE id = ? AND team_id = <from>`.
+    Rehome,
 }
 
 /// The one function that moves a repository's home. Each move is guarded in the write by
@@ -51,8 +58,23 @@ pub fn home_step(from: Home, mv: HomeMove) -> Result<Home, Refusal> {
         (Home::Joining, HomeMove::CancelJoin) => Ok(Home::Machine),
         (Home::Team, HomeMove::Leave) => Ok(Home::Leaving),
         (Home::Leaving, HomeMove::LeftCleared) => Ok(Home::Machine),
+        (Home::Team, HomeMove::Rehome) => Ok(Home::Team),
         _ => refuse(Code::WrongState),
     }
+}
+
+/// The guard for a person who makes a repository local only (`local_repository_leave`): refused
+/// while one of its moves is pending (a move row of the store in `UploadState::Pending`). A
+/// "not a member" answer of the server is not a person's choice: it moves the repository to
+/// `leaving` whatever is pending, and the pending move is settled as refused with that answer.
+pub fn may_leave(move_pending: bool) -> Result<(), Refusal> {
+    if move_pending {
+        return Err(Refusal::with_message(
+            Code::WrongState,
+            "Wait for the move to finish.",
+        ));
+    }
+    Ok(())
 }
 
 /// What a person's join of a repository to a team does.
@@ -212,7 +234,10 @@ pub fn save_settings(
 }
 
 closed_list! {
-    /// An outbox row's upload state.
+    /// An outbox row's upload state. A pending move of a repository to another team
+    /// (`crate::moves`) is a row of the store with this state too, moved by [`upload_step`]:
+    /// `pending` while it waits for the server, `accepted` once the server moved it (then
+    /// [`HomeMove::Rehome`]), `refused` with the server's answer.
     pub enum UploadState("upload_state") {
         Pending = "pending", "Waiting to send",
         Accepted = "accepted", "Accepted",
@@ -298,6 +323,19 @@ mod tests {
                 .unwrap_err()
                 .code,
             Code::WrongState
+        );
+        assert_eq!(home_step(Home::Team, HomeMove::Rehome), Ok(Home::Team));
+        for home in [Home::Machine, Home::Joining, Home::Leaving] {
+            assert_eq!(
+                home_step(home, HomeMove::Rehome).unwrap_err().code,
+                Code::WrongState
+            );
+        }
+        assert!(may_leave(false).is_ok());
+        let r = may_leave(true).unwrap_err();
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (Code::WrongState, "Wait for the move to finish.")
         );
         assert!(!server_clock_decides(Home::Machine));
         assert!(server_clock_decides(Home::Team));
