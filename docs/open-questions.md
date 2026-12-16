@@ -1216,18 +1216,14 @@ and `sync_projects` point at `sync_file_write`; the line a session is told at it
 `AGENTS.md` section of `connect --cloud` (Codex, Antigravity) say the same; both AGENTS.md
 files have the rule. Left open:
 
-WS1. **A repository in no project, through the connector.** On a machine this can't happen:
-    the first project tool call makes the repository's default project
-    (`local_core::files::project_of_repository`). Through the connector it can, and an agent
-    has no tool to make a project. `REMOTE` tells it to use the team's only project, or the one
-    that fits the work, under `personal/`, and to say so; with no project, to say so and ask.
-    By the rules an agent may already propose a repository's project
-    (`rules::project::set_repository_project` attaches it when the repository has none, for an
-    agent as for a person; only moving it needs an admin in the browser), and the project id is
-    made by whoever proposes. Options: (a) leave it to the person, as now; (b) a connector tool
-    that proposes the default project of a repository, as a machine does; (c) the server makes
-    the default project when a repository is first shared or first seen by the connector.
-    (b) and (c) need a server route or a change to one, so they are not done here.
+WS1. **A repository in no project, through the connector: decided and built here.** The
+    owner decided the agent attaches it. `api::connector` has the remote tool
+    `sync_project_attach` (a project of the team by id, or a new id with a name), and
+    `instructions::REMOTE` tells the agent to use it. It maps to the team server's
+    `repository_project_set` without `seen`, so `rules::project::set_repository_project`
+    attaches a repository that has no project and never moves one; an agent never deletes a
+    project (`check_project_delete`). Rules tests pin both. The connector calling the route is
+    the server's WS-S3.
 
 WS2. **One project per repository by default, or one per team.** Today a machine makes one
     project per repository, named after it, and an admin can move a repository into another.
@@ -1241,22 +1237,34 @@ WS3. **The session's own task list as its plan, without hooks.** On a machine wh
     connector, or a cloud hook, carry it, or should the instructions ask the agent to save its
     list as `personal/plans/<name>.md` as it goes?
 
-WS4. **A nudge at the end of a turn.** When a session wrote a Markdown file that looks like a
-    plan or a document (a checklist, `plan`, `proposal`, `notes` in its name, or a new file under
-    `docs/`) and saved no project file, the hook at the end of the turn could say once: "Save
-    documents for a person with sync_file_write." Not done: it needs a test for "looks like a
-    document" that does not fire on ordinary docs work in the repository, and it adds text to a
-    turn.
+WS4. **A nudge at the end of a turn: decided and built.** At a turn's end the hook looks at
+    the repository files the session changed since the last turn end it looked at (store
+    version 16, `sessions.save_nudge_at`). If it wrote no project file meanwhile, the
+    plan-like ones (`rules::project_file::plan_like`: Markdown whose path or first heading
+    says plan, proposal, notes, design, roadmap or todo, or that holds a checklist of two steps;
+    never README, CHANGELOG, LICENSE, CONTRIBUTING, AGENTS.md, CLAUDE.md and the like, nor
+    anything under a hidden folder, node_modules, vendor or third_party) are named in one
+    sentence (`save_nudge`). No tool's stop hook can give the agent text without making it go
+    on: Claude Code and Codex continue the turn on `decision: block`, Grok Build's desktop app
+    sends a follow-up prompt, Antigravity's must never say `continue`. So the turn ends as
+    before and the sentence waits for the session's next event that carries text (its next
+    prompt or tool call), the same way for every tool. If the owner wants it said before the
+    turn ends, Claude Code's `decision: block` once per turn (guarded by `stop_hook_active`)
+    is the only way, and it makes the agent go on. Files written by a shell command are not
+    seen: only the paths a tool's edit event names.
 
-WS5. **`rondun connect` on a laptop writes no instruction file.** Only `connect --cloud` for
-    Codex and Antigravity writes a section into `AGENTS.md`. On a laptop the rule reaches the
-    agent through the MCP instructions and the line the hook prints at the session's start.
-    Should connect also offer a short section in the repository's `AGENTS.md` or `CLAUDE.md`?
-    It would be a change to a file people check in, so it would need the same versioned,
-    removable block as the cloud section.
+WS5. **`rondun connect` on a laptop: decided and built.** In a git repository, connect
+    shows a section about project files in the same review as the tools' settings and writes
+    it on the same yes (`--yes` included): `AGENTS.md` for Codex, Antigravity and Grok Build,
+    `CLAUDE.md` for Claude Code (or `AGENTS.md` when `CLAUDE.md` has a line `@AGENTS.md`). It is
+    the same marked, versioned block as the cloud section (`settings_writer::block`), with its
+    own markers. `disconnect` without a tool and `uninstall` remove it byte for byte; doctor
+    says whether each file has it. It reaches only the repository connect runs in: connect
+    is per machine, so `uninstall` can't find the other repositories it was run in. Whether
+    Grok Build reads `AGENTS.md` was not checked against the tool.
 
 WS6. **The connector's own code is not in this checkout of the server,** so `REMOTE` is not sent
     yet by anything built from here. The live connector also has a `sync_pair` tool and a
     sentence about it, which `api::connector::REMOTE_TOOLS` doesn't list; whoever owns that code
-    should send `REMOTE` and add its `sync_pair` sentence, and `sync_pair` should join
-    `REMOTE_TOOLS` so its description lives in `api` like the others.
+    should send `REMOTE` and add its `sync_pair` sentence, serve `sync_project_attach`, and
+    `sync_pair` should join `REMOTE_TOOLS` so its description lives in `api` like the others.
