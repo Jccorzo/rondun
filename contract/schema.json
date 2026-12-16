@@ -1198,6 +1198,54 @@
       ],
       "type": "object"
     },
+    "CloudEventsAnswer": {
+      "description": "One answer per change: 202 when it is held until the session pairs.",
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/ChangeResult"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/CloudPairStateOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "state",
+        "results"
+      ],
+      "type": "object"
+    },
+    "CloudEventsRequest": {
+      "description": "`POST /v0/cloud/sessions/{session}/events`: a cloud session's hook events, keyed by the\ncloud's own session id, with the pairing secret in [`PAIR_SECRET_HEADER`]. No sign-in: the\nfirst request makes the pairing and owns it. Only `session_event` changes are taken.",
+      "properties": {
+        "changes": {
+          "description": "At most `requests::BATCH_MAX`, in order.",
+          "items": {
+            "$ref": "#/$defs/Change"
+          },
+          "type": "array"
+        },
+        "repository": {
+          "description": "The repository's cleaned remote address, such as `github.com/acme/shop`.",
+          "type": "string"
+        },
+        "repository_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "repository_name",
+        "changes"
+      ],
+      "type": "object"
+    },
     "CloudKeyCreate": {
       "description": "`POST …/cloud-keys`, in the browser: a key for one repository and one cloud.",
       "properties": {
@@ -1432,6 +1480,32 @@
         "actions"
       ],
       "type": "object"
+    },
+    "CloudPairState": {
+      "enum": [
+        "pending",
+        "paired",
+        "expired",
+        "revoked"
+      ],
+      "type": "string",
+      "x-labels": {
+        "expired": "Expired",
+        "paired": "Paired",
+        "pending": "Waiting to pair",
+        "revoked": "Revoked"
+      }
+    },
+    "CloudPairStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CloudPairState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "ConfirmInput": {
       "description": "`sync_confirm`.",
@@ -6805,6 +6879,67 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "PairAnswer": {
+      "description": "What `sync_pair` answers.",
+      "properties": {
+        "events_applied": {
+          "description": "How many of the events that waited for the pairing were applied now.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "repository_name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/CloudPairStateOrUnknown"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "state",
+        "team",
+        "repository",
+        "repository_name",
+        "events_applied"
+      ],
+      "type": "object"
+    },
+    "PairInput": {
+      "additionalProperties": false,
+      "description": "`sync_pair`: the cloud session's id and the secret its hook made (`rules::cloud_pair`).",
+      "properties": {
+        "cloud_session": {
+          "description": "The cloud session's id, as the hook gave it (not a rondun session handle).",
+          "type": "string"
+        },
+        "secret": {
+          "description": "The secret, as the hook gave it: 64 hexadecimal digits.",
+          "type": "string"
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only when the repository is in more than one of your teams: which one, from sync_places."
+        }
+      },
+      "required": [
+        "cloud_session",
+        "secret"
+      ],
+      "type": "object"
+    },
     "PathMode": {
       "enum": [
         "shared",
@@ -11038,6 +11173,28 @@
       ]
     },
     {
+      "list": "cloud_pair_state",
+      "type": "CloudPairState",
+      "words": [
+        {
+          "label": "Waiting to pair",
+          "word": "pending"
+        },
+        {
+          "label": "Paired",
+          "word": "paired"
+        },
+        {
+          "label": "Expired",
+          "word": "expired"
+        },
+        {
+          "label": "Revoked",
+          "word": "revoked"
+        }
+      ]
+    },
+    {
       "list": "home",
       "type": "Home",
       "words": [
@@ -12964,6 +13121,12 @@
       "description": "The saved versions of one project file, newest first. Read an older one with sync_file_read and its `version`.",
       "input": "RemoteFileHistoryInput",
       "name": "sync_file_history"
+    },
+    {
+      "answer": "PairAnswer",
+      "description": "Pair this cloud session with you, so it shows on your team's board as yours. Pass the cloud_session and secret rondun's hook gave at the session's start. Call it once, before other work.",
+      "input": "PairInput",
+      "name": "sync_pair"
     }
   ],
   "routes": [
@@ -13334,6 +13497,14 @@
       "name": "connector_grant_revoke",
       "path": "/v0/connector/grants/{grant}/revoke",
       "request": null
+    },
+    {
+      "answer": "CloudEventsAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "cloud_session_events",
+      "path": "/v0/cloud/sessions/{session}/events",
+      "request": "CloudEventsRequest"
     },
     {
       "answer": "TeamViewAnswer",

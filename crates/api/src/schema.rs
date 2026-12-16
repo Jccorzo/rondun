@@ -187,6 +187,10 @@ pub fn document() -> Value {
         RemoteFileRead,
         RemoteFileWriteInput,
         RemoteFileHistoryInput,
+        PairInput,
+        PairAnswer,
+        CloudEventsRequest,
+        CloudEventsAnswer,
     );
     let definitions = generator.take_definitions(true);
     let mut lists = rules::every_list();

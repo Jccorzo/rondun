@@ -111,6 +111,7 @@ routes! {
     "me"                 Get  "/v0/me" - => "MeAnswer" Both,
     "connector_grants"   Get  "/v0/connector/grants" - => "ConnectorGrantsAnswer" Browser,
     "connector_grant_revoke" Post "/v0/connector/grants/{grant}/revoke" - => "ConnectorGrantViewAnswer" Browser,
+    "cloud_session_events" Post "/v0/cloud/sessions/{session}/events" "CloudEventsRequest" => "CloudEventsAnswer" Machine,
     "team_create"        Put  "/v0/teams/{team}" "TeamCreate" => "TeamViewAnswer" Both,
     "members"            Get  "/v0/teams/{team}/members" - => "MembersAnswer" Browser,
     "member_change"      Put  "/v0/teams/{team}/members/{user}" "MemberChange" => "MemberViewAnswer" Browser,
