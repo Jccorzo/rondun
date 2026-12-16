@@ -10,6 +10,7 @@
 //! this machine, the server's for a team one. Every move is decided by `rules`; the store reads
 //! the facts and runs the statements, with the old state in each `WHERE`.
 
+mod asides;
 mod board;
 mod claims;
 mod cloud_projects;
@@ -39,6 +40,7 @@ mod team_cache;
 mod tool_events;
 mod tool_process;
 
+pub use asides::AsideRow;
 pub use claims::{ClaimRow, Taken};
 pub use cloud_projects::CloudProjects;
 pub use error::StoreError;

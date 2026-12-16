@@ -1359,6 +1359,25 @@ pub fn sessions_summary(
     Ok(LocalSessionsSummary {
         server_time: Time(now.0),
         sessions,
-        asides: Vec::new(),
+        asides: card_asides(store, now)?,
     })
+}
+
+/// Every card put aside, as the store keeps it (`local_card_aside`, `local_card_back` and the
+/// sessions summary). Whether each is still aside is for the reader to decide.
+pub fn card_asides(
+    store: &mut Store,
+    now: Millis,
+) -> Result<Vec<api::local::CardAside>, store::StoreError> {
+    Ok(store
+        .asides(now)?
+        .into_iter()
+        .map(|a| api::local::CardAside {
+            card: a.card.into(),
+            subject: a.subject,
+            mark: a.mark,
+            until: a.until.map(Into::into),
+            at: a.at.into(),
+        })
+        .collect())
 }

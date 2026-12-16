@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 16;
+pub const VERSION: i64 = 17;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -43,7 +43,24 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (14, version_pilot),
     (15, version_claim_path_parts),
     (16, version_save_nudge),
+    (17, version_asides),
 ];
+
+/// Cards of the Sessions screen put aside (`crate::asides`): one row per card and subject. The
+/// mark is what the card's subject was when it was put aside; `until`, when set, ends it.
+fn version_asides() -> String {
+    format!(
+        "CREATE TABLE asides (
+    card TEXT NOT NULL {},
+    subject TEXT NOT NULL CHECK (subject <> ''),
+    mark TEXT NOT NULL,
+    until INTEGER,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (card, subject)
+);",
+        check_in::<rules::attention::Card>("card")
+    )
+}
 
 /// The nudge at a turn's end: when the session's changed files were last looked at
 /// (`crate::save_nudge`).
@@ -1513,6 +1530,11 @@ INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
             16,
             "UPDATE sessions SET save_nudge_at = 3000 WHERE id = 'sess-working';",
         ),
+        (
+            17,
+            "INSERT INTO asides (card, subject, mark, until, at)
+  VALUES ('your_turn', 'sess-working', 'session:waiting:2000', NULL, 2500);",
+        ),
     ];
 
     #[test]
@@ -1641,6 +1663,8 @@ INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
                 .board("repo-team", rules::actions::Surface::Command, now)
                 .unwrap();
             assert!(!store.pending("repo-team", 10, now).unwrap().is_empty());
+            // A store from before version 17 has no card put aside; one from it keeps its own.
+            assert_eq!(store.asides(now).unwrap().len(), usize::from(at >= 17));
             drop(store);
             std::fs::remove_dir_all(&dir).unwrap();
         }

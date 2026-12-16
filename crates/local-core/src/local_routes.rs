@@ -577,6 +577,53 @@ impl MachineFacts for StoreLocal {
                     }
                 }
             }
+            "local_card_aside" | "local_card_back" => {
+                if !call.surface.is_person() {
+                    return Some(refuse(
+                        Code::NotAllowed,
+                        "Only a person puts a card aside or brings it back.",
+                        None,
+                    ));
+                }
+                let moved = if matched.route.name == "local_card_aside" {
+                    let Some(req) = body::<api::local::LocalCardAside>(call) else {
+                        return Some(refuse(Code::BadInput, "Not a card to put aside.", None));
+                    };
+                    self.with(|s, now| {
+                        s.put_aside(
+                            req.card.0,
+                            &req.subject,
+                            &req.mark,
+                            req.until.map(|t| Millis(t.0)),
+                            now,
+                        )
+                        .map(|_| ())
+                    })
+                } else {
+                    let Some(req) = body::<api::local::LocalCardBack>(call) else {
+                        return Some(refuse(Code::BadInput, "Not a card to bring back.", None));
+                    };
+                    self.with(|s, now| s.bring_back(req.card.0, &req.subject, now).map(|_| ()))
+                };
+                let listed = moved.and_then(|()| {
+                    self.with(|s, now| {
+                        crate::files::views::card_asides(s, now).map(|asides| {
+                            api::local::LocalAsides {
+                                server_time: now.into(),
+                                asides,
+                            }
+                        })
+                    })
+                });
+                match listed {
+                    Ok(v) => ok(&v),
+                    Err(store::StoreError::Refused(r)) => {
+                        let body = ErrorBody::from_refusal(&r, None);
+                        json(body.http_status(), &body)
+                    }
+                    Err(e) => broken(&e.to_string()),
+                }
+            }
             "local_settings" => self.with(|s, now| match s.settings(now) {
                 Ok(v) => ok(&v),
                 Err(e) => broken(&e.to_string()),
@@ -1007,6 +1054,8 @@ impl LocalRoutes {
             | "local_loop_dismiss"
             | "local_session_pause_and_save"
             | "local_settings"
+            | "local_card_aside"
+            | "local_card_back"
             | "local_settings_change"
             | "local_continue_start" => self
                 .facts

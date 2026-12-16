@@ -673,3 +673,61 @@ fn prompt_referenced_plan_links_to_session_and_enriches_board_title() {
         "Build plan: fence and one-click continue"
     );
 }
+
+/// A person puts a card aside and brings it back; the sessions summary lists what is aside, and
+/// a card that can't be put aside, or an agent, is refused.
+#[test]
+fn cards_are_put_aside_and_brought_back() {
+    let s = Setup::new();
+    let aside = |card: &str, subject: &str| {
+        Some(json!({"card": card, "subject": subject, "mark": "session:waiting:1"}))
+    };
+    let (status, body) = s.ask("local_card_aside", &[], aside("your_turn", "sess-1"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["asides"][0]["card"], "your_turn");
+    assert_eq!(body["asides"][0]["subject"], "sess-1");
+    assert_eq!(body["asides"][0]["mark"], "session:waiting:1");
+    assert_eq!(body["asides"][0]["at"], T0.0);
+    assert!(body["asides"][0].get("until").is_none(), "{body}");
+
+    let (status, body) = s.ask(
+        "local_card_aside",
+        &[],
+        Some(json!({"card": "share_offer", "subject": s.project, "mark": "project:t1", "until": T0.0 + 60_000})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["asides"].as_array().unwrap().len(), 2);
+
+    let (status, summary) = s.ask("local_sessions_summary", &[], None);
+    assert_eq!(status, 200, "{summary}");
+    let asides = summary["asides"].as_array().unwrap();
+    assert_eq!(asides.len(), 2, "{summary}");
+    assert!(
+        asides
+            .iter()
+            .any(|a| a["card"] == "share_offer" && a["until"] == T0.0 + 60_000)
+    );
+
+    // A stopped session of one's own stays until it is answered.
+    let (status, body) = s.ask("local_card_aside", &[], aside("stopped", "sess-2"));
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "bad_input");
+    // Only a person.
+    let (status, body) = s.ask_as(
+        Surface::Agent,
+        "local_card_aside",
+        &[],
+        aside("your_turn", "sess-3"),
+    );
+    assert_eq!(status, 403, "{body}");
+
+    let back = Some(json!({"card": "your_turn", "subject": "sess-1"}));
+    let (status, body) = s.ask("local_card_back", &[], back.clone());
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["asides"].as_array().unwrap().len(), 1);
+    assert_eq!(body["asides"][0]["card"], "share_offer");
+    // Bringing back what is not aside changes nothing.
+    let (status, body) = s.ask("local_card_back", &[], back);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["asides"].as_array().unwrap().len(), 1);
+}
