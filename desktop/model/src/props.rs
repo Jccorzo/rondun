@@ -77,6 +77,12 @@ pub enum Action {
     OpenTerminal,
     CancelContinue,
     SetOrder(Order),
+    /// A pill filter of Sessions.
+    SetSessionsFilter(crate::now::Filter),
+    /// Sessions shows only this person's sessions; `None`: everyone's.
+    FilterPerson(Option<crate::now::Whose>),
+    /// A session chosen on Sessions (its id): it shows beside the list.
+    SelectSession(String),
     /// Start at login: on (`true`) or off.
     SetStartAtLogin(bool),
     ShowFiles,
@@ -295,6 +301,9 @@ impl Action {
             Action::OpenTerminal => Msg::OpenTerminal,
             Action::CancelContinue => Msg::CancelContinue { now },
             Action::SetOrder(order) => Msg::SetOrder(order),
+            Action::SetSessionsFilter(f) => Msg::SetSessionsFilter(f),
+            Action::FilterPerson(p) => Msg::FilterPerson(p),
+            Action::SelectSession(id) => Msg::SelectSession(api::SessionId::new(id)),
             Action::SetStartAtLogin(on) => Msg::AskStartAtLogin(on),
             Action::ShowFiles => Msg::Show {
                 section: Section::Files,
@@ -699,6 +708,8 @@ pub struct ShellProps {
     pub person_name: Option<String>,
     /// Projects listed in the left sidebar (clean, no repo count badges).
     pub projects: Vec<SidebarProjectProps>,
+    /// Every live session with its dot, at the bottom of the left panel.
+    pub agents: crate::sessions::AgentsNowProps,
     /// Bottom status bar segments.
     pub core_running: bool,
     pub core_status: String,
@@ -888,13 +899,6 @@ pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     }
 }
 
-/// A group of Sessions with its own count.
-#[derive(Clone, Debug, PartialEq, HotValue)]
-pub struct GroupProps {
-    pub title: String,
-    pub rows: Vec<RowProps>,
-}
-
 /// Why a list is empty and the one next step.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct EmptyProps {
@@ -903,23 +907,30 @@ pub struct EmptyProps {
     pub button: Option<String>,
 }
 
-/// Sessions (Live).
+/// Sessions (Live): the groups of cards and rows, with the pill filters, the person filter and
+/// the selected session.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct NowProps {
-    pub groups: Vec<GroupProps>,
-    pub order: Order,
+    /// "6 need you · 1 your turn · 2 working".
+    pub summary: String,
+    /// The person the list is filtered to ("You" or a teammate's name), with [Show everyone].
+    pub person: Option<String>,
+    pub pills: Vec<crate::sessions::PillProps>,
+    pub groups: Vec<crate::sessions::SessionGroupProps>,
+    /// Shown beside the list in a wide window.
+    pub selected: Option<crate::sessions::SelectedProps>,
     pub empty: Option<EmptyProps>,
     pub look: LookProps,
     /// Writes are off: the core can't be reached.
     pub read_only: bool,
-    /// "Project files need you: …", on top, linking to Projects.
+    /// "Project files need you: …" (a folder gone), on top, linking to Projects.
     pub files_need: Option<String>,
     /// Counts for the Live | History segmented tab.
     pub live_count: u32,
     pub history_count: u32,
     /// True when at least one project exists so the user can start a plan directly from Sessions.
     pub has_projects: bool,
-    /// True when a teammate's session is in the list: the order switch offers "By person".
+    /// True when a teammate's session is in the list: badges and names show.
     pub has_teammates: bool,
     /// In a pilot, after a confirmed takeover: the one-time restatement question.
     pub grade: Option<crate::saved::GradeProps>,
@@ -1613,6 +1624,7 @@ impl AppModel {
             signed_in: self.account.signed_in().is_some(),
             person_name: account.person_name,
             projects,
+            agents: self.agents_now(),
             core_running,
             core_status,
             providers,
@@ -1852,44 +1864,16 @@ impl AppModel {
     pub fn now_props(&self, now: Millis) -> NowProps {
         let all = self.filtered_rows();
         let history_count = history_rows(all.clone()).len() as u32;
-        let mut rows = now_rows(all, self.order);
-        let live_count = rows.len() as u32;
-        let my_name = self.account.signed_in().map(|me| me.person.name.clone());
-        // Whose session a row is: "You" for the person's own, else the teammate's name.
-        let person = |r: &Row| match &r.session_view.person {
-            Some(p) if !p.name.is_empty() && my_name.as_deref().is_some_and(|me| p.name != me) => {
-                p.name.clone()
-            }
-            _ => "You".to_owned(),
-        };
-        if self.order == Order::ByPerson {
-            rows.sort_by_cached_key(|r| {
-                let who = person(r);
-                (who != "You", who.to_lowercase())
-            });
-        }
-        let mut groups: Vec<GroupProps> = Vec::new();
-        for r in &rows {
-            let title = match self.order {
-                Order::NeedsYouFirst => r.group.title().to_owned(),
-                Order::ByProject => r.project.clone(),
-                Order::ByPerson => person(r),
-            };
-            match groups.last_mut() {
-                Some(g) if g.title == title => g.rows.push(row_props(r, now, self)),
-                _ => groups.push(GroupProps {
-                    title,
-                    rows: vec![row_props(r, now, self)],
-                }),
-            }
-        }
+        let live_count = now_rows(all.clone(), Order::NeedsYouFirst).len() as u32;
+        let screen = self.sessions_screen(&all, now);
         let connected = self
             .tool_views()
             .iter()
             .any(|t| t.connection.known() != Some(ConnectionWord::NotConnected));
         let look = self.boards_look(now);
-        let empty = (rows.is_empty() && !look.loading).then(|| {
-            if connected {
+        let nothing = screen.pills.first().is_none_or(|p| p.count == 0);
+        let empty = if nothing && self.person_filter.is_none() && !look.loading {
+            Some(if connected {
                 EmptyProps {
                     title: "All providers are quiet".into(),
                     text: "Start a session in Claude Code, Antigravity, Codex or Grok Build. It appears here as soon as its first turn finishes.".into(),
@@ -1901,21 +1885,40 @@ impl AppModel {
                     text: "Connect a coding provider so rondun can save turns and hand off work when one hits a limit.".into(),
                     button: Some("Connect a provider".into()),
                 }
-            }
-        });
+            })
+        } else if screen.groups.is_empty() && !look.loading {
+            let pill = screen
+                .pills
+                .iter()
+                .find(|p| p.selected)
+                .map_or("All", |p| p.label.as_str());
+            Some(EmptyProps {
+                title: format!("Nothing in {pill}"),
+                text: "No session is here now. Choose All to see every session.".into(),
+                button: None,
+            })
+        } else {
+            None
+        };
         NowProps {
-            groups,
-            order: self.order,
+            summary: screen.summary,
+            person: screen.person,
+            pills: screen.pills,
+            groups: screen.groups,
+            selected: screen.selected,
             empty,
             look,
             read_only: !self.connection.may_write(),
             files_need: self
-                .files_need()
-                .map(|n| format!("Project files need you: {n}")),
+                .files
+                .needs()
+                .into_iter()
+                .find(|n| matches!(n.kind, NeedKind::FolderMissing | NeedKind::ManyMissing))
+                .map(|n| format!("Project files need you: {}", n.text)),
             live_count,
             history_count,
             has_projects: !self.files.views().is_empty(),
-            has_teammates: self.order == Order::ByPerson || rows.iter().any(|r| person(r) != "You"),
+            has_teammates: screen.has_teammates,
             grade: crate::saved::grade_question(
                 self.ledger.data().map_or(&[][..], |l| &l.ungraded[..]),
                 self.grade_busy.as_ref().map(|(t, _)| t),

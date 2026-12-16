@@ -38,14 +38,12 @@ fn context() -> HeadlessAppContext {
 /// Opens a window that shows the scene.
 pub fn open(cx: &mut HeadlessAppContext, scene: &Scene) -> AnyWindowHandle {
     let (shell, screen) = scene.props();
+    let (w, h) = scene.size();
     let window = cx
-        .open_window(
-            size(px(brand::WINDOW_W), px(brand::WINDOW_H)),
-            move |window, cx| {
-                let view = cx.new(|_| Root::new(shell, screen, UiCallback::<Action>::noop()));
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            },
-        )
+        .open_window(size(px(w), px(h)), move |window, cx| {
+            let view = cx.new(|_| Root::new(shell, screen, UiCallback::<Action>::noop()));
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
         .expect("the window opens headless");
     window.into()
 }
@@ -250,19 +248,88 @@ fn now() {
     check("now", scenes::now(), &["Sessions, 2 need you"]);
 }
 
-fn now_by_project() {
-    check("now-by-project", scenes::now_by_project(), &[]);
+/// Every session's title on Sessions, in order, with its card's status or "row".
+fn shown(scene: &Scene) -> Vec<(String, String)> {
+    scene
+        .model
+        .now_props(scene.now)
+        .groups
+        .iter()
+        .flat_map(|g| {
+            g.cards
+                .iter()
+                .map(|c| (c.title.clone(), c.status.clone()))
+                .chain(g.lines.iter().map(|l| (l.title.clone(), "row".to_owned())))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
-fn now_by_person() {
-    let scene = scenes::now_by_person();
+fn now_team() {
+    let scene = scenes::now_team();
     let p = scene.model.now_props(scene.now);
-    let titles: Vec<&str> = p.groups.iter().map(|g| g.title.as_str()).collect();
-    assert_eq!(titles, ["You", "Ben", "Chloe"]);
     assert!(p.has_teammates);
-    // Without a teammate's session the switch isn't offered.
+    let titles: Vec<&str> = p.groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(titles[0], "Needs you");
+    // Without a teammate's session no name or badge is drawn.
     assert!(!scenes::now().model.now_props(scene.now).has_teammates);
-    check("now-by-person", scene, &[]);
+    let agents = scene.model.shell_props().agents;
+    let people: Vec<&str> = agents.people.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(people, ["You", "Ben", "Chloe"]);
+    check("now-team", scene, &["Agents now, 5", "Ben, 2 sessions"]);
+}
+
+fn now_person() {
+    let scene = scenes::now_person();
+    let p = scene.model.now_props(scene.now);
+    assert_eq!(p.person.as_deref(), Some("Ben"));
+    assert_eq!(shown(&scene).len(), 2, "{:?}", shown(&scene));
+    check(
+        "now-person",
+        scene,
+        &["Show everyone", "Ben, 2 sessions, shown alone"],
+    );
+}
+
+fn now_pill() {
+    let scene = scenes::now_pill();
+    let p = scene.model.now_props(scene.now);
+    assert!(p.groups.iter().all(|g| g.title == "Working"));
+    check("now-pill", scene, &["Working, 2"]);
+}
+
+fn now_cards() {
+    let scene = scenes::now_cards();
+    let statuses: Vec<String> = shown(&scene).into_iter().map(|(_, s)| s).collect();
+    for kind in ["Plan to approve", "Two versions", "Share with the team?"] {
+        assert!(
+            statuses.iter().any(|s| s == kind),
+            "no {kind}: {statuses:?}"
+        );
+    }
+    check(
+        "now-cards",
+        scene,
+        &[
+            "Open the plan",
+            "Show both in the folder",
+            "Share with Acme",
+        ],
+    );
+}
+
+fn now_wide() {
+    let scene = scenes::now_wide();
+    assert!(scene.model.now_props(scene.now).selected.is_some());
+    check(
+        "now-wide",
+        scene,
+        &["Selected: Checkout fails when the cart is empty"],
+    );
+}
+
+fn now_wide_mine() {
+    check("now-wide-mine", scenes::now_wide_mine(), &[]);
 }
 
 fn now_offline() {
@@ -374,8 +441,15 @@ fn now_loop_warning() {
         .now_props(scene.now)
         .groups
         .iter()
-        .flat_map(|g| &g.rows)
-        .find_map(|r| r.loop_warning.as_ref().map(|w| w.line.clone()))
+        .flat_map(|g| {
+            g.cards
+                .iter()
+                .filter_map(|c| c.loop_warning.as_ref())
+                .chain(g.lines.iter().filter_map(|l| l.loop_warning.as_ref()))
+                .collect::<Vec<_>>()
+        })
+        .map(|w| w.line.clone())
+        .next()
         .expect("a row with a loop warning");
     assert!(line.ends_with("may be going in circles: the same test failed 3 times."));
     check("now-loop-warning", scene, &[line.as_str()]);
@@ -824,8 +898,12 @@ const TESTS: &[(&str, fn())] = &[
     ("review_changed", review_changed),
     ("first_steps", first_steps),
     ("now", now),
-    ("now_by_project", now_by_project),
-    ("now_by_person", now_by_person),
+    ("now_team", now_team),
+    ("now_person", now_person),
+    ("now_pill", now_pill),
+    ("now_cards", now_cards),
+    ("now_wide", now_wide),
+    ("now_wide_mine", now_wide_mine),
     ("now_offline", now_offline),
     ("now_empty", now_empty),
     ("work_stopped", work_stopped),

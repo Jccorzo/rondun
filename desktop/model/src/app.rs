@@ -46,7 +46,7 @@ use crate::files::{
 };
 use crate::load::{Failure, Load};
 use crate::login::StartAtLogin;
-use crate::now::{Order, ProjectNames, Row, rows};
+use crate::now::{Filter, Order, ProjectNames, Row, Whose, rows_for};
 use crate::review::{Folder, Refused, Review, ReviewMove};
 use crate::tray::Tray;
 use crate::updates::{AppUpdate, Reach, UpdateOut};
@@ -104,9 +104,9 @@ pub enum SettingsTab {
 /// The appearance preference in Settings → General.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
 pub enum ThemeChoice {
-    #[default]
     System,
     Light,
+    #[default]
     Dark,
 }
 
@@ -409,6 +409,12 @@ pub enum Msg {
     },
     Copy(String),
     SetOrder(Order),
+    /// A pill filter of Sessions.
+    SetSessionsFilter(Filter),
+    /// Sessions shows only this person's sessions; `None`: everyone's.
+    FilterPerson(Option<Whose>),
+    /// A session chosen on Sessions: it shows beside the list.
+    SelectSession(SessionId),
     TrayChanged(Tray),
     ReduceMotion(bool),
     /// The system's answer to [`Out::AskNotifications`].
@@ -774,6 +780,13 @@ pub struct AppModel {
     /// How the Plans screen groups them.
     pub plans_order: crate::plans::PlansOrder,
     pub order: Order,
+    /// The pill filter of Sessions.
+    pub sessions_filter: Filter,
+    /// Sessions shows only this person's sessions.
+    pub person_filter: Option<Whose>,
+    /// The session selected on Sessions, shown beside the list in a wide window, with its plan
+    /// and files as read for it.
+    pub selected: Option<WorkScreen>,
     pub tray: Tray,
     pub reduce_motion: bool,
     /// Whether the system lets the app notify; asked once per run ([`AppModel::ask_notifications`]).
@@ -858,6 +871,9 @@ impl AppModel {
             plans: Load::Idle,
             plans_order: crate::plans::PlansOrder::default(),
             order: Order::default(),
+            sessions_filter: Filter::default(),
+            person_filter: None,
+            selected: None,
             tray: Tray::default(),
             reduce_motion: false,
             notification_access: Default::default(),
@@ -880,7 +896,7 @@ impl AppModel {
             settings_tab: SettingsTab::General,
             settings_repo: None,
             repo_settings: BTreeMap::new(),
-            theme_choice: ThemeChoice::System,
+            theme_choice: ThemeChoice::Dark,
             add_repo: AddRepoState::default(),
             create_team: CreateTeamState::default(),
             new_file: NewFileState::default(),
@@ -908,10 +924,11 @@ impl AppModel {
 
     /// Every row of every board that has data.
     pub fn rows(&self) -> Vec<Row> {
-        rows(
+        rows_for(
             self.boards.values().filter_map(Load::data),
             self.offset,
             &self.project_names(),
+            self.account.signed_in().map(|me| me.person.name.as_str()),
         )
     }
 
@@ -1438,7 +1455,27 @@ impl AppModel {
         ready.into_iter().next()
     }
 
-    fn read_session_plan(&mut self, out: &mut Vec<Out>, session: &SessionId, now: Millis) {
+    /// Calls `f` with each open session view of `session`: the session screen's, and the one
+    /// selected on Sessions.
+    fn each_work(&mut self, session: &SessionId, mut f: impl FnMut(&mut WorkScreen)) {
+        if let Screen::Work(w) = &mut self.screen
+            && &w.session == session
+        {
+            f(w);
+        }
+        if let Some(w) = &mut self.selected
+            && &w.session == session
+        {
+            f(w);
+        }
+    }
+
+    pub(crate) fn read_session_plan(
+        &mut self,
+        out: &mut Vec<Out>,
+        session: &SessionId,
+        now: Millis,
+    ) {
         let g = self.ask(
             out,
             Target::SessionPlan(session.clone()),
@@ -1446,14 +1483,17 @@ impl AppModel {
             &[session.as_str()],
             None,
         );
-        if let Screen::Work(w) = &mut self.screen
-            && &w.session == session
-        {
+        self.each_work(session, |w| {
             w.plan = std::mem::take(&mut w.plan).request(g, now);
-        }
+        });
     }
 
-    fn read_session_workspace(&mut self, out: &mut Vec<Out>, session: &SessionId, now: Millis) {
+    pub(crate) fn read_session_workspace(
+        &mut self,
+        out: &mut Vec<Out>,
+        session: &SessionId,
+        now: Millis,
+    ) {
         let g = self.ask(
             out,
             Target::SessionWorkspace(session.clone()),
@@ -1461,26 +1501,39 @@ impl AppModel {
             &[session.as_str()],
             None,
         );
-        if let Screen::Work(w) = &mut self.screen
-            && &w.session == session
-        {
+        self.each_work(session, |w| {
             w.workspace = std::mem::take(&mut w.workspace).request(g, now);
-        }
+        });
     }
 
     /// Reads the open session's plan and workspace again: both change while the session works.
     /// A read that is on its way isn't asked twice.
     fn read_open_work(&mut self, out: &mut Vec<Out>, now: Millis) {
-        let Screen::Work(w) = &self.screen else {
-            return;
-        };
-        let session = w.session.clone();
-        let (plan, workspace) = (!w.plan.is_waiting(), !w.workspace.is_waiting());
-        if plan {
-            self.read_session_plan(out, &session, now);
+        let mut open: Vec<(SessionId, bool, bool)> = Vec::new();
+        if let Screen::Work(w) = &self.screen {
+            open.push((
+                w.session.clone(),
+                !w.plan.is_waiting(),
+                !w.workspace.is_waiting(),
+            ));
         }
-        if workspace {
-            self.read_session_workspace(out, &session, now);
+        if self.screen == Screen::Section(Section::Now)
+            && let Some(w) = &self.selected
+        {
+            open.push((
+                w.session.clone(),
+                !w.plan.is_waiting(),
+                !w.workspace.is_waiting(),
+            ));
+        }
+        open.dedup_by(|a, b| a.0 == b.0);
+        for (session, plan, workspace) in open {
+            if plan {
+                self.read_session_plan(out, &session, now);
+            }
+            if workspace {
+                self.read_session_workspace(out, &session, now);
+            }
         }
     }
 
@@ -1817,6 +1870,12 @@ impl AppModel {
 
     /// The one update function.
     pub fn update(&mut self, msg: Msg) -> Vec<Out> {
+        let mut out = self.update_one(msg);
+        self.keep_selection(&mut out);
+        out
+    }
+
+    fn update_one(&mut self, msg: Msg) -> Vec<Out> {
         let mut out = Vec::new();
         match msg {
             Msg::Connected {
@@ -1859,11 +1918,7 @@ impl AppModel {
                 for r in repos {
                     self.read_board(&mut out, r, now);
                 }
-                if let Screen::Work(w) = &self.screen {
-                    let session = w.session.clone();
-                    self.read_session_plan(&mut out, &session, now);
-                    self.read_session_workspace(&mut out, &session, now);
-                }
+                self.read_open_work(&mut out, now);
                 self.send_unsent(&mut out);
                 self.last_poll = now;
             }
@@ -1914,8 +1969,13 @@ impl AppModel {
                     self.read_tools(&mut out, now);
                 }
                 // An event of the open session's repository may have moved its plan.
-                let of_open_work = match &self.screen {
-                    Screen::Work(w) => self.repo_of(&w.session).is_none_or(|r| r == repository),
+                let of_open_work = match (&self.screen, &self.selected) {
+                    (Screen::Work(w), _) => {
+                        self.repo_of(&w.session).is_none_or(|r| r == repository)
+                    }
+                    (Screen::Section(Section::Now), Some(w)) => {
+                        self.repo_of(&w.session).is_none_or(|r| r == repository)
+                    }
                     _ => false,
                 };
                 self.read_board(&mut out, repository, now);
@@ -2315,6 +2375,12 @@ impl AppModel {
             }
             Msg::Copy(text) => out.push(Out::Copy(text)),
             Msg::SetOrder(order) => self.order = order,
+            Msg::SetSessionsFilter(f) => self.sessions_filter = f,
+            Msg::FilterPerson(p) => {
+                self.person_filter = p;
+                self.screen = Screen::Section(Section::Now);
+            }
+            Msg::SelectSession(session) => self.select_session(&mut out, session),
             Msg::TrayChanged(tray) => self.tray = tray,
             Msg::ReduceMotion(on) => self.reduce_motion = on,
             Msg::NotificationAccess(answer) => self.notification_access.answer(answer),
@@ -3666,21 +3732,17 @@ impl AppModel {
                 let r = parse::<One<LocalSessionPlan>>(result)
                     .map(|o| o.view)
                     .map_err(|(f, _)| f);
-                if let Screen::Work(w) = &mut self.screen
-                    && w.session == session
-                {
-                    w.plan = std::mem::take(&mut w.plan).answer(id, r, now);
-                }
+                self.each_work(&session, |w| {
+                    w.plan = std::mem::take(&mut w.plan).answer(id, r.clone(), now);
+                });
             }
             Target::SessionWorkspace(session) => {
                 let r = parse::<One<LocalSessionWorkspace>>(result)
                     .map(|o| o.view)
                     .map_err(|(f, _)| f);
-                if let Screen::Work(w) = &mut self.screen
-                    && w.session == session
-                {
-                    w.workspace = std::mem::take(&mut w.workspace).answer(id, r, now);
-                }
+                self.each_work(&session, |w| {
+                    w.workspace = std::mem::take(&mut w.workspace).answer(id, r.clone(), now);
+                });
             }
             Target::RepositoriesScan => {
                 let r = parse::<ScanRepositoriesAnswer>(result).map_err(|(f, _)| f);

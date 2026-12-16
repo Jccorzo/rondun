@@ -8,6 +8,7 @@ use desktop_model::props::{
     Action, AddRepoModalProps, CreateTeamModalProps, NewFileModalProps, NewPlanModalProps,
     NewProjectModalProps, ShellProps,
 };
+use desktop_model::sessions::AgentsNowProps;
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
@@ -1970,6 +1971,223 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                                 })
                         })),
                 ),
+        )
+        .child(agents_now(&props.agents, pal, on_action))
+        .into_any_element()
+}
+
+/// A dot in a status colour.
+fn dot(tone: Tone, size: f32, pal: &Palette) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded_full()
+        .bg(c(pal.signal(tone).mark))
+}
+
+/// A person's round badge with their initial.
+pub fn person_badge(
+    initial: &str,
+    name: &str,
+    mine: bool,
+    size: f32,
+    pal: &Palette,
+) -> gpui_kit::Div {
+    let (bg, fg) = brand::person_badge_colors(name, mine, pal);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(c(bg))
+        .text_color(c(fg))
+        .text_size(px((size * 0.6).round()))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(initial.to_owned())
+}
+
+/// "Agents now", pinned at the bottom of the left panel: every live session with its dot, by
+/// person in a team; a person's name filters Sessions to them.
+fn agents_now(a: &AgentsNowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let total: u32 = a.people.iter().map(|p| p.count).sum();
+    v_flex()
+        .id("agents-now")
+        .test_support()
+        .role(Role::Group)
+        .aria_label(SharedString::from(format!("Agents now, {total}")))
+        .flex_none()
+        .max_h(px(300.))
+        .border_t_1()
+        .border_color(c(pal.line))
+        .child(
+            h_flex()
+                .px(px(18.))
+                .pt_3()
+                .pb_1()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(pal.ink_3))
+                        .child("AGENTS NOW"),
+                )
+                .when(!a.by_person && total > 0, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(c(pal.ink_3))
+                            .child(total.to_string()),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .id("agents-now-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(10.))
+                .child(
+                    v_flex()
+                        .gap(px(1.))
+                        .when(total == 0, |el| {
+                            el.child(
+                                div()
+                                    .px(px(9.))
+                                    .py_1()
+                                    .text_size(brand::TEXT_12)
+                                    .text_color(c(pal.ink_3))
+                                    .child("No agent is working"),
+                            )
+                        })
+                        .children(a.people.iter().map(|p| {
+                            let toggle = if p.on {
+                                Action::FilterPerson(None)
+                            } else {
+                                Action::FilterPerson(Some(p.whose.clone()))
+                            };
+                            let cb = on_action.clone();
+                            v_flex()
+                                .when(a.by_person, |el| {
+                                    el.child(
+                                        h_flex()
+                                            .id(SharedString::from(format!(
+                                                "agents-person-{}",
+                                                p.name
+                                            )))
+                                            .test_support()
+                                            .role(Role::Button)
+                                            .aria_label(SharedString::from(format!(
+                                                "{}, {} sessions{}",
+                                                p.name,
+                                                p.count,
+                                                if p.on { ", shown alone" } else { "" }
+                                            )))
+                                            .h(px(26.))
+                                            .mt(px(4.))
+                                            .px(px(9.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .rounded(brand::RADIUS_ROW)
+                                            .cursor_pointer()
+                                            .when(p.on, |el| el.bg(c(pal.surface_2)))
+                                            .hover(|s| s.bg(c(pal.surface_2)))
+                                            .on_click(move |_, window, cx| {
+                                                cb.emit(toggle.clone(), window, cx)
+                                            })
+                                            .child(person_badge(
+                                                &p.initial, &p.name, p.mine, 16., pal,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(brand::TEXT_12)
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(c(pal.ink))
+                                                    .child(p.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(c(pal.ink_3))
+                                                    .child(p.count.to_string()),
+                                            ),
+                                    )
+                                })
+                                .children(p.lines.iter().map(|l| {
+                                    let cb = on_action.clone();
+                                    let id = l.session.clone();
+                                    h_flex()
+                                        .id(SharedString::from(format!(
+                                            "agents-line-{}",
+                                            l.session
+                                        )))
+                                        .test_support()
+                                        .role(Role::Button)
+                                        .aria_label(SharedString::from(format!(
+                                            "{}, {}",
+                                            l.title, l.meta
+                                        )))
+                                        .px(px(9.))
+                                        .py(px(3.))
+                                        .gap(px(8.))
+                                        .items_start()
+                                        .rounded(brand::RADIUS_ROW)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(pal.surface_2)))
+                                        .on_click(move |_, window, cx| {
+                                            cb.emit(Action::OpenWork(id.clone()), window, cx)
+                                        })
+                                        .child(div().pt(px(5.)).child(dot(l.tone, 6., pal)))
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(brand::TEXT_12)
+                                                        .text_color(c(pal.ink))
+                                                        .child(l.title.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(px(11.))
+                                                        .text_color(c(pal.ink_3))
+                                                        .child(l.meta.clone()),
+                                                ),
+                                        )
+                                }))
+                        })),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .px(px(18.))
+                .pt_2()
+                .pb_3()
+                .gap_x(px(10.))
+                .gap_y(px(3.))
+                .children(a.legend.iter().map(|(word, tone)| {
+                    h_flex()
+                        .gap(px(4.))
+                        .items_center()
+                        .child(dot(*tone, 6., pal))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(c(pal.ink_3))
+                                .child(word.clone()),
+                        )
+                })),
         )
         .into_any_element()
 }

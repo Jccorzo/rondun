@@ -9,20 +9,24 @@ use api::{ItemId, RepositoryId, SessionId};
 use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
+use rules::attention::{SessionGroup, session_group};
 use rules::words::SessionWord;
 
 use crate::clock::{Offset, hh_mm, length};
 use crate::style::{StateFacts, StateStyle, state_style};
 
-/// The groups of Now, in the order they show.
+/// The groups of Now, in the order they show: `rules::attention::SessionGroup`'s, then the
+/// two the screen doesn't show as groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, HotValue)]
 pub enum Group {
-    /// Stopped (rate limit, billing, error), or went quiet while holding work.
+    /// Stopped (rate limit, billing, error), or went quiet while holding work, and the person
+    /// may answer it.
     NeedsYou,
-    Working,
     /// The agent finished its turn and waits for the next message.
     YourTurn,
-    /// Went quiet with no active item or claim (e.g. an older chat you finished or closed).
+    Working,
+    /// Went quiet with no active item or claim (e.g. an older chat you finished or closed), or
+    /// a teammate's stop the person may not take over.
     Quiet,
     /// A word this version doesn't know.
     Other,
@@ -32,27 +36,81 @@ pub enum Group {
 
 impl Group {
     pub fn title(self) -> &'static str {
-        match self {
-            Group::NeedsYou => "Needs you",
-            Group::Working => "Working",
-            Group::YourTurn => "Your turn",
-            Group::Quiet => "Quiet",
-            Group::Other => "Other",
-            Group::Ended => "Ended",
+        match self.screen() {
+            Some(g) => g.label(),
+            None if self == Group::Other => "Other",
+            None => "Ended",
         }
     }
 
-    fn of(word: Option<SessionWord>, has_work: bool) -> Group {
-        match word {
-            Some(SessionWord::Stopped) => Group::NeedsYou,
-            Some(SessionWord::Quiet) if has_work => Group::NeedsYou,
-            Some(SessionWord::Quiet) => Group::Quiet,
-            Some(SessionWord::Working) => Group::Working,
-            Some(SessionWord::Waiting) => Group::YourTurn,
-            Some(SessionWord::TakenOver | SessionWord::Ended) => Group::Ended,
-            None => Group::Other,
+    /// The group as `rules` names it; `None` for Other and Ended.
+    pub fn screen(self) -> Option<SessionGroup> {
+        match self {
+            Group::NeedsYou => Some(SessionGroup::NeedsYou),
+            Group::YourTurn => Some(SessionGroup::YourTurn),
+            Group::Working => Some(SessionGroup::Working),
+            Group::Quiet => Some(SessionGroup::Quiet),
+            Group::Other | Group::Ended => None,
         }
     }
+
+    fn of(word: Option<SessionWord>, has_work: bool, answerable: bool) -> Group {
+        let Some(word) = word else {
+            return Group::Other;
+        };
+        match session_group(word, has_work, answerable) {
+            Some(SessionGroup::NeedsYou) => Group::NeedsYou,
+            Some(SessionGroup::YourTurn) => Group::YourTurn,
+            Some(SessionGroup::Working) => Group::Working,
+            Some(SessionGroup::Quiet) => Group::Quiet,
+            None => Group::Ended,
+        }
+    }
+}
+
+/// The pill filters above the Sessions list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
+pub enum Filter {
+    #[default]
+    All,
+    NeedsYou,
+    YourTurn,
+    Working,
+    Quiet,
+}
+
+impl Filter {
+    pub const ALL: [Filter; 5] = [
+        Filter::All,
+        Filter::NeedsYou,
+        Filter::YourTurn,
+        Filter::Working,
+        Filter::Quiet,
+    ];
+
+    /// The group it keeps; `None` keeps every group.
+    pub fn group(self) -> Option<Group> {
+        match self {
+            Filter::All => None,
+            Filter::NeedsYou => Some(Group::NeedsYou),
+            Filter::YourTurn => Some(Group::YourTurn),
+            Filter::Working => Some(Group::Working),
+            Filter::Quiet => Some(Group::Quiet),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        self.group().map_or("All", Group::title)
+    }
+}
+
+/// Whose session a row is, for the person filter.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, HotValue)]
+pub enum Whose {
+    /// The person's own (or any session when nobody is signed in).
+    Mine,
+    /// A teammate's, by name.
+    Teammate(String),
 }
 
 /// The order switch of Now.
@@ -90,6 +148,8 @@ pub struct Row {
     /// The item's actions, as the core sent them.
     pub item_view: Option<ItemView>,
     pub session_view: SessionView,
+    /// The teammate whose session this is; `None` for the person's own.
+    pub person: Option<String>,
 }
 
 impl Row {
@@ -114,15 +174,27 @@ impl Row {
         crate::clock::short_length(now - self.last_event_at)
     }
 
-    /// True when the core allows taking over this session's item right now (`Action::TakeOver`),
-    /// or when the session is stopped and ready for one-click local handover (which creates a
-    /// local work item if the session didn't record an edit-path hook yet).
-    pub fn can_continue(&self) -> bool {
+    /// Whose session this is.
+    pub fn whose(&self) -> Whose {
+        self.person.clone().map_or(Whose::Mine, Whose::Teammate)
+    }
+
+    /// True when the core allows taking over this session's item right now (`Action::TakeOver`).
+    pub fn may_take_over(&self) -> bool {
         self.item_view.as_ref().is_some_and(|i| {
             i.actions
                 .iter()
                 .any(|a| a.action.known() == Some(rules::actions::Action::TakeOver) && a.allowed)
-        }) || self.session_view.word.known() == Some(SessionWord::Stopped)
+        })
+    }
+
+    /// True when the core allows taking over this session's item right now (`Action::TakeOver`),
+    /// or when the session is stopped and ready for one-click local handover (which creates a
+    /// local work item if the session didn't record an edit-path hook yet).
+    pub fn can_continue(&self) -> bool {
+        self.may_take_over()
+            || (self.person.is_none()
+                && self.session_view.word.known() == Some(SessionWord::Stopped))
     }
 }
 
@@ -132,11 +204,23 @@ pub const NO_TITLE: &str = "New session";
 /// The project of each repository, by name, as the core's list of projects says.
 pub type ProjectNames = BTreeMap<RepositoryId, String>;
 
-/// Every session of every board, as rows. `projects` names each repository's project.
+/// Every session of every board, as rows. `projects` names each repository's project. Every
+/// session is the person's own: nobody is signed in.
 pub fn rows<'a>(
     boards: impl IntoIterator<Item = &'a Board>,
     offset: Offset,
     projects: &ProjectNames,
+) -> Vec<Row> {
+    rows_for(boards, offset, projects, None)
+}
+
+/// Every session of every board, as rows, for the person named `me`: a session whose person
+/// has another name is a teammate's.
+pub fn rows_for<'a>(
+    boards: impl IntoIterator<Item = &'a Board>,
+    offset: Offset,
+    projects: &ProjectNames,
+    me: Option<&str>,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     for board in boards {
@@ -169,6 +253,17 @@ pub fn rows<'a>(
             } else {
                 (format!("New {tool} session"), true)
             };
+            let person = match &s.person {
+                Some(p) if !p.name.is_empty() && me.is_some_and(|me| p.name != me) => {
+                    Some(p.name.clone())
+                }
+                _ => None,
+            };
+            let may_take_over = item.is_some_and(|i| {
+                i.actions.iter().any(|a| {
+                    a.action.known() == Some(rules::actions::Action::TakeOver) && a.allowed
+                })
+            });
             out.push(Row {
                 session: s.id.clone(),
                 repository: board.repository.id.clone(),
@@ -181,7 +276,11 @@ pub fn rows<'a>(
                     .get(&board.repository.id)
                     .unwrap_or(&board.repository.name)
                     .clone(),
-                group: Group::of(s.word.known(), item.is_some()),
+                group: Group::of(
+                    s.word.known(),
+                    item.is_some(),
+                    person.is_none() || may_take_over,
+                ),
                 style,
                 last_event_at: s.last_event_at.into(),
                 ended_at: s.ended_at.map(Into::into),
@@ -191,6 +290,7 @@ pub fn rows<'a>(
                     .map(|h| h.claim.as_str().to_owned()),
                 item_view: item.cloned(),
                 session_view: s.clone(),
+                person,
             });
         }
     }
@@ -284,7 +384,7 @@ mod tests {
         let all = rows([&b], Offset(0), &ProjectNames::new());
         let ordered = now_rows(all.clone(), Order::NeedsYouFirst);
         let now: Vec<_> = ordered.iter().map(|r| r.session.0.as_str()).collect();
-        assert_eq!(now, ["b", "e", "a", "c", "f"]);
+        assert_eq!(now, ["b", "e", "c", "a", "f"]);
         assert_eq!(ordered.last().unwrap().group, Group::Quiet);
         assert!(!ordered.last().unwrap().can_continue());
         let mut stopped_no_item = with_session("stopped", "g", 5);

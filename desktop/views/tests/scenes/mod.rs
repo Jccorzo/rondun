@@ -27,6 +27,8 @@ pub struct Scene {
     pub now: Millis,
     /// What `rondun account --json` answers.
     pub account: api::local::AccountAnswer,
+    /// Drawn in a wide window, where the selected session shows beside the list.
+    pub wide: bool,
 }
 
 /// This computer's projects and their files, as the core's socket routes answer them.
@@ -367,6 +369,7 @@ impl Scene {
             model: AppModel::new(Offset(0)),
             now,
             account: api::local::AccountAnswer::SignedOut,
+            wide: false,
         };
         s.send(Msg::Connected {
             core_version: "0.1.0".into(),
@@ -440,6 +443,18 @@ impl Scene {
             entity: entity.into(),
             now: self.now,
         });
+    }
+
+    /// The window's size: the app's first size, or a wide one.
+    pub fn size(&self) -> (f32, f32) {
+        if self.wide {
+            (1320., 860.)
+        } else {
+            (
+                desktop_views::brand::WINDOW_W,
+                desktop_views::brand::WINDOW_H,
+            )
+        }
     }
 
     pub fn props(&self) -> (ShellProps, ScreenProps) {
@@ -602,16 +617,8 @@ pub fn now() -> Scene {
     Scene::new(FakeCore::demo(api::examples::NOW))
 }
 
-/// Now ordered by project.
-pub fn now_by_project() -> Scene {
-    let mut s = now();
-    s.send(Msg::SetOrder(desktop_model::now::Order::ByProject));
-    s
-}
-
-/// Now in a team, under the person whose session each one is: Ana's own, then Ben's and
-/// Chloe's.
-pub fn now_by_person() -> Scene {
+/// Sessions in a team: Ana's own, Ben's and Chloe's, with their badges and names.
+pub fn now_team() -> Scene {
     let mut s = now();
     s.account = ana_signed_in();
     let id = |n: u32| format!("5e55a1c0-0000-4000-8000-0000000000a{n}");
@@ -634,7 +641,85 @@ pub fn now_by_person() -> Scene {
         section: Section::Now,
         now,
     });
-    s.send(Msg::SetOrder(desktop_model::now::Order::ByPerson));
+    s
+}
+
+/// Sessions filtered to Ben's, from his name under "Agents now".
+pub fn now_person() -> Scene {
+    let mut s = now_team();
+    s.send(Msg::FilterPerson(Some(
+        desktop_model::now::Whose::Teammate("Ben".into()),
+    )));
+    s
+}
+
+/// Sessions with the Working pill on.
+pub fn now_pill() -> Scene {
+    let mut s = now();
+    s.send(Msg::SetSessionsFilter(desktop_model::now::Filter::Working));
+    s
+}
+
+/// Every kind of card: my stopped session, a teammate's to take over, a plan to approve, a
+/// file kept in two versions and an offer to share a project.
+pub fn now_cards() -> Scene {
+    let mut s = now_team();
+    let mut conflict = project("ok");
+    conflict["counts"]["conflicts"] = 1.into();
+    let mut files = synced_files();
+    files[0]["word"] = "conflict".into();
+    let mut copy = file(20, "", "synced", 1);
+    copy["path"] = rules::project_file::conflict_path(
+        "notes/rollout.md",
+        &machine_name(),
+        Millis(copy["changed_at"].as_i64().unwrap()),
+        |_| false,
+    )
+    .into();
+    copy["conflict_of"] = "notes/rollout.md".into();
+    files.push(copy);
+    let mut offer = machine_project();
+    offer["project"] = json!({"id": "9a0e0000-0000-4000-8000-000000000002", "name": "brand"});
+    offer["folder"] = "/Users/ana/rondun/projects/brand".into();
+    offer["repositories"] = json!([{"id": "0b8e3c3e-5d1a-4f2e-9b7a-00000000b4a0", "name": "brand-kit", "home": "team"}]);
+    offer["share_to"] = json!({"id": "7ea70000-0000-4000-8000-000000000001", "name": "Acme"});
+    let mut search = plan(
+        22,
+        (PROJECT, "shop"),
+        (
+            "personal/plans/2026-05-02-speed-up-the-product-search.md",
+            "Speed up the product search",
+        ),
+        (0, 0, 5),
+        (Some(4), None),
+        &["claude-code"],
+        2,
+    );
+    search["approved"] = false.into();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.projects = vec![conflict, offer];
+        f.lists = vec![(PROJECT.into(), files)];
+        f.plans = vec![search];
+    }
+    let now = s.now;
+    for section in [Section::Files, Section::Plans, Section::Now] {
+        s.send(Msg::Show { section, now });
+    }
+    s
+}
+
+/// [`now_cards`] in a wide window: the selected session beside the list.
+pub fn now_wide() -> Scene {
+    let mut s = now_cards();
+    s.wide = true;
+    s
+}
+
+/// [`now`] in a wide window, alone.
+pub fn now_wide_mine() -> Scene {
+    let mut s = now();
+    s.wide = true;
     s
 }
 
@@ -1042,8 +1127,12 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("review-changed", review_changed()),
         ("first-steps", first_steps()),
         ("now", now()),
-        ("now-by-project", now_by_project()),
-        ("now-by-person", now_by_person()),
+        ("now-team", now_team()),
+        ("now-person", now_person()),
+        ("now-pill", now_pill()),
+        ("now-cards", now_cards()),
+        ("now-wide", now_wide()),
+        ("now-wide-mine", now_wide_mine()),
         ("now-offline", now_offline()),
         ("now-empty", now_empty()),
         ("work-stopped", work_stopped()),

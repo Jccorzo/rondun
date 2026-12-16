@@ -147,7 +147,7 @@ mod tests {
         );
         assert_eq!(
             style(SessionWord::Quiet.into(), None).word,
-            "No news since 11:31"
+            "Quiet since 11:31"
         );
         assert!(style(SessionWord::Quiet.into(), None).needs_you);
         assert!(!style(SessionWord::Waiting.into(), None).needs_you);

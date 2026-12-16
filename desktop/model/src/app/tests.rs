@@ -2,6 +2,7 @@ use super::*;
 use crate::load::Look;
 
 mod files;
+mod sessions;
 
 const T0: Millis = Millis(1_797_163_200_000);
 
@@ -112,7 +113,8 @@ fn connected_with_ledger(words: &[(&str, &str)], ledger: serde_json::Value) -> A
 fn connecting_reads_tools_repositories_then_each_board() {
     let m = connected(&[("working", "a"), ("stopped", "b")]);
     assert_eq!(m.rows().len(), 2);
-    assert_eq!(m.pending(), 0);
+    // The first session of the list is selected and its plan and files are read.
+    assert_eq!(m.pending(), 2);
     assert_eq!(m.needs_you(), 2, "the core's count, not ours");
     assert!(!m.is_first_open());
 }
@@ -1480,13 +1482,37 @@ fn ledger_with(state: &str) -> serde_json::Value {
     })
 }
 
-fn row_of(m: &AppModel, id: &str) -> crate::props::RowProps {
-    m.now_props(T0)
-        .groups
-        .into_iter()
-        .flat_map(|g| g.rows)
-        .find(|r| r.id == id)
-        .expect("the row")
+/// What the Sessions screen shows of a session: its loop warning, and whether a card offers to
+/// continue it.
+struct Shown {
+    loop_warning: Option<crate::saved::LoopWarningProps>,
+    can_continue: bool,
+}
+
+fn row_of(m: &AppModel, id: &str) -> Shown {
+    let groups = m.now_props(T0).groups;
+    if let Some(c) = groups
+        .iter()
+        .flat_map(|g| &g.cards)
+        .find(|c| c.session.as_deref() == Some(id))
+    {
+        return Shown {
+            loop_warning: c.loop_warning.clone(),
+            can_continue: c
+                .answers
+                .iter()
+                .any(|a| matches!(a.action, crate::props::Action::QuickContinue { .. })),
+        };
+    }
+    let l = groups
+        .iter()
+        .flat_map(|g| &g.lines)
+        .find(|l| l.session == id)
+        .expect("the row");
+    Shown {
+        loop_warning: l.loop_warning.clone(),
+        can_continue: false,
+    }
 }
 
 #[test]
@@ -2022,7 +2048,13 @@ fn a_board_that_never_answered_doesnt_hide_the_other_boards_rows() {
     let now = m.now_props(later);
     assert!(!now.look.loading, "one board that never answered: {now:?}");
     assert!(now.look.failed.is_some());
-    assert_eq!(now.groups.iter().map(|g| g.rows.len()).sum::<usize>(), 1);
+    assert_eq!(
+        now.groups
+            .iter()
+            .map(|g| g.cards.len() + g.lines.len())
+            .sum::<usize>(),
+        1
+    );
 
     // A board read for the first time, beside one that answered: no grey shapes either.
     let fresh = RepositoryId::new("fresh");
@@ -2048,8 +2080,8 @@ fn a_rows_short_time_has_hours_and_days_and_an_ended_row_its_date() {
         m.now_props(last + after)
             .groups
             .into_iter()
-            .flat_map(|g| g.rows)
-            .find(|r| r.id == "live")
+            .flat_map(|g| g.lines)
+            .find(|r| r.session == "live")
             .expect("the live row")
             .short_time
     };

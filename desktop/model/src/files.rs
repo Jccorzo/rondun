@@ -309,6 +309,8 @@ pub struct Need {
     pub reveal: Option<String>,
     /// The team the core offers to share the project with: [Share with <team>].
     pub share: Option<TeamRef>,
+    /// The file it is about, as a path in the project: the original of two versions.
+    pub path: Option<String>,
 }
 
 /// The tone of a file's word. Green only for what is true right now: the file is up to date.
@@ -488,6 +490,7 @@ impl Files {
                 names: Vec::new(),
                 reveal: None,
                 share: None,
+                path: None,
             };
             match v.folder_state.known() {
                 Some(FolderState::Missing) => out.push(need(
@@ -567,6 +570,7 @@ impl Files {
                     format!("{path}: two versions were kept."),
                 );
                 n.reveal = Some(full_path(&v.folder, &path));
+                n.path = Some(path);
                 out.push(n);
             }
             // The core says when there is an offer, and to which team.
@@ -606,6 +610,11 @@ impl Files {
             Some(ProjectAsk::Follow(to)) => Some(*to),
             _ => v.follow.known(),
         }
+    }
+
+    /// The project's Share button waits for the core.
+    pub fn share_busy(&self, id: &ProjectId) -> bool {
+        self.act(id, Button::Share).is_some_and(Act::busy)
     }
 
     fn act(&self, id: &ProjectId, b: Button) -> Option<&Act<ProjectAsk>> {

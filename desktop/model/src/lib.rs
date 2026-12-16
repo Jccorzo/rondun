@@ -23,6 +23,7 @@ pub mod plans;
 pub mod props;
 pub mod review;
 pub mod saved;
+pub mod sessions;
 pub mod style;
 pub mod tray;
 pub mod updates;

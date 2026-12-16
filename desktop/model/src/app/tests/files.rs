@@ -85,19 +85,26 @@ fn the_status_bar_never_says_synced_when_nothing_is_sent() {
 }
 
 #[test]
-fn by_project_groups_by_the_projects_name() {
-    let mut m = with_projects(
+fn a_session_names_its_projects_name() {
+    let m = with_projects(
         &[("working", "a"), ("waiting", "b")],
         &[project("p1", "storefront", &[REPO], "ok")],
     );
-    m.update(Msg::SetOrder(Order::ByProject));
     let now = m.now_props(T0);
-    let titles: Vec<_> = now.groups.iter().map(|g| g.title.as_str()).collect();
-    assert_eq!(
-        titles,
-        ["storefront"],
-        "the project's name, not the repository's ({})",
-        m.rows()[0].project
+    let metas: Vec<String> = now
+        .groups
+        .iter()
+        .flat_map(|g| {
+            g.cards
+                .iter()
+                .map(|c| c.meta.clone())
+                .chain(g.lines.iter().map(|l| l.meta.clone()))
+        })
+        .collect();
+    assert_eq!(metas.len(), 2);
+    assert!(
+        metas.iter().all(|m| m.contains("storefront")),
+        "the project's name, not the repository's: {metas:?}"
     );
 }
 

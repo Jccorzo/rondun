@@ -505,14 +505,19 @@ fn apply(cx: &mut App, msg: Msg) {
             }
             Out::SetTheme(choice) => {
                 if let Some((handle, _)) = cx.global::<Desk>().window.clone() {
-                    let _ = handle.update(cx, |_, window, cx| match choice {
-                        ThemeChoice::System => brand::follow_system(window, cx),
-                        ThemeChoice::Light => brand::set_mode(ThemeMode::Light, Some(window), cx),
-                        ThemeChoice::Dark => brand::set_mode(ThemeMode::Dark, Some(window), cx),
-                    });
+                    let _ = handle.update(cx, |_, window, cx| apply_theme(choice, window, cx));
                 }
             }
         }
+    }
+}
+
+/// Draws the window in the person's choice of System, Light or Dark.
+fn apply_theme(choice: ThemeChoice, window: &mut gpui_kit::Window, cx: &mut App) {
+    match choice {
+        ThemeChoice::System => brand::follow_system(window, cx),
+        ThemeChoice::Light => brand::set_mode(ThemeMode::Light, Some(window), cx),
+        ThemeChoice::Dark => brand::set_mode(ThemeMode::Dark, Some(window), cx),
     }
 }
 
@@ -573,9 +578,13 @@ fn show_window(cx: &mut App) {
         return;
     }
     cx.global_mut::<Desk>().window = None;
-    let (shell, screen) = {
+    let (shell, screen, theme) = {
         let desk = cx.global::<Desk>();
-        (desk.model.shell_props(), desk.model.screen_props(now()))
+        (
+            desk.model.shell_props(),
+            desk.model.screen_props(now()),
+            desk.model.theme_choice,
+        )
     };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -587,7 +596,7 @@ fn show_window(cx: &mut App) {
         ..Default::default()
     };
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
-        brand::follow_system(window, cx);
+        apply_theme(theme, window, cx);
         // Defer actions out of GPUI event / subscription callbacks so `refresh(cx)` never
         // re-entrantly borrows `Root` and native panels never block mid-dispatch.
         let on_action = UiCallback::new(|action, _window, cx| {
