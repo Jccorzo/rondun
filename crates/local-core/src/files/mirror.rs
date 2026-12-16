@@ -133,7 +133,15 @@ fn save_state(path: &Path, state: &MirrorState) -> Result<(), FilesError> {
     Ok(())
 }
 
-fn read_tree(root: &Path) -> Result<BTreeMap<String, DiskFile>, FilesError> {
+/// What one side of the mirror has at a path.
+enum Held {
+    File(DiskFile),
+    /// A file is there, but it isn't mirrored: it is too large, has a name the rules refuse, or
+    /// can't be read now. It is not a file that was deleted, so neither side changes for it.
+    Kept,
+}
+
+fn read_tree(root: &Path) -> Result<BTreeMap<String, Held>, FilesError> {
     let mut out = BTreeMap::new();
     if !root.is_dir() {
         return Ok(out);
@@ -141,23 +149,22 @@ fn read_tree(root: &Path) -> Result<BTreeMap<String, DiskFile>, FilesError> {
     let walked = scan::walk(root, &pf::ignored)?;
     for f in walked.files {
         if f.size as usize > pf::MAX_FILE_BYTES || pf::check_path(&f.path).is_err() {
+            out.insert(f.path, Held::Kept);
             continue;
         }
         let full = platform::long_path(&root.join(&f.disk));
-        let bytes = match std::fs::read(&full) {
-            Ok(b) if b.len() <= pf::MAX_FILE_BYTES => b,
-            _ => continue,
-        };
-        let sha256 = sha256_hex(&bytes);
-        out.insert(
-            f.path,
-            DiskFile {
-                sha256,
+        let held = match std::fs::read(&full) {
+            Ok(bytes) if bytes.len() <= pf::MAX_FILE_BYTES => Held::File(DiskFile {
+                sha256: sha256_hex(&bytes),
                 mtime_ns: f.mtime_ns,
                 executable: f.executable.unwrap_or(false),
                 bytes,
-            },
-        );
+            }),
+            // Removed since the walk.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => Held::Kept,
+        };
+        out.insert(f.path, held);
     }
     Ok(out)
 }
@@ -190,97 +197,242 @@ fn make_writable_if_exists(path: &Path) {
     }
 }
 
+/// One file of a pass, as each side has it: its path there and what it holds.
+type Sided<'a> = Option<(&'a str, &'a Held)>;
+
+/// The names of one file ([`pf::path_key`]) on each side and in the last agreed state.
+#[derive(Default)]
+struct Names<'a> {
+    canonical: Vec<(&'a str, &'a Held)>,
+    mirror: Vec<(&'a str, &'a Held)>,
+    agreed: Vec<(&'a str, &'a str)>,
+}
+
+struct TwoWay<'a> {
+    canonical: &'a Path,
+    mirror: &'a Path,
+    now: Millis,
+    next: MirrorState,
+    report: MirrorReport,
+}
+
+impl TwoWay<'_> {
+    fn put_canonical(&mut self, rel: &str, f: &DiskFile) -> Result<(), FilesError> {
+        let dst = platform::long_path(&self.canonical.join(rel));
+        write_whole(&dst, &f.bytes, f.executable)?;
+        self.report.canonical_changed += 1;
+        Ok(())
+    }
+
+    fn put_mirror(&mut self, rel: &str, f: &DiskFile) -> Result<(), FilesError> {
+        let dst = platform::long_path(&self.mirror.join(rel));
+        write_whole(&dst, &f.bytes, f.executable)?;
+        self.report.mirror_changed += 1;
+        Ok(())
+    }
+
+    fn agree(&mut self, rel: &str, sha256: &str) {
+        self.next.files.insert(rel.to_owned(), sha256.to_owned());
+    }
+
+    /// One name for a file whose two sides differ only by the letter case of its name: the side
+    /// that still has the last agreed name takes the other's, which is the rename; with no such
+    /// side, the canonical name stays. A rename, not a delete and a write: on a file system
+    /// that folds letter case the two names are one file, and deleting the old name deletes it.
+    /// Folders that differ by letter case stay as each side has them.
+    fn one_name<'p>(
+        &mut self,
+        c: &'p str,
+        m: &'p str,
+        agreed: Option<&str>,
+    ) -> Result<(&'p str, &'p str), FilesError> {
+        let folder = |p: &'p str| p.rsplit_once('/').map(|(dir, _)| dir);
+        if c == m || folder(c) != folder(m) {
+            return Ok((c, m));
+        }
+        let rename = |root: &Path, from: &str, to: &str| {
+            std::fs::rename(
+                platform::long_path(&root.join(from)),
+                platform::long_path(&root.join(to)),
+            )
+        };
+        if agreed == Some(c) {
+            rename(self.canonical, c, m)?;
+            self.report.canonical_changed += 1;
+            Ok((m, m))
+        } else {
+            rename(self.mirror, m, c)?;
+            self.report.mirror_changed += 1;
+            Ok((c, c))
+        }
+    }
+
+    fn one(
+        &mut self,
+        c: Sided<'_>,
+        m: Sided<'_>,
+        agreed: Option<(&str, &str)>,
+    ) -> Result<(), FilesError> {
+        let kept = |side: Sided<'_>| matches!(side, Some((_, Held::Kept)));
+        if kept(c) || kept(m) {
+            // Both sides stay as they are, and so does what they last agreed on.
+            if let Some((rel, sha256)) = agreed {
+                self.agree(rel, sha256);
+            }
+            return Ok(());
+        }
+        fn file<'a>(side: Sided<'a>) -> Option<(&'a str, &'a DiskFile)> {
+            match side {
+                Some((rel, Held::File(f))) => Some((rel, f)),
+                _ => None,
+            }
+        }
+        let (c, m) = (file(c), file(m));
+        let agreed_sha = agreed.map(|(_, sha256)| sha256);
+        match (c, m) {
+            (Some((c_rel, cf)), Some((m_rel, mf))) => {
+                let (c_rel, m_rel) = self.one_name(c_rel, m_rel, agreed.map(|(rel, _)| rel))?;
+                if cf.sha256 == mf.sha256 {
+                    self.agree(c_rel, &cf.sha256);
+                } else if agreed_sha == Some(cf.sha256.as_str()) {
+                    // Canonical unchanged, mirror edited → copy mirror → canonical.
+                    self.put_canonical(c_rel, mf)?;
+                    self.agree(c_rel, &mf.sha256);
+                } else if agreed_sha == Some(mf.sha256.as_str()) {
+                    // Mirror unchanged, canonical edited → copy canonical → mirror.
+                    self.put_mirror(m_rel, cf)?;
+                    self.agree(c_rel, &cf.sha256);
+                } else {
+                    // Both changed since they agreed. The newer one keeps the name (the
+                    // canonical one on a tie), and the other is kept beside it as a conflict
+                    // copy on both sides: no content is lost.
+                    let mirror_wins = mf.mtime_ns > cf.mtime_ns;
+                    let (winner, loser) = if mirror_wins { (mf, cf) } else { (cf, mf) };
+                    let taken = |rel: &str| {
+                        self.canonical.join(rel).symlink_metadata().is_ok()
+                            || self.mirror.join(rel).symlink_metadata().is_ok()
+                    };
+                    let copy = pf::conflict_path(c_rel, "this machine", self.now, taken);
+                    self.put_canonical(&copy, loser)?;
+                    self.put_mirror(&copy, loser)?;
+                    self.agree(&copy, &loser.sha256);
+                    if mirror_wins {
+                        self.put_canonical(c_rel, winner)?;
+                    } else {
+                        self.put_mirror(m_rel, winner)?;
+                    }
+                    self.agree(c_rel, &winner.sha256);
+                }
+            }
+            (Some((rel, cf)), None) => {
+                if agreed_sha == Some(cf.sha256.as_str()) {
+                    // Previously synced, now removed from mirror while canonical untouched.
+                    remove_file_and_empty_parents(self.canonical, rel);
+                    self.report.canonical_changed += 1;
+                } else {
+                    // New or updated in canonical (or `.rondun/` was freshly created/wiped).
+                    self.put_mirror(rel, cf)?;
+                    self.agree(rel, &cf.sha256);
+                }
+            }
+            (None, Some((rel, mf))) => {
+                if agreed_sha == Some(mf.sha256.as_str()) {
+                    // Previously synced, now removed from canonical while mirror untouched.
+                    remove_file_and_empty_parents(self.mirror, rel);
+                    self.report.mirror_changed += 1;
+                } else {
+                    // New or updated in mirror (e.g. plan written by agent in repo workspace).
+                    self.put_canonical(rel, mf)?;
+                    self.agree(rel, &mf.sha256);
+                }
+            }
+            (None, None) => {}
+        }
+        Ok(())
+    }
+}
+
 /// Runs a two-way mirror pass between `canonical` and `mirror_dir`, tracking the last agreed
 /// SHA-256 per relative path in `state_file`.
+///
+/// A file is deleted on one side only when the other side's folder is there and no longer has
+/// it. A file that is there but can't be mirrored ([`Held::Kept`]) is not a delete, and neither
+/// is a side whose whole folder is gone: that side gets the other's files again.
 pub(crate) fn sync_two_way(
     canonical: &Path,
     mirror_dir: &Path,
     state_file: &Path,
 ) -> Result<MirrorReport, FilesError> {
+    let side_gone = !canonical.is_dir() || !mirror_dir.is_dir();
     std::fs::create_dir_all(platform::long_path(canonical))?;
     std::fs::create_dir_all(platform::long_path(mirror_dir))?;
 
-    let prev_state = load_state(state_file);
+    let prev_state = if side_gone {
+        MirrorState::default()
+    } else {
+        load_state(state_file)
+    };
     let c_files = read_tree(canonical)?;
     let m_files = read_tree(mirror_dir)?;
 
-    let mut all_paths: BTreeSet<String> = BTreeSet::new();
-    all_paths.extend(c_files.keys().cloned());
-    all_paths.extend(m_files.keys().cloned());
-    all_paths.extend(prev_state.files.keys().cloned());
+    // Names that differ only by letter case are one file, as everywhere in a project.
+    let mut files: BTreeMap<String, Names<'_>> = BTreeMap::new();
+    for (rel, held) in &c_files {
+        let names = files.entry(pf::path_key(rel)).or_default();
+        names.canonical.push((rel, held));
+    }
+    for (rel, held) in &m_files {
+        let names = files.entry(pf::path_key(rel)).or_default();
+        names.mirror.push((rel, held));
+    }
+    for (rel, sha256) in &prev_state.files {
+        let names = files.entry(pf::path_key(rel)).or_default();
+        names.agreed.push((rel, sha256));
+    }
 
-    let mut next_state = MirrorState::default();
-    let mut report = MirrorReport::default();
-
-    for rel in all_paths {
-        let c = c_files.get(&rel);
-        let m = m_files.get(&rel);
-        let prev = prev_state.files.get(&rel).map(String::as_str);
-
-        match (c, m) {
-            (Some(cf), Some(mf)) => {
-                if cf.sha256 == mf.sha256 {
-                    next_state.files.insert(rel, cf.sha256.clone());
-                } else if prev == Some(cf.sha256.as_str()) {
-                    // Canonical unchanged, mirror edited → copy mirror → canonical.
-                    let dst = platform::long_path(&canonical.join(&rel));
-                    write_whole(&dst, &mf.bytes, mf.executable)?;
-                    next_state.files.insert(rel, mf.sha256.clone());
-                    report.canonical_changed += 1;
-                } else if prev == Some(mf.sha256.as_str()) {
-                    // Mirror unchanged, canonical edited → copy canonical → mirror.
-                    let dst = platform::long_path(&mirror_dir.join(&rel));
-                    write_whole(&dst, &cf.bytes, cf.executable)?;
-                    next_state.files.insert(rel, cf.sha256.clone());
-                    report.mirror_changed += 1;
-                } else if mf.mtime_ns > cf.mtime_ns {
-                    // Both modified independently; mirror is newer.
-                    let dst = platform::long_path(&canonical.join(&rel));
-                    write_whole(&dst, &mf.bytes, mf.executable)?;
-                    next_state.files.insert(rel, mf.sha256.clone());
-                    report.canonical_changed += 1;
-                } else {
-                    // Both modified independently; canonical wins on tie or newer mtime.
-                    let dst = platform::long_path(&mirror_dir.join(&rel));
-                    write_whole(&dst, &cf.bytes, cf.executable)?;
-                    next_state.files.insert(rel, cf.sha256.clone());
-                    report.mirror_changed += 1;
-                }
+    let mut pass = TwoWay {
+        canonical,
+        mirror: mirror_dir,
+        now: crate::daemon::system_now(),
+        next: MirrorState::default(),
+        report: MirrorReport::default(),
+    };
+    for names in files.into_values() {
+        if names.canonical.len() > 1 || names.mirror.len() > 1 {
+            // A side has two names that differ only by letter case (its file system tells them
+            // apart): each name is its own file here.
+            let all: BTreeSet<&str> = names
+                .canonical
+                .iter()
+                .chain(&names.mirror)
+                .map(|(rel, _)| *rel)
+                .chain(names.agreed.iter().map(|(rel, _)| *rel))
+                .collect();
+            for rel in all {
+                let c = names.canonical.iter().find(|(r, _)| *r == rel).copied();
+                let m = names.mirror.iter().find(|(r, _)| *r == rel).copied();
+                let agreed = names.agreed.iter().find(|(r, _)| *r == rel).copied();
+                pass.one(c, m, agreed)?;
             }
-            (Some(cf), None) => {
-                if prev == Some(cf.sha256.as_str()) {
-                    // Previously synced, now removed from mirror while canonical untouched.
-                    remove_file_and_empty_parents(canonical, &rel);
-                    report.canonical_changed += 1;
-                } else {
-                    // New or updated in canonical (or `.rondun/` was freshly created/wiped).
-                    let dst = platform::long_path(&mirror_dir.join(&rel));
-                    write_whole(&dst, &cf.bytes, cf.executable)?;
-                    next_state.files.insert(rel, cf.sha256.clone());
-                    report.mirror_changed += 1;
-                }
-            }
-            (None, Some(mf)) => {
-                if prev == Some(mf.sha256.as_str()) {
-                    // Previously synced, now removed from canonical while mirror untouched.
-                    remove_file_and_empty_parents(mirror_dir, &rel);
-                    report.mirror_changed += 1;
-                } else {
-                    // New or updated in mirror (e.g. plan written by agent in repo workspace).
-                    let dst = platform::long_path(&canonical.join(&rel));
-                    write_whole(&dst, &mf.bytes, mf.executable)?;
-                    next_state.files.insert(rel, mf.sha256.clone());
-                    report.canonical_changed += 1;
-                }
-            }
-            (None, None) => {}
+            continue;
         }
+        let c = names.canonical.first().copied();
+        let m = names.mirror.first().copied();
+        // What they last agreed on: under a name a side still has, when there is one.
+        let has = |side: Sided<'_>, rel: &str| side.is_some_and(|(r, _)| r == rel);
+        let agreed = names
+            .agreed
+            .iter()
+            .find(|(rel, _)| has(c, rel) || has(m, rel))
+            .or(names.agreed.first())
+            .copied();
+        pass.one(c, m, agreed)?;
     }
 
-    if next_state.files != prev_state.files || !state_file.is_file() {
-        save_state(state_file, &next_state)?;
+    if pass.next.files != prev_state.files || !state_file.is_file() {
+        save_state(state_file, &pass.next)?;
     }
-    Ok(report)
+    Ok(pass.report)
 }
 
 /// One-way mirror of a read-only shortcut (`canonical_root/<prefix>` → `mirror_root/<prefix>`).
@@ -335,7 +487,10 @@ fn sync_read_only_shortcut(
     let dst_files = read_tree(&dst_base)?;
 
     for (rel, sf) in &src_files {
-        let needs_write = dst_files.get(rel).is_none_or(|df| df.sha256 != sf.sha256);
+        // A source file that isn't mirrored: its copy stays as it is.
+        let Held::File(sf) = sf else { continue };
+        let needs_write =
+            !matches!(dst_files.get(rel), Some(Held::File(df)) if df.sha256 == sf.sha256);
         if needs_write {
             let target = dst_base.join(rel);
             make_writable_if_exists(&target);
@@ -607,6 +762,155 @@ mod tests {
         assert_eq!(git(&repo, &["status", "--porcelain"]).trim(), "");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two plain folders and a state file, for `sync_two_way` alone.
+    fn two_folders(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "rondun-mirror-{name}-{}-{}",
+            std::process::id(),
+            store::new_id()
+        ));
+        let (canonical, mirror) = (root.join("canonical"), root.join("mirror"));
+        std::fs::create_dir_all(&canonical).unwrap();
+        std::fs::create_dir_all(&mirror).unwrap();
+        let state = root.join("state.json");
+        (root, canonical, mirror, state)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut all: Vec<String> = scan::walk(dir, &pf::ignored)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// A file that is there but can't be mirrored (too large now, or a name the rules refuse)
+    /// was read as absent, so the other side's copy was deleted as if the file had been.
+    #[test]
+    fn a_file_that_grew_too_large_is_not_read_as_deleted() {
+        let (root, canonical, mirror, state) = two_folders("too-large");
+        std::fs::write(canonical.join("log.md"), "small\n").unwrap();
+        std::fs::write(mirror.join("notes.md"), "notes\n").unwrap();
+        sync_two_way(&canonical, &mirror, &state).unwrap();
+        assert_eq!(names(&mirror), ["log.md", "notes.md"]);
+
+        // The agent's copy grows past the limit; the canonical copy of the other file does too.
+        let big = vec![b'a'; pf::MAX_FILE_BYTES + 1];
+        std::fs::write(mirror.join("log.md"), &big).unwrap();
+        std::fs::write(canonical.join("notes.md"), &big).unwrap();
+        let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+        assert_eq!(r, MirrorReport::default());
+        assert_eq!(
+            std::fs::read_to_string(canonical.join("log.md")).unwrap(),
+            "small\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(mirror.join("notes.md")).unwrap(),
+            "notes\n"
+        );
+        assert_eq!(
+            std::fs::read(mirror.join("log.md")).unwrap().len(),
+            big.len()
+        );
+
+        // Small again: it is an edit, and goes across.
+        std::fs::write(mirror.join("log.md"), "small again\n").unwrap();
+        sync_two_way(&canonical, &mirror, &state).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(canonical.join("log.md")).unwrap(),
+            "small again\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A side whose whole folder is gone gets the other side's files again; it is not every
+    /// file deleted one by one.
+    #[test]
+    fn a_folder_removed_whole_is_filled_again_and_deletes_nothing() {
+        let (root, canonical, mirror, state) = two_folders("gone");
+        std::fs::write(canonical.join("a.md"), "a\n").unwrap();
+        std::fs::create_dir_all(canonical.join("plans")).unwrap();
+        std::fs::write(canonical.join("plans/b.md"), "b\n").unwrap();
+        sync_two_way(&canonical, &mirror, &state).unwrap();
+        std::fs::remove_dir_all(&mirror).unwrap();
+        let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+        assert_eq!((r.canonical_changed, r.mirror_changed), (0, 2));
+        assert_eq!(names(&canonical), ["a.md", "plans/b.md"]);
+        assert_eq!(names(&mirror), ["a.md", "plans/b.md"]);
+        // One file removed from a folder that is still there is a delete.
+        std::fs::remove_file(mirror.join("a.md")).unwrap();
+        sync_two_way(&canonical, &mirror, &state).unwrap();
+        assert_eq!(names(&canonical), ["plans/b.md"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Both sides changed a file since they agreed: the newer one kept the name and the other
+    /// one's content was lost. It is kept beside it now, on both sides.
+    #[test]
+    fn a_file_changed_on_both_sides_keeps_both_contents() {
+        let (root, canonical, mirror, state) = two_folders("both");
+        std::fs::write(canonical.join("plan.md"), "v1\n").unwrap();
+        sync_two_way(&canonical, &mirror, &state).unwrap();
+        std::fs::write(canonical.join("plan.md"), "the team's edit\n").unwrap();
+        std::fs::write(mirror.join("plan.md"), "the agent's edit\n").unwrap();
+        let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+        assert!(r.canonical_changed >= 1 && r.mirror_changed >= 1, "{r:?}");
+        let all = names(&canonical);
+        assert_eq!(all, names(&mirror));
+        assert_eq!(all.len(), 2, "{all:?}");
+        let copy = all.iter().find(|n| n.contains("(conflict, ")).unwrap();
+        let mut contents = Vec::new();
+        for name in &all {
+            let c = std::fs::read_to_string(canonical.join(name)).unwrap();
+            assert_eq!(c, std::fs::read_to_string(mirror.join(name)).unwrap());
+            contents.push(c);
+        }
+        contents.sort();
+        assert_eq!(contents, ["the agent's edit\n", "the team's edit\n"]);
+        // Nothing more to do, and the copy is a file like any other.
+        let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+        assert_eq!(r, MirrorReport::default());
+        std::fs::remove_file(mirror.join(copy)).unwrap();
+        sync_two_way(&canonical, &mirror, &state).unwrap();
+        assert_eq!(names(&canonical), ["plan.md"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A rename that changes only letter case. On a file system that folds case the old and
+    /// the new name are one file: writing the new name and then deleting the old one deleted
+    /// the file on both sides. It is one file, renamed.
+    #[test]
+    fn a_rename_that_changes_only_letter_case_keeps_the_file() {
+        for (old, new) in [("notes.md", "Notes.md"), ("Plan.md", "plan.md")] {
+            let (root, canonical, mirror, state) = two_folders("case");
+            std::fs::write(canonical.join(old), "text\n").unwrap();
+            sync_two_way(&canonical, &mirror, &state).unwrap();
+            std::fs::rename(mirror.join(old), mirror.join(new)).unwrap();
+            let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+            assert_eq!((r.canonical_changed, r.mirror_changed), (1, 0));
+            assert_eq!(names(&canonical), [new]);
+            assert_eq!(names(&mirror), [new]);
+            assert_eq!(
+                std::fs::read_to_string(canonical.join(new)).unwrap(),
+                "text\n"
+            );
+            // The next pass changes nothing, and an edit still goes across.
+            let r = sync_two_way(&canonical, &mirror, &state).unwrap();
+            assert_eq!(r, MirrorReport::default());
+            std::fs::write(canonical.join(new), "edited\n").unwrap();
+            sync_two_way(&canonical, &mirror, &state).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(mirror.join(new)).unwrap(),
+                "edited\n"
+            );
+            assert_eq!(names(&mirror), [new]);
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[test]
