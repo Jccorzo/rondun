@@ -635,6 +635,16 @@ fn card(k: &CardProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>
                     ),
             )
         })
+        .when_some(k.note.as_ref(), |el, note| {
+            el.child(
+                div()
+                    .id(SharedString::from(format!("card-note-{}", k.id)))
+                    .test_support()
+                    .text_size(brand::TEXT_12)
+                    .text_color(c(pal.ink_2))
+                    .child(note.clone()),
+            )
+        })
         .when_some(k.loop_warning.as_ref(), |el, w| {
             el.child(loop_warning(w, &k.id, pal, on_action))
         })

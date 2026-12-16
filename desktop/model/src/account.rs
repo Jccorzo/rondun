@@ -94,6 +94,11 @@ impl Account {
         }
     }
 
+    /// Whether the last read of the sign-in found the team server not answering.
+    pub fn no_answer(&self) -> bool {
+        matches!(self.last, Last::Read(AccountAnswer::NoAnswer { .. }))
+    }
+
     /// Read again, unless a change is in flight (its end reads anyway). Returns whether to ask.
     pub fn read(&mut self, generation: u64) -> bool {
         if self.changing() {

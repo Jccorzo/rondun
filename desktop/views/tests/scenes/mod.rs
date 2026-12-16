@@ -714,11 +714,35 @@ pub fn now_pill() -> Scene {
 }
 
 /// Every kind of card: my stopped session, a teammate's to take over, a plan to approve, a
-/// file kept in two versions and an offer to share a project.
+/// file kept in two versions (the copy made on this computer: Keep mine, Keep theirs, Keep
+/// both) and an offer to share a project.
 pub fn now_cards() -> Scene {
+    now_cards_with(true)
+}
+
+/// [`now_cards`] with the copy made on another computer: Use the copy, Keep the file, Keep
+/// both.
+pub fn now_two_versions_plain() -> Scene {
+    let mut s = now_cards_with(false);
+    s.wide = true;
+    select_two_versions(&mut s);
+    s
+}
+
+/// [`now_cards`] after Keep mine: the card leaves at once, and the answer waits for the time to
+/// undo it ("Keeping your version of notes/rollout.md · Undo").
+pub fn now_keeping() -> Scene {
+    let mut s = now_cards();
+    press(&mut s, "Keep mine");
+    s
+}
+
+fn now_cards_with(made_here: bool) -> Scene {
     let mut s = now_team();
     let mut conflict = project("ok");
     conflict["counts"]["conflicts"] = 1.into();
+    // In Ana's own team, which her sign-in has: the answers may be given.
+    conflict["team"] = "7ea40000-0000-4000-8000-000000000001".into();
     let mut files = synced_files();
     files[0]["word"] = "conflict".into();
     let mut copy = file(20, "", "synced", 1);
@@ -730,6 +754,15 @@ pub fn now_cards() -> Scene {
     )
     .into();
     copy["conflict_of"] = "notes/rollout.md".into();
+    copy["copy"] = json!({
+        "original": files[0]["id"].clone(),
+        "made_here": made_here,
+        "answers": [
+            {"answer": "use_copy", "allowed": true},
+            {"answer": "keep_file", "allowed": true},
+            {"answer": "keep_both", "allowed": true},
+        ],
+    });
     files.push(copy);
     let mut offer = machine_project();
     offer["project"] = json!({"id": "9a0e0000-0000-4000-8000-000000000002", "name": "brand"});
@@ -808,6 +841,12 @@ pub fn now_sharing() -> Scene {
 pub fn now_keys() -> Scene {
     let mut s = now_cards();
     s.wide = true;
+    select_two_versions(&mut s);
+    s
+}
+
+/// Moves the selection down to the card of two versions, as the arrow keys do.
+fn select_two_versions(s: &mut Scene) {
     for _ in 0..8 {
         if s.model
             .selected_file
@@ -823,7 +862,6 @@ pub fn now_keys() -> Scene {
             now,
         });
     }
-    s
 }
 
 /// [`now_cards`] in a wide window: the selected session beside the list.
@@ -1254,6 +1292,8 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-aside", now_aside()),
         ("now-aside-shown", now_aside_shown()),
         ("now-sharing", now_sharing()),
+        ("now-two-versions-plain", now_two_versions_plain()),
+        ("now-keeping", now_keeping()),
         ("now-keys", now_keys()),
         ("now-offline", now_offline()),
         ("now-empty", now_empty()),

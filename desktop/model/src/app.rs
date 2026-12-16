@@ -443,6 +443,14 @@ pub enum Msg {
         team: TeamId,
         now: Millis,
     },
+    /// [Keep mine], [Keep theirs] or [Keep both] on the card of two versions: held, and sent
+    /// when the time to undo it is over.
+    HoldResolve {
+        project: ProjectId,
+        copy: ProjectFileId,
+        answer: rules::project_file::CopyAnswer,
+        now: Millis,
+    },
     /// [Undo] on the line at the bottom of Sessions.
     Undo {
         now: Millis,
@@ -1210,7 +1218,7 @@ impl AppModel {
         g
     }
 
-    fn read_files(&mut self, out: &mut Vec<Out>, project: ProjectId, now: Millis) {
+    fn read_files(&mut self, out: &mut Vec<Out>, project: ProjectId, now: Millis) -> u64 {
         let g = self.ask(
             out,
             Target::ProjectFiles(project.clone()),
@@ -1220,6 +1228,7 @@ impl AppModel {
         );
         let load = self.files.lists.remove(&project).unwrap_or_default();
         self.files.lists.insert(project, load.request(g, now));
+        g
     }
 
     fn read_versions(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
@@ -2487,6 +2496,15 @@ impl AppModel {
                 self.now = now;
                 self.hold_share(&mut out, project, team, now);
             }
+            Msg::HoldResolve {
+                project,
+                copy,
+                answer,
+                now,
+            } => {
+                self.now = now;
+                self.hold_resolve(&mut out, project, copy, answer, now);
+            }
             Msg::Undo { now } => {
                 self.now = now;
                 self.step_undo(&mut out, crate::undo::UndoEvent::Undo, now);
@@ -3420,6 +3438,36 @@ impl AppModel {
         }
     }
 
+    /// Sends a held answer to the two versions of a file, if the copy is still there.
+    pub(crate) fn resolve_copy(
+        &mut self,
+        out: &mut Vec<Out>,
+        project: ProjectId,
+        copy: ProjectFileId,
+        path: String,
+        answer: rules::project_file::CopyAnswer,
+    ) {
+        if self.files.project(&project).is_none() {
+            return;
+        }
+        let body = api::project::LocalFileResolve {
+            answer: api::Word(answer),
+        };
+        self.press_at(
+            out,
+            project.clone(),
+            Button::Resolve,
+            ProjectAsk::Resolve {
+                copy: copy.clone(),
+                path,
+                answer,
+            },
+            "local_project_file_resolve",
+            &[project.as_str(), copy.as_str()],
+            serde_json::to_value(body).expect("JSON"),
+        );
+    }
+
     fn press(
         &mut self,
         out: &mut Vec<Out>,
@@ -3427,6 +3475,23 @@ impl AppModel {
         button: Button,
         ask: ProjectAsk,
         route: &str,
+        body: serde_json::Value,
+    ) {
+        let values = [project.as_str().to_owned()];
+        let values: Vec<&str> = values.iter().map(String::as_str).collect();
+        self.press_at(out, project.clone(), button, ask, route, &values, body);
+    }
+
+    /// [`Self::press`] on a route with more in its path than the project.
+    #[allow(clippy::too_many_arguments)]
+    fn press_at(
+        &mut self,
+        out: &mut Vec<Out>,
+        project: ProjectId,
+        button: Button,
+        ask: ProjectAsk,
+        route: &str,
+        values: &[&str],
         body: serde_json::Value,
     ) {
         let key = (project.clone(), button);
@@ -3437,7 +3502,7 @@ impl AppModel {
             out,
             Target::ProjectAct(project.clone(), button),
             route,
-            &[project.as_str()],
+            values,
             Some(body),
         );
         let act = self.files.acts.remove(&key).unwrap_or_default();
@@ -3741,7 +3806,18 @@ impl AppModel {
                     .map(|o| o.view)
                     .map_err(|(f, _)| f);
                 if let Some(load) = self.files.lists.remove(&project) {
-                    self.files.lists.insert(project, load.answer(id, r, now));
+                    let load = load.answer(id, r, now);
+                    // The read an answer to two versions waits for.
+                    if load.generation() == id
+                        && let Some(act) =
+                            self.files.acts.remove(&(project.clone(), Button::Resolve))
+                    {
+                        self.files.acts.insert(
+                            (project.clone(), Button::Resolve),
+                            act.step(ActMove::Read { generation: id }),
+                        );
+                    }
+                    self.files.lists.insert(project, load);
                 }
             }
             Target::FileVersions(file) => {
@@ -3783,12 +3859,17 @@ impl AppModel {
             Target::ProjectAct(project, button) => {
                 let r = result.map(|_| ()).map_err(|(f, _)| f);
                 // The core's new state is read again; the button stays busy until it is shown.
+                // An answer to two versions waits for the project's files: the card is made
+                // from them.
                 let read = if self.connection.may_write() {
                     let g = self.read_projects(out, now);
-                    if self.files.lists.contains_key(&project) {
-                        self.read_files(out, project.clone(), now);
+                    let listed = self.files.lists.contains_key(&project);
+                    if listed || button == Button::Resolve {
+                        let f = self.read_files(out, project.clone(), now);
+                        if button == Button::Resolve { f } else { g }
+                    } else {
+                        g
                     }
-                    g
                 } else {
                     0
                 };

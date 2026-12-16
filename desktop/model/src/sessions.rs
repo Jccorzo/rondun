@@ -8,7 +8,7 @@ use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
 use rules::attention::{AsideWord, Card, Dot, aside_count, word_dot};
-use rules::project_file::{PlanApproval, plan_approval};
+use rules::project_file::{CopyAnswer, PlanApproval, plan_approval, two_versions_text};
 use rules::session::Agent;
 use rules::words::SessionWord;
 
@@ -153,6 +153,9 @@ pub struct CardProps {
     pub text: String,
     pub bar: Option<BarProps>,
     pub answers: Vec<AnswerProps>,
+    /// One line under the buttons: why an answer can't be given now, or why the last one
+    /// didn't happen.
+    pub note: Option<String>,
     /// The quiet button that puts the card aside ("Not now", "Leave it", "Clear"), numbered
     /// after the answers; on a card put aside, [Bring back].
     pub aside: Option<AnswerProps>,
@@ -784,6 +787,7 @@ impl AppModel {
                     text: self.session_text(e, r, now),
                     bar: self.bar(r),
                     answers,
+                    note: None,
                     aside: None,
                     selected: selected(&r.session),
                     keys: false,
@@ -799,9 +803,7 @@ impl AppModel {
                             "{} has two versions",
                             n.path.clone().unwrap_or_else(|| project.clone())
                         ),
-                        format!(
-                            "Both were kept in project {project}: the file, and a copy beside it. Choose in the folder which one stays."
-                        ),
+                        two_versions_text(&project, n.copy.as_ref().is_some_and(|c| c.made_here)),
                     ),
                     (Some(Card::ShareOffer), Some(n)) => (
                         format!(
@@ -832,6 +834,7 @@ impl AppModel {
                     text,
                     bar: None,
                     answers,
+                    note: n.and_then(|n| self.file_note(e, n)),
                     aside: None,
                     keys: false,
                     loop_warning: None,
@@ -840,17 +843,67 @@ impl AppModel {
         }
     }
 
+    /// The line under the buttons of a project file's card: for two versions, why the last
+    /// answer didn't happen, why none can be given now, or why one of them can't.
+    fn file_note(&self, e: &Entry, n: &Need) -> Option<String> {
+        if e.card != Some(Card::TwoVersions) {
+            return None;
+        }
+        let c = n.copy.as_ref()?;
+        self.files
+            .resolve_said(&n.project, &c.id)
+            .or_else(|| {
+                self.connection
+                    .may_write()
+                    .then(|| self.copy_blocked(&n.project))
+                    .flatten()
+                    .map(str::to_owned)
+            })
+            .or_else(|| c.answers.iter().find_map(|a| a.reason.clone()))
+    }
+
+    /// [Keep mine] [Keep theirs] [Keep both], or [Use the copy] [Keep the file] [Keep both]
+    /// when this machine didn't make the copy: the answers the core offers, each held for the
+    /// undo when pressed.
+    fn copy_answers(&self, n: &Need) -> Vec<AnswerProps> {
+        let Some(c) = &n.copy else {
+            return Vec::new();
+        };
+        let blocked = self.copy_blocked(&n.project).is_some();
+        c.answers
+            .iter()
+            .filter_map(|a| {
+                let answer = a.answer.known()?;
+                Some(AnswerProps {
+                    id: format!("{}-{}", answer.as_str(), c.id.as_str()),
+                    label: answer.button(c.made_here).into(),
+                    key: String::new(),
+                    // Keep both loses nothing: it stands out.
+                    primary: answer == CopyAnswer::KeepBoth,
+                    agent_word: None,
+                    action: Action::HoldResolve {
+                        project: n.project.as_str().to_owned(),
+                        copy: c.id.as_str().to_owned(),
+                        answer: answer.as_str().to_owned(),
+                    },
+                    enabled: a.allowed && !blocked,
+                })
+            })
+            .collect()
+    }
+
     fn file_answers(&self, e: &Entry, n: &Need) -> Vec<AnswerProps> {
         let id = n.project.as_str().to_owned();
         let mut v = Vec::new();
         match e.card {
             Some(Card::TwoVersions) => {
+                v.extend(self.copy_answers(n));
                 if let Some(path) = &n.reveal {
                     v.push(AnswerProps {
                         id: format!("reveal-{id}-{}", n.path.clone().unwrap_or_default()),
                         label: "Show both in the folder".into(),
                         key: String::new(),
-                        primary: true,
+                        primary: v.is_empty(),
                         agent_word: None,
                         action: Action::RevealPath(path.clone()),
                         enabled: true,

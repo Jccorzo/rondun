@@ -328,9 +328,47 @@ fn now_cards() {
         scene,
         &[
             "Open the plan",
+            "Keep mine",
+            "Keep theirs",
+            "Keep both",
             "Show both in the folder",
             "Share with Acme",
         ],
+    );
+}
+
+/// The copy was made on another computer: the answers say what they do to the copy.
+fn now_two_versions_plain() {
+    check_without(
+        "now-two-versions-plain",
+        scenes::now_two_versions_plain(),
+        &[
+            "Use the copy",
+            "Keep the file",
+            "Keep both",
+            "Show both in the folder",
+        ],
+        &["Keep mine", "Keep theirs"],
+    );
+}
+
+/// Keep mine is held: the card left, and the line says what will happen.
+fn now_keeping() {
+    let scene = scenes::now_keeping();
+    let p = scene.model.now_props(scene.now);
+    let statuses: Vec<String> = shown(&scene).into_iter().map(|(_, s)| s).collect();
+    assert!(
+        !statuses.iter().any(|s| s == "Two versions"),
+        "{statuses:?}"
+    );
+    assert_eq!(
+        p.undo.unwrap().text,
+        "Keeping your version of notes/rollout.md"
+    );
+    check(
+        "now-keeping",
+        scene,
+        &["Keeping your version of notes/rollout.md", "Undo"],
     );
 }
 
@@ -402,7 +440,7 @@ fn now_keys() {
     assert_eq!(offer.status, "Two versions");
     assert!(offer.keys);
     assert!(p.selected.is_none());
-    check("now-keys", scene, &["Show both in the folder"]);
+    check("now-keys", scene, &["Keep mine", "Show both in the folder"]);
 }
 
 fn now_offline() {
@@ -981,6 +1019,8 @@ const TESTS: &[(&str, fn())] = &[
     ("now_aside", now_aside),
     ("now_aside_shown", now_aside_shown),
     ("now_sharing", now_sharing),
+    ("now_two_versions_plain", now_two_versions_plain),
+    ("now_keeping", now_keeping),
     ("now_keys", now_keys),
     ("now_offline", now_offline),
     ("now_empty", now_empty),

@@ -3,6 +3,7 @@ use crate::load::Look;
 
 mod cards;
 mod files;
+mod resolve;
 mod sessions;
 
 const T0: Millis = Millis(1_797_163_200_000);

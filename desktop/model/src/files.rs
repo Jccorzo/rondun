@@ -14,8 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use api::project::{
-    LocalFileContent, LocalFileVersions, LocalFileView, LocalProjectFiles, LocalProjectView,
-    LocalProjects, TeamRef,
+    CopyAnswerView, LocalFileContent, LocalFileVersions, LocalFileView, LocalProjectFiles,
+    LocalProjectView, LocalProjects, TeamRef,
 };
 use api::views::ActionView;
 use api::{OpenWord, ProjectFileId, ProjectId, SessionId, TeamId};
@@ -24,7 +24,7 @@ use rules::ClosedList;
 use rules::Millis;
 use rules::actions::Action as Do;
 use rules::project::{FolderChoice, FolderState, Follow};
-use rules::project_file::{FileWord, Visibility};
+use rules::project_file::{CopyAnswer, FileWord, Visibility, copy_moved_line};
 use rules::repository::Home;
 
 use crate::clock::{Offset, when};
@@ -173,6 +173,8 @@ pub enum Button {
     Folder,
     Follow,
     Share,
+    /// An answer to the two versions of a file: one at a time in a project.
+    Resolve,
 }
 
 /// What a project's button asked the core for.
@@ -181,6 +183,12 @@ pub enum ProjectAsk {
     Folder(FolderChoice),
     Follow(Follow),
     Share(TeamId),
+    /// The copy, its original's path, and the answer.
+    Resolve {
+        copy: ProjectFileId,
+        path: String,
+        answer: CopyAnswer,
+    },
 }
 
 /// Active tab inside the right-hand File Inspector.
@@ -311,6 +319,17 @@ pub struct Need {
     pub share: Option<TeamRef>,
     /// The file it is about, as a path in the project: the original of two versions.
     pub path: Option<String>,
+    /// For two versions: the copy the answers act on, as the core sent it.
+    pub copy: Option<CopyNeed>,
+}
+
+/// The conflict copy of two versions, and the answers the core offers for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopyNeed {
+    pub id: ProjectFileId,
+    /// This machine made the copy: the answers say "mine" and "theirs".
+    pub made_here: bool,
+    pub answers: Vec<CopyAnswerView>,
 }
 
 /// The tone of a file's word. Green only for what is true right now: the file is up to date.
@@ -491,6 +510,7 @@ impl Files {
                 reveal: None,
                 share: None,
                 path: None,
+                copy: None,
             };
             match v.folder_state.known() {
                 Some(FolderState::Missing) => out.push(need(
@@ -570,6 +590,15 @@ impl Files {
                     format!("{path}: two versions were kept."),
                 );
                 n.reveal = Some(full_path(&v.folder, &path));
+                // One card per file: with more than one copy, the answers act on the first.
+                n.copy = self.files(&v.project.id).iter().find_map(|f| {
+                    let c = f.copy.as_ref()?;
+                    (f.conflict_of.as_deref() == Some(path.as_str())).then(|| CopyNeed {
+                        id: f.id.clone(),
+                        made_here: c.made_here,
+                        answers: c.answers.clone(),
+                    })
+                });
                 n.path = Some(path);
                 out.push(n);
             }
@@ -615,6 +644,29 @@ impl Files {
     /// The project's Share button waits for the core.
     pub fn share_busy(&self, id: &ProjectId) -> bool {
         self.act(id, Button::Share).is_some_and(Act::busy)
+    }
+
+    /// The answer to the two versions of `copy`, while it waits for the core and for the
+    /// fresh list of files after it.
+    pub fn resolve_busy(&self, project: &ProjectId, copy: &ProjectFileId) -> bool {
+        self.act(project, Button::Resolve)
+            .and_then(Act::asked)
+            .is_some_and(|a| matches!(a, ProjectAsk::Resolve { copy: c, .. } if c == copy))
+    }
+
+    /// What the last answer to the two versions of `copy` ended with, when it didn't happen:
+    /// a 409 says the file or the copy changed meanwhile.
+    pub fn resolve_said(&self, project: &ProjectId, copy: &ProjectFileId) -> Option<String> {
+        match self.act(project, Button::Resolve)? {
+            Act::Said {
+                ask: ProjectAsk::Resolve { copy: c, path, .. },
+                outcome,
+            } if c == copy => match outcome {
+                Outcome::Moved(_) => Some(copy_moved_line(path)),
+                o => o.sentence(),
+            },
+            _ => None,
+        }
     }
 
     fn act(&self, id: &ProjectId, b: Button) -> Option<&Act<ProjectAsk>> {

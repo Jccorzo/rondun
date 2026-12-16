@@ -4,9 +4,10 @@
 //! come from `rules::attention`.
 
 use api::local::{CardAside, LocalCardAside, LocalCardBack};
-use api::{ProjectId, SessionId, TeamId, Word};
+use api::{ProjectFileId, ProjectId, SessionId, TeamId, Word};
 use rules::Millis;
 use rules::attention::{AsideSubject, Card, put_aside_line, sharing_line, still_aside};
+use rules::project_file::{COPY_NO_ANSWER, COPY_SIGNED_OUT, CopyAnswer};
 
 use crate::app::{AppModel, Msg, Out, Screen, Section, Target};
 use crate::props::Action;
@@ -110,6 +111,10 @@ impl AppModel {
                 matches!(self.undo.held(), Some(Held::Share { project, .. }) if project == &n.project)
                     || self.files.share_busy(&n.project)
             }
+            (Some(Card::TwoVersions), Some(n)) => n.copy.as_ref().is_some_and(|c| {
+                matches!(self.undo.held(), Some(Held::Resolve { copy, .. }) if copy == &c.id)
+                    || self.files.resolve_busy(&n.project, &c.id)
+            }),
             _ => false,
         }
     }
@@ -208,6 +213,74 @@ impl AppModel {
         );
     }
 
+    /// [Keep mine], [Keep theirs] or [Keep both] from the card of two versions: the card leaves
+    /// at once and the answer waits for the time to undo it. Only an answer the card offers
+    /// now is held.
+    pub(crate) fn hold_resolve(
+        &mut self,
+        out: &mut Vec<Out>,
+        project: ProjectId,
+        copy: ProjectFileId,
+        answer: CopyAnswer,
+        now: Millis,
+    ) {
+        let Some((path, made_here)) = self.files.needs().into_iter().find_map(|n| {
+            let c = n.copy.filter(|c| c.id == copy && n.project == project)?;
+            Some((n.path?, c.made_here))
+        }) else {
+            return;
+        };
+        if !self.connection.may_write()
+            || self.copy_blocked(&project).is_some()
+            || !self
+                .copy_answers_of(&project, &copy)
+                .iter()
+                .any(|a| a.answer.known() == Some(answer) && a.allowed)
+        {
+            return;
+        }
+        let line = answer.held_line(made_here, &path);
+        self.step_undo(
+            out,
+            UndoEvent::Hold(
+                Held::Resolve {
+                    project,
+                    copy,
+                    path,
+                    answer,
+                },
+                line,
+            ),
+            now,
+        );
+    }
+
+    /// The answers the core offers now for `copy`.
+    fn copy_answers_of(
+        &self,
+        project: &ProjectId,
+        copy: &ProjectFileId,
+    ) -> Vec<api::project::CopyAnswerView> {
+        self.files
+            .files(project)
+            .iter()
+            .find(|f| &f.id == copy)
+            .and_then(|f| f.copy.as_ref())
+            .map(|c| c.answers.clone())
+            .unwrap_or_default()
+    }
+
+    /// Why no answer to two versions can be given in `project` now, as far as the sign-in
+    /// says: it has no such team, or the team server doesn't answer. Both versions stay.
+    pub(crate) fn copy_blocked(&self, project: &ProjectId) -> Option<&'static str> {
+        let team = self.files.project(project).and_then(|v| v.team.as_ref());
+        match team {
+            Some(t) if self.account.lacks_team(t) => Some(COPY_SIGNED_OUT),
+            Some(_) if self.account.no_answer() => Some(COPY_NO_ANSWER),
+            _ => None,
+        }
+    }
+
     /// Moves the undo and does what the step asks.
     pub(crate) fn step_undo(&mut self, out: &mut Vec<Out>, event: UndoEvent, now: Millis) {
         let (next, effects) = undo_step(&self.undo, event, now);
@@ -217,6 +290,12 @@ impl AppModel {
                 UndoEffect::Send(Held::Share { project, team }) => {
                     self.share_project(out, project, team)
                 }
+                UndoEffect::Send(Held::Resolve {
+                    project,
+                    copy,
+                    path,
+                    answer,
+                }) => self.resolve_copy(out, project, copy, path, answer),
                 UndoEffect::TakeBack(Done::Aside { card, subject }) => {
                     self.bring_back(out, card, subject)
                 }

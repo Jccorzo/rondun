@@ -109,6 +109,13 @@ pub enum Action {
     ShareProject(String, String),
     /// [Share with <team>] on a card of Sessions: held until the time to undo it is over.
     HoldShare(String, String),
+    /// An answer to the two versions of a file on a card of Sessions (the project's id, the
+    /// copy's id, the answer's word): held until the time to undo it is over.
+    HoldResolve {
+        project: String,
+        copy: String,
+        answer: String,
+    },
     /// A card chosen on Sessions, by its id.
     SelectCard(String),
     /// The quiet button of a card: the card's word, its subject, the mark of its subject now and
@@ -369,6 +376,16 @@ impl Action {
             Action::HoldShare(p, t) => Msg::HoldShare {
                 project: api::ProjectId::new(p),
                 team: api::TeamId::new(t),
+                now,
+            },
+            Action::HoldResolve {
+                project,
+                copy,
+                answer,
+            } => Msg::HoldResolve {
+                project: api::ProjectId::new(project),
+                copy: api::ProjectFileId::new(copy),
+                answer: rules::project_file::CopyAnswer::parse(&answer)?,
                 now,
             },
             Action::SelectCard(id) => Msg::SelectCard(id),

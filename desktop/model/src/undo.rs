@@ -3,17 +3,19 @@
 //!
 //! Two kinds of answer can be undone. One that is done at once and can be taken back
 //! ([`Done`]: a card put aside, which Undo brings back). And one that can't be taken back once
-//! it is sent ([`Held`]: sharing a project with a team): it is held, the card leaves at once,
-//! and the request is sent only when the time is over. Undo within the time means nothing was
-//! sent. Answers that open a terminal or a screen run at once and have no undo.
+//! it is sent ([`Held`]: sharing a project with a team, an answer to the two versions of a
+//! file): it is held, the card leaves at once, and the request is sent only when the time is
+//! over. Undo within the time means nothing was sent. Answers that open a terminal or a screen
+//! run at once and have no undo.
 //!
 //! The machine lives here, in the desktop model, and not in `rules`: it is only about this
 //! screen's timing, the server never sees it, and what it holds is the app's own request.
-//! Its words come from `rules::attention`.
+//! Its words come from `rules::attention` and `rules::project_file`.
 
-use api::{ProjectId, TeamId};
+use api::{ProjectFileId, ProjectId, TeamId};
 use rules::Millis;
 use rules::attention::Card;
+use rules::project_file::CopyAnswer;
 
 /// How long the line shows and a held answer waits before it is sent.
 pub const UNDO_FOR: Millis = Millis(6_000);
@@ -23,6 +25,14 @@ pub const UNDO_FOR: Millis = Millis(6_000);
 pub enum Held {
     /// [Share with <team>] on a share offer.
     Share { project: ProjectId, team: TeamId },
+    /// [Keep mine], [Keep theirs] or [Keep both] on the two versions of a file: the copy, and
+    /// the path of the file it was meant for.
+    Resolve {
+        project: ProjectId,
+        copy: ProjectFileId,
+        path: String,
+        answer: CopyAnswer,
+    },
 }
 
 /// An answer done at once, and what Undo asks to take it back.
