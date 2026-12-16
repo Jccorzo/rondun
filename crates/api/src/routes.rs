@@ -112,6 +112,8 @@ routes! {
     "connector_grants"   Get  "/v0/connector/grants" - => "ConnectorGrantsAnswer" Browser,
     "connector_grant_revoke" Post "/v0/connector/grants/{grant}/revoke" - => "ConnectorGrantViewAnswer" Browser,
     "team_create"        Put  "/v0/teams/{team}" "TeamCreate" => "TeamViewAnswer" Both,
+    "move"               Put  "/v0/teams/{team}/moves/{move}" "MoveRequest" => "MoveAnswer" Both,
+    "team_copies"        Post "/v0/me/team-copies" "TeamCopiesRequest" => "TeamCopiesAnswer" Machine,
     "members"            Get  "/v0/teams/{team}/members" - => "MembersAnswer" Browser,
     "member_change"      Put  "/v0/teams/{team}/members/{user}" "MemberChange" => "MemberViewAnswer" Browser,
     "member_remove"      Post "/v0/teams/{team}/members/{user}/remove" - => "MemberViewAnswer" Browser,
@@ -127,6 +129,8 @@ routes! {
     "local_repository_add" Post "/v0/local/repositories/add" "LocalRepositoryAdd" => "LocalRepositoryAnswer" Local,
     "local_repository_join" Post "/v0/local/repositories/{repository}/join" "LocalRepositoryJoin" => "LocalRepositoryAnswer" Local,
     "local_repository_leave" Post "/v0/local/repositories/{repository}/leave" - => "LocalRepositoryAnswer" Local,
+    "local_repositories_join_all" Post "/v0/local/repositories/join-all" "LocalJoinAll" => "LocalJoinAllAnswer" Local,
+    "local_repository_team_copy" Post "/v0/local/repositories/{repository}/team-copy" "LocalTeamCopyAnswer" => "LocalRepositoryAnswer" Local,
     "local_team_create"  Post "/v0/local/teams" "TeamCreate" => "TeamViewAnswer" Local,
     "fence_hook_event" Post "/v0/local/fence/hook" "FenceHook" => "FenceReply" Local,
     "fence_checkpoint_save" Post "/v0/local/fence/checkpoint" - => "FenceReply" Local,
@@ -188,6 +192,11 @@ routes! {
     "local_shortcut"     Put  "/v0/local/repositories/{repository}/shortcuts/{shortcut}" "ShortcutPut" => "ShortcutViewAnswer" Local,
     "local_shortcut_remove" Post "/v0/local/repositories/{repository}/shortcuts/{shortcut}/remove" - => "ShortcutViewAnswer" Local,
 }
+
+/// Routes only a person calls: the server refuses them `not_allowed` to an agent (a machine
+/// token with the surface `agent`), a cloud key and a connector token, whatever their
+/// `caller` says. `move` checks it in `rules::moves::move_check` (`by_person`).
+pub const PERSON_ROUTES: &[&str] = &["move"];
 
 /// The routes of project files that a cloud key may call with its team's id (plan 07, 4.3):
 /// the handler then checks `rules::project::agent_reach` for the key's repository.
@@ -381,6 +390,10 @@ mod tests {
         }
         for name in CLOUD_KEY_PROJECT_ROUTES {
             assert!(PROJECT_ROUTES.contains(name), "{name}");
+        }
+        for name in PERSON_ROUTES {
+            assert!(route(name).is_some(), "{name}");
+            assert!(!CLOUD_KEY_PROJECT_ROUTES.contains(name), "{name}");
         }
         for name in LOCAL_PROJECT_ROUTES {
             assert_eq!(route(name).unwrap().caller, Caller::Local, "{name}");

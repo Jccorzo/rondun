@@ -13,6 +13,7 @@ use crate::project::*;
 use crate::requests::*;
 use crate::version::Version;
 use crate::views::*;
+use crate::views::{CloudView, TeamCopy};
 use crate::word::OpenWord;
 use rules::ClosedList;
 use rules::actions::{self, Actor, Surface};
@@ -78,8 +79,14 @@ fn repository() -> RepositoryRef {
         id: RepositoryId::new(REPO),
         name: "shop".into(),
         home: Home::Team.into(),
+        team: Some(TeamId::new(ACME)),
     }
 }
+
+/// The team "Acme" of [`team`].
+const ACME: &str = "7ea40000-0000-4000-8000-000000000001";
+/// Ana's own workspace.
+const ANA_WORKSPACE: &str = "7ea40000-0000-4000-8000-0000000000a1";
 
 fn status_for_word(word: SessionWord) -> (SessionStatus, bool) {
     match word {
@@ -365,6 +372,7 @@ fn local_repositories() -> crate::local::RepositoriesAnswer {
         repositories: vec![crate::local::LocalRepository {
             repository: RepositoryRef {
                 home: Home::Machine.into(),
+                team: None,
                 ..repository()
             },
             folder: "/Users/ana/code/shop".into(),
@@ -375,6 +383,8 @@ fn local_repositories() -> crate::local::RepositoriesAnswer {
             remote: None,
             cloud_agents: Vec::new(),
             refused: None,
+            moving_to: None,
+            team_copy: None,
         }],
     }
 }
@@ -478,12 +488,215 @@ fn connector_grant(status: rules::connector::GrantStatus) -> crate::connector::C
 
 fn team() -> TeamView {
     TeamView {
-        id: TeamId::new("7ea40000-0000-4000-8000-000000000001"),
+        id: TeamId::new(ACME),
         name: "Acme".into(),
         role: Role::Owner.into(),
         is_personal: false,
         repositories: vec![repository()],
+        cloud: Some(cloud(rules::people::CloudAccess::Paid)),
     }
+}
+
+/// A cloud of each access, read at [`NOW`], with the check on since a day before (20 days
+/// before for `ended`).
+fn cloud(access: rules::people::CloudAccess) -> CloudView {
+    use rules::people::CloudAccess as A;
+    let now = rules::Millis::from(NOW);
+    let on = Some(now - rules::Millis::DAY);
+    let c = match access {
+        A::Free => rules::people::cloud(None, None, now, now),
+        A::Paid => rules::people::cloud(on, Some(now + rules::Millis::days(30)), now, now),
+        A::Trial => rules::people::cloud(on, None, now - rules::Millis::days(2), now),
+        A::Ended => {
+            let long_ago = now - rules::Millis::days(20);
+            rules::people::cloud(Some(long_ago), None, long_ago, now)
+        }
+    };
+    assert_eq!(c.access, access);
+    c.into()
+}
+
+/// Ana's own workspace, with a repository of its own.
+fn workspace() -> TeamView {
+    TeamView {
+        id: TeamId::new(ANA_WORKSPACE),
+        name: "Ana".into(),
+        role: Role::Owner.into(),
+        is_personal: true,
+        repositories: vec![RepositoryRef {
+            id: RepositoryId::new("0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a61"),
+            name: "notes".into(),
+            home: Home::Team.into(),
+            team: Some(TeamId::new(ANA_WORKSPACE)),
+        }],
+        cloud: Some(cloud(rules::people::CloudAccess::Trial)),
+    }
+}
+
+/// Acme's own copy of `shop`.
+fn team_copy() -> TeamCopy {
+    TeamCopy {
+        team: TeamId::new(ACME),
+        team_name: "Acme".into(),
+        repository: repository(),
+        root_key: "github:118842".into(),
+    }
+}
+
+fn move_examples(out: &mut Vec<Example>) {
+    use crate::local::*;
+    use rules::moves::{JoinAllOutcome, MoveHistory};
+    for a in rules::people::CloudAccess::ALL {
+        push(out, format!("cloud.{a}"), &cloud(*a));
+    }
+    let moved = workspace().repositories[0].clone();
+    push(
+        out,
+        "move.request".into(),
+        &MoveRequest {
+            to_team: TeamId::new(ACME),
+            repositories: vec![moved.id.clone()],
+            history: MoveHistory::FromNow.into(),
+            project_names: vec![ProjectName {
+                project: ProjectId::new(PROJECT),
+                name: "shop notes".into(),
+            }],
+        },
+    );
+    push(
+        out,
+        "move.answer".into(),
+        &MoveAnswer {
+            server_time: NOW,
+            team: TeamId::new(ACME),
+            repositories: vec![RepositoryRef {
+                team: Some(TeamId::new(ACME)),
+                ..moved
+            }],
+            projects: vec![ProjectRef {
+                id: ProjectId::new(PROJECT),
+                name: "shop notes".into(),
+            }],
+        },
+    );
+    let facts = rules::moves::MoveFacts {
+        by_person: true,
+        from_own_workspace: true,
+        same_team: false,
+        to_personal: false,
+        to_role: Some(Role::Member),
+        to_name: "Acme",
+        project_left_behind: None,
+        target_has_it: true,
+        project_name_taken: None,
+        target_bytes: 0,
+        moving_bytes: 0,
+        target_cloud: rules::people::CloudAccess::Paid,
+    };
+    let refusal = rules::moves::move_check(&facts).expect_err("the team has it");
+    let mut has_it = ErrorBody::from_refusal(&refusal, None);
+    has_it.team_copy = Some(team_copy());
+    push(out, "error.move_team_has_it".into(), &has_it);
+    push(
+        out,
+        "team_copies".into(),
+        &TeamCopiesAnswer {
+            server_time: NOW,
+            copies: vec![team_copy()],
+        },
+    );
+    push(
+        out,
+        "join.request".into(),
+        &JoinRequest {
+            machine: MachineId::new("3ac40000-0000-4000-8000-000000000001"),
+            repository: RepositoryId::new(REPO),
+            root_key: "github:118842".into(),
+            name: "shop".into(),
+            items: vec![
+                JoinItem {
+                    local_id: ItemId::new(ITEM),
+                    number: Some(42),
+                    title: "Fix the login page".into(),
+                    done: false,
+                },
+                JoinItem {
+                    local_id: ItemId::new("17e40000-0000-4000-8000-000000000043"),
+                    number: None,
+                    title: "Move prices to one service".into(),
+                    done: true,
+                },
+            ],
+            history: Some(MoveHistory::All.into()),
+            sessions: vec![JoinSession {
+                id: SessionId::new(OTHER_SESSION),
+                agent: Agent::Codex.into(),
+                external_id: "codex-7f3k".into(),
+                generation: 1,
+                attended: true,
+                state: SessionState::Ended.into(),
+                started_at: at(-600),
+                last_event_at: at(-300),
+                last_event_seq: 81,
+                ended_at: at(-300),
+                title: Some("Move prices to one service".into()),
+                plan_path: Some("plans/prices.md".into()),
+            }],
+        },
+    );
+    push(
+        out,
+        "join.answer".into(),
+        &JoinAnswer {
+            server_time: NOW,
+            repository: RepositoryId::new(REPO),
+            items: vec![JoinMapping {
+                local_id: ItemId::new(ITEM),
+                id: ItemId::new(ITEM),
+            }],
+            skipped: vec![SessionId::new(SESSION)],
+        },
+    );
+    let refused = ErrorBody::from_refusal(&refusal, None).error;
+    let results = JoinAllOutcome::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, o)| LocalJoinResult {
+            repository: RepositoryId::new(format!("0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a7{i}")),
+            outcome: (*o).into(),
+            refused: (*o == JoinAllOutcome::Refused).then(|| refused.clone()),
+            team_copy: (*o == JoinAllOutcome::Refused).then(team_copy),
+        })
+        .collect();
+    push(
+        out,
+        "local.join_all".into(),
+        &LocalJoinAllAnswer {
+            server_time: NOW,
+            results,
+        },
+    );
+    let mut asked = local_repositories();
+    asked.repositories[0].team_copy = Some(team_copy());
+    let mut moving = asked.repositories[0].clone();
+    moving.team_copy = None;
+    moving.repository = workspace().repositories[0].clone();
+    moving.team = Some(TeamId::new(ANA_WORKSPACE));
+    moving.moving_to = Some(TeamId::new(ACME));
+    asked.repositories.push(moving);
+    push(out, "local.repositories_moving".into(), &asked);
+    push(
+        out,
+        "local.settings".into(),
+        &MachineSettings {
+            version: 3,
+            continue_with: rules::settings::ContinueWith::Ask.into(),
+            team_features: rules::settings::TeamFeatures::On.into(),
+            share_counts: rules::settings::ShareCounts::Off.into(),
+            pilot_phase: rules::settings::PilotPhase::None.into(),
+            new_repositories: Some(rules::settings::NewRepositories::Cloud.into()),
+        },
+    );
 }
 
 /// The reader in the browser, where people and settings are managed. `Owner`, like
@@ -555,7 +768,8 @@ fn me() -> MeAnswer {
     MeAnswer {
         server_time: NOW,
         person: ana(),
-        teams: vec![team()],
+        teams: vec![workspace(), team()],
+        cloud: Some(cloud(rules::people::CloudAccess::Trial)),
     }
 }
 
@@ -1347,6 +1561,7 @@ pub fn all() -> Vec<Example> {
     };
     push(&mut out, "session.unknown_word".into(), &one(unknown));
     project_examples(&mut out);
+    move_examples(&mut out);
     out
 }
 
@@ -1407,6 +1622,24 @@ mod tests {
             panic!("current is the file");
         };
         assert!(now.conflict_copy.is_some());
+    }
+
+    #[test]
+    fn a_move_refused_because_the_team_has_it_carries_the_team_copy() {
+        let all = all();
+        let e = &all
+            .iter()
+            .find(|e| e.name == "error.move_team_has_it")
+            .unwrap()
+            .json;
+        assert_eq!(e["error"]["code"], "wrong_state");
+        assert_eq!(e["team_copy"]["team_name"], "Acme");
+        assert!(e.get("current").is_none());
+        let back: ErrorBody = serde_json::from_value(e.clone()).unwrap();
+        assert_eq!(back.team_copy.unwrap().repository.name, "shop");
+        let cloud = &all.iter().find(|e| e.name == "cloud.trial").unwrap().json;
+        assert_eq!(cloud["access"], "trial");
+        assert!(cloud["trial_ends"].is_i64());
     }
 
     #[test]

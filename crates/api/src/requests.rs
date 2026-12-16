@@ -22,6 +22,11 @@ use serde::{Deserialize, Serialize};
 // ---- Joining a team (plan 01, 2 "Joining a team without duplicates") ----
 
 /// `POST /join`: the records the person chose, each with the id the machine made.
+///
+/// What it carries besides the open items is `rules::moves::join_carries` of the place and
+/// `history`: into the person's own workspace, everything (done items and past sessions); into
+/// a team, the past only with `all`. The server refuses `bad_input` a join that carries what
+/// that rule excludes, and `cloud_ended` when the team may not use the cloud.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JoinRequest {
     pub machine: MachineId,
@@ -30,6 +35,16 @@ pub struct JoinRequest {
     pub root_key: String,
     pub name: String,
     pub items: Vec<JoinItem>,
+    /// What teammates see of the past. Left out (older clients): `from_now`, and older clients
+    /// send no done item and no session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<Word<rules::moves::MoveHistory>>,
+    /// The heads of past sessions: closed ones, the newest first, at most
+    /// `rules::moves::JOIN_MAX_SESSIONS`, each one `rules::moves::join_takes_session`. Their
+    /// newest checkpoint may upload afterwards (`rules::checkpoint::BeginSession::Closed` with
+    /// `carried`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<JoinSession>,
 }
 
 /// One item the person ticked.
@@ -39,6 +54,44 @@ pub struct JoinItem {
     /// An issue matches by its number. Work without a ticket is never matched by guessing.
     pub number: Option<i64>,
     pub title: String,
+    /// The item is done (closed or gone) on this machine. The server makes a new item of work
+    /// without a ticket as `closed`; an issue keeps what its tracker says. Older clients leave
+    /// it out: open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+}
+
+/// The head of a past session, as a join carries it: enough for the server to know the session
+/// (its row in `sessions`, closed) so its newest checkpoint can upload, and so it shows in the
+/// history. Never its prompts or its conversation.
+///
+/// The server makes the session's row with this id (the machine's, as the batch uses it), the
+/// joining machine and the caller as its person, and marks the row as carried by a join. A
+/// session it knows already with this id, or one `join_takes_session` refuses by the server's
+/// clock, is not taken and is listed in `JoinAnswer::skipped`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JoinSession {
+    pub id: SessionId,
+    pub agent: Word<Agent>,
+    /// The tool's own id of the conversation.
+    pub external_id: String,
+    pub generation: i32,
+    pub attended: bool,
+    /// A closed state: `ended`, `taken_over` or `revoked`. An open one is refused `bad_input`.
+    pub state: Word<rules::session::SessionState>,
+    pub started_at: Time,
+    pub last_event_at: Time,
+    /// The machine's number of its last event: later events with a lower number are ignored.
+    pub last_event_seq: i64,
+    pub ended_at: Time,
+    /// The title it showed (the first prompt's, cut by `rules::item::check_title`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The project file its plan was saved to, as a path in the repository's project. The
+    /// server ties it to the session (`session_plans`) when the file is there; otherwise it is
+    /// ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_path: Option<String>,
 }
 
 /// The shared ids. A repeated upload gets the same answer.
@@ -47,6 +100,73 @@ pub struct JoinAnswer {
     pub server_time: Time,
     pub repository: RepositoryId,
     pub items: Vec<JoinMapping>,
+    /// The sessions of the request the server did not take (see [`JoinSession`]); their
+    /// checkpoints are not sent. Older servers leave it out and take none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SessionId>,
+}
+
+// ---- Moving repositories from the person's own workspace to a team ----
+
+/// `PUT /v0/teams/{team}/moves/{move}`: move repositories, with their projects, from the
+/// person's own workspace (the path's `{team}`) to a team they are in. `{move}` is the
+/// caller's id: the same id again gets the same answer, even after the move (the server keeps
+/// the move's row and answers from it before any check); the same id with another body is
+/// `id_reused`.
+///
+/// The server checks `rules::moves::move_check` under the locks of both teams, in one
+/// transaction: it moves each repository (`UPDATE repositories SET team_id = <to> WHERE id = ?
+/// AND team_id = <from>`), each project of them with its files, stamps what was closed when
+/// `history` is `from_now` (`rules::moves::stamped_at_move`), and appends to both feeds. Every
+/// repository of every project of the move must be listed. Nothing moves unless all do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MoveRequest {
+    pub to_team: TeamId,
+    /// The repositories, by their ids in the workspace.
+    pub repositories: Vec<RepositoryId>,
+    pub history: Word<rules::moves::MoveHistory>,
+    /// New names for projects whose name the target has already (else `name_taken`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_names: Vec<ProjectName>,
+}
+
+/// A project of a move and the name it takes in the target team.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectName {
+    pub project: ProjectId,
+    pub name: String,
+}
+
+/// The repositories and projects in their new team. Their ids do not change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MoveAnswer {
+    pub server_time: Time,
+    /// The team they are in now.
+    pub team: TeamId,
+    /// Each moved repository, with `team` set to the new team.
+    pub repositories: Vec<RepositoryRef>,
+    /// The projects that moved with them, with the names they have now.
+    pub projects: Vec<crate::project::ProjectRef>,
+}
+
+// ---- Which of the person's teams have a repository ----
+
+/// `POST /v0/me/team-copies`: which teams of the caller already have repositories with these
+/// addresses. A read, sent as a POST because addresses are text that a query string would have
+/// to escape, and a machine asks for all its new repositories at once. At most 100 keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamCopiesRequest {
+    /// Root keys, as a join sends them.
+    pub root_keys: Vec<String>,
+}
+
+/// Every team of the caller (never a personal workspace, the caller's own or another's) that
+/// has a repository with one of the keys, by team name, then key. Nothing for a key no team
+/// has. Only teams the caller is a member of now are looked at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamCopiesAnswer {
+    pub server_time: Time,
+    pub copies: Vec<TeamCopy>,
 }
 
 /// A local id and the shared id it maps to.
@@ -509,6 +629,9 @@ pub struct MeAnswer {
     pub server_time: Time,
     pub person: PersonRef,
     pub teams: Vec<TeamView>,
+    /// The person's own cloud (`rules::people::cloud`). `None` from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<CloudView>,
 }
 
 /// `202 Accepted` from the local core: a write in a team repository was recorded in the outbox
@@ -596,4 +719,186 @@ pub struct MinuteCount {
 pub struct TeamReport {
     pub server_time: Time,
     pub rows: Vec<ReportRow>,
+}
+
+#[cfg(test)]
+mod compat_tests {
+    //! The shapes this version adds to, read both ways: what an older peer sends is read here,
+    //! and what this version sends is read by an older peer (whose structs ignore fields they
+    //! don't know; the copies below are the older shapes).
+    use super::*;
+    use crate::local::{LocalRepository, MachineSettings, MachineSettingsChange};
+    use serde_json::json;
+
+    #[test]
+    fn older_shapes_are_read_with_their_new_fields_empty() {
+        let join: JoinRequest = serde_json::from_value(json!({
+            "machine": "m", "repository": "r", "root_key": "github:1", "name": "shop",
+            "items": [{"local_id": "i", "number": null, "title": "Fix it"}]
+        }))
+        .unwrap();
+        assert_eq!(join.history, None);
+        assert!(join.sessions.is_empty());
+        assert!(!join.items[0].done);
+        let answer: JoinAnswer =
+            serde_json::from_value(json!({"server_time": 1, "repository": "r", "items": []}))
+                .unwrap();
+        assert!(answer.skipped.is_empty());
+        let repo: RepositoryRef =
+            serde_json::from_value(json!({"id": "r", "name": "shop", "home": "team"})).unwrap();
+        assert_eq!(repo.team, None);
+        let me: MeAnswer = serde_json::from_value(json!({
+            "server_time": 1, "person": {"id": "u", "name": "Ana"},
+            "teams": [{"id": "t", "name": "Acme", "role": "owner", "repositories": []}]
+        }))
+        .unwrap();
+        assert_eq!(me.cloud, None);
+        assert_eq!(me.teams[0].cloud, None);
+        let error: crate::ErrorBody =
+            serde_json::from_value(json!({"error": {"code": "wrong_state", "message": "No."}}))
+                .unwrap();
+        assert_eq!(error.team_copy, None);
+        let settings: MachineSettings = serde_json::from_value(json!({
+            "version": 1, "continue_with": "ask", "team_features": "on",
+            "share_counts": "off", "pilot_phase": "none"
+        }))
+        .unwrap();
+        assert_eq!(settings.new_repositories, None);
+        let change: MachineSettingsChange = serde_json::from_value(json!({
+            "seen_version": 1, "continue_with": "ask", "team_features": "on",
+            "share_counts": "off"
+        }))
+        .unwrap();
+        assert_eq!(change.new_repositories, None);
+        let local: LocalRepository = serde_json::from_value(json!({
+            "repository": {"id": "r", "name": "shop", "home": "machine"},
+            "folder": "/code/shop"
+        }))
+        .unwrap();
+        assert_eq!((local.moving_to, local.team_copy), (None, None));
+    }
+
+    #[test]
+    fn new_shapes_are_read_by_older_peers() {
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldJoinItem {
+            local_id: ItemId,
+            number: Option<i64>,
+            title: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldJoinRequest {
+            machine: MachineId,
+            repository: RepositoryId,
+            root_key: String,
+            name: String,
+            items: Vec<OldJoinItem>,
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldRepositoryRef {
+            id: RepositoryId,
+            name: String,
+            home: OpenWord<rules::repository::Home>,
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldErrorBody {
+            error: ErrorDetail,
+            #[serde(default)]
+            current: Option<crate::Current>,
+        }
+        let all = crate::examples::all();
+        let example = |name: &str| {
+            all.iter()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .json
+                .clone()
+        };
+        let old: OldJoinRequest = serde_json::from_value(example("join.request")).unwrap();
+        assert_eq!(old.items.len(), 2);
+        let old: OldRepositoryRef =
+            serde_json::from_value(example("move.answer")["repositories"][0].clone()).unwrap();
+        assert_eq!(old.name, "notes");
+        let old: OldErrorBody = serde_json::from_value(example("error.move_team_has_it")).unwrap();
+        assert!(old.current.is_none());
+        // An older client parses `me` with teams that have a cloud.
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldTeam {
+            id: TeamId,
+            repositories: Vec<OldRepositoryRef>,
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldMe {
+            teams: Vec<OldTeam>,
+        }
+        let old: OldMe = serde_json::from_value(example("me")).unwrap();
+        assert_eq!(old.teams.len(), 2);
+    }
+
+    #[test]
+    fn new_shapes_round_trip() {
+        for name in [
+            "move.request",
+            "move.answer",
+            "team_copies",
+            "join.request",
+            "join.answer",
+            "local.join_all",
+            "local.repositories_moving",
+            "local.settings",
+            "me",
+        ] {
+            let all = crate::examples::all();
+            let json = all.iter().find(|e| e.name == name).unwrap().json.clone();
+            let again = match name {
+                "move.request" => serde_json::to_value(
+                    serde_json::from_value::<MoveRequest>(json.clone()).unwrap(),
+                ),
+                "move.answer" => serde_json::to_value(
+                    serde_json::from_value::<MoveAnswer>(json.clone()).unwrap(),
+                ),
+                "team_copies" => serde_json::to_value(
+                    serde_json::from_value::<TeamCopiesAnswer>(json.clone()).unwrap(),
+                ),
+                "join.request" => serde_json::to_value(
+                    serde_json::from_value::<JoinRequest>(json.clone()).unwrap(),
+                ),
+                "join.answer" => serde_json::to_value(
+                    serde_json::from_value::<JoinAnswer>(json.clone()).unwrap(),
+                ),
+                "local.join_all" => serde_json::to_value(
+                    serde_json::from_value::<crate::local::LocalJoinAllAnswer>(json.clone())
+                        .unwrap(),
+                ),
+                "local.repositories_moving" => serde_json::to_value(
+                    serde_json::from_value::<crate::local::RepositoriesAnswer>(json.clone())
+                        .unwrap(),
+                ),
+                "local.settings" => serde_json::to_value(
+                    serde_json::from_value::<MachineSettings>(json.clone()).unwrap(),
+                ),
+                _ => {
+                    serde_json::to_value(serde_json::from_value::<MeAnswer>(json.clone()).unwrap())
+                }
+            }
+            .unwrap();
+            assert_eq!(again, json, "{name}");
+        }
+        // An unknown access reads, and `known` says it isn't one.
+        let unknown: CloudView = serde_json::from_value(json!({"access": "sponsored"})).unwrap();
+        assert_eq!(unknown.known(), None);
+        // A local join of everything refuses a word it doesn't know.
+        assert!(
+            serde_json::from_value::<crate::local::LocalJoinAll>(
+                json!({"team": "t", "repositories": [], "history": "some"})
+            )
+            .is_err()
+        );
+    }
 }
