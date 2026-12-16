@@ -22,7 +22,8 @@
 //!   ([`FakeServer::set_cloud`]): a team whose owners may not use the cloud gets 402
 //!   `cloud_ended` on every write (`rules::people::may_use_cloud`);
 //! - a move from the workspace to a team (`move`) is checked by `rules::moves::move_check`,
-//!   answers the same to the same id and `id_reused` to the same id with another body; a join
+//!   answers the same to the same id and `id_reused` to the same id with another body; a path
+//!   that names the team a repository moved out of is read as its team now; a join
 //!   carries done items and past sessions as `rules::moves::join_carries` allows; `team_copies`
 //!   finds the teams that have a repository already.
 //!
@@ -733,6 +734,16 @@ impl World {
 
     // ---- Views ----
 
+    /// The team a repository is in now, when a move took it out of `team`.
+    fn moved_out(&self, team: &TeamId, repository: &RepositoryId) -> Option<TeamId> {
+        let moved = self
+            .moves
+            .values()
+            .any(|(from, req, _)| from == team && req.repositories.contains(repository));
+        let now_in = &self.repositories.get(repository)?.team;
+        (moved && now_in != team).then(|| now_in.clone())
+    }
+
     fn repository_ref(&self, id: &RepositoryId) -> RepositoryRef {
         let r = &self.repositories[id];
         RepositoryRef {
@@ -1201,6 +1212,13 @@ fn route(
     let Some(team) = m.param("team").map(TeamId::new) else {
         return refusal(Refusal::new(Code::NotFound));
     };
+    // An old path: the repository moved out of `{team}`. As the server does, it is read as the
+    // repository's team now, then the route runs its normal checks.
+    let team = m
+        .param("repository")
+        .map(RepositoryId::new)
+        .and_then(|r| w.moved_out(&team, &r))
+        .unwrap_or(team);
     if w.role(&team, &caller.user).is_none() {
         return refusal(Refusal::new(Code::NotMember));
     }
@@ -2745,6 +2763,15 @@ mod tests {
             j!({ "to_team": s.workspace, "repositories": [repo], "history": "all" }),
         );
         assert_eq!(code(&back), "not_allowed");
+        // A path that names the workspace still reaches the repository, in the team now.
+        let board = s.call(
+            Method::Get,
+            &format!("/v0/teams/{}/repositories/{repo}/board", s.workspace),
+            None,
+            j!(null),
+        );
+        assert_eq!(board.0, 200, "{}", board.1);
+        assert_eq!(board.1["repository"]["team"], j!(s.team));
     }
 
     #[test]
