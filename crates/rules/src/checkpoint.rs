@@ -203,9 +203,34 @@ pub enum BeginOutcome {
     Same,
 }
 
-/// The guard for beginning a checkpoint: an open session; at the same `(session, seq)` the same
-/// manifest gives the same answer and another manifest gets 409 `id_reused`.
-pub fn begin(session_may_write: bool, existing: Option<Existing>) -> Result<BeginOutcome, Refusal> {
+/// The session a checkpoint begins for, as the server reads it in the begin's transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeginSession {
+    /// It may write (`session::SessionStatus::may_write`).
+    Open,
+    /// It is closed, and a join carried it closed (`moves::join_takes_session`): it may store
+    /// one checkpoint, its newest on the machine, while the server would keep it.
+    ///
+    /// - `carried`: the session's row was made by a join, not by the batch (the server keeps
+    ///   this on the row).
+    /// - `has_checkpoint`: it has a checkpoint row already, in any state.
+    /// - `last_event_at`, `keep`: its last event and its repository's `keep` setting.
+    Closed {
+        carried: bool,
+        has_checkpoint: bool,
+        last_event_at: Millis,
+        keep: Millis,
+        now: Millis,
+    },
+}
+
+/// The guard for beginning a checkpoint: an open session, or a session a join carried closed
+/// that has no checkpoint yet, within the keep time after its last event (the shorter of `keep`
+/// and [`KEEP_AFTER_LAST_EVENT`]). At the same `(session, seq)` the same manifest gives the same
+/// answer and another manifest gets 409 `id_reused`. Every other closed session gets
+/// `session_over`, and so does a second checkpoint of a carried one: the machine sends only
+/// its newest (`upload_plan`), so a second is a bug or an old one.
+pub fn begin(session: BeginSession, existing: Option<Existing>) -> Result<BeginOutcome, Refusal> {
     match existing {
         Some(Existing {
             same_manifest: false,
@@ -215,8 +240,19 @@ pub fn begin(session_may_write: bool, existing: Option<Existing>) -> Result<Begi
             same_manifest: true,
             ..
         }) => Ok(BeginOutcome::Same),
-        None if !session_may_write => refuse(Code::SessionOver),
-        None => Ok(BeginOutcome::Created),
+        None => match session {
+            BeginSession::Open => Ok(BeginOutcome::Created),
+            BeginSession::Closed {
+                carried: true,
+                has_checkpoint: false,
+                last_event_at,
+                keep,
+                now,
+            } if (last_event_at + keep.min(KEEP_AFTER_LAST_EVENT)).is_after(now) => {
+                Ok(BeginOutcome::Created)
+            }
+            BeginSession::Closed { .. } => refuse(Code::SessionOver),
+        },
     }
 }
 
@@ -410,18 +446,64 @@ mod tests {
 
     #[test]
     fn begin_is_idempotent_by_manifest() {
-        assert_eq!(begin(true, None), Ok(BeginOutcome::Created));
-        assert_eq!(begin(false, None).unwrap_err().code, Code::SessionOver);
+        let closed = BeginSession::Closed {
+            carried: false,
+            has_checkpoint: false,
+            last_event_at: Millis(0),
+            keep: KEEP_AFTER_LAST_EVENT,
+            now: Millis(1),
+        };
+        assert_eq!(begin(BeginSession::Open, None), Ok(BeginOutcome::Created));
+        assert_eq!(begin(closed, None).unwrap_err().code, Code::SessionOver);
         let same = Existing {
             state: S::Uploading,
             same_manifest: true,
         };
-        assert_eq!(begin(true, Some(same)), Ok(BeginOutcome::Same));
+        assert_eq!(
+            begin(BeginSession::Open, Some(same)),
+            Ok(BeginOutcome::Same)
+        );
+        assert_eq!(begin(closed, Some(same)), Ok(BeginOutcome::Same));
         let other = Existing {
             state: S::Stored,
             same_manifest: false,
         };
-        assert_eq!(begin(true, Some(other)).unwrap_err().code, Code::IdReused);
+        assert_eq!(
+            begin(BeginSession::Open, Some(other)).unwrap_err().code,
+            Code::IdReused
+        );
+    }
+
+    #[test]
+    fn a_session_a_join_carried_closed_stores_one_checkpoint_in_its_keep_time() {
+        let carried = |has_checkpoint, keep, now| BeginSession::Closed {
+            carried: true,
+            has_checkpoint,
+            last_event_at: Millis::days(100),
+            keep,
+            now,
+        };
+        let k = KEEP_AFTER_LAST_EVENT;
+        assert_eq!(
+            begin(carried(false, k, Millis::days(129)), None),
+            Ok(BeginOutcome::Created)
+        );
+        // A second one, or past the keep time (30 days, or the repository's shorter keep).
+        for session in [
+            carried(true, k, Millis::days(101)),
+            carried(false, k, Millis::days(130)),
+            carried(false, Millis::days(7), Millis::days(107)),
+        ] {
+            assert_eq!(
+                begin(session, None).unwrap_err().code,
+                Code::SessionOver,
+                "{session:?}"
+            );
+        }
+        assert_eq!(
+            begin(carried(false, Millis::days(7), Millis::days(106)), None),
+            Ok(BeginOutcome::Created)
+        );
     }
 
     #[test]

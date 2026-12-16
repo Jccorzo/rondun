@@ -2118,7 +2118,18 @@ fn checkpoint_begin(
     let may_write = w
         .session_status(&session)
         .is_some_and(SessionStatus::may_write);
-    match rules::checkpoint::begin(may_write, existing) {
+    let begin_session = if may_write {
+        rules::checkpoint::BeginSession::Open
+    } else {
+        rules::checkpoint::BeginSession::Closed {
+            carried: false,
+            has_checkpoint: false,
+            last_event_at: now,
+            keep: rules::checkpoint::KEEP_AFTER_LAST_EVENT,
+            now,
+        }
+    };
+    match rules::checkpoint::begin(begin_session, existing) {
         Err(r) => return refusal(r),
         Ok(rules::checkpoint::BeginOutcome::Same) => {}
         Ok(rules::checkpoint::BeginOutcome::Created) => {
