@@ -328,12 +328,20 @@ pub fn sort<T: DeserializeOwned>(status: u16, bytes: &[u8]) -> Reply<T> {
             }
         }
         426 => Reply::UpdateRequired(error()),
+        _ if try_later(status) => Reply::NoAnswer(format!("the server answered {status}")),
         400..=499 => Reply::Refused {
             status,
             body: error(),
         },
         _ => Reply::NoAnswer(format!("the server answered {status}")),
     }
+}
+
+/// A status that says "not now": the server or something in front of it failed (5xx), gave up
+/// waiting (408), or asks for fewer requests (425, 429). The same request is sent again later;
+/// it is never settled as refused.
+pub fn try_later(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429 | 500..=599)
 }
 
 fn describe(e: &reqwest::Error) -> String {

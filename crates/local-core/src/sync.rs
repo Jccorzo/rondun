@@ -209,6 +209,13 @@ impl<L: Local> Sync<L> {
                         self.local
                             .settle(row.seq, Settled::Accepted(serde_json::Value::Null))?;
                         round.accepted += 1;
+                    } else if crate::net::try_later(result.status) {
+                        // Not a refusal: this change and every later row wait and are sent
+                        // again, like after a batch that failed whole.
+                        return Err(Stop::NoAnswer(format!(
+                            "the server answered {} for change {}",
+                            result.status, change.id
+                        )));
                     } else {
                         let body = ErrorBody {
                             error: result.error.clone().unwrap_or_else(|| api::ErrorDetail {

@@ -494,3 +494,40 @@ async fn sync_confirm_in_a_team_confirms_here_and_waits_for_the_server() {
     assert_eq!(t.state, rules::takeover::TakeoverState::Confirmed);
     assert!(!rules::takeover::edits_wait_for_confirm(Some(t.state)));
 }
+
+/// A change the server answers with "not now" (503, 429) was not refused: it stays in the outbox
+/// and is sent again.
+#[tokio::test]
+async fn a_change_the_server_cannot_take_now_is_sent_again() {
+    for status in [503, 429] {
+        let fake = FakeServer::start().await;
+        CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+        let ana_person = fake.add_person("Ana");
+        let team = fake.add_team(&ana_person);
+        let ana = Machine::new(&fake, &ana_person, &team, "ana-mac");
+        ana.core().round().await.unwrap();
+        let session = ana.event("conv-ana", HookEvent::Start, 1).session.unwrap();
+        let waiting = ana.pending();
+        assert!(waiting > 0);
+
+        fake.answer_changes_once(status);
+        assert!(
+            matches!(ana.core().round().await, Err(Stop::NoAnswer(_))),
+            "{status}"
+        );
+        assert_eq!(ana.pending(), waiting, "{status}: nothing was settled");
+        assert_eq!(
+            fake.session_state(&api::SessionId::new(&session.id)),
+            None,
+            "{status}"
+        );
+
+        ana.core().round().await.unwrap();
+        assert_eq!(ana.pending(), 0, "{status}");
+        assert!(
+            fake.session_state(&api::SessionId::new(&session.id))
+                .is_some(),
+            "{status}: the team has the session"
+        );
+    }
+}
