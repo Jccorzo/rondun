@@ -3130,15 +3130,27 @@ impl AppModel {
             }
             Msg::FolderPicked(None) => {}
             Msg::SetAddRepoFolder(folder) => {
-                let base = folder
-                    .trim_end_matches(['/', '\\'])
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or("")
-                    .to_owned();
+                let base = |f: &str| {
+                    f.trim_end_matches(['/', '\\'])
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                // The name follows the folder as it is typed, until the person types a name
+                // of their own: that one is kept.
+                let old = base(&self.add_repo.folder);
+                let follows = self.add_repo.project_name.is_empty()
+                    || (!old.is_empty()
+                        && self.add_repo.project_name == rules::project::name_from(&old));
+                let new = base(&folder);
                 self.add_repo.folder = folder;
-                if self.add_repo.project.is_none() && !base.is_empty() {
-                    self.add_repo.project_name = rules::project::name_from(&base);
+                if self.add_repo.project.is_none() && follows {
+                    self.add_repo.project_name = if new.is_empty() {
+                        String::new()
+                    } else {
+                        rules::project::name_from(&new)
+                    };
                 }
                 self.add_repo.error = None;
             }

@@ -2017,3 +2017,22 @@ fn a_rows_short_time_has_hours_and_days_and_an_ended_row_its_date() {
     assert_eq!(ended(T0), "11:59");
     assert_eq!(ended(T0 + Millis::hours(24)), "2026-12-13 11:59");
 }
+
+#[test]
+fn a_typed_project_name_is_kept_when_the_folder_is_typed() {
+    let mut m = connected(&[]);
+    m.update(Msg::OpenAddRepo { now: T0 });
+    // Until a name is typed, it follows the folder.
+    m.update(Msg::SetAddRepoFolder("/Users/ana/sh".into()));
+    assert_eq!(m.add_repo.project_name, "sh");
+    m.update(Msg::SetAddRepoFolder("/Users/ana/shop".into()));
+    assert_eq!(m.add_repo.project_name, "shop");
+    m.update(Msg::SetAddRepoFolder(String::new()));
+    assert_eq!(m.add_repo.project_name, "");
+    m.update(Msg::SetAddRepoFolder("/Users/ana/shop".into()));
+    assert_eq!(m.add_repo.project_name, "shop");
+    // The person's own name stays.
+    m.update(Msg::SetAddRepoProjectName("storefront".into()));
+    m.update(Msg::SetAddRepoFolder("/Users/ana/shop-web".into()));
+    assert_eq!(m.add_repo.project_name, "storefront");
+}
