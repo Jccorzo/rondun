@@ -67,8 +67,10 @@ pub struct JoinItem {
 ///
 /// The server makes the session's row with this id (the machine's, as the batch uses it), the
 /// joining machine and the caller as its person, and marks the row as carried by a join. A
-/// session it knows already with this id, or one `join_takes_session` refuses by the server's
-/// clock, is not taken and is listed in `JoinAnswer::skipped`.
+/// session this machine's join carried already into this repository counts as taken again, so
+/// a retry gets the same answer. Any other session it knows already with this id, or one
+/// `join_takes_session` refuses by the server's clock, is not taken and is listed in
+/// `JoinAnswer::skipped`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JoinSession {
     pub id: SessionId,

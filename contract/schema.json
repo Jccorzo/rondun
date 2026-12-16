@@ -4677,7 +4677,7 @@
       "type": "object"
     },
     "JoinSession": {
-      "description": "The head of a past session, as a join carries it: enough for the server to know the session\n(its row in `sessions`, closed) so its newest checkpoint can upload, and so it shows in the\nhistory. Never its prompts or its conversation.\n\nThe server makes the session's row with this id (the machine's, as the batch uses it), the\njoining machine and the caller as its person, and marks the row as carried by a join. A\nsession it knows already with this id, or one `join_takes_session` refuses by the server's\nclock, is not taken and is listed in `JoinAnswer::skipped`.",
+      "description": "The head of a past session, as a join carries it: enough for the server to know the session\n(its row in `sessions`, closed) so its newest checkpoint can upload, and so it shows in the\nhistory. Never its prompts or its conversation.\n\nThe server makes the session's row with this id (the machine's, as the batch uses it), the\njoining machine and the caller as its person, and marks the row as carried by a join. A\nsession this machine's join carried already into this repository counts as taken again, so\na retry gets the same answer. Any other session it knows already with this id, or one\n`join_takes_session` refuses by the server's clock, is not taken and is listed in\n`JoinAnswer::skipped`.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/Agent"
