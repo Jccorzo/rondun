@@ -362,8 +362,9 @@ fn cut(s: &str, max: usize) -> &str {
 /// `notes/rollout (conflict, ana-s-macbook, 2026-12-13 1502).md`. `who` is cleaned by
 /// [`crate::project::name_from`] and cut to 40 characters; `at` is shown in UTC. While
 /// `taken(path)` is true, ` 2`, ` 3`… goes before the closing bracket. For any `path` that passes
-/// [`check_path`], the result does too: a long name is cut, and a copy that can't fit in its
-/// folder goes to the top of the project.
+/// [`check_path`], the result does too, and is as visible as `path` ([`visibility`]): a long name
+/// is cut, and a copy that can't fit in its folder goes to the top of the project, or to the top
+/// of `personal/` for a personal file.
 pub fn conflict_path(path: &str, who: &str, at: Millis, taken: impl Fn(&str) -> bool) -> String {
     let (dir, name) = match path.rsplit_once('/') {
         Some((d, n)) => (Some(d), n),
@@ -373,6 +374,11 @@ pub fn conflict_path(path: &str, who: &str, at: Millis, taken: impl Fn(&str) -> 
         Some(i) if i > 0 && name.len() - i <= 16 => (&name[..i], &name[i..]),
         _ => (name, ""),
     };
+    // A personal file's copy stays personal: when it can't fit in its folder, it goes to the top
+    // of `personal/`, written as the path writes it.
+    let personal = dir
+        .and_then(|d| d.split('/').next())
+        .filter(|_| visibility(path) == Visibility::Personal);
     let who = crate::project::name_from(who);
     let who = cut(&who, 40).trim_end_matches('-');
     let date = utc_minute(at);
@@ -384,7 +390,9 @@ pub fn conflict_path(path: &str, who: &str, at: Millis, taken: impl Fn(&str) -> 
         };
         let suffix = format!(" (conflict, {who}, {date}{number}){ext}");
         let room = MAX_SEGMENT_BYTES - suffix.len();
-        let dir_here = dir.filter(|d| d.len() + 1 + suffix.len() < MAX_PATH_BYTES);
+        let dir_here = dir
+            .filter(|d| d.len() + 1 + suffix.len() < MAX_PATH_BYTES)
+            .or(personal);
         let room = match dir_here {
             Some(d) => room.min(MAX_PATH_BYTES - d.len() - 1 - suffix.len()),
             None => room,
@@ -1788,6 +1796,10 @@ mod tests {
             format!("{}/{}", "f".repeat(200), "g".repeat(199)),
             format!("x.{}", "y".repeat(100)),
             "日本語のメモ.md".repeat(10),
+            // A personal file deep in its folder: the copy must stay personal.
+            format!("personal/{dir}/{}", "c".repeat(20)),
+            format!("Personal/{dir}/notes.md"),
+            format!("personal/{}/{}", "f".repeat(200), "g".repeat(180)),
         ];
         let who = "w".repeat(90);
         for input in &inputs {
@@ -1804,9 +1816,18 @@ mod tests {
                     check_path(&c)
                 );
                 assert!(c.contains("(conflict, "), "{c}");
-                assert_eq!(visibility(&c), visibility(input));
+                assert_eq!(visibility(&c), visibility(input), "{input} -> {c}");
             }
         }
+        let deep = format!("Personal/{dir}/notes.md");
+        assert_eq!(
+            conflict_path(&deep, "cloud", at, |_| false),
+            "Personal/notes (conflict, cloud, 2026-12-13 1415).md"
+        );
+        assert_eq!(
+            conflict_path("personal/plans/a.md", "cloud", at, |_| false),
+            "personal/plans/a (conflict, cloud, 2026-12-13 1415).md"
+        );
     }
 
     #[test]
