@@ -186,6 +186,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<attention::SessionGroup>(),
         info::<attention::Card>(),
         info::<attention::Dot>(),
+        info::<attention::OthersWord>(),
         info::<fence::FenceSupport>(),
         info::<fence::FenceRefusal>(),
         info::<stop::StopKind>(),

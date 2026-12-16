@@ -11530,6 +11530,10 @@
           "word": "working"
         },
         {
+          "label": "Their turn",
+          "word": "their_turn"
+        },
+        {
           "label": "Quiet",
           "word": "quiet"
         }
@@ -11588,6 +11592,16 @@
         {
           "label": "Quiet",
           "word": "quiet"
+        }
+      ]
+    },
+    {
+      "list": "others_session_word",
+      "type": "OthersSessionWord",
+      "words": [
+        {
+          "label": "Waiting for its person",
+          "word": "waiting"
         }
       ]
     },
@@ -14127,6 +14141,7 @@
     "session_group",
     "session_card",
     "session_dot",
+    "others_session_word",
     "plan_approval",
     "fence_support",
     "fence_refusal",
