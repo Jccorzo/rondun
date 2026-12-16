@@ -9150,10 +9150,10 @@
       "type": "string",
       "x-labels": {
         "ended": "Ended",
-        "quiet": "No news",
+        "quiet": "Quiet",
         "stopped": "Stopped",
         "taken_over": "Continued elsewhere",
-        "waiting": "Waiting for you",
+        "waiting": "Your turn",
         "working": "Working"
       }
     },
@@ -11492,7 +11492,7 @@
           "word": "working"
         },
         {
-          "label": "Waiting for you",
+          "label": "Your turn",
           "word": "waiting"
         },
         {
@@ -11500,7 +11500,7 @@
           "word": "stopped"
         },
         {
-          "label": "No news",
+          "label": "Quiet",
           "word": "quiet"
         },
         {

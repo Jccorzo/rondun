@@ -313,11 +313,11 @@ closed_list! {
         /// A turn runs, and the last event is recent.
         Working = "working", "Working",
         /// The turn ended normally; the person's turn now.
-        Waiting = "waiting", "Waiting for you",
+        Waiting = "waiting", "Your turn",
         /// The tool said why it stopped: limit, billing or error.
         Stopped = "stopped", "Stopped",
         /// Still open, but no event for longer than its lease.
-        Quiet = "quiet", "No news",
+        Quiet = "quiet", "Quiet",
         /// Closed: another session continues the work.
         TakenOver = "taken_over", "Continued elsewhere",
         /// Closed.
