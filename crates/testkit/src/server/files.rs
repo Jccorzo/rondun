@@ -1,8 +1,9 @@
 //! Projects and project files in the test server (plan 07, 3.3 and 3.5, routes of 4.3): enough
 //! for the core's pass to be tested against a server: projects, a repository's project, the
-//! changes after a cursor, contents, versions, writes with their conflict copies, and deletes.
-//! Every decision is `rules`': `set_repository_project`, `project_file::write`, `file_step`.
-//! Shortcuts, restore, resolve and share aren't answered here.
+//! changes after a cursor, contents, versions, writes with their conflict copies, deletes, and
+//! a person's resolve of a conflict copy. Every decision is `rules`': `set_repository_project`,
+//! `project_file::write`, `file_step`, `project_file::resolve`. Shortcuts, restore and share
+//! aren't answered here.
 
 use super::{Answer, Caller, World, json, new_id, refusal, refusal_with};
 use api::project::*;
@@ -13,8 +14,8 @@ use base64::Engine as _;
 use rules::actions::{Actor, Surface};
 use rules::project::ProjectState;
 use rules::project_file::{
-    self as pf, FileState, FileStatus, VersionKind, VersionStatus, Visibility, WriteFacts,
-    WriteOutcome,
+    self as pf, FileState, FileStatus, ResolveAction, VersionKind, VersionStatus, Visibility,
+    WriteFacts, WriteOutcome,
 };
 use rules::repository::Home;
 use rules::{Code, Millis, Refusal};
@@ -76,6 +77,8 @@ pub(super) struct Files {
     pub files: BTreeMap<ProjectFileId, File>,
     /// The answer to a write that made a conflict copy, by its write id: (original, copy).
     pub copies: HashMap<FileWriteId, (ProjectFileId, ProjectFileId)>,
+    /// A resolve done, by its write id: the copy it resolved and the file its answer showed.
+    pub resolved: HashMap<FileWriteId, (ProjectFileId, ProjectFileId)>,
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -641,6 +644,129 @@ impl World {
         f.seq = seq;
         one(200, self.file_view(file, now), now)
     }
+
+    /// A person's answer to a conflict copy, as the server takes it: keep both makes the copy a
+    /// file of its own (no new version, a new change number); use the copy writes the copy's
+    /// content as the original's next version and deletes the copy, together. The same write
+    /// id again gets the same answer.
+    pub(super) fn resolve_file(
+        &mut self,
+        caller: &Caller,
+        team: &TeamId,
+        copy: &ProjectFileId,
+        req: &ProjectFileResolve,
+        surface: Surface,
+        now: Millis,
+    ) -> Answer {
+        let Some(c) = self
+            .files
+            .files
+            .get(copy)
+            .filter(|f| self.reaches(caller, f))
+        else {
+            return refusal(Refusal::new(Code::NotFound));
+        };
+        if let Some((done, shown)) = self.files.resolved.get(&req.write) {
+            return if done == copy {
+                one(200, self.file_view(shown, now), now)
+            } else {
+                refusal(Refusal::new(Code::IdReused))
+            };
+        }
+        let action = req.action.0;
+        let original = c.conflict_of.as_ref().map(|(o, _)| o.clone());
+        let reader = pf::Reader {
+            role: self.role(team, &caller.user),
+            surface,
+            via_cloud_key: caller.scope.is_some(),
+        };
+        let copy_status = c.status(now);
+        let o = original.as_ref().and_then(|o| self.files.files.get(o));
+        if let Err(r) = pf::resolve(
+            action,
+            copy_status,
+            copy_status == FileStatus::Live && c.conflict_of.is_some(),
+            o.map(|o| (o.status(now), o.head().version)),
+            req.seen_original,
+            &reader,
+        ) {
+            let shown = match (&original, r.code) {
+                (Some(o), Code::Stale) => o.clone(),
+                _ => copy.clone(),
+            };
+            return refusal_with(
+                r,
+                Current::ProjectFile(Box::new(ProjectFileNow {
+                    file: self.file_view(&shown, now),
+                    conflict_copy: None,
+                })),
+            );
+        }
+        let project = c.project.clone();
+        let shown = match action {
+            ResolveAction::KeepBoth => {
+                let seq = self.next_seq(&project);
+                let c = self.files.files.get_mut(copy).expect("copy");
+                c.conflict_of = None;
+                c.seq = seq;
+                copy.clone()
+            }
+            ResolveAction::UseCopy => {
+                let o = original.expect("the rule checked the original");
+                if self.files.files[&o].state != FileState::Live {
+                    return refusal_with(
+                        Refusal::with_message(
+                            Code::WrongState,
+                            "The original file was deleted. Keep both, or restore the original first.",
+                        ),
+                        Current::ProjectFile(Box::new(ProjectFileNow {
+                            file: self.file_view(&o, now),
+                            conflict_copy: None,
+                        })),
+                    );
+                }
+                let head = self.files.files[copy].head().clone();
+                let seq = self.next_seq(&project);
+                let f = self.files.files.get_mut(&o).expect("original");
+                let n = f.head().version + 1;
+                let base = f.head().version;
+                f.versions.push(Version {
+                    write: req.write.clone(),
+                    version: n,
+                    kind: VersionKind::Write,
+                    base,
+                    at: now,
+                    user: caller.user.clone(),
+                    machine: Some(caller.machine.clone()),
+                    ..head.clone()
+                });
+                f.seq = seq;
+                let seq = self.next_seq(&project);
+                let c = self.files.files.get_mut(copy).expect("copy");
+                c.versions.push(Version {
+                    write: FileWriteId::new(new_id()),
+                    version: head.version + 1,
+                    kind: VersionKind::Delete,
+                    base: head.version,
+                    sha256: None,
+                    content: None,
+                    executable: head.executable,
+                    at: now,
+                    user: caller.user.clone(),
+                    machine: Some(caller.machine.clone()),
+                });
+                c.state = FileState::Deleted;
+                c.deleted_at = Some(now);
+                c.conflict_of = None;
+                c.seq = seq;
+                o
+            }
+        };
+        self.files
+            .resolved
+            .insert(req.write.clone(), (copy.clone(), shown.clone()));
+        one(200, self.file_view(&shown, now), now)
+    }
 }
 
 /// The answer to a project route, or `None` for any other route. The caller is a member of
@@ -928,6 +1054,11 @@ pub(super) fn route(
                 surface,
                 now,
             )
+        }
+        "project_file_resolve" => {
+            let req: ProjectFileResolve = parse!();
+            let surface = surface_of(w);
+            w.resolve_file(caller, team, &file, &req, surface, now)
         }
         _ => refusal(Refusal::with_message(
             Code::NotFound,
