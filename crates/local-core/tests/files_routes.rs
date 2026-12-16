@@ -469,6 +469,51 @@ fn new_local_routes_add_folder_create_file_and_summarize_plan_and_workspace() {
         .expect("session summary present");
     assert_eq!(sum["plan"]["done"], 1);
     assert_eq!(sum["writing_projects"][0]["name"], "shop");
+
+    // local_plans lists the session's saved plan with its tool, and a plan a person wrote.
+    let shop = p;
+    let (status, body) = s.ask(
+        "local_project_file_create",
+        &[shop],
+        Some(json!({
+            "path": "plans/rollout.md",
+            "content": "# Stripe webhook retries\n\n- [x] Verify the signature\n- [ ] Add a queue\n",
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = s.ask(
+        "local_project_file_create",
+        &[shop],
+        Some(json!({"path": "notes/not-a-plan.md", "content": "- [ ] milk\n"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = s.ask("local_plans", &[], None);
+    assert_eq!(status, 200, "{body}");
+    let plans = body["plans"].as_array().unwrap();
+    assert!(
+        plans.iter().all(|p| p["path"] != "notes/not-a-plan.md"),
+        "{body}"
+    );
+    let saved = plans
+        .iter()
+        .find(|p| p["session"] == session_id)
+        .expect("the session's saved plan");
+    assert_eq!(saved["project"]["name"], "shop");
+    assert_eq!(saved["visibility"], "personal");
+    assert_eq!(saved["approved"], true);
+    assert_eq!(saved["summary"]["done"], 1);
+    assert_eq!(saved["summary"]["current_step"], "Wire desktop UI");
+    assert_eq!(saved["agents"].as_array().unwrap().len(), 1, "{body}");
+    let written = plans
+        .iter()
+        .find(|p| p["path"] == "plans/rollout.md")
+        .expect("the plan a person wrote");
+    assert_eq!(written["title"], "Stripe webhook retries");
+    assert_eq!(written["visibility"], "team");
+    assert_eq!(written["summary"]["done"], 1);
+    assert_eq!(written["summary"]["pending"], 1);
+    assert!(written.get("session").is_none(), "{body}");
+    assert_eq!(written["agents"], json!([]));
 }
 
 #[test]

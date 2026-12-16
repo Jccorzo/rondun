@@ -677,6 +677,9 @@ fn session_answer(
     let result = match matched.route.name {
         "local_sessions_summary" => views::sessions_summary(s, folders, now)
             .map(|v| serde_json::to_value(v).unwrap_or_default()),
+        "local_plans" => {
+            views::plans(s, folders, now).map(|v| serde_json::to_value(v).unwrap_or_default())
+        }
         "local_session_plan" => views::session_plan(s, folders, &param("session"), now).map(|v| {
             serde_json::to_value(One {
                 server_time: now.into(),
@@ -990,11 +993,12 @@ impl LocalRoutes {
                     .leave_repository(repo_id, call.surface)
                     .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None))
             }
-            "local_sessions_summary" | "local_session_plan" | "local_session_workspace" => {
-                self.facts.session_route(call).unwrap_or_else(|| {
-                    refuse(Code::Unavailable, "This core keeps no project files.", None)
-                })
-            }
+            "local_sessions_summary"
+            | "local_plans"
+            | "local_session_plan"
+            | "local_session_workspace" => self.facts.session_route(call).unwrap_or_else(|| {
+                refuse(Code::Unavailable, "This core keeps no project files.", None)
+            }),
             "local_stops"
             | "local_stop_notified"
             | "local_stop_drop"
