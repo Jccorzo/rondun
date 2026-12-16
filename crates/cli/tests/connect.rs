@@ -19,9 +19,13 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_rondun"));
         // Outside any git repository, so connect never offers a hook in this checkout.
-        c.current_dir(&self.0);
+        self.run_in(&self.0, args)
+    }
+
+    fn run_in(&self, dir: &Path, args: &[&str]) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_rondun"));
+        c.current_dir(dir);
         c.args(args)
             .env("HOME", self.home())
             .env("USERPROFILE", self.home())
@@ -268,4 +272,59 @@ fn an_empty_settings_file_is_given_back_empty() {
 /// Whether this test runs on Windows, without `cfg` (only `platform` may use it).
 fn cfg_windows() -> bool {
     std::env::consts::OS == "windows"
+}
+
+/// In a git repository, connect shows and writes the section about project files into the files
+/// the connected tools read; doctor sees it; disconnect gives every byte back.
+#[test]
+fn connect_in_a_repository_writes_the_instruction_section_and_disconnect_removes_it() {
+    let h = Home::new("instructions");
+    std::fs::create_dir_all(h.home().join(".claude")).unwrap();
+    std::fs::create_dir_all(h.home().join(".codex")).unwrap();
+    let repo = h.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let agents_md = repo.join("AGENTS.md");
+    let original = b"# Agents\r\n\r\nRun the tests.\r\n".to_vec();
+    std::fs::write(&agents_md, &original).unwrap();
+    let claude_md = repo.join("CLAUDE.md");
+
+    let o = h.run_in(&repo, &["connect", "--preview"]);
+    let shown = text(&o);
+    assert!(
+        shown.contains("This repository's agent instructions"),
+        "{shown}"
+    );
+    assert!(shown.contains("sync_file_write"), "{shown}");
+    assert_eq!(read(&agents_md), Some(original.clone()));
+    assert!(read(&claude_md).is_none());
+
+    let o = h.run_in(&repo, &["connect", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let written = String::from_utf8(read(&agents_md).unwrap()).unwrap();
+    assert!(
+        written.starts_with(
+            "# Agents\r\n\r\nRun the tests.\r\n\r\n<!-- rondun: project files -->\r\n"
+        ),
+        "{written:?}"
+    );
+    let claude = String::from_utf8(read(&claude_md).unwrap()).unwrap();
+    assert!(claude.contains("personal/plans/<name>.md"), "{claude}");
+
+    let o = h.run_in(&repo, &["doctor"]);
+    assert!(
+        text(&o).contains("AGENTS.md: has the section"),
+        "{}",
+        text(&o)
+    );
+
+    let o = h.run_in(&repo, &["disconnect"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(read(&agents_md), Some(original));
+    assert!(read(&claude_md).is_none());
 }
