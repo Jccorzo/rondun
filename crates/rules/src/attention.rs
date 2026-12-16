@@ -1,9 +1,9 @@
 //! What the Sessions screen asks of the person who looks at it: the group a session sits in,
-//! and the kind of card that asks for an answer. The desktop app draws these; it never decides
-//! a group or a card itself.
+//! the kind of card that asks for an answer, and which cards may be put aside and when one comes
+//! back. The desktop app draws these; it never decides a group, a card or an aside itself.
 
 use crate::session::SessionWord;
-use crate::{ClosedList, closed_list};
+use crate::{ClosedList, Millis, closed_list};
 
 closed_list! {
     /// The groups of the Sessions screen, in the order they show.
@@ -122,6 +122,95 @@ impl Card {
     }
 }
 
+closed_list! {
+    /// The words of putting a card aside: the quiet button on a card, and the line at the end
+    /// of the list that shows the cards put aside again.
+    pub enum AsideWord("aside_word") {
+        /// On an offer, and on a plan to approve: the person answers later.
+        NotNow = "not_now", "Not now",
+        /// On a teammate's session the person may take over: they leave it to the teammate.
+        LeaveIt = "leave_it", "Leave it",
+        /// On a session that waits for the person's next message.
+        Clear = "clear", "Clear",
+        /// Shows the cards put aside, at the end of the list.
+        Show = "show", "Show",
+        /// Hides them again.
+        Hide = "hide", "Hide",
+        /// On a card put aside: it goes back into the list.
+        BringBack = "bring_back", "Bring back",
+        /// Takes back the last answer given from a card, while it can be.
+        Undo = "undo", "Undo",
+    }
+}
+
+impl Card {
+    /// The quiet button that puts this card aside; `None` for a card that stays until it is
+    /// answered (a stopped session of the person's own, two versions of a file).
+    pub fn aside_word(self) -> Option<AsideWord> {
+        match self {
+            Card::ShareOffer | Card::PlanToApprove => Some(AsideWord::NotNow),
+            Card::TakeOver => Some(AsideWord::LeaveIt),
+            Card::YourTurn => Some(AsideWord::Clear),
+            Card::Stopped | Card::TwoVersions => None,
+        }
+    }
+}
+
+/// What a card is about, as the reader sees it now. A card put aside keeps the [`mark`] of
+/// this; it comes back when the mark changes ([`still_aside`]).
+///
+/// [`mark`]: AsideSubject::mark
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsideSubject<'a> {
+    /// A session: its word and the time of its last event.
+    Session {
+        word: SessionWord,
+        last_event_at: Millis,
+    },
+    /// A project file: its head version, or for a plan the time it last changed.
+    File { file: &'a str, version: i64 },
+    /// A project: the team it is offered to.
+    Project { team: Option<&'a str> },
+}
+
+impl AsideSubject<'_> {
+    /// The mark kept with a card put aside: the same subject in the same state gives the same
+    /// text.
+    pub fn mark(&self) -> String {
+        match self {
+            AsideSubject::Session {
+                word,
+                last_event_at,
+            } => format!("session:{}:{}", word.as_str(), last_event_at.0),
+            AsideSubject::File { file, version } => format!("file:{file}:{version}"),
+            AsideSubject::Project { team } => format!("project:{}", team.unwrap_or("")),
+        }
+    }
+}
+
+/// Whether a card put aside with `mark`, until `until` (`None`: until its subject changes), is
+/// still aside: its subject's mark is still `mark_now` and `until` has not passed. The one place
+/// that decides it; nothing is swept, a card that came back is simply no longer aside.
+pub fn still_aside(mark: &str, until: Option<Millis>, mark_now: &str, now: Millis) -> bool {
+    mark == mark_now && until.is_none_or(|u| u.is_after(now))
+}
+
+/// The line at the end of the list: "2 put aside".
+pub fn aside_count(n: usize) -> String {
+    format!("{n} put aside")
+}
+
+/// The line after a card was put aside: "Put aside: Fix the login page".
+pub fn put_aside_line(title: &str) -> String {
+    format!("Put aside: {title}")
+}
+
+/// The line while a share waits to be sent: "Sharing shop with Acme". Nothing is sent until
+/// the time to undo it is over.
+pub fn sharing_line(project: &str, team: &str) -> String {
+    format!("Sharing {project} with {team}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +256,86 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Needs you", "Your turn", "Working", "Their turn", "Quiet"]
         );
+    }
+
+    #[test]
+    fn some_cards_may_be_put_aside_each_with_its_word() {
+        assert_eq!(
+            Card::ShareOffer.aside_word().map(|w| w.label()),
+            Some("Not now")
+        );
+        assert_eq!(
+            Card::TakeOver.aside_word().map(|w| w.label()),
+            Some("Leave it")
+        );
+        assert_eq!(
+            Card::YourTurn.aside_word().map(|w| w.label()),
+            Some("Clear")
+        );
+        assert_eq!(
+            Card::PlanToApprove.aside_word().map(|w| w.label()),
+            Some("Not now")
+        );
+        assert_eq!(Card::Stopped.aside_word(), None);
+        assert_eq!(Card::TwoVersions.aside_word(), None);
+        assert_eq!(aside_count(2), "2 put aside");
+    }
+
+    #[test]
+    fn a_card_comes_back_when_its_subject_changes_or_its_time_passes() {
+        let at = Millis(1_000);
+        let waiting = AsideSubject::Session {
+            word: SessionWord::Waiting,
+            last_event_at: at,
+        }
+        .mark();
+        assert_eq!(waiting, "session:waiting:1000");
+        // The same state: still aside, for as long as nothing changes.
+        assert!(still_aside(&waiting, None, &waiting, Millis(9_999_999)));
+        // A new event, or another word: back.
+        let later = AsideSubject::Session {
+            word: SessionWord::Waiting,
+            last_event_at: Millis(2_000),
+        }
+        .mark();
+        assert!(!still_aside(&waiting, None, &later, at));
+        let working = AsideSubject::Session {
+            word: SessionWord::Working,
+            last_event_at: at,
+        }
+        .mark();
+        assert!(!still_aside(&waiting, None, &working, at));
+        // A time: aside before it, back from it on.
+        assert!(still_aside(
+            &waiting,
+            Some(Millis(5_000)),
+            &waiting,
+            Millis(4_999)
+        ));
+        assert!(!still_aside(
+            &waiting,
+            Some(Millis(5_000)),
+            &waiting,
+            Millis(5_000)
+        ));
+        // A file's new version, a project offered to another team.
+        let v1 = AsideSubject::File {
+            file: "f",
+            version: 1,
+        }
+        .mark();
+        let v2 = AsideSubject::File {
+            file: "f",
+            version: 2,
+        }
+        .mark();
+        assert!(!still_aside(&v1, None, &v2, at));
+        let acme = AsideSubject::Project { team: Some("acme") }.mark();
+        let other = AsideSubject::Project {
+            team: Some("other"),
+        }
+        .mark();
+        assert!(still_aside(&acme, None, &acme, at));
+        assert!(!still_aside(&acme, None, &other, at));
     }
 }

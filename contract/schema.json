@@ -11606,6 +11606,40 @@
       ]
     },
     {
+      "list": "aside_word",
+      "type": "AsideWord",
+      "words": [
+        {
+          "label": "Not now",
+          "word": "not_now"
+        },
+        {
+          "label": "Leave it",
+          "word": "leave_it"
+        },
+        {
+          "label": "Clear",
+          "word": "clear"
+        },
+        {
+          "label": "Show",
+          "word": "show"
+        },
+        {
+          "label": "Hide",
+          "word": "hide"
+        },
+        {
+          "label": "Bring back",
+          "word": "bring_back"
+        },
+        {
+          "label": "Undo",
+          "word": "undo"
+        }
+      ]
+    },
+    {
       "list": "fence_support",
       "type": "FenceSupport",
       "words": [
@@ -14142,6 +14176,7 @@
     "session_card",
     "session_dot",
     "others_session_word",
+    "aside_word",
     "plan_approval",
     "fence_support",
     "fence_refusal",
