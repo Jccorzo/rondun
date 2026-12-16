@@ -1,0 +1,534 @@
+//! A Claude Code cloud session that pairs through the connector (`rules::cloud_pair`).
+//!
+//! Claude's proxy adds only network secrets to a hook's requests. When the sandbox has no cloud
+//! key (none in [`crate::net::CLOUD_KEY_VARIABLE`], and the proxy adds none: the team server
+//! answers 401 to [`probe`]), the session pairs instead:
+//!
+//! - at its start, the hook makes a secret, keeps it in `~/.rondun/cloud/pair-<session>` (mode
+//!   600, written whole, never changed after) and tells the agent to call `sync_pair` with it;
+//! - every event that moves the session is queued in `pair-<session>.state` (written whole under
+//!   a lock) and the queue is sent to the server's events route with the secret in a header. The
+//!   server holds the events until the session pairs, then applies them as the person's;
+//! - an answer settles each sent change: taken (2xx) or refused for good (4xx) leave the queue;
+//!   a busy server (5xx, 503) or no answer keep them for the next event. A refusal of the whole
+//!   session (the pairing expired, was revoked, or another secret owns it) ends it: nothing more
+//!   is queued or sent.
+//!
+//! A cloud key, when there is one, wins: no secret is made, and nothing here runs.
+
+use crate::net::{NetConfig, Reply, http_client, sort};
+use api::connector::{CloudEventsAnswer, CloudEventsRequest, PAIR_SECRET_HEADER};
+use api::requests::{BATCH_MAX, Change, ChangeBody};
+use api::word::Word;
+use api::{ChangeId, SessionId, Time, VERSION_HEADER};
+use platform::Folders;
+use rules::Millis;
+use rules::cloud_pair::{PairState, pair_instruction, secret_ok, session_id_ok};
+use rules::session::{Agent, HookEvent, PauseReason};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// The cloud's id of the session, set in every Claude Code cloud sandbox.
+pub const SESSION_VARIABLE: &str = "CLAUDE_CODE_REMOTE_SESSION_ID";
+/// How long one request of this module may take: the hook's time is short.
+pub const REQUEST_WAIT: Duration = Duration::from_secs(3);
+/// How long the lock on the state file is waited for.
+const LOCK_WAIT: Duration = Duration::from_secs(1);
+
+/// One cloud session's pairing files.
+#[derive(Clone, Debug)]
+pub struct Pairing {
+    dir: PathBuf,
+    session: String,
+}
+
+/// What `pair-<session>.state` holds: the events not yet taken, and what the server last said.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairFile {
+    #[serde(default)]
+    pub queue: Vec<Change>,
+    /// The server said the session is paired: the agent isn't asked again.
+    #[serde(default)]
+    pub paired: bool,
+    /// The server refused the session for good: nothing more is sent.
+    #[serde(default)]
+    pub ended: bool,
+}
+
+/// What [`probe`] found out about the sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyProbe {
+    /// The proxy adds a cloud key: no pairing.
+    Key,
+    /// No credential reaches the server: pair.
+    NoKey,
+    /// The server didn't say.
+    Unknown,
+}
+
+impl Pairing {
+    /// The pairing of this hook's session, when it runs in a Claude Code cloud sandbox with no
+    /// cloud key of its own.
+    pub fn here(
+        agent: Agent,
+        folders: &Folders,
+        var: impl Fn(&str) -> Option<String>,
+    ) -> Option<Pairing> {
+        if agent != Agent::ClaudeCode || var("CLAUDE_CODE_REMOTE").as_deref() != Some("true") {
+            return None;
+        }
+        if var(crate::net::CLOUD_KEY_VARIABLE).is_some_and(|k| !k.trim().is_empty()) {
+            return None;
+        }
+        let session = var(SESSION_VARIABLE).filter(|s| session_id_ok(s))?;
+        Some(Pairing {
+            dir: folders.dot().join("cloud"),
+            session,
+        })
+    }
+
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
+    fn secret_path(&self) -> PathBuf {
+        self.dir.join(format!("pair-{}", self.session))
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.dir.join(format!("pair-{}.state", self.session))
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.dir.join(format!("pair-{}.lock", self.session))
+    }
+
+    /// The session's secret, when it has one.
+    pub fn secret(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.secret_path()).ok()?;
+        let text = text.trim();
+        secret_ok(text).then(|| text.to_owned())
+    }
+
+    /// The session's secret, made now when it has none. Made once: a later start (a resume, a
+    /// compaction) keeps it.
+    pub fn make_secret(&self) -> std::io::Result<String> {
+        if let Some(s) = self.secret() {
+            return Ok(s);
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        let _held = platform::FileLock::acquire(&self.lock_path(), LOCK_WAIT)?;
+        if let Some(s) = self.secret() {
+            return Ok(s);
+        }
+        let secret = new_secret();
+        platform::replace_private_file(&self.secret_path(), secret.as_bytes())?;
+        Ok(secret)
+    }
+
+    /// The state file as it is now.
+    pub fn load(&self) -> PairFile {
+        std::fs::read(self.state_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// Changes the state file under its lock, written whole.
+    fn edit<T>(&self, change: impl FnOnce(&mut PairFile) -> T) -> std::io::Result<T> {
+        std::fs::create_dir_all(&self.dir)?;
+        platform::edit_file(
+            &self.state_path(),
+            &self.lock_path(),
+            LOCK_WAIT,
+            |old| -> std::io::Result<(Option<Vec<u8>>, T)> {
+                let mut file: PairFile = old
+                    .and_then(|b| serde_json::from_slice(b).ok())
+                    .unwrap_or_default();
+                let value = change(&mut file);
+                let bytes = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
+                Ok((Some(bytes), value))
+            },
+        )
+    }
+
+    /// Queues one change; the queue keeps at most [`BATCH_MAX`], and nothing once ended.
+    pub fn queue(&self, change: Change) -> std::io::Result<()> {
+        self.edit(|f| {
+            if !f.ended && f.queue.len() < BATCH_MAX && !f.queue.iter().any(|c| c.id == change.id) {
+                f.queue.push(change);
+            }
+        })
+    }
+
+    /// At a session's start: the line for the agent, when it should pair. Asks the server
+    /// whether a cloud key reaches it first; with one, nothing is made.
+    pub async fn start(&self, server_url: &str) -> Option<String> {
+        let state = self.load();
+        if state.paired || state.ended {
+            return None;
+        }
+        if self.secret().is_none() && probe(server_url).await == KeyProbe::Key {
+            return None;
+        }
+        let secret = self.make_secret().ok()?;
+        Some(pair_instruction(&self.session, &secret))
+    }
+
+    /// Sends the queue, then settles it with the answer.
+    pub async fn send(&self, server_url: &str, repository: &str, repository_name: &str) {
+        let Some(secret) = self.secret() else {
+            return;
+        };
+        let state = self.load();
+        if state.ended || state.queue.is_empty() {
+            return;
+        }
+        let req = CloudEventsRequest {
+            repository: cloud_root_key(repository),
+            repository_name: repository_name.to_owned(),
+            changes: state.queue,
+        };
+        let reply = post(server_url, &self.session, &secret, &req).await;
+        let _ = self.edit(|f| settle(f, &reply));
+    }
+}
+
+/// A new secret: 256 bits, as 64 small hexadecimal digits. The bits come from the system's
+/// random source through four version 4 UUIDs (488 random bits), hashed to 256.
+fn new_secret() -> String {
+    let mut h = Sha256::new();
+    for _ in 0..4 {
+        h.update(uuid::Uuid::new_v4().as_bytes());
+    }
+    let digest = h.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The repository's key as a laptop names it. A Claude Code cloud checkout's `origin` goes
+/// through the sandbox's git proxy (`http://…@127.0.0.1:<port>/git/<owner>/<name>`), which the
+/// key's cleaning gives as `127.0.0.1/git/<owner>/<name>`: that is `github.com/<owner>/<name>`.
+pub fn cloud_root_key(key: &str) -> String {
+    for host in ["127.0.0.1/git/", "localhost/git/"] {
+        if let Some(rest) = key.strip_prefix(host)
+            && rest.split('/').count() == 2
+            && !rest.split('/').any(str::is_empty)
+        {
+            return format!("github.com/{rest}");
+        }
+    }
+    key.to_owned()
+}
+
+/// What one sent queue's answer does to the state file.
+/// Only the changes the answer names leave the queue; a change queued since stays.
+pub fn settle(file: &mut PairFile, reply: &Reply<CloudEventsAnswer>) {
+    match reply {
+        Reply::Done { answer, .. } => {
+            if answer.state.known() == Some(PairState::Paired) {
+                file.paired = true;
+            }
+            let taken: Vec<&ChangeId> = answer
+                .results
+                .iter()
+                // Kept for the next event: the server was busy, or too many wait to pair.
+                .filter(|r| !(r.status == 503 || r.status >= 500))
+                .map(|r| &r.id)
+                .collect();
+            file.queue.retain(|c| !taken.contains(&&c.id));
+        }
+        // The whole session is refused: another secret owns it, it expired, or its person's
+        // authority lapsed. Nothing more is sent.
+        Reply::Refused { status, .. } if (400..500).contains(status) && *status != 429 => {
+            file.ended = true;
+            file.queue.clear();
+        }
+        Reply::NotMember(_) | Reply::SignedOut => {
+            file.ended = true;
+            file.queue.clear();
+        }
+        // No answer, a busy server, an update needed: the queue waits for the next event.
+        _ => {}
+    }
+}
+
+/// The change for one hook event of a stored session.
+#[allow(clippy::too_many_arguments)]
+pub fn session_change(
+    session: &str,
+    agent: Agent,
+    external_id: &str,
+    generation: i64,
+    attended: bool,
+    event: HookEvent,
+    reason: Option<PauseReason>,
+    title: Option<String>,
+    seq: i64,
+    at: Millis,
+) -> Change {
+    Change {
+        id: ChangeId::new(uuid::Uuid::new_v4().to_string()),
+        seq,
+        at: Time(at.0),
+        body: ChangeBody::SessionEvent {
+            session: SessionId::new(session),
+            agent: Word(agent),
+            external_id: external_id.to_owned(),
+            generation: i32::try_from(generation).unwrap_or(i32::MAX),
+            attended,
+            event: Word(event),
+            reason: reason.map(Word),
+            title,
+        },
+    }
+}
+
+/// Whether an event is sent: those that move a session on the board. Before an edit moves
+/// nothing, and sending it would hold the edit up.
+pub fn sends(event: HookEvent) -> bool {
+    event != HookEvent::BeforeEdit
+}
+
+/// Asks the team server who this sandbox is, without a key of its own: 401 means no cloud key
+/// reaches it.
+pub async fn probe(server_url: &str) -> KeyProbe {
+    let Ok(server) = crate::net::Server::for_cloud(server_url, None) else {
+        return KeyProbe::Unknown;
+    };
+    let reply: Reply<serde_json::Value> = match tokio::time::timeout(
+        REQUEST_WAIT,
+        server.route::<(), _>("cloud_key_scope", &[], None, None),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => return KeyProbe::Unknown,
+    };
+    match reply {
+        Reply::Done { .. } => KeyProbe::Key,
+        Reply::SignedOut => KeyProbe::NoKey,
+        _ => KeyProbe::Unknown,
+    }
+}
+
+async fn post(
+    server_url: &str,
+    session: &str,
+    secret: &str,
+    req: &CloudEventsRequest,
+) -> Reply<CloudEventsAnswer> {
+    let http = match NetConfig::from_env().and_then(|c| http_client(&c)) {
+        Ok(h) => h,
+        Err(e) => return Reply::NoAnswer(e.to_string()),
+    };
+    let route = api::routes::route("cloud_session_events").expect("the route exists");
+    let url = format!(
+        "{}{}",
+        server_url.trim_end_matches('/'),
+        api::routes::fill(route.path, &[session])
+    );
+    let Ok(body) = serde_json::to_vec(req) else {
+        return Reply::NoAnswer("request body".into());
+    };
+    let sent = http
+        .post(url)
+        .header(VERSION_HEADER, api::THIS_VERSION)
+        .header(PAIR_SECRET_HEADER, secret)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .timeout(REQUEST_WAIT)
+        .body(body)
+        .send()
+        .await;
+    let resp = match sent {
+        Ok(r) => r,
+        Err(e) => return Reply::NoAnswer(e.to_string()),
+    };
+    let status = resp.status().as_u16();
+    match resp.bytes().await {
+        Ok(bytes) => sort(status, &bytes),
+        Err(e) => Reply::NoAnswer(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use api::requests::ChangeResult;
+
+    fn folders(name: &str) -> (Folders, PathBuf) {
+        let home = std::env::temp_dir().join(format!("rondun-pair-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let vars = platform::Vars {
+            home: Some(home.clone()),
+            ..platform::Vars::default()
+        };
+        (
+            Folders::resolve(platform::Os::current(), &vars).unwrap(),
+            home,
+        )
+    }
+
+    fn cloud(extra: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let mut vars: Vec<(String, String)> = vec![
+            ("CLAUDE_CODE_REMOTE".into(), "true".into()),
+            (SESSION_VARIABLE.into(), "session_01abc".into()),
+        ];
+        for (k, v) in extra {
+            vars.push(((*k).into(), (*v).into()));
+        }
+        move |name| {
+            vars.iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        }
+    }
+
+    fn change(n: i64) -> Change {
+        session_change(
+            "5f0c0000-0000-4000-8000-000000000001",
+            Agent::ClaudeCode,
+            "conv-1",
+            1,
+            true,
+            HookEvent::Prompt,
+            None,
+            None,
+            n,
+            Millis(n),
+        )
+    }
+
+    #[test]
+    fn only_a_claude_code_cloud_session_without_a_key_pairs() {
+        let (f, home) = folders("here");
+        assert!(Pairing::here(Agent::ClaudeCode, &f, cloud(&[])).is_some());
+        assert!(Pairing::here(Agent::Codex, &f, cloud(&[])).is_none());
+        assert!(
+            Pairing::here(Agent::ClaudeCode, &f, cloud(&[("CLAUDE_CODE_REMOTE", "")])).is_none()
+        );
+        assert!(
+            Pairing::here(
+                Agent::ClaudeCode,
+                &f,
+                cloud(&[(crate::net::CLOUD_KEY_VARIABLE, "asc_x")])
+            )
+            .is_none()
+        );
+        assert!(
+            Pairing::here(Agent::ClaudeCode, &f, cloud(&[(SESSION_VARIABLE, "a/b")])).is_none()
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn the_secret_is_made_once_private_and_whole() {
+        let (f, home) = folders("secret");
+        let p = Pairing::here(Agent::ClaudeCode, &f, cloud(&[])).unwrap();
+        assert_eq!(p.secret(), None);
+        let s = p.make_secret().unwrap();
+        assert!(secret_ok(&s), "{s}");
+        assert_eq!(p.make_secret().unwrap(), s, "a second start keeps it");
+        assert_eq!(p.secret().as_deref(), Some(s.as_str()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(p.secret_path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_ne!(new_secret(), new_secret());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn the_queue_is_settled_by_the_answer() {
+        let (f, home) = folders("queue");
+        let p = Pairing::here(Agent::ClaudeCode, &f, cloud(&[])).unwrap();
+        let (a, b, c) = (change(1), change(2), change(3));
+        for x in [&a, &b, &c] {
+            p.queue(x.clone()).unwrap();
+        }
+        p.queue(a.clone()).unwrap();
+        assert_eq!(p.load().queue.len(), 3, "a change is queued once");
+        let result = |c: &Change, status| ChangeResult {
+            id: c.id.clone(),
+            status,
+            error: None,
+        };
+        // Held (202) leaves the queue; busy (503) stays; the third wasn't answered.
+        let reply = Reply::Done {
+            status: 200,
+            answer: CloudEventsAnswer {
+                server_time: Time(0),
+                state: PairState::Pending.into(),
+                results: vec![result(&a, 202), result(&b, 503)],
+            },
+        };
+        p.edit(|file| settle(file, &reply)).unwrap();
+        let left: Vec<ChangeId> = p.load().queue.iter().map(|c| c.id.clone()).collect();
+        assert_eq!(left, vec![b.id.clone(), c.id.clone()]);
+        assert!(!p.load().paired);
+        // No answer: nothing moves.
+        p.edit(|file| settle(file, &Reply::NoAnswer("down".into())))
+            .unwrap();
+        assert_eq!(p.load().queue.len(), 2);
+        // Paired: said so.
+        let paired = Reply::Done {
+            status: 200,
+            answer: CloudEventsAnswer {
+                server_time: Time(0),
+                state: PairState::Paired.into(),
+                results: vec![result(&b, 200), result(&c, 200)],
+            },
+        };
+        p.edit(|file| settle(file, &paired)).unwrap();
+        assert!(p.load().paired && p.load().queue.is_empty());
+        // Refused as a whole: ended, and nothing more is queued.
+        let refused = Reply::Refused {
+            status: 410,
+            body: api::ErrorBody::from_refusal(&rules::Refusal::new(rules::Code::Expired), None),
+        };
+        p.queue(change(4)).unwrap();
+        p.edit(|file| settle(file, &refused)).unwrap();
+        p.queue(change(5)).unwrap();
+        assert!(p.load().ended && p.load().queue.is_empty());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_cloud_checkouts_proxy_remote_names_the_github_repository() {
+        assert_eq!(
+            cloud_root_key("127.0.0.1/git/acme/shop"),
+            "github.com/acme/shop"
+        );
+        assert_eq!(
+            cloud_root_key("localhost/git/acme/shop"),
+            "github.com/acme/shop"
+        );
+        assert_eq!(
+            cloud_root_key("github.com/acme/shop"),
+            "github.com/acme/shop"
+        );
+        assert_eq!(cloud_root_key("127.0.0.1/git/acme"), "127.0.0.1/git/acme");
+        assert_eq!(cloud_root_key("path:/x/shop"), "path:/x/shop");
+    }
+
+    #[test]
+    fn before_an_edit_is_not_sent() {
+        assert!(!sends(HookEvent::BeforeEdit));
+        for e in [
+            HookEvent::Start,
+            HookEvent::Prompt,
+            HookEvent::TurnDone,
+            HookEvent::End,
+        ] {
+            assert!(sends(e));
+        }
+    }
+}

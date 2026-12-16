@@ -8,6 +8,10 @@
 //! tool has its answer, except at a session's start, where the answer carries the line that
 //! says where the files are. That step has its own deadline, inside the time the tool gives.
 //!
+//! In a Claude Code cloud sandbox with no cloud key it also pairs the session through the
+//! connector (`local_core::cloud_pair`): at the start the agent is told to call `sync_pair`, and
+//! each event that moves the session is sent to the team server after the answer.
+//!
 //! A fenced edit fails closed when the private socket is unavailable.
 //! Other events fail open: whatever goes wrong (no input, an input it can't read, no repository, a busy or
 //! broken store, a panic, or no answer in time), it prints the tool's "nothing to say" answer
@@ -23,6 +27,7 @@ pub(crate) mod repo;
 
 use super::Exit;
 use adapters::{Agent, Dialect, Env, Output, Parsed, ToolPath};
+use local_core::cloud_pair;
 use rules::ClosedList;
 use rules::session::HookEvent;
 use std::io::Write as _;
@@ -233,7 +238,56 @@ fn handle(
     }
     let carries = adapters::carries_context(ev.agent, ev.dialect, &ev.tool_event);
     let done = record::record(&ev, &repo, &code_paths, carries).unwrap_or_default();
-    let record::Recorded { reply, then, ids } = done;
+    let record::Recorded {
+        mut reply,
+        then,
+        ids,
+        session,
+        clock,
+    } = done;
+    // A Claude Code cloud session with no cloud key pairs through the connector: at its start the
+    // agent is told how; each event that moves the session is queued, and sent after the answer.
+    let pairing = folders.as_ref().and_then(|f| {
+        let p = cloud_pair::Pairing::here(ev.agent, f, |n| std::env::var(n).ok())?;
+        let url = local_core::config::server_url(f).ok().flatten()?;
+        Some((p, url))
+    });
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()
+    };
+    if let Some((p, url)) = &pairing {
+        if ev.event == HookEvent::Start
+            && let Some(rt) = runtime()
+        {
+            deadline.extend_to(Instant::now() + cloud_pair::REQUEST_WAIT + PAIR_MARGIN);
+            if let Some(line) = rt.block_on(p.start(url)) {
+                reply.context = Some(match reply.context.take() {
+                    Some(c) => format!("{c}\n\n{line}"),
+                    None => line,
+                });
+            }
+        }
+        if cloud_pair::sends(ev.event)
+            && p.secret().is_some()
+            && let (Some(row), Some((at, seq))) = (&session, clock)
+        {
+            let _ = p.queue(cloud_pair::session_change(
+                &row.id,
+                ev.agent,
+                &row.external_id,
+                row.generation,
+                row.attended,
+                ev.event,
+                ev.pause,
+                ev.title.clone(),
+                seq,
+                at,
+            ));
+        }
+    }
     // The answer, with the project files' line when there is one, then the checkpoint. The
     // files step says when: as early as it can.
     let say = |line: Option<String>| {
@@ -251,8 +305,19 @@ fn handle(
         }
     };
     files::at_event(&ev, &repo, &ids, carries, started, deadline, say);
+    // After the tool has its answer and the files step: the queue goes to the team server.
+    if let Some((p, url)) = &pairing
+        && cloud_pair::sends(ev.event)
+        && let Some(rt) = runtime()
+    {
+        deadline.extend_to(Instant::now() + cloud_pair::REQUEST_WAIT + PAIR_MARGIN);
+        rt.block_on(p.send(url, &repo.root_key, &repo.name));
+    }
     Some(())
 }
+
+/// How long past a pairing request's own time the watchdog waits.
+const PAIR_MARGIN: Duration = Duration::from_millis(500);
 
 /// Resolves which repository an event belongs to:
 /// 1. Any edited/touched file path (`ev.paths`) — so editing a file inside a child repo of a
