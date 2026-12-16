@@ -210,8 +210,16 @@ pub fn store_event(
         transcript_path: ev.transcript.as_ref().map(|t| t.text.clone()),
         prompt: ev.prompt.clone(),
         folder: Some(repo.root.to_string_lossy().into_owned()),
-        limit_resets_at: None,
+        limit_resets_at: limit_resets_at(ev, now, platform::utc_offset_minutes(now.0).ok()),
     }
+}
+
+/// When the usage limit of a failed turn resets, from the words the adapter kept, read in this
+/// machine's time zone (`offset`: its offset from UTC now, `None` when the system didn't say).
+/// Only the time goes on; the words stop here.
+fn limit_resets_at(ev: &Event, now: Millis, offset: Option<i32>) -> Option<i64> {
+    let words = ev.limit_phrase.as_deref()?;
+    rules::stop::reset_at(words, now, offset?).map(|at| at.0)
 }
 
 /// The tool's answer from the store's: before an edit, the verdict with its reason; at any other
@@ -460,6 +468,30 @@ pub(crate) mod takeover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The recorded Grok Build limit ("Try again in 3 hours") and a clock time read in this
+    /// machine's zone; only the time goes on to the store.
+    #[test]
+    fn a_limits_words_become_its_reset_time() {
+        let now = Millis(1_797_440_400_000);
+        let s = testkit::hooks::sample("grok/stop-failure");
+        let flag = Agent::parse(&s.agent_flag).unwrap();
+        let adapters::Parsed::Event(mut ev) =
+            adapters::parse(flag, &s.event_arg, &s.input, adapters::Env(&s.env))
+        else {
+            panic!("an event")
+        };
+        assert_eq!(
+            limit_resets_at(&ev, now, Some(60)),
+            Some(now.0 + 3 * 3_600_000)
+        );
+        // A clock time needs the machine's offset: none without it.
+        ev.limit_phrase = Some("resets 7pm".into());
+        assert_eq!(limit_resets_at(&ev, now, None), None);
+        assert_eq!(limit_resets_at(&ev, now, Some(60)), Some(now.0 + 3_600_000));
+        ev.limit_phrase = None;
+        assert_eq!(limit_resets_at(&ev, now, Some(60)), None);
+    }
 
     #[test]
     fn warnings_and_refusals_answer_the_edit_and_other_text_goes_to_context() {
