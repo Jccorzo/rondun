@@ -1032,6 +1032,15 @@ impl super::FakeServer {
         })
     }
 
+    /// Gives a stored file another path with no check: what a server with older rules, or one
+    /// that isn't ours, may name.
+    pub fn set_project_file_path(&self, file: &ProjectFileId, path: &str) {
+        self.with(|w| {
+            let f = w.files.files.get_mut(file).expect("the file");
+            f.path = path.to_owned();
+        })
+    }
+
     /// A teammate deletes a file, having seen its newest version.
     pub fn delete_project_file(
         &self,
