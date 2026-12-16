@@ -232,6 +232,38 @@ pub(crate) fn settle(
     }
     if to == UploadState::Refused {
         tell_the_agent(tx, seq, refusal.unwrap_or_default())?;
+        cancel_a_refused_join(tx, seq, refusal.unwrap_or_default())?;
+    }
+    Ok(())
+}
+
+/// A join row the team refused: the join will never be answered, so the repository goes back to
+/// this machine (`joining → machine`, `CancelJoin`, `WHERE home = 'joining'`) in the same write,
+/// and every row of it still waiting is refused with the same answer: none of them may go out
+/// under this machine's ids. The refused join row keeps the answer, which the repository's view
+/// shows until the next join (`Store::join_refusal`).
+fn cancel_a_refused_join(tx: &Transaction<'_>, seq: i64, refusal: &str) -> Result<()> {
+    let (kind, repository): (String, String) = tx.query_row(
+        "SELECT kind, repository_id FROM outbox WHERE seq = ?1",
+        [seq],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if OutboxKind::parse(&kind)? != OutboxKind::Join {
+        return Ok(());
+    }
+    let repo = crate::repositories::get(tx, &repository)?;
+    if repo.home == rules::repository::Home::Joining {
+        crate::team::move_home(tx, &repo, rules::repository::HomeMove::CancelJoin)?;
+    }
+    let waiting: Vec<i64> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT seq FROM outbox WHERE repository_id = ?1 AND upload = 'pending' ORDER BY seq",
+        )?;
+        let rows = stmt.query_map([&repository], |r| r.get(0))?;
+        rows.collect::<std::result::Result<_, _>>()?
+    };
+    for other in waiting {
+        settle(tx, other, UploadState::Refused, Some(refusal))?;
     }
     Ok(())
 }
@@ -519,5 +551,44 @@ mod tests {
                 .context,
             None
         );
+    }
+    /// The team refused the join: the repository is on this machine again in the same write,
+    /// what waited behind the join is refused with the same answer (nothing goes out under the
+    /// local ids), and the repository says why until the next join.
+    #[test]
+    fn a_refused_join_goes_back_to_this_machine_and_says_why() {
+        use rules::repository::Home;
+        let mut s = store();
+        let r = repo(&mut s);
+        let join = s.start_join(&r.id, "t1", &[], T0).unwrap();
+        let a = s
+            .apply_event(&event(HookEvent::Start, 1), T0)
+            .unwrap()
+            .session
+            .unwrap();
+        assert_eq!(s.pending(&r.id, 10, T0).unwrap().len(), 2);
+        assert_eq!(s.join_refusal(&r.id, T0).unwrap(), None);
+        let refusal = serde_json::to_string(&api::ErrorBody::from_refusal(
+            &Refusal::with_message(Code::NotAllowed, "Only owners add repositories."),
+            None,
+        ))
+        .unwrap();
+        s.settle(join, UploadState::Refused, Some(&refusal), T0)
+            .unwrap();
+        let back = s.repository(&r.id, T0).unwrap();
+        assert_eq!(back.home, Home::Machine);
+        assert_eq!(back.team_id, None);
+        assert!(s.pending(&r.id, 10, T0).unwrap().is_empty());
+        assert_eq!(s.session(&a.id, T0).unwrap().share, ShareStatus::OnlyHere);
+        assert_eq!(
+            s.join_refusal(&r.id, T0).unwrap().as_deref(),
+            Some(refusal.as_str())
+        );
+        // Settling it again changes nothing.
+        s.settle(join, UploadState::Refused, Some(&refusal), T0)
+            .unwrap();
+        // A new join ends the old refusal.
+        s.start_join(&r.id, "t2", &[], T0).unwrap();
+        assert_eq!(s.join_refusal(&r.id, T0).unwrap(), None);
     }
 }

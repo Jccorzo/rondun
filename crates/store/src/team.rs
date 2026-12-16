@@ -72,7 +72,7 @@ pub struct TeamCopy {
 }
 
 /// Moves the home inside a write, guarded by `WHERE home = <from>`.
-fn move_home(tx: &Transaction<'_>, repo: &RepositoryRow, mv: HomeMove) -> Result<Home> {
+pub(crate) fn move_home(tx: &Transaction<'_>, repo: &RepositoryRow, mv: HomeMove) -> Result<Home> {
     let to = home_step(repo.home, mv)?;
     let clear = to == Home::Machine;
     let n = tx.execute(
@@ -244,6 +244,30 @@ impl Store {
                 move_home(tx, &repo, mv)?;
                 repo = repositories::get(tx, repository)?;
             }
+        })
+    }
+
+    /// Why the team refused the repository's last join, as the answer's JSON, while the
+    /// repository is on this machine only again: the newest join row's answer when it was
+    /// refused. A new join (a newer join row) ends it.
+    pub fn join_refusal(&mut self, repository: &str, now: Millis) -> Result<Option<String>> {
+        self.read(now, |tx| {
+            let repo = repositories::get(tx, repository)?;
+            if repo.home != Home::Machine {
+                return Ok(None);
+            }
+            let last: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT upload, answer FROM outbox WHERE repository_id = ?1 AND kind = 'join'
+                     ORDER BY seq DESC LIMIT 1",
+                    [repository],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            Ok(match last {
+                Some((upload, answer)) if upload == UploadState::Refused.as_str() => answer,
+                _ => None,
+            })
         })
     }
 

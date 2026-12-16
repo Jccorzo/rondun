@@ -35,6 +35,9 @@ pub struct ProjectRow {
     pub last_sync_at: Option<Millis>,
     /// Why sending stopped for the whole project: the refusal, as `{"code","message"}`.
     pub stopped: Option<serde_json::Value>,
+    /// Why the team refused the last share, as `{"code","message"}`, while the project is on
+    /// this machine only again. Cleared by the next share.
+    pub share_refused: Option<serde_json::Value>,
 }
 
 /// A shortcut of a repository of this machine, with its status read now.
@@ -52,10 +55,11 @@ pub struct ShortcutRow {
     pub status: ShortcutStatus,
 }
 
-pub(crate) const COLUMNS: &str = "id, name, home, team_id, follow, read_only, folder, folder_state, cursor, last_scan_at, last_sync_at, stopped";
+pub(crate) const COLUMNS: &str = "id, name, home, team_id, follow, read_only, folder, folder_state, cursor, last_scan_at, last_sync_at, stopped, share_refused";
 
 fn from_row(r: &Row<'_>) -> Result<ProjectRow> {
     let stopped: Option<String> = r.get(11)?;
+    let share_refused: Option<String> = r.get(12)?;
     Ok(ProjectRow {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -69,6 +73,9 @@ fn from_row(r: &Row<'_>) -> Result<ProjectRow> {
         last_scan_at: r.get::<_, Option<i64>>(9)?.map(Millis),
         last_sync_at: r.get::<_, Option<i64>>(10)?.map(Millis),
         stopped: stopped.map(|s| serde_json::from_str(&s)).transpose()?,
+        share_refused: share_refused
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?,
     })
 }
 
@@ -280,11 +287,19 @@ fn home_move(
     if mv == ProjectHomeMove::LeftCleared {
         crate::project_files::left_cleared(tx, id)?;
     }
+    // A share starts afresh: the last refusal is no longer the news.
     let changed = tx.execute(
         "UPDATE projects SET home = ?3, team_id = ?4,
-           cursor = CASE WHEN ?3 = 'machine' THEN 0 ELSE cursor END
+           cursor = CASE WHEN ?3 = 'machine' THEN 0 ELSE cursor END,
+           share_refused = CASE WHEN ?5 THEN NULL ELSE share_refused END
          WHERE id = ?1 AND home = ?2",
-        params![id, p.home.as_str(), to.as_str(), team_id],
+        params![
+            id,
+            p.home.as_str(),
+            to.as_str(),
+            team_id,
+            mv == ProjectHomeMove::Share
+        ],
     )?;
     if changed == 0 {
         return Err(Refusal::new(Code::Stale).into());
@@ -477,6 +492,44 @@ impl Store {
         team: Option<&str>,
     ) -> Result<ProjectRow> {
         self.write(Millis::ZERO, |tx| home_move(tx, id, mv, team))
+    }
+
+    /// The team refused the share of a project that is joining it: `joining → machine`
+    /// (`JoinRefused`, `WHERE home = 'joining'`) and the refusal kept, in one write, so the
+    /// place that offered the share can say why. Repeating it changes nothing.
+    pub fn project_share_refused(&mut self, id: &str, refusal: &Refusal) -> Result<ProjectRow> {
+        let kept = serde_json::json!({
+            "code": refusal.code.as_str(),
+            "message": refusal.message,
+        });
+        self.write(Millis::ZERO, |tx| {
+            let p = get(tx, id)?;
+            if p.home != Home::Joining {
+                return Ok(p);
+            }
+            home_move(tx, id, ProjectHomeMove::JoinRefused, None)?;
+            tx.execute(
+                "UPDATE projects SET share_refused = ?2 WHERE id = ?1 AND home = 'machine'",
+                params![id, kept.to_string()],
+            )?;
+            get(tx, id)
+        })
+    }
+
+    /// Keeps why the share of a project of this machine was refused before it started (the
+    /// core said no at once): the same place as the team's refusal.
+    pub fn keep_share_refusal(&mut self, id: &str, refusal: &Refusal) -> Result<()> {
+        let kept = serde_json::json!({
+            "code": refusal.code.as_str(),
+            "message": refusal.message,
+        });
+        self.write(Millis::ZERO, |tx| {
+            tx.execute(
+                "UPDATE projects SET share_refused = ?2 WHERE id = ?1 AND home = 'machine'",
+                params![id, kept.to_string()],
+            )?;
+            Ok(())
+        })
     }
 
     /// Moves the files of project `from` into `to`, keeping their history, and deletes `from`.
@@ -1033,5 +1086,33 @@ mod tests {
         assert!(s.project_of(&r.id).unwrap().is_none());
         // The repository itself stays tracked on this computer.
         assert!(s.repository(&r.id, T0).is_ok());
+    }
+    /// The team refused a share: the project is this machine's again and keeps why, until the
+    /// next share.
+    #[test]
+    fn a_refused_share_is_kept_until_the_next_share() {
+        use rules::project::ProjectHomeMove;
+        use rules::{Code, Refusal};
+        let mut s = store();
+        s.create_project("p1", "plans", "plans").unwrap();
+        s.project_home("p1", ProjectHomeMove::Share, Some("t1"))
+            .unwrap();
+        let why = Refusal::with_message(Code::NameTaken, "Another project has that name.");
+        let p = s.project_share_refused("p1", &why).unwrap();
+        assert_eq!(p.home, Home::Machine);
+        assert_eq!(p.team_id, None);
+        assert_eq!(
+            p.share_refused,
+            Some(
+                serde_json::json!({"code": "name_taken", "message": "Another project has that name."})
+            )
+        );
+        // Again: nothing changes.
+        assert_eq!(s.project_share_refused("p1", &why).unwrap(), p);
+        let p = s
+            .project_home("p1", ProjectHomeMove::Share, Some("t2"))
+            .unwrap();
+        assert_eq!(p.home, Home::Joining);
+        assert_eq!(p.share_refused, None);
     }
 }

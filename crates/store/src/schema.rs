@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 18;
+pub const VERSION: i64 = 19;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -45,7 +45,16 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (16, version_save_nudge),
     (17, version_asides),
     (18, version_limit_resets),
+    (19, version_share_refused),
 ];
+
+/// Why the team refused a project's last share (the refusal, as JSON), kept while the project is
+/// on this machine only again; cleared by the next share.
+fn version_share_refused() -> String {
+    "ALTER TABLE projects ADD COLUMN share_refused TEXT
+       CHECK (share_refused IS NULL OR json_valid(share_refused));"
+        .to_owned()
+}
 
 /// When a session stopped at a usage limit can work again, when its tool said
 /// (`rules::stop::reset_at`). Cleared when the session works again.
@@ -1545,6 +1554,10 @@ INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
         (
             18,
             "UPDATE sessions SET limit_resets_at = 9000 WHERE id = 'sess-working';",
+        ),
+        (
+            19,
+            r#"UPDATE projects SET share_refused = '{"code":"name_taken","message":"Taken."}';"#,
         ),
     ];
 
