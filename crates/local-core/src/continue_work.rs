@@ -438,7 +438,9 @@ fn fallback_checkpoint(
 }
 
 mod prepare;
+mod review;
 pub use prepare::{Prepared, Request, Source, held_item, of_this_repository, prepare};
+pub(crate) use review::start_review;
 
 pub fn start_local(
     local: Arc<StoreLocal>,

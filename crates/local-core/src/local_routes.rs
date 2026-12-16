@@ -730,6 +730,33 @@ impl MachineFacts for StoreLocal {
                     }
                 }
             }
+            "local_review_start" => {
+                if !call.surface.is_person() {
+                    return Some(refuse(
+                        Code::NotAllowed,
+                        "Only a person asks for a review.",
+                        None,
+                    ));
+                }
+                let Some(req) = body::<api::local::LocalReviewStart>(call) else {
+                    return Some(refuse(Code::BadInput, "Not a review request.", None));
+                };
+                let Some(folders) = self.files_folders().cloned() else {
+                    return Some(refuse(
+                        Code::Unavailable,
+                        "This core keeps no local folders.",
+                        None,
+                    ));
+                };
+                let now = self.with(|_, t| t);
+                match crate::continue_work::start_review(self, &folders, &req, now) {
+                    Ok(started) => ok(&started),
+                    Err(r) => {
+                        let body = ErrorBody::from_refusal(&r, None);
+                        json(body.http_status(), &body)
+                    }
+                }
+            }
             "local_project_file_resolve" => {
                 let Some(req) = body::<api::project::LocalFileResolve>(call) else {
                     return Some(refuse(
@@ -1147,6 +1174,7 @@ impl LocalRoutes {
             | "local_card_back"
             | "local_settings_change"
             | "local_continue_start"
+            | "local_review_start"
             | "local_project_file_resolve" => self
                 .facts
                 .continue_route(call)

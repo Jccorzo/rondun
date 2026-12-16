@@ -268,30 +268,14 @@ pub fn prepare(
         let drift = restore::drift(&path, &scratch, &work.bundle).map_err(failed)?;
         (path, Some(drift))
     };
-    // Mirror the project's shared docs & plans into `<folder>/.rondun/files/<project>/` first so
-    // the handover summary and prompt can point directly to the live repo-local plan file.
-    let mirror = work.repository.as_deref().and_then(|repository| {
-        local.with(|s, t| {
-            crate::files::mirror::sync_checkout_for_repository(s, folders, repository, &folder, t)
-        })
-    });
-    let session_plan =
-        local.with(|s, t| crate::files::views::session_plan(s, folders, &f.session, t).ok());
-    let live_plan_path = session_plan
-        .as_ref()
-        .and_then(|sp| sp.file_path.as_deref())
-        .and_then(|rel| {
-            let wm = mirror.as_ref()?;
-            let proj_folder = wm.project_dir.file_name()?.to_str()?;
-            Some(format!(
-                "{}/{proj_folder}/{}",
-                crate::files::cloud::FILES_DIR,
-                rel.trim_start_matches('/')
-            ))
-        });
-    let plan = work
-        .plan
-        .or_else(|| session_plan.and_then(|sp| sp.markdown));
+    let (live_plan_path, live_plan) = live_plan(
+        local,
+        folders,
+        work.repository.as_deref(),
+        &f.session,
+        &folder,
+    );
+    let plan = work.plan.or(live_plan);
     let h = handover::build(
         &handover::Context {
             facts: f,
@@ -349,6 +333,38 @@ pub fn prepare(
         launch,
     })
 }
+/// Mirrors the project's shared docs and plans into `<folder>/.rondun/files/<project>/`, so a
+/// handover or a review can point at the session's live plan file. Returns that file's path
+/// from the folder, and the plan's text.
+pub(super) fn live_plan(
+    local: &StoreLocal,
+    folders: &Folders,
+    repository: Option<&str>,
+    session: &str,
+    folder: &Path,
+) -> (Option<String>, Option<String>) {
+    let mirror = repository.and_then(|repository| {
+        local.with(|s, t| {
+            crate::files::mirror::sync_checkout_for_repository(s, folders, repository, folder, t)
+        })
+    });
+    let session_plan =
+        local.with(|s, t| crate::files::views::session_plan(s, folders, session, t).ok());
+    let live_plan_path = session_plan
+        .as_ref()
+        .and_then(|sp| sp.file_path.as_deref())
+        .and_then(|rel| {
+            let wm = mirror.as_ref()?;
+            let proj_folder = wm.project_dir.file_name()?.to_str()?;
+            Some(format!(
+                "{}/{proj_folder}/{}",
+                crate::files::cloud::FILES_DIR,
+                rel.trim_start_matches('/')
+            ))
+        });
+    (live_plan_path, session_plan.and_then(|sp| sp.markdown))
+}
+
 /// The checkpoints of this repository, any of its worktrees, newest first.
 pub fn of_this_repository(shelf: &Shelf, repo: &Repo, now: Millis) -> Vec<Saved> {
     shelf

@@ -194,6 +194,7 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
                 matches!(
                     m.route.name,
                     "local_continue_start"
+                        | "local_review_start"
                         | "local_session_pause_and_save"
                         | "local_project_file_resolve"
                 )
