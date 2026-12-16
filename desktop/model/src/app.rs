@@ -2610,6 +2610,14 @@ impl AppModel {
             } => {
                 let was_signed_in = self.account.signed_in().is_some();
                 self.account.answered(generation, read, failed);
+                // The filter names a team of the sign-in. After a sign-out, or once the person
+                // is no longer in that team, it would hide every row under a header that names
+                // no team: show everything again.
+                if let WorkspaceFilter::Team(team) = &self.workspace_filter
+                    && self.account.lacks_team(team)
+                {
+                    self.workspace_filter = WorkspaceFilter::All;
+                }
                 if self.account.signed_in().is_some() {
                     if self.connection.may_write() {
                         let now = self.now;

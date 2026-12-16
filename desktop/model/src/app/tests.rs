@@ -1887,3 +1887,66 @@ fn what_was_asked_before_the_core_first_answered_is_sent_once() {
     assert_eq!(asks_ending(&out, "/local/plans"), 1);
     assert_eq!(m.pending(), asks(&out).len());
 }
+
+/// Reads the account with `read` as the command's answer.
+fn account_read(m: &mut AppModel, read: api::local::AccountAnswer) {
+    let mut out = Vec::new();
+    m.read_account(&mut out);
+    let [Out::ReadAccount { generation }] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    m.update(Msg::AccountRead {
+        generation: *generation,
+        read: Ok(read),
+        failed: None,
+    });
+}
+
+#[test]
+fn the_team_filter_ends_with_the_sign_in() {
+    let me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    let team = me.teams[0].id.clone();
+    let signed_in = || api::local::AccountAnswer::SignedIn {
+        server: "https://sync.example.com".into(),
+        me: me.clone(),
+    };
+    let mut m = connected(&[("working", "a")]);
+    account_read(&mut m, signed_in());
+    m.update(Msg::SelectTeam(Some(team.clone())));
+    assert_eq!(m.shell_props().active_team_name, "Acme");
+
+    // The server didn't answer: nothing is known, the filter stays.
+    account_read(
+        &mut m,
+        api::local::AccountAnswer::NoAnswer {
+            server: "https://sync.example.com".into(),
+            why: "timed out".into(),
+        },
+    );
+    assert_eq!(m.workspace_filter, WorkspaceFilter::Team(team.clone()));
+
+    // Signed out: the header names no team, so the list isn't cut to one either.
+    account_read(&mut m, api::local::AccountAnswer::SignedOut);
+    assert_eq!(m.workspace_filter, WorkspaceFilter::All);
+    assert_eq!(m.shell_props().active_team_name, "Local workspace");
+    assert_eq!(m.filtered_rows().len(), m.rows().len());
+
+    // Signed in again but no longer in the team that was picked: the same.
+    account_read(&mut m, signed_in());
+    m.update(Msg::SelectTeam(Some(team.clone())));
+    let mut without = me.clone();
+    without.teams.clear();
+    account_read(
+        &mut m,
+        api::local::AccountAnswer::SignedIn {
+            server: "https://sync.example.com".into(),
+            me: without,
+        },
+    );
+    assert_eq!(m.workspace_filter, WorkspaceFilter::All);
+
+    // "Local only" is no team's filter: it stays through a sign-out.
+    m.update(Msg::SelectLocalWorkspace);
+    account_read(&mut m, api::local::AccountAnswer::SignedOut);
+    assert_eq!(m.workspace_filter, WorkspaceFilter::LocalOnly);
+}

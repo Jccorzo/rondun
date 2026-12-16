@@ -76,6 +76,24 @@ impl Account {
         }
     }
 
+    /// Whether the last read says for sure that `team` isn't one of this sign-in's teams: signed
+    /// out, the token refused, or signed in without it. Not known while a read or a change is
+    /// in flight, or when the server didn't answer.
+    pub fn lacks_team(&self, team: &api::TeamId) -> bool {
+        if self.wait != Wait::None {
+            return false;
+        }
+        match &self.last {
+            Last::Read(AccountAnswer::SignedIn { me, .. }) => {
+                !me.teams.iter().any(|t| &t.id == team)
+            }
+            Last::Read(AccountAnswer::SignedOut | AccountAnswer::Refused { .. }) => true,
+            Last::Unknown | Last::Unreadable(_) | Last::Read(AccountAnswer::NoAnswer { .. }) => {
+                false
+            }
+        }
+    }
+
     /// Read again, unless a change is in flight (its end reads anyway). Returns whether to ask.
     pub fn read(&mut self, generation: u64) -> bool {
         if self.changing() {
