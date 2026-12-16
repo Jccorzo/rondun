@@ -30,7 +30,11 @@ made on another computer (Use the copy, Keep the file, Keep both), and `now-keep
 Keep mine held for its undo ("Keeping your version of notes/rollout.md · Undo").
 `now-keys-down-*.png` is the selection moved with the arrow keys to a card that started below
 the window: the list scrolled it into view. `files-sharing-*.png` is "Share with Acme" pressed on
-Projects: held for its undo, with the same line as on Sessions. `now-changed-*.png` is the selected
+Projects: held for its undo, with the same line as on Sessions. `files-share-refused-*.png` is the
+offer to share once the team refused the last share: the line "Not shared: the team refused it."
+with the team's words. `settings-share-refused-*.png` is Settings, Repositories for a person in
+five teams: each repository only on this computer offers every team, the buttons wrap, and the
+one whose join was refused says why under them. `now-changed-*.png` is the selected
 session's files in a wide window: "+31 −4" beside each file the newest checkpoint counted, a
 binary file and a file only the checkpoint lists, and the line that says the counts are the
 lines not committed yet at that checkpoint. `now-changed-plain-*.png` is the same pane for a

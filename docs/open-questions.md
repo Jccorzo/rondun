@@ -128,6 +128,12 @@ C7. **The copy is the whole board.** When the feed has events, the core reads `G
     and saves it whole, with the feed number. Reading only the changed things is left for later.
 C8. **Cancelling a join.** `joining → machine` needs "records already sent are withdrawn", and
     no route withdraws them, so cancelling isn't built. A join that can't finish stays `joining`.
+    *Changed 2026-12-16:* a join row the team refuses cancels the join in the same write
+    (`store` `outbox::settle`, `CancelJoin`, `WHERE home = 'joining'`): the repository is on
+    this machine again, every row of it that still waited is refused with the same answer (so
+    none goes out under this machine's ids), and the refusal is shown on the repository until
+    the next join (`LocalRepository::refused`). A person still cannot cancel a join that waits
+    for an answer; nothing had been accepted by then, so nothing needs withdrawing.
 C9. **Words the core answers with that `rules` doesn't list.** The socket answers `503` with
     code `no_answer` when the team server didn't answer, and `500` with `local_store` when the
     store failed (busy, a broken file). Both are `OpenWord::Unknown` today; `rules::Code` could
@@ -1177,6 +1183,16 @@ sign-out keeps sending until restart; `read_line` inside `select!` in `socket.rs
 partly read line; the fallback checkpoint of Continue has no transcript path; the scan and the
 hook key a repository differently (canonical path, worktrees); path parameters in `mcp.rs` are
 not percent-encoded.
+*Built 2026-12-16 (sign-in):* the running core reads the stored sign-in again every minute
+(`run::SIGN_IN_READ_EVERY`, on the core's clock) and after any 401 (a round, a pass over files,
+or a request the socket forwards). Another address or token replaces the server in use; a
+sign-out stops sending at the next read. A sign-out, or a sign-in with another token, empties
+the teams kept on this machine (`Local::forget_person`). Each socket connection now asks the
+core for the server at every request, so the app's open connection follows too. Kept per
+person and not emptied: the copies of team boards (`team_copies`) and the repositories' and
+projects' team ids, which belong to the repositories and are cleared when one leaves its team.
+A sign-in as another person who is not in that team gets 403 `not_member` at the next round
+and the repository leaves the team then. The other points of BG6 are still open.
 
 BG7. **Setup and install, not checked:** the cloud install script doesn't check the
 signature of what it downloads; `scripts/install.sh` can install an older version when the
@@ -1377,6 +1393,20 @@ SE15. **Open: the limit's reset on the card.** The line and the button use the a
     (within 5 minutes of it), so a reset that passed while the app was closed shows only on the
     card. Should a teammate's stopped card say it too, and should the notification wait for the
     card to be put aside first?
+
+SE16. **Decided: joining and sharing say why they were refused (2026-12-16).** A join to a
+    team refuses a repository that is in, joining or leaving another team
+    (`rules::repository::join_ask`, `wrong_state`, "This repository is in another team. Make it
+    local only first, then share it with this team."); the same team again answers as the first
+    time. A repository can be in one team only; moving it is leave, then join. A share of a
+    project is refused for every answer that will not change on a retry (each 4xx but 408, 425
+    and 429, and 403 `not_member`), not only `name_taken` and `not_allowed`; no answer, a 5xx,
+    401 and 426 wait. The refusal is kept (`projects.share_refused`, store version 19) and said
+    in one line where the share was offered: "Not shared: the team refused it. <the team's
+    words>" (`rules::repository::refused_line`), on the share offer of Projects and Sessions,
+    and on the repository's row in Projects and Settings. Every team the person is in is
+    offered there, not only the first two. Open: the line stays until the next share or join;
+    should it have its own dismiss?
 
 SE8. **Appearance.** The app follows the system's light or dark when its window opens, as
     before. Settings still has System / Light / Dark, which changes the open window but is not
