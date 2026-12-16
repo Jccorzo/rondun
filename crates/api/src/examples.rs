@@ -768,7 +768,7 @@ fn me() -> MeAnswer {
     MeAnswer {
         server_time: NOW,
         person: ana(),
-        teams: vec![workspace(), team()],
+        teams: vec![team(), workspace()],
         cloud: Some(cloud(rules::people::CloudAccess::Trial)),
     }
 }
