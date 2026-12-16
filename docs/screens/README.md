@@ -19,6 +19,12 @@ filtered to Ben's sessions from his name under "Agents now"; `now-pill-dark.png`
 pill; `now-their-turn-dark.png` Their turn, a teammate's sessions that wait for their own person
 or that Ana may not take over; `now-cards-*.png` every kind of card (stopped, take over, plan to approve, two versions,
 share offer); and `now-wide-dark.png` a wide window, with the selected session beside the list.
+`now-aside-light.png` is Sessions after Clear on a your-turn card: the card left the list and
+the counts, "1 put aside · Show" ends the list and the line at the bottom offers Undo;
+`now-aside-shown-dark.png` the cards put aside shown again, with Bring back;
+`now-sharing-dark.png` "Share with Acme" held for its undo ("Sharing brand with Acme · Undo");
+and `now-keys-light.png` a project file's card selected with the arrow keys, its buttons showing
+their number keys. The selected card shows its keys in the other `now-*` pictures too.
 The other pictures were drawn before the darker theme and "Agents now", and show the older
 colours until they are drawn again.
 
