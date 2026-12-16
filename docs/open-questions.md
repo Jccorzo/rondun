@@ -1360,6 +1360,24 @@ SE13. **Open: which files the selected pane lists, and their counts.** The pane 
     the checkpoint started from, so a file the session committed has none. Should the pane
     list only what the session edited? The times use the app's 24-hour clock, as elsewhere.
 
+SE14. **Open: the words a tool uses for a limit's reset are not confirmed.** rondun reads the
+    reset time from the words of the stop event (`rules::stop::reset_at`): a clock time ("resets
+    6pm (Europe/Madrid)", "try again at Dec 17th, 2026 6:00 PM") or a length ("Try again in 3
+    hours", "reset after 2h"). None of these was seen on a real limit for any tool: the Grok and
+    Antigravity samples were captured on other errors, and the Codex sample is made up. When a
+    tool next stops on a real usage limit, save its payload as a sample under
+    `crates/testkit/hooks/<tool>/` and check the time is read. Choices made meanwhile: a zone
+    name in brackets other than UTC or GMT is read as the person's own zone; a time more than 8
+    days ahead is ignored; only the time is stored, never the words.
+
+SE15. **Open: the limit's reset on the card.** The line and the button use the app's 24-hour
+    clock ("The limit resets at 18:00.", "Wait until 18:00"), with "tomorrow" or the day when
+    the reset is not today. The line is on the person's own stopped card only. The system
+    notification "<tool>: the limit has reset" is sent only when the app sees the time come
+    (within 5 minutes of it), so a reset that passed while the app was closed shows only on the
+    card. Should a teammate's stopped card say it too, and should the notification wait for the
+    card to be put aside first?
+
 SE8. **Appearance.** The app follows the system's light or dark when its window opens, as
     before. Settings still has System / Light / Dark, which changes the open window but is not
     saved between runs (the core's settings have no field for it); that is as it was.
