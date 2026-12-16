@@ -648,6 +648,10 @@ fn first_open_is_read_from_the_core() {
     );
     m.welcome_if_first_open();
     assert_eq!(m.screen, Screen::Welcome);
+    m.update(Msg::Show {
+        section: Section::Tools,
+        now: T0,
+    });
     let out = m.update(Msg::LookForTools { now: T0 });
     assert_eq!(m.screen, Screen::Section(Section::Tools));
     assert_eq!(asks(&out).len(), 1);
@@ -902,6 +906,24 @@ fn cancel_continue_closes_picking_and_back_remembers_history() {
     ));
     m.update(Msg::Back);
     assert_eq!(m.screen, Screen::Section(Section::History));
+}
+
+#[test]
+fn look_again_in_the_first_steps_reads_the_tools_and_stays_there() {
+    let mut m = AppModel::new(Offset(0));
+    m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    m.screen = Screen::Welcome;
+    let out = m.update(Msg::LookForTools { now: T0 });
+    assert_eq!(m.screen, Screen::Welcome);
+    ask_for(&out, "/local/tools");
+    // From any other screen it shows Providers.
+    m.screen = Screen::Section(Section::Now);
+    m.update(Msg::LookForTools { now: T0 });
+    assert_eq!(m.screen, Screen::Section(Section::Tools));
 }
 
 #[test]

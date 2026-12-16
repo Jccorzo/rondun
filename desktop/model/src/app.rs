@@ -1978,8 +1978,12 @@ impl AppModel {
                 }
             }
             Msg::LookForTools { now } => {
-                self.onboarding_return = false;
-                self.screen = Screen::Section(Section::Tools);
+                // "Look again" in the first steps reads the tools and stays there; anywhere
+                // else it shows Providers.
+                if self.screen != Screen::Welcome {
+                    self.onboarding_return = false;
+                    self.screen = Screen::Section(Section::Tools);
+                }
                 self.read_tools(&mut out, now);
             }
             Msg::Show { section, now } => {

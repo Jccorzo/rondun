@@ -456,6 +456,10 @@ pub fn welcome() -> Scene {
 pub fn tools_found() -> Scene {
     let mut s = welcome();
     let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Tools,
+        now,
+    });
     s.send(Msg::LookForTools { now });
     s
 }
@@ -473,6 +477,10 @@ pub fn tools_all_found() -> Scene {
     }
     let mut s = s;
     let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Tools,
+        now,
+    });
     s.send(Msg::LookForTools { now });
     s
 }
