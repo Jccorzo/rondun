@@ -1134,3 +1134,72 @@ title from its first words. The adapters could tell such prompts apart and give 
 PL8. **The private server pins an older contract.** The changes to `rules` and `api` made here
 (the list of plans, `check_path` refusing `.git`, and the others whose messages say `Shared:`)
 reach the server at its next `cargo xtask contract-bump`.
+
+## Bugs found by review and left open (2026-12-16)
+
+A review of the code found these. The ones marked "seen" were checked against the code; the
+others are a reviewer's reading and were not checked. None is fixed.
+
+BG1. **Moving a team repository to another project is undone (seen).**
+`local-core/src/files/views.rs` `repository_project` changes only this machine's store. For a
+repository in a team the next refresh reads the server's project, moves the repository back and
+leaves the target project, which removes its files from this machine. Either the local route
+sends `repository_project_set` to the server (only an admin may, by the rules) or it refuses
+for a team repository. The store's message for a detached repository tells people to "move to
+another project", so refusing needs new words there. The owner decides which.
+
+BG2. **Which `.env` values are secrets (seen).** `checkpoint/src/redact.rs` takes every value of
+six characters or more in any `.env*` file as a secret, `.env.example` included. A changed file
+that holds `localhost` or `development` is then left out of the checkpoint. One narrow rule:
+don't read values from example, sample and template files, or from files git tracks.
+
+BG3. **A folder git can't read stops the checkpoint (seen).** `checkpoint/src/capture.rs` runs
+`git add -A`, which fails on one unreadable path. `--ignore-errors` still exits non-zero, and
+the skipped file would have to be listed as left out, or restore reads it as drift.
+
+BG4. **Checkpoint, not checked:** files between 2 MiB and 8 MiB are bundled without the secret
+scan (`capture.rs`, `SCAN_LIMIT` and `FILE_LIMIT`); commits not pushed are bundled without the
+scan; restore reports left-out files as drift; remote tips are passed as arguments, which can
+pass the Windows limit; a file name with a newline or bytes that aren't UTF-8 shifts the scan;
+an accepted takeover records the newest checkpoint's `from_seq`, not the one handed over
+(`cli/src/cmd/hook/record.rs`).
+
+BG5. **Store, not checked:** `project_joined` saves one repository's shortcuts under every
+repository of the project; `settle_write` for a stale or refused answer doesn't handle a
+held-back row; `conflict_placed` can hit the unique index on paths; a gone row that comes back
+beside a file that differs only by case fails the unique index; a repeated `before_edit` loses
+its verdict; two cloud projects can ask for one folder.
+
+BG6. **Local core, not checked:** a team Continue that fails leaves its offer open and blocks
+the next try for 15 minutes; one checkpoint that fails to upload marks the whole sync degraded;
+the running core keeps the server and token it read at start, so a sign-in is not seen and a
+sign-out keeps sending until restart; `read_line` inside `select!` in `socket.rs` can lose a
+partly read line; the fallback checkpoint of Continue has no transcript path; the scan and the
+hook key a repository differently (canonical path, worktrees); path parameters in `mcp.rs` are
+not percent-encoded.
+
+BG7. **Setup and install, not checked:** the cloud install script doesn't check the
+signature of what it downloads; `scripts/install.sh` can install an older version when the
+unsigned "latest" file names one; a checkout with CRLF line ends isn't recognised as connected;
+a hook line that differs only in form reads as edited; a retried refresh revokes a connector's
+grant (`rules/src/connector.rs`); a plan's item number is guessed from digits in its title.
+
+BG8. **Desktop, seen, not fixed:** a new plan whose path is taken, or whose title has no Latin
+letters, shows an error written for an agent (`model/src/work.rs` `name_from` keeps ASCII
+only); the "needs you" number in the sidebar and the tray counts every team while the list is
+filtered to one; the new-plan dialog loses its text on a click outside it; the sign-in button
+of the welcome screen does nothing while the account is still being read; Continue pressed
+twice quickly can start twice; moving a file and linking a repository have no busy guard.
+
+BG9. **After the reads were made to repeat on reconnect,** a request made within about 50 ms of
+the connection coming back can be sent twice. Reads are safe. The one write without a guard of
+its own is `takeover_cancel`.
+
+BG10. **Tests that fail now and then under `cargo test` with threads** and pass alone or under
+nextest: cli `files_alone` and `hook the_hook_fails_open`, checkpoint `shelf::tests::*`,
+local-core `transfer` (a file lock answers "Busy").
+
+BG11. **The private server needs the new `rules`.** Until its contract is bumped it still takes
+`.git/...` paths (this client now skips them), refuses a claimed path with two dots inside a
+name such as `app/[...slug]/page.tsx`, and puts the conflict copy of a deep personal file at
+the project's top. The store's schema is now version 15.
