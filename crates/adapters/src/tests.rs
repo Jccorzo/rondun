@@ -181,6 +181,39 @@ fn grok_runs_one_edit_three_ways_and_they_are_one_event() {
     assert_ne!(post.repeat_key(), keys[0]);
 }
 
+/// A turn can end more than once (a stop hook sends the agent back to work) and can edit many
+/// files: only the prompt is told apart by the turn's id. With the turn's id as every event's
+/// key, the second stop of a turn was dropped as a repeat and the session stayed "working".
+#[test]
+fn only_a_prompt_is_one_event_per_turn() {
+    for n in [
+        "claude-code/stop",
+        "claude-code/session-end",
+        "codex/stop",
+        "codex/post-model-request-rate-limited",
+        "cursor/after-file-edit",
+        "cursor/stop-completed",
+        "cursor/stop-error",
+        "cursor/session-end",
+    ] {
+        let Parsed::Event(ev) = parse_sample(&sample(n)) else {
+            panic!("{n}")
+        };
+        assert!(ev.turn.is_some(), "{n} names its turn");
+        assert_eq!(ev.repeat_key(), None, "{n}");
+    }
+    for n in [
+        "claude-code/user-prompt-submit",
+        "codex/user-prompt-submit",
+        "cursor/before-submit-prompt",
+    ] {
+        let Parsed::Event(ev) = parse_sample(&sample(n)) else {
+            panic!("{n}")
+        };
+        assert!(ev.repeat_key().is_some(), "{n}");
+    }
+}
+
 /// `CLAUDECODE` leaks from a Claude Code session into every program it starts: an agy started
 /// from one is still agy.
 #[test]

@@ -109,8 +109,16 @@ impl Event {
     /// What makes two deliveries of one event the same: Grok Build's terminal may run our hook
     /// from two files for one event. `None` when the event has no id to tell repeats by; those
     /// events are safe to apply twice (a start returns the same session, an end ends it once).
+    ///
+    /// The turn's id tells only prompts apart. A turn can stop more than once (a stop hook sends
+    /// the agent back to work), fail and then end, and edit many files: with the turn's id as
+    /// their key, every one after the first would be dropped as a repeat.
     pub fn repeat_key(&self) -> Option<String> {
-        let id = self.tool_call.as_deref().or(self.turn.as_deref())?;
+        let turn = self
+            .turn
+            .as_deref()
+            .filter(|_| self.event == HookEvent::Prompt);
+        let id = self.tool_call.as_deref().or(turn)?;
         Some(format!(
             "{}:{}:{}:{}",
             self.agent.as_str(),

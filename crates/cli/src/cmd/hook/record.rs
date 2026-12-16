@@ -631,6 +631,27 @@ mod tests {
         );
     }
 
+    /// A stop hook can send the agent back to work, so one turn stops twice: the second stop
+    /// counts too, and the session doesn't stay "working".
+    #[test]
+    fn the_second_stop_of_one_turn_counts() {
+        let mut store = store::Store::open_in_memory().unwrap();
+        let mut seq = T0;
+        let mut last = None;
+        for n in [
+            "claude-code/session-start",
+            "claude-code/user-prompt-submit",
+            "claude-code/stop",
+            "claude-code/pre-tool-use-edit",
+            "claude-code/stop",
+        ] {
+            let a = apply(&mut store, n, Some("one"), &mut seq);
+            assert_eq!(a.outcome, store::EventOutcome::Applied, "{n}");
+            last = a.session;
+        }
+        assert_eq!(last.unwrap().state, rules::session::SessionState::Idle);
+    }
+
     /// Every tool's saved events, in the order a session sends them, make one session each.
     #[test]
     fn each_tool_makes_one_session_from_its_events() {
