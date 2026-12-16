@@ -588,6 +588,10 @@ pub(crate) fn apply(tx: &Transaction<'_>, e: &Event, now: Millis) -> Result<Even
     })
 }
 
+/// The work item of a session that holds none: the item it held last, when that claim ended
+/// only because its lease ran out ([`claims::lapsed_item`]) and the item is still free, else a
+/// new item. The sweep that ends lapsed claims only tidies, so a session it tidied goes on with
+/// its item as one it didn't.
 fn create_local_work_item(
     tx: &Transaction<'_>,
     repo: &repositories::RepositoryRow,
@@ -599,6 +603,16 @@ fn create_local_work_item(
     let s = get(tx, session_id)?;
     if !s.state.is_open() {
         return Err(Refusal::new(Code::SessionOver).into());
+    }
+    if s.status.may_write()
+        && let Some(item) = claims::lapsed_item(tx, session_id)?
+    {
+        match claims::take(tx, &item, session_id, None, Surface::Agent, now) {
+            Ok(_) => return Ok(item),
+            // Closed or taken meanwhile: this work gets an item of its own.
+            Err(crate::StoreError::Refused(_)) => {}
+            Err(e) => return Err(e),
+        }
     }
     let title = s
         .title
@@ -859,6 +873,72 @@ pub(crate) mod tests {
         let row = s.item(&item, T0).unwrap();
         assert_eq!(row.holder, None);
         assert_eq!(row.status, rules::item::ItemStatus::Ready);
+    }
+
+    /// A claim whose lease ran out is ended by the sweep, which only tidies. The session's next
+    /// edit goes on with the same item; it got a second item for the same work.
+    #[test]
+    fn a_session_whose_claim_was_swept_goes_on_with_its_item() {
+        let items = |s: &mut Store| -> i64 {
+            s.conn()
+                .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
+                .unwrap()
+        };
+        let edit = |s: &mut Store, conversation: &str, seq: i64, now: Millis| {
+            let mut e = event(HookEvent::AfterTools, seq);
+            e.external_id = conversation.into();
+            e.at = now.0;
+            e.paths = vec!["src/main.rs".into()];
+            s.apply_event(&e, now).unwrap()
+        };
+        let mut s = store();
+        let first = edit(&mut s, "conv-1", 1, T0);
+        let item = first.item.expect("an item");
+        let me = first.session.unwrap().id;
+        let later = T0 + Millis::hours(30);
+        assert_eq!(s.sweep_claims(later).unwrap(), 1);
+        let again = edit(&mut s, "conv-1", 2, later);
+        assert_eq!(again.item.as_deref(), Some(item.as_str()));
+        assert_eq!(items(&mut s), 1);
+        assert_eq!(
+            s.item(&item, later).unwrap().holder.as_deref(),
+            Some(me.as_str())
+        );
+
+        // Swept again, and another session took the item meanwhile: this work gets a new item.
+        let much_later = later + Millis::hours(30);
+        assert_eq!(s.sweep_claims(much_later).unwrap(), 1);
+        let other = edit(&mut s, "conv-2", 3, much_later);
+        let other_item = other.item.expect("the other session's own item");
+        s.release(
+            &other.session.unwrap().id,
+            rules::actions::Surface::Agent,
+            much_later,
+        )
+        .unwrap();
+        let theirs = {
+            let mut e = event(HookEvent::Start, 4);
+            e.external_id = "conv-3".into();
+            e.at = much_later.0;
+            s.apply_event(&e, much_later).unwrap().session.unwrap().id
+        };
+        s.claim(
+            &item,
+            &theirs,
+            None,
+            rules::actions::Surface::Agent,
+            much_later,
+        )
+        .unwrap();
+        let mine = edit(&mut s, "conv-1", 5, much_later);
+        let new_item = mine.item.expect("a new item");
+        assert!(new_item != item && new_item != other_item);
+
+        // A claim the session released is not taken again by itself.
+        s.release(&me, rules::actions::Surface::Agent, much_later)
+            .unwrap();
+        let after_release = edit(&mut s, "conv-1", 6, much_later);
+        assert_ne!(after_release.item.as_deref(), Some(new_item.as_str()));
     }
 
     #[test]

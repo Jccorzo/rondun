@@ -90,6 +90,24 @@ pub(crate) fn held_item(tx: &Transaction<'_>, session: &str) -> Result<Option<St
         .optional()?)
 }
 
+/// The item of the session's newest claim, when that claim ended only because its lease ran
+/// out. `None` when the session never held an item, or released its last one, or lost it to a
+/// takeover.
+pub(crate) fn lapsed_item(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    let last: Option<(String, String)> = tx
+        .query_row(
+            "SELECT item_id, state FROM claims WHERE session_id = ?1
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match last {
+        Some((item, state)) if word::<ClaimState>(&state)? == ClaimState::Expired => Some(item),
+        _ => None,
+    })
+}
+
 /// Renews the session's held claim: a renewal never shortens a lease. Works late, too, as long
 /// as nobody took the item (`WHERE session_id = ? AND state = 'held'`).
 pub(crate) fn renew(
