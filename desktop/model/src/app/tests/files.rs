@@ -66,6 +66,24 @@ fn files_props(m: &AppModel) -> crate::files::FilesProps {
     m.files_props(T0)
 }
 
+/// The status bar says "Synced" only when a project is in a team and nothing stopped.
+#[test]
+fn the_status_bar_never_says_synced_when_nothing_is_sent() {
+    let mut team = project("p1", "storefront", &[REPO], "ok");
+    team["team"] = "t1".into();
+    let m = with_projects(&[], std::slice::from_ref(&team));
+    assert_eq!(m.shell_props().files_status, "Synced");
+
+    let mut local = project("p2", "notes", &[], "ok");
+    local["team"] = Value::Null;
+    let m = with_projects(&[], &[local]);
+    assert_eq!(m.shell_props().files_status, "Local");
+
+    team["stopped"] = json!({"code": "over_limit", "message": "the team is over its limit"});
+    let m = with_projects(&[], &[team]);
+    assert_eq!(m.shell_props().files_status, "Sync stopped");
+}
+
 #[test]
 fn by_project_groups_by_the_projects_name() {
     let mut m = with_projects(

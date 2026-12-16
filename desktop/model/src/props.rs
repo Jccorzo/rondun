@@ -17,7 +17,7 @@ use crate::app::{
 };
 use crate::clock::{hh_mm, when};
 use crate::connection::Connection;
-use crate::files::FilesViewMode;
+use crate::files::{FilesViewMode, NeedKind};
 use crate::load::{Load, Look};
 use crate::now::{Group, Order, Row, history_rows, now_rows};
 use crate::review::{Review, apply_label};
@@ -1568,7 +1568,22 @@ impl AppModel {
                 },
                 Tone::Warn,
             )
-        } else if self.files.views().is_empty() {
+        } else if self
+            .files
+            .needs()
+            .iter()
+            .any(|n| n.kind == NeedKind::Stopped)
+        {
+            ("Sync stopped".into(), Tone::Stop)
+        } else if self
+            .files
+            .needs()
+            .iter()
+            .any(|n| n.kind == NeedKind::Refused)
+        {
+            ("Some files not sent".into(), Tone::Stop)
+        } else if self.files.views().iter().all(|v| v.team.is_none()) {
+            // Nothing here is in a team, so nothing is sent anywhere.
             ("Local".into(), Tone::Off)
         } else {
             ("Synced".into(), Tone::Ok)
