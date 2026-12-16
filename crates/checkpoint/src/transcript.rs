@@ -184,12 +184,28 @@ fn short_input(input: &Value) -> String {
     let text = ["command", "cmd", "file_path", "path", "pattern", "url"]
         .iter()
         .find_map(|k| input.get(*k).and_then(Value::as_str).map(str::to_owned))
-        .unwrap_or_else(|| input.to_string());
+        .unwrap_or_else(|| plain(input));
     let one_line = text.lines().next().unwrap_or("").to_owned();
     if one_line.chars().count() > 200 {
         one_line.chars().take(200).collect::<String>() + "…"
     } else {
         one_line
+    }
+}
+
+/// A tool's input as plain text: each text as it is, a name before its value. Never JSON text,
+/// whose escapes (`\\`, `\"`, `\n`) hide a secret or a home folder from the redaction that
+/// reads this line later.
+fn plain(input: &Value) -> String {
+    match input {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items.iter().map(plain).collect::<Vec<_>>().join(", "),
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| format!("{k}={}", plain(v)))
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => other.to_string(),
     }
 }
 
@@ -750,6 +766,36 @@ mod tests {
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The last action of a tool this crate doesn't know was its input as JSON text, where a
+    /// Windows home folder has doubled backslashes and a quoted password has `\"` around it:
+    /// the redaction of the facts found neither.
+    #[test]
+    fn the_last_action_of_an_unknown_tool_is_plain_text_the_redaction_can_read() {
+        use crate::redact::{Redactor, fake};
+        let dir = crate::testutil::TempDir::new("transcript-last-action");
+        let value = fake::env_value();
+        let file = dir.path().join("c.jsonl");
+        let text = lines(&[json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"a","name":"NotebookRun","input":{
+                "notebook": r"C:\Users\someone\notes.ipynb",
+                "cell": format!("password = \"{value}\""),
+                "tries": 2,
+            }},
+        ]}})]);
+        std::fs::write(&file, text).unwrap();
+        let t = read(Agent::ClaudeCode, &file).unwrap();
+        let (what, _) = t.last_action().unwrap();
+        assert!(what.contains(r"C:\Users\someone\notes.ipynb"), "{what}");
+        assert!(what.contains("tries=2"), "{what}");
+        let mut r = Redactor::new();
+        r.set_home(r"C:\Users\someone");
+        r.add_value(&value, "value from .env");
+        let (clean, _) = r.redact(&what);
+        assert!(!clean.contains("someone"), "{clean}");
+        assert!(!clean.contains(&value), "{clean}");
+        assert!(clean.contains(r"notebook=~\notes.ipynb"), "{clean}");
     }
 
     /// The conversation was redacted as JSON text: a secret after a line break (`\n` in JSON)
