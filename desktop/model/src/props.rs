@@ -758,7 +758,8 @@ pub struct RowProps {
     pub style: StateStyle,
     /// "for 12 min".
     pub since: String,
-    /// Compact time such as "12m" or "14:05".
+    /// A live row: how long since its last event, "12m" or "2h 5m". An ended row: when it
+    /// ended, "14:05" today and "2026-12-12 14:05" on another day.
     pub short_time: String,
     /// "last event 14:05".
     pub when: String,
@@ -783,12 +784,10 @@ pub struct RowProps {
 
 fn short_time_label(r: &Row, now: Millis, offset: crate::clock::Offset) -> String {
     if r.group == Group::Ended {
-        hh_mm(r.ended_at.unwrap_or(r.last_event_at), offset)
+        // History keeps 14 days: a time alone doesn't say which day.
+        when(r.ended_at.unwrap_or(r.last_event_at), now, offset)
     } else {
-        r.since(now)
-            .replace(" min", "m")
-            .replace(" hr", "h")
-            .replace(" s", "s")
+        r.short_since(now)
     }
 }
 

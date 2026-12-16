@@ -109,6 +109,11 @@ impl Row {
         length(now - self.last_event_at)
     }
 
+    /// "12m": [`Row::since`] for the row's narrow column.
+    pub fn short_since(&self, now: Millis) -> String {
+        crate::clock::short_length(now - self.last_event_at)
+    }
+
     /// True when the core allows taking over this session's item right now (`Action::TakeOver`),
     /// or when the session is stopped and ready for one-click local handover (which creates a
     /// local work item if the session didn't record an edit-path hook yet).

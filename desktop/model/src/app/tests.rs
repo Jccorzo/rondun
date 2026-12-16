@@ -1989,3 +1989,31 @@ fn a_board_that_never_answered_doesnt_hide_the_other_boards_rows() {
     m.boards.insert(first, Load::Idle.request(902, later));
     assert!(m.now_props(later).look.loading);
 }
+
+#[test]
+fn a_rows_short_time_has_hours_and_days_and_an_ended_row_its_date() {
+    let m = connected(&[("working", "live"), ("ended", "done")]);
+    let last = m
+        .rows()
+        .into_iter()
+        .find(|r| r.session.as_str() == "live")
+        .unwrap()
+        .last_event_at;
+    let short = |after: Millis| {
+        m.now_props(last + after)
+            .groups
+            .into_iter()
+            .flat_map(|g| g.rows)
+            .find(|r| r.id == "live")
+            .expect("the live row")
+            .short_time
+    };
+    assert_eq!(short(Millis(40_000)), "40s");
+    assert_eq!(short(Millis::minutes(12)), "12m");
+    assert_eq!(short(Millis::hours(2) + Millis::minutes(5)), "2h 5m");
+    assert_eq!(short(Millis::hours(50)), "2d 2h");
+    // The example ended at 11:59 on 2026-12-13.
+    let ended = |now: Millis| m.history_props(now).rows[0].short_time.clone();
+    assert_eq!(ended(T0), "11:59");
+    assert_eq!(ended(T0 + Millis::hours(24)), "2026-12-13 11:59");
+}
