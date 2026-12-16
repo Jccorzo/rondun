@@ -780,6 +780,10 @@ pub const PLAN_LIKE_READ_MAX: usize = 64 * 1024;
 ///
 /// Ordinary docs of the repository (`docs/api.md`, `docs/open-questions.md`) are not plan-like
 /// unless their name, heading or checklist says so.
+///
+/// It is also the one rule both sides use to tie a project file to a session's plan (the
+/// machine's store and the server's `session_plans`), so a plan-shaped file outside `plans/`
+/// counts too: add no rule of a path beside it.
 pub fn plan_like(path: &str, text: Option<&str>) -> bool {
     let Some(text) = text else {
         return false;
