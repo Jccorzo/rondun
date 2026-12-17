@@ -7,6 +7,9 @@
 //!
 //! Every ask (a read, a sign-in, a sign-out) has a generation; only the answer to the newest ask
 //! is taken, so an answer to a cancelled sign-in or an older read is dropped.
+//!
+//! The app also reads in the background ([`Account::recheck`]), when the window comes forward
+//! and every minute, so a team made on the web shows without opening Settings.
 
 use api::local::AccountAnswer;
 use api::requests::MeAnswer;
@@ -30,7 +33,13 @@ pub enum Last {
 pub enum Wait {
     #[default]
     None,
+    /// A read the person asked for, or that ends a change: its answer is shown whatever it is.
     Reading(u64),
+    /// A read nobody asked for (the window came forward, a minute passed), to pick up a team
+    /// made elsewhere. An answer that can't tell (the server didn't answer, the command
+    /// couldn't run) doesn't replace a signed-in read: the window would otherwise flash "not
+    /// signed in" and lose its teams on a blip. A person's read shows it, as before.
+    Rechecking(u64),
     /// Signing in; `code` once the server gave one.
     SigningIn {
         attempt: u64,
@@ -58,7 +67,7 @@ impl Account {
     fn waits_for(&self) -> Option<u64> {
         match &self.wait {
             Wait::None => None,
-            Wait::Reading(g) | Wait::SigningOut(g) => Some(*g),
+            Wait::Reading(g) | Wait::Rechecking(g) | Wait::SigningOut(g) => Some(*g),
             Wait::SigningIn { attempt, .. } => Some(*attempt),
         }
     }
@@ -106,6 +115,25 @@ impl Account {
         }
         self.wait = Wait::Reading(generation);
         true
+    }
+
+    /// Read again in the background, only when nothing is in flight: a read already waiting
+    /// answers soon enough, and a change reads at its end. Returns whether to ask.
+    pub fn recheck(&mut self, generation: u64) -> bool {
+        if self.wait != Wait::None {
+            return false;
+        }
+        self.wait = Wait::Rechecking(generation);
+        true
+    }
+
+    /// Whether the last read found a machine token: signed in, or signed in with the server
+    /// not answering. Only then is it worth asking the server again on the clock.
+    pub fn has_token(&self) -> bool {
+        matches!(
+            self.last,
+            Last::Read(AccountAnswer::SignedIn { .. } | AccountAnswer::NoAnswer { .. })
+        )
     }
 
     /// Whether Sign in is offered: not signed in, or the server no longer takes the token, and
@@ -176,7 +204,8 @@ impl Account {
     }
 
     /// The app read the account after an ask. `failed`: why the change it ended didn't happen.
-    /// An answer to anything but the newest ask is dropped.
+    /// An answer to anything but the newest ask is dropped. A background read that can't tell
+    /// leaves a signed-in read as it was ([`Wait::Rechecking`]).
     pub fn answered(
         &mut self,
         generation: u64,
@@ -186,12 +215,20 @@ impl Account {
         if self.waits_for() != Some(generation) {
             return;
         }
+        let rechecking = matches!(self.wait, Wait::Rechecking(_));
+        self.wait = Wait::None;
+        let cant_tell = matches!(read, Err(_) | Ok(AccountAnswer::NoAnswer { .. }));
+        if rechecking && cant_tell && self.signed_in().is_some() {
+            return;
+        }
         self.last = match read {
             Ok(answer) => Last::Read(answer),
             Err(why) => Last::Unreadable(why),
         };
-        self.failed = failed;
-        self.wait = Wait::None;
+        // A background read ends no change, so it keeps why the last one didn't happen.
+        if !rechecking {
+            self.failed = failed;
+        }
     }
 
     /// The footer's words, after the core's: who is signed in, and whether saved work leaves
@@ -240,7 +277,7 @@ impl Account {
                 p.line = "Signing out…".into();
                 return p;
             }
-            Wait::None | Wait::Reading(_) => {}
+            Wait::None | Wait::Reading(_) | Wait::Rechecking(_) => {}
         }
         match &self.last {
             Last::Unknown => p.line = "Checking whether this computer is signed in…".into(),
@@ -515,5 +552,64 @@ mod tests {
             "nothing is offered on what couldn't be read"
         );
         assert_eq!(a.footer(), "Saved work stays on this computer.");
+    }
+
+    #[test]
+    fn a_recheck_never_stacks_and_never_runs_beside_a_change() {
+        let mut a = Account::default();
+        assert!(a.read(1));
+        assert!(!a.recheck(2), "a read is waiting");
+        a.answered(1, signed_in("Ana", &["shop"]), None);
+        assert!(a.has_token());
+        assert!(a.recheck(3));
+        assert!(!a.recheck(4), "one at a time");
+        // A read the person asks for takes over; the background answer is dropped.
+        assert!(a.read(5));
+        a.answered(3, signed_in("Ana", &[]), None);
+        assert_eq!(a.props().lines, vec!["shop · Owner".to_owned()]);
+        a.answered(5, signed_in("Ana", &["shop", "lab"]), None);
+        assert!(a.sign_out(6));
+        assert!(!a.recheck(7), "no read while signing out");
+    }
+
+    #[test]
+    fn a_recheck_that_cant_tell_keeps_the_read_and_the_reason() {
+        let mut a = Account::default();
+        a.read(1);
+        a.answered(1, signed_in("Ana", &["shop"]), None);
+        assert!(a.sign_out(2));
+        a.answered(
+            2,
+            signed_in("Ana", &["shop"]),
+            Some("the keychain refused".into()),
+        );
+        a.recheck(3);
+        a.answered(
+            3,
+            Ok(AccountAnswer::NoAnswer {
+                server: SERVER.into(),
+                why: "timed out".into(),
+            }),
+            None,
+        );
+        assert_eq!(a.props().line, "Signed in as Ana");
+        assert_eq!(a.props().failed.as_deref(), Some("the keychain refused"));
+        assert_eq!(a.wait, Wait::None);
+        // A read the person asks for shows it.
+        a.read(4);
+        a.answered(
+            4,
+            Ok(AccountAnswer::NoAnswer {
+                server: SERVER.into(),
+                why: "timed out".into(),
+            }),
+            None,
+        );
+        assert!(a.no_answer());
+        // Signed out elsewhere: a recheck shows it.
+        a.recheck(5);
+        a.answered(5, Ok(AccountAnswer::SignedOut), None);
+        assert!(!a.has_token());
+        assert_eq!(a.props().line, "Not signed in");
     }
 }
