@@ -816,9 +816,7 @@ mod tests {
         let mut b = board(&r, 1);
         b.repository.id = api::RepositoryId::new("tr");
         s.save_copy(&r.id, &b, 3, T0, T0).unwrap();
-        let read = s
-            .board(&r.id, rules::actions::Surface::App, T0)
-            .unwrap();
+        let read = s.board(&r.id, rules::actions::Surface::App, T0).unwrap();
         assert_eq!(read.repository.id.as_str(), r.id);
         assert!(read.as_of.is_some(), "the copy, not this machine's records");
         // The copy itself keeps what the team sent.
