@@ -1501,7 +1501,7 @@ CW13. **Built (desktop): a team whose cloud ended, and the first run's workspace
     `cloud` and signed in picks the person's own workspace; `machine` or signed out picks
     "Local only". Until the person picks a workspace by hand, a change of `new_repositories`
     moves it too; after that their pick stays.
-CW14. **Open: what a move "from now on" counts as past.** An open session with no event for 7
+CW14. **Decided by the owner, 2026-12-17 (7 days stays): what a move "from now on" counts as past.** An open session with no event for 7
     days at the move counts as past and stays private to its person
     (`rules::moves::PAST_AFTER_QUIET`, `long_quiet`). Nothing is ever unstamped, so such a
     session stays private even if it wakes up later. Rows that reach the server late, through
