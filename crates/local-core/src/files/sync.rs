@@ -857,6 +857,12 @@ impl Pass<'_> {
         // A project stopped `quota_full` still sends its deletes: a delete needs no room and is
         // how a person makes some. Only its writes wait for the hourly try.
         let writes_go = !quota_stopped(p) || due(&STOPPED_TRIES, &p.id, Millis::HOUR);
+        if writes_go {
+            // The writes a full project refused wait again: a refusal for room is not the
+            // file's. At the hourly try the first write sent finds out whether there is room
+            // now; a refusal stops the pass, so the others go on waiting, not refused.
+            self.store.rearm_quota_refused(&p.id)?;
+        }
         let mut todo: Vec<FileRow> = self
             .store
             .files(&p.id)?
@@ -986,9 +992,13 @@ impl Pass<'_> {
                 )?;
                 self.report.sent += 1;
                 // A delete is taken even by a full project, so it says nothing about room for
-                // writes: a `quota_full` stop ends only with a write stored. (Trying a write
-                // after each delete would settle one more write as refused each time.)
-                if p.stopped.is_some() && !(quota_stopped(p) && write.sha256.is_none()) {
+                // writes: a `quota_full` stop ends only with a write stored, and then the writes
+                // it refused are sent again.
+                if quota_stopped(p) {
+                    if write.sha256.is_some() {
+                        self.store.end_quota_stop(&p.id)?;
+                    }
+                } else if p.stopped.is_some() {
                     self.store.set_stopped(&p.id, None)?;
                 }
             }
@@ -1021,6 +1031,7 @@ impl Pass<'_> {
                 self.store
                     .reissue_file(&write.file_id, &uuid::Uuid::new_v4().to_string())?;
             }
+            // Refused for now, not for good: the stop's end sends it again.
             Sent::QuotaFull(body) => {
                 self.store.settle_write(
                     &write.write_id,

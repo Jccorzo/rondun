@@ -780,6 +780,76 @@ fn settle_write(
     get(tx, &r.id)
 }
 
+fn rearm_quota_refused(tx: &Transaction<'_>, project: &str) -> Result<usize> {
+    let to = file_sync_step(FileSync::Refused, SyncMove::QuotaEnded)?;
+    Ok(tx.execute(
+        &format!(
+            "UPDATE project_files SET sync = '{}', answer = NULL
+             WHERE project_id = ?1 AND sync = '{}' AND write_id IS NULL
+               AND json_extract(answer, '$.error.code') = 'quota_full'",
+            to.as_str(),
+            FileSync::Refused.as_str()
+        ),
+        [project],
+    )?)
+}
+
+fn forget_purged(tx: &Transaction<'_>, r: &FileRow, whole: bool) -> Result<Vec<String>> {
+    let done = r.disk_sha256.is_none()
+        && !r.on_disk
+        && r.sync == FileSync::Synced
+        && r.write_id.is_none()
+        && r.head_deleted;
+    let mut freed: Vec<String> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT sha256 FROM project_file_versions WHERE file_id = ?1 AND sha256 IS NOT NULL",
+        )?;
+        stmt.query_map([&r.id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    if whole && done {
+        tx.execute(
+            "DELETE FROM project_file_versions WHERE file_id = ?1",
+            [&r.id],
+        )?;
+        tx.execute("DELETE FROM project_files WHERE id = ?1", [&r.id])?;
+    } else {
+        let keep: Vec<&str> = [
+            r.disk_sha256.as_deref(),
+            r.write_sha256.as_deref(),
+            r.base_sha256.as_deref(),
+            r.head_sha256.as_deref().filter(|_| !r.head_deleted),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        freed.retain(|sha| !keep.contains(&sha.as_str()));
+        // The newest version of each content still stood on stays, the rest goes.
+        tx.execute(
+            "DELETE FROM project_file_versions WHERE file_id = ?1 AND (sha256 IS NULL OR (
+               sha256 NOT IN (SELECT value FROM json_each(?2))))
+               AND n < (SELECT max(n) FROM project_file_versions WHERE file_id = ?1)",
+            params![r.id, serde_json::to_string(&keep)?],
+        )?;
+    }
+    freed.sort();
+    freed.dedup();
+    let mut out = Vec::new();
+    for sha in freed {
+        let used: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM project_file_versions WHERE sha256 = ?1)
+               OR EXISTS (SELECT 1 FROM project_files WHERE disk_sha256 = ?1
+                          OR base_sha256 = ?1 OR write_sha256 = ?1 OR head_sha256 = ?1)",
+            [&sha],
+            |row| row.get(0),
+        )?;
+        if !used {
+            out.push(sha);
+        }
+    }
+    Ok(out)
+}
+
 fn bad(why: &str) -> StoreError {
     Refusal::with_message(Code::BadInput, why).into()
 }
@@ -1348,6 +1418,66 @@ impl Store {
     /// history stays.
     pub fn reissue_file(&mut self, id: &str, new_id: &str) -> Result<FileRow> {
         self.write(Millis::ZERO, |tx| reissue_file(tx, id, new_id))
+    }
+
+    /// Files refused `quota_full` wait to be sent again (`SyncMove::QuotaEnded`): their refusal
+    /// was the project's full storage, not the file. Each moves only while it is still refused
+    /// for that, decided in the statement. Returns how many.
+    pub fn rearm_quota_refused(&mut self, project: &str) -> Result<usize> {
+        self.write(Millis::ZERO, |tx| rearm_quota_refused(tx, project))
+    }
+
+    /// The project's `quota_full` stop is over (a write was stored, or the person freed space):
+    /// the stop is cleared, only if it is still `quota_full`, and the files it refused wait to
+    /// be sent again, in one transaction. Returns how many files.
+    pub fn end_quota_stop(&mut self, project: &str) -> Result<usize> {
+        self.write(Millis::ZERO, |tx| {
+            tx.execute(
+                "UPDATE projects SET stopped = NULL
+                 WHERE id = ?1 AND json_extract(stopped, '$.code') = 'quota_full'",
+                [project],
+            )?;
+            rearm_quota_refused(tx, project)
+        })
+    }
+
+    /// The team server deleted for good what it held of `file` at this person's word: the whole
+    /// file (`whole`, a deleted file deleted permanently) or every version but the newest. This
+    /// machine forgets them too, so its local history can't bring back what was deleted to free
+    /// space: every version of the file's local history goes but the contents the file still
+    /// stands on (on disk, being sent, its base, the team's newest), and a file deleted, gone
+    /// from disk and with nothing to send goes whole. Returns the SHA-256 of each content
+    /// nothing points to any more, whose blob the core deletes.
+    pub fn forget_purged(&mut self, file: &str, whole: bool) -> Result<Vec<String>> {
+        self.write(Millis::ZERO, |tx| {
+            let Some(r) = query(tx, "f.id = ?1", [file])?.into_iter().next() else {
+                return Ok(Vec::new());
+            };
+            forget_purged(tx, &r, whole)
+        })
+    }
+
+    /// Every deleted file of `project` was deleted for good on the team server (`empty_deleted`,
+    /// whose answer names none): each file of this machine that is deleted, gone from disk and
+    /// has nothing to send is forgotten as by [`Store::forget_purged`]. A file deleted since the
+    /// person read the list may still be restorable on the server: only this machine's history
+    /// of it goes. Returns the contents nothing points to any more.
+    pub fn forget_deleted(&mut self, project: &str) -> Result<Vec<String>> {
+        self.write(Millis::ZERO, |tx| {
+            let rows = query(
+                tx,
+                "f.project_id = ?1 AND f.disk = 'gone' AND f.sync = 'synced'
+                 AND f.write_id IS NULL AND f.head_deleted = 1",
+                [project],
+            )?;
+            let mut freed = Vec::new();
+            for r in rows {
+                freed.extend(forget_purged(tx, &r, true)?);
+            }
+            freed.sort();
+            freed.dedup();
+            Ok(freed)
+        })
     }
 
     /// A file never sent moves to another path (the core moved it on disk), because the team

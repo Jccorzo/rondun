@@ -112,6 +112,34 @@ pub trait MachineFacts: Send + Sync {
 
     /// Replace cached teams in the local store from `GET /v0/me`.
     fn cache_teams(&self, _teams: &[TeamView]) {}
+
+    /// The team server freed space in `project` at the person's word, asked through this
+    /// socket: the project's `quota_full` stop is over, and this machine forgets what the server
+    /// deleted for good (see [`Freed`]).
+    fn space_freed(&self, _project: &str, _freed: &Freed) {}
+}
+
+/// What the team server deleted for good, as a forwarded request asked it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Freed {
+    /// `project_file_purge`: a deleted file, every version of it.
+    File(String),
+    /// `project_file_purge_versions`: a file's versions but the newest.
+    OldVersions(String),
+    /// `project_empty_deleted`: the project's deleted files (the answer names none).
+    Deleted,
+}
+
+impl Freed {
+    /// What a forwarded request answered 200 freed, if it is one of the three.
+    pub fn of(route: &str, file: Option<&str>) -> Option<Freed> {
+        match (route, file) {
+            ("project_file_purge", Some(f)) => Some(Freed::File(f.to_owned())),
+            ("project_file_purge_versions", Some(f)) => Some(Freed::OldVersions(f.to_owned())),
+            ("project_empty_deleted", _) => Some(Freed::Deleted),
+            _ => None,
+        }
+    }
 }
 
 pub fn remote_of(root_key: &str) -> Option<String> {
@@ -876,6 +904,31 @@ impl MachineFacts for StoreLocal {
         self.with(|s, now| {
             let row = store::TeamCacheRow::of_view(team, now);
             let _ = s.upsert_team(&row, now);
+        });
+    }
+
+    fn space_freed(&self, project: &str, freed: &Freed) {
+        let Some(folders) = self.files_folders().cloned() else {
+            return;
+        };
+        // Under the project's lock, so no write of this machine takes a content back between
+        // forgetting it and deleting its blob.
+        let Ok(_lock) = crate::files::lock_project(&folders, project) else {
+            return;
+        };
+        self.with(|s, _| {
+            let _ = s.end_quota_stop(project);
+            let forgotten = match freed {
+                Freed::File(f) => s.forget_purged(f, true),
+                Freed::OldVersions(f) => s.forget_purged(f, false),
+                Freed::Deleted => s.forget_deleted(project),
+            };
+            if let Ok(shas) = forgotten {
+                let blobs = crate::files::blobs::Blobs::new(&folders);
+                for sha in shas {
+                    let _ = blobs.remove(&sha);
+                }
+            }
         });
     }
 

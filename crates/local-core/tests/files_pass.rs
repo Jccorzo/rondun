@@ -1461,3 +1461,306 @@ async fn a_project_stopped_full_still_sends_its_deletes_and_its_writes_wait() {
     assert!(on_server(&fake, &project, "more.md").is_none());
     assert_eq!(quota_full(&mut m).as_deref(), Some("quota_full"));
 }
+
+/// A write refused `quota_full` is not refused for good: the refusal was the project's full
+/// storage. Once space is freed on the server, the next try sends it again and it is stored.
+#[tokio::test]
+async fn a_write_refused_for_a_full_project_is_sent_again_once_space_is_freed() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("frames/1.png", b"frame one");
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.stopped.clone()), (1, None), "{r:?}");
+
+    // The project fills up: the write is refused, and sending stops.
+    fake.fill_project(&project, rules::project_file::MAX_PROJECT_BYTES);
+    m.put("notes.md", b"a note");
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    assert_eq!(m.row("notes.md").sync, FileSync::Refused);
+
+    // Space is freed on the server. The first try after the stop sends the write again.
+    fake.fill_project(&project, 0);
+    let r = m.pass().await;
+    let r2 = m.pass().await;
+    assert!(
+        on_server(&fake, &project, "notes.md").is_some(),
+        "the write refused for a full project is sent again: {r:?} {r2:?}"
+    );
+    assert_eq!(m.row("notes.md").sync, FileSync::Synced);
+    assert_eq!(m.store.project(&m.project).unwrap().stopped, None);
+}
+
+/// While the project is still full, a try refuses one write again and leaves the others
+/// waiting: freeing nothing settles no more writes as refused.
+#[tokio::test]
+async fn a_try_on_a_full_project_refuses_one_write_and_the_rest_wait() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    fake.fill_project(&project, rules::project_file::MAX_PROJECT_BYTES);
+    m.put("a.md", b"a");
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    assert_eq!(m.row("a.md").sync, FileSync::Refused);
+    m.put("b.md", b"b");
+    // The first try after the stop.
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    let now: Vec<FileSync> = ["a.md", "b.md"].iter().map(|p| m.row(p).sync).collect();
+    assert_eq!(
+        now.iter().filter(|s| **s == FileSync::Refused).count(),
+        1,
+        "one write refused at a time: {now:?}"
+    );
+    assert!(now.contains(&FileSync::Pending), "the other waits: {now:?}");
+    assert!(
+        m.store
+            .project(&m.project)
+            .unwrap()
+            .stopped
+            .is_some_and(|s| s["code"] == "quota_full")
+    );
+}
+
+/// A file refused for anything but a full project stays refused when a full project's stop
+/// ends: only `quota_full` refusals are sent again.
+#[test]
+fn ending_a_full_stop_sends_again_only_what_it_refused() {
+    let root = std::env::temp_dir().join(format!("as-quota-{}", new_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut store = Store::open(&root.join("store.sqlite")).unwrap();
+    let p = store.create_project(&new_id(), "shop", "shop").unwrap().id;
+    let refuse = |store: &mut Store, path: &str, code: &str| {
+        let f = store
+            .record_change(
+                &store::DiskChange {
+                    project: p.clone(),
+                    path: path.into(),
+                    new_id: new_id(),
+                    content: Some(store::DiskStat {
+                        sha256: Some(sha256_hex(path.as_bytes())),
+                        size: 1,
+                        mtime_ns: 1,
+                        executable: false,
+                    }),
+                    seen: None,
+                    made_by: rules::project_file::VersionSource::Folder,
+                    session: None,
+                },
+                rules::Millis(1),
+            )
+            .unwrap();
+        let w = store.claim_write(&f.id, &new_id()).unwrap().unwrap();
+        let body: api::ErrorBody = serde_json::from_value(serde_json::json!({
+            "error": {"code": code, "message": "no"}
+        }))
+        .unwrap();
+        store
+            .settle_write(
+                &w.write_id,
+                rules::project_file::SyncMove::Refused,
+                &store::WriteAnswer::Refused(body),
+            )
+            .unwrap();
+        f.id
+    };
+    let full = refuse(&mut store, "full.md", "quota_full");
+    let big = refuse(&mut store, "big.bin", "bad_input");
+    let why = rules::Refusal::with_message(rules::Code::QuotaFull, "full");
+    store.set_stopped(&p, Some(&why)).unwrap();
+
+    assert_eq!(store.end_quota_stop(&p).unwrap(), 1);
+    assert_eq!(store.file(&full).unwrap().sync, FileSync::Pending);
+    assert_eq!(store.file(&full).unwrap().answer, None);
+    assert_eq!(store.file(&big).unwrap().sync, FileSync::Refused);
+    assert_eq!(store.project(&p).unwrap().stopped, None);
+    // Again: nothing more moves.
+    assert_eq!(store.end_quota_stop(&p).unwrap(), 0);
+
+    // Another stop isn't ended by it.
+    let other = rules::Refusal::with_message(rules::Code::LocalStore, "disk");
+    store.set_stopped(&p, Some(&other)).unwrap();
+    store.end_quota_stop(&p).unwrap();
+    assert!(store.project(&p).unwrap().stopped.is_some());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// One request through a core's socket that forwards to the team server, as the desktop app
+/// asks it; the status and the body.
+async fn through_socket(
+    m: &Machine,
+    name: &str,
+    values: &[&str],
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    use local_core::socket::{Connection, serve};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let local = std::sync::Arc::new(local_core::stored::StoreLocal::new(
+        Store::open(&m.folders.data().join(store::FILE_NAME)).unwrap(),
+        || rules::Millis(1_800_000_000_000),
+    ));
+    local.keep_files_in(m.folders.clone());
+    let routes = local_core::local_routes::LocalRoutes {
+        setup: Err("no settings files in this test".into()),
+        facts: local.clone(),
+        now: || rules::Millis(1_800_000_000_000),
+    };
+    let (_events_tx, events) = tokio::sync::broadcast::channel(1);
+    let (client, core_end) = tokio::io::duplex(1 << 20);
+    tokio::spawn(serve(
+        core_end,
+        Connection {
+            api: local,
+            server: Some(m.server.clone()),
+            source: None,
+            events,
+            now: || rules::Millis(1_800_000_000_000),
+            poke: None,
+            routes: Some(std::sync::Arc::new(routes)),
+            files: None,
+        },
+    ));
+    let (read, mut w) = tokio::io::split(client);
+    let mut r = BufReader::new(read);
+    let mut send = async |v: serde_json::Value| {
+        let mut bytes = serde_json::to_vec(&v).unwrap();
+        bytes.push(b'\n');
+        w.write_all(&bytes).await.unwrap();
+    };
+    send(serde_json::json!({"client_version": api::Version::this(), "client": "app"})).await;
+    let mut line = String::new();
+    r.read_line(&mut line).await.unwrap();
+    let route = api::routes::route(name).unwrap();
+    send(serde_json::json!({
+        "id": 1,
+        "method": route.method,
+        "path": api::routes::fill(route.path, values),
+        "body": body,
+    }))
+    .await;
+    loop {
+        line.clear();
+        r.read_line(&mut line).await.unwrap();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if v["type"] == "answer" && v["id"] == 1 {
+            return (v["status"].as_u64().unwrap() as u16, v["body"].clone());
+        }
+    }
+}
+
+/// Deleting a file permanently from the app goes to the team server through the core's socket,
+/// and the core takes it in at once: the project's `quota_full` stop is over, the write it
+/// refused waits to be sent again, and this machine forgets the file and its contents, so no
+/// local history brings back what was deleted to free space.
+#[tokio::test]
+async fn a_file_deleted_permanently_from_the_app_ends_the_full_stop_and_is_forgotten_here() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("old.png", b"an old frame");
+    m.pass().await;
+    m.remove("old.png");
+    let r = m.pass().await;
+    assert_eq!(r.sent, 1, "{r:?}");
+    let old = on_server(&fake, &project, "old.png").unwrap();
+    assert_eq!(old.state, rules::project_file::FileState::Deleted);
+    let blob = local_core::files::blobs::Blobs::new(&m.folders);
+    let sha = sha256_hex(b"an old frame");
+    assert!(blob.has(&sha), "the local history keeps the old content");
+
+    fake.fill_project(&project, rules::project_file::MAX_PROJECT_BYTES);
+    m.put("notes.md", b"a note");
+    m.pass().await;
+    assert_eq!(m.row("notes.md").sync, FileSync::Refused);
+
+    // The person deletes old.png permanently in the app; the server frees the space.
+    let id = m.row("old.png").id;
+    fake.fill_project(&project, 0);
+    let (status, body) = through_socket(
+        &m,
+        "project_file_purge",
+        &[team.as_str(), project.as_str(), &id],
+        serde_json::json!({"seen_version": 2}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["freed_bytes"], 12, "{body}");
+
+    assert_eq!(m.store.project(&m.project).unwrap().stopped, None);
+    assert_eq!(m.row("notes.md").sync, FileSync::Pending);
+    assert!(
+        m.store.file_at(&m.project, "old.png").unwrap().is_none(),
+        "the purged file is forgotten here"
+    );
+    assert!(!blob.has(&sha), "and so is its content");
+
+    // The next pass sends the write that waited.
+    let r = m.pass().await;
+    assert_eq!(r.sent, 1, "{r:?}");
+    assert!(on_server(&fake, &project, "notes.md").is_some());
+}
+
+/// Deleting a file's old versions, and emptying the deleted files, from the app: this machine
+/// forgets what the server deleted for good and keeps what is still the file's.
+#[tokio::test]
+async fn old_versions_and_deleted_files_deleted_for_good_are_forgotten_here_too() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let blob = local_core::files::blobs::Blobs::new(&m.folders);
+    m.put("plan.md", b"one");
+    m.pass().await;
+    m.put("plan.md", b"two, longer");
+    m.pass().await;
+    m.put("gone.md", b"gone soon");
+    m.pass().await;
+    m.remove("gone.md");
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert!(blob.has(&sha256_hex(b"one")));
+
+    let plan = m.row("plan.md").id;
+    let (status, body) = through_socket(
+        &m,
+        "project_file_purge_versions",
+        &[team.as_str(), project.as_str(), &plan],
+        serde_json::json!({"seen_version": 2}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["freed_bytes"], 3, "{body}");
+    assert!(
+        !blob.has(&sha256_hex(b"one")),
+        "the old content is forgotten"
+    );
+    assert!(blob.has(&sha256_hex(b"two, longer")), "the newest stays");
+    let versions = m.store.versions(&plan).unwrap();
+    assert!(
+        versions
+            .iter()
+            .all(|v| v.sha256.as_deref() != Some(sha256_hex(b"one").as_str())),
+        "{versions:?}"
+    );
+    assert_eq!(m.read("plan.md").as_deref(), Some(&b"two, longer"[..]));
+    assert_eq!(m.row("plan.md").sync, FileSync::Synced);
+
+    let seen = fake.project_files(&project).len() as i64 + 10;
+    let (status, body) = through_socket(
+        &m,
+        "project_empty_deleted",
+        &[team.as_str(), project.as_str()],
+        serde_json::json!({"seen_seq": seen}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["files"], 1, "{body}");
+    assert!(m.store.file_at(&m.project, "gone.md").unwrap().is_none());
+    assert!(!blob.has(&sha256_hex(b"gone soon")));
+    assert!(m.store.file_at(&m.project, "plan.md").unwrap().is_some());
+    // Nothing comes back with the next pass.
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.stopped.clone()), (0, None), "{r:?}");
+    assert!(m.read("gone.md").is_none());
+}

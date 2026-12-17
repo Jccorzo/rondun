@@ -257,6 +257,19 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
             {
                 routes.facts.cache_teams(&me.teams);
             }
+            // Space freed at the person's word: the stop ends here at once, and what the
+            // server deleted for good is forgotten here too. The poke after this answer sends
+            // the writes that waited.
+            if status == 200
+                && let Some(m) = &matched
+                && let Some(freed) = crate::local_routes::Freed::of(m.route.name, m.param("file"))
+                && let Some(project) = m.param("project")
+                && let Some(routes) = &c.routes
+            {
+                let (facts, project) = (routes.facts.clone(), project.to_owned());
+                let _ =
+                    tokio::task::spawn_blocking(move || facts.space_freed(&project, &freed)).await;
+            }
             (status, body)
         }
         (None, None) => refused(Refusal::new(Code::SignedOut)),
