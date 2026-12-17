@@ -1299,7 +1299,110 @@ const TESTS: &[(&str, fn())] = &[
         create_team_input_does_not_reenter_root,
     ),
     ("now_files_need_you", now_files_need_you),
+    ("move_team_has_it", move_team_has_it),
+    ("move_list", move_list),
+    ("move_sent", move_sent),
+    ("move_moving", move_moving),
+    ("move_first_run", move_first_run),
+    ("move_settings_choice", move_settings_choice),
+    ("move_trial", move_trial),
+    ("move_cloud_ended", move_cloud_ended),
 ];
+
+/// Sessions asks once where to work on a repository Acme has already.
+fn move_team_has_it() {
+    let scene = scenes::move_team_has_it();
+    let desktop_model::props::ScreenProps::Now(now) = scene.props().1 else {
+        panic!("Sessions is shown")
+    };
+    let card = now
+        .groups
+        .iter()
+        .flat_map(|g| &g.cards)
+        .find(|c| c.id.starts_with("repo-team_has_it-"))
+        .expect("the card of lignun");
+    assert_eq!(card.icon.as_deref(), Some("repo"));
+    let labels: Vec<&str> = card.answers.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            rules::attention::work_in_team_label("Acme").as_str(),
+            rules::ClosedList::label(rules::attention::TeamCopyAnswer::Machine)
+        ]
+    );
+    check("move-team-has-it", scene, &[]);
+}
+
+fn move_list_props(scene: &Scene) -> desktop_model::moves::MoveListProps {
+    scene.props().0.move_list.expect("the one list is open")
+}
+
+/// Projects, "Move to a team": every repository that can move, ticked.
+fn move_list() {
+    let scene = scenes::move_list();
+    let p = move_list_props(&scene);
+    let names: Vec<&str> = p.repos.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["rondun", "lignun", "lignun-notes", "notes"]);
+    assert!(p.repos.iter().all(|r| r.ticked));
+    assert!(p.can_send);
+    check("move-list", scene, &["Move to Acme"]);
+}
+
+/// The move sent: one refused, with Acme's copy offered.
+fn move_sent() {
+    let scene = scenes::move_sent();
+    let p = move_list_props(&scene);
+    let refused = p
+        .repos
+        .iter()
+        .find(|r| r.id == scenes::LIGNUN_REPO)
+        .expect("lignun");
+    assert!(refused.refused.is_some());
+    assert!(refused.switch.is_some(), "the team's copy is offered");
+    check("move-sent", scene, &[]);
+}
+
+/// Settings, Repositories: "Moving to Acme" on notes.
+fn move_moving() {
+    let scene = scenes::move_moving();
+    let line = rules::moves::moving_line("Acme");
+    assert!(
+        settings(&scene)
+            .repos
+            .iter()
+            .any(|r| r.moving.as_deref() == Some(line.as_str()))
+    );
+    check("move-moving", scene, &[&line]);
+}
+
+/// The first run, signed in: the trial line and where new repositories go.
+fn move_first_run() {
+    let scene = scenes::move_first_run();
+    check("move-first-run", scene, &["New repositories"]);
+}
+
+/// Settings, General: where new repositories go.
+fn move_settings_choice() {
+    let scene = scenes::move_settings_choice();
+    assert!(settings(&scene).new_repositories.is_some());
+    check("move-settings-choice", scene, &["New repositories"]);
+}
+
+/// Settings, Account: the days left in the trial.
+fn move_trial() {
+    let scene = scenes::move_trial();
+    let line = settings(&scene).account.trial.expect("a trial line");
+    check("move-trial", scene, &[&line]);
+}
+
+/// Settings, Repositories: Acme's cloud ended.
+fn move_cloud_ended() {
+    let scene = scenes::move_cloud_ended();
+    let line = rules::people::may_use_cloud(rules::people::CloudAccess::Ended, Some("Acme"))
+        .unwrap_err()
+        .message;
+    check("move-cloud-ended", scene, &[&line]);
+}
 
 /// Why the screens can't be drawn here, if they can't: GPUI found no renderer. On Linux it
 /// draws with wgpu, which takes a software Vulkan driver (Mesa's lavapipe, the

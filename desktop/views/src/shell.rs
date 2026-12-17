@@ -1711,6 +1711,7 @@ fn move_list_modal(m: &MoveListProps, pal: &Palette, on_action: &UiCallback<Acti
                         .gap_2()
                         .justify_end()
                         .bg(c(pal.surface))
+                        .rounded_b(brand::RADIUS_OVERLAY)
                         .border_t_1()
                         .border_color(c(pal.line))
                         .child(parts::ghost(

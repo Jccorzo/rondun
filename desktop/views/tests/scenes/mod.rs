@@ -55,6 +55,10 @@ pub struct FakeFiles {
     pub counted_at: Option<i64>,
     /// Sessions on the boards whose usage limit resets at a time: `(session, time)`.
     pub limit_resets: Vec<(String, i64)>,
+    /// Where new repositories go, as `GET /v0/local/settings` answers it.
+    pub new_repositories: Option<&'static str>,
+    /// What `POST /v0/local/repositories/join-all` answers.
+    pub join_all: Option<Value>,
 }
 
 /// The project folder's path in the scenes.
@@ -176,20 +180,42 @@ impl FakeFiles {
         {
             return Some((200, json!({"server_time": now, "repositories": repos})));
         }
+        // A repository of the list that the fake core has no board for: an empty board.
+        if method == api::Method::Get
+            && let Some(repos) = &self.repositories
+            && let Some(rest) = path.strip_prefix("/v0/teams/")
+            && let [_, "repositories", id, "board"] = rest.split('/').collect::<Vec<_>>()[..]
+            && id != REPO
+            && let Some(r) = repos.iter().find(|r| r["repository"]["id"] == id)
+        {
+            let mut b = testkit::example("board");
+            for list in ["items", "notes", "questions", "sessions"] {
+                b[list] = json!([]);
+            }
+            b["repository"] = r["repository"].clone();
+            return Some((200, b));
+        }
         if method == api::Method::Get && path == "/v0/local/stops" {
             return Some((200, json!({"server_time": now, "stops": []})));
         }
         if method == api::Method::Get && path == "/v0/local/settings" {
-            return Some((
-                200,
-                json!({
-                    "version": 1,
-                    "continue_with": "ask",
-                    "team_features": "off",
-                    "share_counts": "off",
-                    "pilot_phase": "none"
-                }),
-            ));
+            let mut settings = json!({
+                "version": 1,
+                "continue_with": "ask",
+                "team_features": "off",
+                "share_counts": "off",
+                "pilot_phase": "none"
+            });
+            if let Some(n) = self.new_repositories {
+                settings["new_repositories"] = n.into();
+            }
+            return Some((200, settings));
+        }
+        if method == api::Method::Post
+            && path == "/v0/local/repositories/join-all"
+            && let Some(answer) = &self.join_all
+        {
+            return Some((200, answer.clone()));
         }
         if method == api::Method::Post && path == "/v0/local/continue/start" {
             if let Some(ans) = &self.continue_start {
@@ -408,7 +434,19 @@ impl Scene {
 
     /// Sends a message and answers every request it leads to, as the core would.
     pub fn send(&mut self, msg: Msg) {
-        let mut queue = self.model.update(msg);
+        let queue = self.model.update(msg);
+        self.run(queue);
+    }
+
+    /// Reads this computer's sign-in again: `account` is what the command answers.
+    pub fn read_account(&mut self) {
+        let mut out = Vec::new();
+        self.model.read_account(&mut out);
+        self.run(out);
+    }
+
+    /// Answers every request in `queue`, and those their answers lead to.
+    fn run(&mut self, mut queue: Vec<Out>) {
         while let Some(out) = queue.pop() {
             // The command's answers: reads and sign-outs are answered at once; a sign-in waits.
             if let Out::ReadAccount { generation } | Out::SignOut { generation } = out {
@@ -1484,6 +1522,14 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("new-project-modal", new_project_modal()),
         ("settings-repositories", settings_repositories()),
         ("settings-share-refused", settings_share_refused()),
+        ("move-team-has-it", move_team_has_it()),
+        ("move-list", move_list()),
+        ("move-sent", move_sent()),
+        ("move-moving", move_moving()),
+        ("move-first-run", move_first_run()),
+        ("move-settings-choice", move_settings_choice()),
+        ("move-trial", move_trial()),
+        ("move-cloud-ended", move_cloud_ended()),
     ]
 }
 
@@ -1981,4 +2027,175 @@ pub fn saved_empty() -> Scene {
     );
     s.feed(api::feed::FeedKind::Session, STOPPED);
     s
+}
+
+// ---- Repositories that move to the cloud and to a team ----
+
+/// Acme in [`ana_signed_in`].
+pub const ACME_TEAM: &str = "7ea70000-0000-4000-8000-000000000002";
+/// Ana's own workspace in [`ana_signed_in`].
+pub const ANA_WORKSPACE: &str = "7ea40000-0000-4000-8000-000000000001";
+/// `notes`, in Ana's workspace.
+pub const NOTES_REPO: &str = "2e900000-0000-4000-8000-000000000007";
+/// `lignun`, only on this computer.
+pub const LIGNUN_REPO: &str = "2e900000-0000-4000-8000-000000000005";
+
+/// The repositories of [`projects_multi`], and `notes` in Ana's workspace.
+fn move_repositories() -> (Vec<Value>, Vec<Value>) {
+    let (projects, mut repos) = multi_projects_data();
+    repos.push(json!({
+        "folder": "/Users/ana/Code/notes",
+        "is_git": true,
+        "remote": "github.com/ana/notes",
+        "checkouts": ["/Users/ana/Code/notes"],
+        "team": ANA_WORKSPACE,
+        "repository": {"id": NOTES_REPO, "name": "notes", "home": "team", "team": ANA_WORKSPACE}
+    }));
+    (projects, repos)
+}
+
+/// Acme's own copy of `lignun`, as the core says it.
+fn acme_has_lignun() -> Value {
+    json!({
+        "repository": {
+            "id": "2e900000-0000-4000-8000-0000000000a5",
+            "name": "lignun",
+            "home": "team",
+            "team": ACME_TEAM
+        },
+        "root_key": "github:lignun",
+        "team": ACME_TEAM,
+        "team_name": "Acme"
+    })
+}
+
+/// Ana signed in as `account`, with `repos`, on `section`.
+fn moves_with(
+    account: api::local::AccountAnswer,
+    projects: Vec<Value>,
+    repos: Vec<Value>,
+    section: Section,
+) -> Scene {
+    let mut s = now();
+    s.account = account;
+    {
+        let mut f = s.files.lock().unwrap();
+        f.projects = projects;
+        f.lists = vec![(PROJECT.into(), synced_files())];
+        f.repositories = Some(repos);
+    }
+    let now = s.now;
+    s.read_account();
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::OpenSettingsRepositories { now });
+    s.send(Msg::Show { section, now });
+    s
+}
+
+/// Sessions with "Work on it in Acme?": Acme has `lignun` already.
+pub fn move_team_has_it() -> Scene {
+    let (projects, mut repos) = move_repositories();
+    repos[2]["team_copy"] = acme_has_lignun();
+    moves_with(ana_signed_in(), projects, repos, Section::Now)
+}
+
+/// Projects, "Move to a team" pressed: every repository that can move, ticked, for Acme.
+pub fn move_list() -> Scene {
+    let (projects, repos) = move_repositories();
+    let mut s = moves_with(ana_signed_in(), projects, repos, Section::Files);
+    s.send(Msg::OpenMoveList);
+    s
+}
+
+/// The move sent once its undo ran out: Acme had `lignun` already, so that one was refused,
+/// with its team's copy offered.
+pub fn move_sent() -> Scene {
+    let mut s = move_list();
+    s.files.lock().unwrap().join_all = Some(json!({
+        "server_time": api::examples::NOW.0,
+        "results": [
+            {"repository": "2e900000-0000-4000-8000-000000000003", "outcome": "joining"},
+            {
+                "repository": LIGNUN_REPO,
+                "outcome": "refused",
+                "refused": {
+                    "code": "wrong_state",
+                    "message": "Acme has this repository already. Use the team's copy; your past sessions stay in your workspace."
+                },
+                "team_copy": acme_has_lignun()
+            },
+            {"repository": "2e900000-0000-4000-8000-000000000006", "outcome": "joining"},
+            {"repository": NOTES_REPO, "outcome": "moving"}
+        ]
+    }));
+    let now = s.now;
+    s.send(Msg::HoldMove { now });
+    s.send(Msg::Tick {
+        now: Millis(now.0 + desktop_model::undo::UNDO_FOR.0),
+    });
+    s
+}
+
+/// Settings, Repositories: `notes` on its way from Ana's workspace to Acme.
+pub fn move_moving() -> Scene {
+    let (projects, mut repos) = move_repositories();
+    repos[4]["moving_to"] = ACME_TEAM.into();
+    // First, so the picture shows it.
+    repos.rotate_right(1);
+    moves_with(ana_signed_in(), projects, repos, Section::Settings)
+}
+
+/// The first run, signed in, at its step that links a repository: where new repositories go.
+pub fn move_first_run() -> Scene {
+    let mut s = welcome();
+    s.account = ana_signed_in();
+    s.read_account();
+    let now = s.now;
+    s.send(Msg::SetOnboardingStep {
+        step: desktop_model::app::OnboardingStep::LinkRepo,
+        now,
+    });
+    s
+}
+
+/// Settings, General, signed in: where new repositories go.
+pub fn move_settings_choice() -> Scene {
+    let mut s = now();
+    s.account = ana_signed_in();
+    s.read_account();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s
+}
+
+/// Settings, Account: the days left in the trial.
+pub fn move_trial() -> Scene {
+    let mut s = move_settings_choice();
+    let now = s.now;
+    s.send(Msg::SetSettingsTab {
+        tab: desktop_model::app::SettingsTab::Account,
+        now,
+    });
+    s
+}
+
+/// Settings, Repositories: Acme's cloud ended, so its repository says so.
+pub fn move_cloud_ended() -> Scene {
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana_signed_in() else {
+        unreachable!("signed in")
+    };
+    me.teams[1].cloud = Some(serde_json::from_value(testkit::example("cloud.ended")).unwrap());
+    let (projects, repos) = move_repositories();
+    moves_with(
+        api::local::AccountAnswer::SignedIn { server, me },
+        projects,
+        repos,
+        Section::Settings,
+    )
 }
