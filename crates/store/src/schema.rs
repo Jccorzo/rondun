@@ -65,7 +65,9 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
 /// - `join_sessions`: the past sessions of a repository when its join started, and whether the
 ///   join carried each one (the server took it). Checkpoints of a session left behind are never
 ///   sent;
-/// - `teams.cloud`: the team's cloud as `GET /v0/me` said it (`api::views::CloudView`, JSON).
+/// - `teams.cloud`: the team's cloud as `GET /v0/me` said it (`api::views::CloudView`, JSON);
+/// - `asides` again with the cards of today in its check, so the card
+///   `rules::attention::Card::TeamHasIt` can be put aside in a store made before it existed.
 fn version_moves() -> String {
     use rules::attention::TeamCopyAnswer;
     use rules::moves::MoveHistory;
@@ -109,7 +111,21 @@ CREATE TABLE join_sessions (
   repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
   carried INTEGER NOT NULL CHECK (carried IN (0, 1))
 ) STRICT;
+
+CREATE TABLE asides_now (
+    card TEXT NOT NULL {card},
+    subject TEXT NOT NULL CHECK (subject <> ''),
+    mark TEXT NOT NULL,
+    until INTEGER,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (card, subject)
+);
+INSERT INTO asides_now (card, subject, mark, until, at)
+  SELECT card, subject, mark, until, at FROM asides;
+DROP TABLE asides;
+ALTER TABLE asides_now RENAME TO asides;
 "#,
+        card = check_in::<rules::attention::Card>("card"),
         default = NewRepositories::default().as_str(),
         setting = check_in::<NewRepositories>("new_repositories"),
         answer = check_in_or_null::<TeamCopyAnswer>("team_copy_answer"),
@@ -1770,6 +1786,24 @@ UPDATE teams SET cloud = '{"access":"trial","trial_ends":1800000000000}';"#,
             assert!(!store.pending("repo-team", 10, now).unwrap().is_empty());
             // A store from before version 17 has no card put aside; one from it keeps its own.
             assert_eq!(store.asides(now).unwrap().len(), usize::from(at >= 17));
+            assert_eq!(
+                store.new_repositories(now).unwrap(),
+                if at >= 20 {
+                    rules::settings::NewRepositories::Machine
+                } else {
+                    rules::settings::NewRepositories::Cloud
+                }
+            );
+            // Every card of today may be put aside, whatever version the store was made at.
+            store
+                .put_aside(
+                    rules::attention::Card::TeamHasIt,
+                    "repo-new",
+                    "repository:team-2",
+                    None,
+                    now,
+                )
+                .unwrap_or_else(|e| panic!("from {at}: {e}"));
             // From version 18 a session keeps when its limit resets; before, none is known.
             assert_eq!(s.limit_resets_at, (at >= 18).then_some(rules::Millis(9000)));
             drop(store);

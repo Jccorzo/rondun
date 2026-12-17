@@ -415,6 +415,29 @@ impl Store {
         })
     }
 
+    /// Why the newest move of this repository was refused, while it is still in the team that
+    /// move would have taken it out of. A newer move ends it.
+    pub fn move_refusal(&mut self, repository: &str, now: Millis) -> Result<Option<ErrorBody>> {
+        self.read(now, |tx| {
+            let newest: Option<String> = tx
+                .query_row(
+                    "SELECT m.id FROM moves m JOIN move_repositories r ON r.move_id = m.id
+                     WHERE r.repository_id = ?1 ORDER BY m.at DESC, m.rowid DESC LIMIT 1",
+                    [repository],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(row) = newest.map(|id| move_row(tx, &id)).transpose()?.flatten() else {
+                return Ok(None);
+            };
+            let here = repositories::get(tx, repository)?;
+            Ok(match row.answer {
+                Some(body) if here.team_id.as_deref() == Some(row.from_team.as_str()) => Some(body),
+                _ => None,
+            })
+        })
+    }
+
     /// Whether a move of this repository waits for the server (`rules::repository::may_leave`).
     pub fn move_pending(&mut self, repository: &str, now: Millis) -> Result<bool> {
         self.read(now, |tx| Ok(pending_move_of(tx, repository)?.is_some()))
@@ -771,6 +794,10 @@ mod tests {
         body.team_copy = Some(Box::new(copy("acme", &r.root_key)));
         let m = s.move_refused("m1", &body, T0).unwrap();
         assert_eq!(m.upload, UploadState::Refused);
+        assert_eq!(
+            s.move_refusal(&r.id, T0).unwrap().map(|b| b.error.message),
+            Some(body.error.message.clone())
+        );
         assert_eq!(m.answer.as_ref().unwrap().error.message, body.error.message);
         let after = s.repository(&r.id, T0).unwrap();
         assert_eq!(after.team_id.as_deref(), Some("ws"));

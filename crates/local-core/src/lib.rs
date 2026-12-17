@@ -30,6 +30,7 @@ pub mod daemon;
 pub mod fence;
 pub mod files;
 pub mod homes;
+pub mod join_all;
 pub mod ledger;
 pub mod local;
 pub mod local_routes;

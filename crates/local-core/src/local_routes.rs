@@ -75,6 +75,21 @@ pub trait MachineFacts: Send + Sync {
         None
     }
 
+    /// Send many repositories to one place at once (`crate::join_all`).
+    fn join_all(&self, _req: &api::local::LocalJoinAll, _surface: Surface) -> Option<ApiAnswer> {
+        None
+    }
+
+    /// The person's answer to the card "Work on it in <team>?".
+    fn answer_team_copy(
+        &self,
+        _repository: &str,
+        _req: &api::local::LocalTeamCopyAnswer,
+        _surface: Surface,
+    ) -> Option<ApiAnswer> {
+        None
+    }
+
     /// Session plan, workspace access, and batch session summary routes.
     fn session_route(&self, _call: &ApiCall<'_>) -> Option<ApiAnswer> {
         None
@@ -171,9 +186,8 @@ fn local_repo_view(
         remote,
         cloud_agents,
         refused,
-        // Not kept by this core yet.
-        moving_to: None,
-        team_copy: None,
+        moving_to: s.moving_to(&r.id, now)?.map(api::TeamId::new),
+        team_copy: r.team_copy.clone().filter(|_| r.team_copy_answer.is_none()),
         repository: RepositoryRef {
             id: RepositoryId::new(r.id),
             name: r.name,
@@ -184,7 +198,8 @@ fn local_repo_view(
 }
 
 /// Why the team refused the repository's last join, or its project's last share, while both
-/// are on this machine only again (`LocalRepository::refused`).
+/// are on this machine only again, or its last move, while it is still in the workspace
+/// (`LocalRepository::refused`).
 pub(crate) fn refusal_of_repository(
     s: &mut store::Store,
     r: &store::RepositoryRow,
@@ -192,6 +207,9 @@ pub(crate) fn refusal_of_repository(
 ) -> Result<Option<api::ErrorDetail>, store::StoreError> {
     if let Some(answer) = s.join_refusal(&r.id, now)? {
         return Ok(Some(detail_of_answer(&answer)));
+    }
+    if let Some(body) = s.move_refusal(&r.id, now)? {
+        return Ok(Some(body.error));
     }
     Ok(match s.project_of(&r.id)? {
         Some(p) if p.home == Home::Machine => p.share_refused.as_ref().and_then(detail_of_kept),
@@ -479,6 +497,14 @@ impl MachineFacts for StoreLocal {
                 }
                 Err(e) => return broken(&e.to_string()),
             };
+            let pending = match s.move_pending(&repo.id, now) {
+                Ok(p) => p,
+                Err(e) => return broken(&e.to_string()),
+            };
+            if let Err(r) = rules::repository::may_leave(pending) {
+                let body = ErrorBody::from_refusal(&r, None);
+                return json(body.http_status(), &body);
+            }
             if repo.home != Home::Machine
                 && let Err(e) = s.not_a_member(&repo.id, now)
             {
@@ -492,6 +518,55 @@ impl MachineFacts for StoreLocal {
                     server_time: now.into(),
                     view,
                 }),
+                Err(e) => broken(&e.to_string()),
+            }
+        }))
+    }
+
+    fn join_all(&self, req: &api::local::LocalJoinAll, surface: Surface) -> Option<ApiAnswer> {
+        let folders = self.files_folders().cloned();
+        Some(self.with(|s, now| {
+            let results = crate::join_all::join_all(s, folders.as_ref(), req, surface, now);
+            ok(&api::local::LocalJoinAllAnswer {
+                server_time: now.into(),
+                results,
+            })
+        }))
+    }
+
+    fn answer_team_copy(
+        &self,
+        repository: &str,
+        req: &api::local::LocalTeamCopyAnswer,
+        surface: Surface,
+    ) -> Option<ApiAnswer> {
+        if !surface.is_person() {
+            return Some(refuse(
+                Code::NotAllowed,
+                "Only a person answers where a repository goes.",
+                None,
+            ));
+        }
+        let history = req.history.as_ref().map(|h| h.0).unwrap_or_default();
+        Some(self.with(|s, now| {
+            match s
+                .answer_team_copy(
+                    repository,
+                    req.answer.0,
+                    req.team.as_ref().map(api::TeamId::as_str),
+                    history,
+                    now,
+                )
+                .and_then(|r| local_repo_view(s, r, now))
+            {
+                Ok(view) => ok(&One {
+                    server_time: now.into(),
+                    view,
+                }),
+                Err(store::StoreError::Refused(r)) => {
+                    let body = ErrorBody::from_refusal(&r, None);
+                    json(body.http_status(), &body)
+                }
                 Err(e) => broken(&e.to_string()),
             }
         }))
@@ -1145,6 +1220,29 @@ impl LocalRoutes {
                 };
                 self.facts
                     .leave_repository(repo_id, call.surface)
+                    .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None))
+            }
+            "local_repositories_join_all" => {
+                let Some(r) = body::<api::local::LocalJoinAll>(call) else {
+                    return Some(refuse(
+                        Code::BadInput,
+                        "Not a list of repositories to move.",
+                        None,
+                    ));
+                };
+                self.facts
+                    .join_all(&r, call.surface)
+                    .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None))
+            }
+            "local_repository_team_copy" => {
+                let Some(repo_id) = matched.param("repository") else {
+                    return Some(refuse(Code::NotFound, "No such repository.", None));
+                };
+                let Some(r) = body::<api::local::LocalTeamCopyAnswer>(call) else {
+                    return Some(refuse(Code::BadInput, "Not an answer to the card.", None));
+                };
+                self.facts
+                    .answer_team_copy(repo_id, &r, call.surface)
                     .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None))
             }
             "local_sessions_summary"
