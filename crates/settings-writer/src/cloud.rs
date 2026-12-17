@@ -680,10 +680,17 @@ pub fn setup_guide(agent: Agent, places: &ReleasePlaces) -> String {
     let install = install_command();
     match agent {
         Agent::ClaudeCode => format!(
-            "In claude.ai, the cloud environment of this repository:\n\
-             1. Add a network secret, type Bearer, for the team server's host, holding {key}.\n\
-             2. Setup script: `{install}` (else the first hook installs it).\n\
-             3. Allow {host}.\n\
+            "In claude.ai:\n\
+             1. Add rondun's Claude connector (Settings > Connectors, the URL the web app shows\n   \
+                under Settings > Claude connector). Then each cloud session pairs itself: at its\n   \
+                start the agent calls the connector's sync_pair, and the session shows on the\n   \
+                board as yours. No secret is needed in the environment.\n\
+             2. In the cloud environment of this repository: setup script `{install}` (else the\n   \
+                first hook installs it). In its network access, allow the team server's host and\n   \
+                {host}. Only you can do this, once per environment; without it the session\n   \
+                can't reach the server, and the agent will ask you for it.\n\
+             3. Optional: a network secret, type Bearer, for the team server's host, holding {key}.\n   \
+                When there is one, it is used and the session doesn't pair.\n\
              Hooks run only in sessions with this one repository.\n"
         ),
         Agent::Cursor => format!(

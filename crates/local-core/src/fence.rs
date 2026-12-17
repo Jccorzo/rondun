@@ -397,6 +397,7 @@ mod tests {
             at: now.0,
             seq: 1,
             paths: vec!["change.txt".into()],
+            tool_digests: vec![],
             title: None,
             repeat_key: None,
             ran_shell: false,

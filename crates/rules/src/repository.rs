@@ -41,25 +41,56 @@ pub enum HomeMove {
 }
 
 /// The one function that moves a repository's home. Each move is guarded in the write by
-/// `WHERE home = <from>`.
+/// `WHERE home = <from>`. Every refusal says why in its own words: a join in the words of
+/// [`confirm_join_refusal`], knowing nothing but the home.
 pub fn home_step(from: Home, mv: HomeMove) -> Result<Home, Refusal> {
+    use Home as H;
+    use HomeMove as M;
+    let no = |words: &str| Err(Refusal::with_message(Code::WrongState, words));
     match (from, mv) {
-        (Home::Machine, HomeMove::ConfirmJoin) => Ok(Home::Joining),
+        (H::Machine, M::ConfirmJoin) => Ok(H::Joining),
+        (H::Joining | H::Team | H::Leaving, M::ConfirmJoin) => {
+            Err(confirm_join_refusal(from, JoinFrom::Unknown))
+        }
         (
-            Home::Joining,
-            HomeMove::JoinAnswered {
+            H::Joining,
+            M::JoinAnswered {
                 pending_from_join: 0,
             },
-        ) => Ok(Home::Team),
-        (Home::Joining, HomeMove::JoinAnswered { .. }) => Err(Refusal::with_message(
-            Code::WrongState,
-            "Some records of the join have no answer yet.",
-        )),
-        (Home::Joining, HomeMove::CancelJoin) => Ok(Home::Machine),
-        (Home::Team, HomeMove::Leave) => Ok(Home::Leaving),
-        (Home::Leaving, HomeMove::LeftCleared) => Ok(Home::Machine),
-        (Home::Team, HomeMove::Rehome) => Ok(Home::Team),
-        _ => refuse(Code::WrongState),
+        ) => Ok(H::Team),
+        (H::Joining, M::JoinAnswered { .. }) => no("Some records of the join have no answer yet."),
+        (H::Joining, M::CancelJoin) => Ok(H::Machine),
+        (H::Machine, M::JoinAnswered { .. } | M::CancelJoin) => {
+            no("This repository is on this machine only; it is not joining a team.")
+        }
+        (H::Team, M::JoinAnswered { .. }) => no("This repository is in its team already."),
+        (H::Team, M::CancelJoin) => {
+            no("This repository is in its team already; there is no join to cancel.")
+        }
+        (H::Leaving, M::JoinAnswered { .. } | M::CancelJoin) => {
+            no("This repository is leaving its team; it is not joining one.")
+        }
+        (H::Team, M::Leave) => Ok(H::Leaving),
+        (H::Machine, M::Leave) => {
+            no("This repository is on this machine only; there is no team to leave.")
+        }
+        (H::Joining, M::Leave) => {
+            no("This repository is still joining its team. Cancel the join instead.")
+        }
+        (H::Leaving, M::Leave) => no("This repository is leaving its team already."),
+        (H::Leaving, M::LeftCleared) => Ok(H::Machine),
+        (H::Machine, M::LeftCleared) => {
+            no("This repository is on this machine only; it is not leaving a team.")
+        }
+        (H::Joining | H::Team, M::LeftCleared) => no("This repository is not leaving its team."),
+        (H::Team, M::Rehome) => Ok(H::Team),
+        (H::Machine, M::Rehome) => no(
+            "This repository is on this machine only; only a repository in a team moves to another team.",
+        ),
+        (H::Joining, M::Rehome) => {
+            no("This repository is still joining its team; it can move once it is in.")
+        }
+        (H::Leaving, M::Rehome) => no("This repository is leaving its team; it no longer moves."),
     }
 }
 
@@ -87,25 +118,79 @@ pub enum JoinAsk {
     AlreadyThere,
 }
 
-/// Decides a person's join of a repository to `team`, from its home and the team it is in now.
-/// A repository in (or joining, or leaving) another team is refused `wrong_state`, in words
-/// that say what to do first.
-pub fn join_ask(home: Home, in_team: Option<&str>, team: &str) -> Result<JoinAsk, Refusal> {
-    match home {
-        Home::Machine => Ok(JoinAsk::Start),
-        Home::Joining | Home::Team if in_team == Some(team) => Ok(JoinAsk::AlreadyThere),
-        Home::Joining => Err(Refusal::with_message(
-            Code::WrongState,
-            "This repository is joining another team. Wait until it is in, or make it local only, then share it with this team.",
-        )),
-        Home::Team => Err(Refusal::with_message(
-            Code::WrongState,
-            "This repository is in another team. Make it local only first, then share it with this team.",
-        )),
-        Home::Leaving => Err(Refusal::with_message(
-            Code::WrongState,
-            "This repository is leaving its team. Share it again once it has left.",
-        )),
+/// Where a repository is, for the words of a join that can't start: the team it is in (or
+/// joining, or leaving), as far as the caller knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinFrom<'a> {
+    /// Nothing is known but its home: the write's guard ([`home_step`]) knows only that.
+    Unknown,
+    /// The team the join asks for.
+    ThatTeam,
+    /// Another team, not the person's own workspace.
+    OtherTeam,
+    /// The person's own workspace. `team` names the team the join asks for as a command line
+    /// does (`moves::team_argument`): from the workspace a repository moves, it doesn't join.
+    OwnWorkspace { team: &'a str },
+}
+
+impl<'a> JoinFrom<'a> {
+    /// The place of a repository in `in_team` (`own_workspace`: that team is the person's own
+    /// workspace) for a join to the team `team`, which a command line names `argument`.
+    pub fn of(
+        in_team: Option<&str>,
+        own_workspace: bool,
+        team: &str,
+        argument: &'a str,
+    ) -> JoinFrom<'a> {
+        match in_team {
+            Some(t) if t == team => JoinFrom::ThatTeam,
+            Some(_) if own_workspace => JoinFrom::OwnWorkspace { team: argument },
+            Some(_) => JoinFrom::OtherTeam,
+            None => JoinFrom::Unknown,
+        }
+    }
+}
+
+/// The text of [`confirm_join_refusal`] for a repository in the person's own workspace.
+pub const JOIN_FROM_OWN_WORKSPACE: &str =
+    "This repository is in your own workspace. Move it to the team instead: rondun move {team}";
+
+/// The text of [`confirm_join_refusal`] for a repository joining the person's own workspace.
+pub const JOIN_WHILE_JOINING_OWN_WORKSPACE: &str = "This repository is joining your own workspace. Once it is in, move it to the team: rondun move {team}";
+
+/// Why a repository that is not on this machine only can't start a join
+/// (`HomeMove::ConfirmJoin`), in words that say where it is and what to do first. The one text
+/// of that refusal: [`join_ask`] and [`home_step`] both give it. Always `wrong_state`; a
+/// repository on this machine only is not refused a join, so given one it can only have
+/// changed meanwhile (`stale`).
+pub fn confirm_join_refusal(home: Home, from: JoinFrom<'_>) -> Refusal {
+    use JoinFrom as F;
+    let fill = |text: &str, team: &str| crate::words::fill(text, &[("team", team)]);
+    let words = match (home, from) {
+        (Home::Machine, _) => return Refusal::new(Code::Stale),
+        (Home::Leaving, _) => {
+            "This repository is leaving its team. Share it again once it has left.".to_owned()
+        }
+        (Home::Joining, F::ThatTeam) => "This repository is joining that team already.".to_owned(),
+        (Home::Team, F::ThatTeam) => "This repository is in that team already.".to_owned(),
+        (Home::Joining, F::OwnWorkspace { team }) => fill(JOIN_WHILE_JOINING_OWN_WORKSPACE, team),
+        (Home::Team, F::OwnWorkspace { team }) => fill(JOIN_FROM_OWN_WORKSPACE, team),
+        (Home::Joining, F::OtherTeam) => "This repository is joining another team. Wait until it is in, or make it local only, then share it with this team.".to_owned(),
+        (Home::Team, F::OtherTeam) => "This repository is in another team. Make it local only first, then share it with this team.".to_owned(),
+        (Home::Joining, F::Unknown) => "This repository is joining a team already. Wait until it is in, or make it local only first.".to_owned(),
+        (Home::Team, F::Unknown) => "This repository is in a team already. Make it local only first, or move it if it is in your own workspace.".to_owned(),
+    };
+    Refusal::with_message(Code::WrongState, words)
+}
+
+/// Decides a person's join of a repository to a team, from its home and where it is
+/// ([`JoinFrom`]). A repository in (or joining, or leaving) another team is refused
+/// `wrong_state`, in the words of [`confirm_join_refusal`].
+pub fn join_ask(home: Home, from: JoinFrom<'_>) -> Result<JoinAsk, Refusal> {
+    match (home, from) {
+        (Home::Machine, _) => Ok(JoinAsk::Start),
+        (Home::Joining | Home::Team, JoinFrom::ThatTeam) => Ok(JoinAsk::AlreadyThere),
+        _ => Err(confirm_join_refusal(home, from)),
     }
 }
 
@@ -341,22 +426,83 @@ mod tests {
         assert!(server_clock_decides(Home::Team));
     }
 
+    /// Every move `home_step` refuses says why in words of its own, never the bare label of
+    /// its code: the command line prints the message as it is.
+    #[test]
+    fn every_refused_home_move_says_why() {
+        let moves = [
+            HomeMove::ConfirmJoin,
+            HomeMove::JoinAnswered {
+                pending_from_join: 0,
+            },
+            HomeMove::JoinAnswered {
+                pending_from_join: 2,
+            },
+            HomeMove::CancelJoin,
+            HomeMove::Leave,
+            HomeMove::LeftCleared,
+            HomeMove::Rehome,
+        ];
+        let mut refused = 0;
+        for &home in Home::ALL {
+            for mv in moves {
+                if let Err(r) = home_step(home, mv) {
+                    refused += 1;
+                    assert_eq!(r.code, Code::WrongState, "{home:?} {mv:?}");
+                    assert_ne!(r.message, Code::WrongState.label(), "{home:?} {mv:?}");
+                    assert!(r.message.ends_with('.'), "{home:?} {mv:?}: {}", r.message);
+                }
+            }
+        }
+        assert_eq!(refused, 22);
+    }
+
     #[test]
     fn a_join_to_another_team_is_refused_in_plain_words() {
-        assert_eq!(join_ask(Home::Machine, None, "t1"), Ok(JoinAsk::Start));
+        let at =
+            |in_team: Option<&'static str>, own: bool| JoinFrom::of(in_team, own, "t1", "Acme");
+        assert_eq!(join_ask(Home::Machine, at(None, false)), Ok(JoinAsk::Start));
         assert_eq!(
-            join_ask(Home::Team, Some("t1"), "t1"),
+            join_ask(Home::Team, at(Some("t1"), false)),
             Ok(JoinAsk::AlreadyThere)
         );
         assert_eq!(
-            join_ask(Home::Joining, Some("t1"), "t1"),
+            join_ask(Home::Joining, at(Some("t1"), true)),
             Ok(JoinAsk::AlreadyThere)
         );
         for home in [Home::Team, Home::Joining, Home::Leaving] {
-            let r = join_ask(home, Some("t2"), "t1").unwrap_err();
-            assert_eq!(r.code, Code::WrongState);
-            assert!(r.message.starts_with("This repository is"), "{}", r.message);
+            for own in [false, true] {
+                let r = join_ask(home, at(Some("t2"), own)).unwrap_err();
+                assert_eq!(r, confirm_join_refusal(home, at(Some("t2"), own)));
+                assert_eq!(r.code, Code::WrongState);
+                assert!(r.message.starts_with("This repository is"), "{}", r.message);
+            }
         }
+        // From the person's own workspace a repository moves: the words give the command.
+        assert_eq!(
+            join_ask(Home::Team, at(Some("ws"), true))
+                .unwrap_err()
+                .message,
+            "This repository is in your own workspace. Move it to the team instead: rondun move Acme"
+        );
+        assert_eq!(
+            join_ask(Home::Joining, at(Some("ws"), true))
+                .unwrap_err()
+                .message,
+            "This repository is joining your own workspace. Once it is in, move it to the team: \
+             rondun move Acme"
+        );
+        // The write's guard knows only the home, and says it in the same function's words.
+        for home in [Home::Team, Home::Joining, Home::Leaving] {
+            assert_eq!(
+                home_step(home, HomeMove::ConfirmJoin),
+                Err(confirm_join_refusal(home, JoinFrom::Unknown))
+            );
+        }
+        assert_eq!(
+            confirm_join_refusal(Home::Machine, JoinFrom::Unknown).code,
+            Code::Stale
+        );
         assert_eq!(
             refused_line("Another project of this team has that name."),
             "Not shared: the team refused it. Another project of this team has that name."

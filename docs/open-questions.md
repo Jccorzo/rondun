@@ -623,6 +623,40 @@ R8. **The server's lowest version, in a sandbox.** The cloud install script asks
     `<server>/v0/version` without a key, so that route must answer without one (it is `Both`
     in `api::ROUTES`). `connect --cloud --server <url>` names the server until the team
     commands store it.
+R9. **Claude Code cloud pairs through the connector** (`rules::cloud_pair`,
+    `local_core::cloud_pair`). Claude's proxy signs only network secrets, never a hook's request
+    with the connector's grant (tested 2026-12-16). So without a cloud key, the hook makes a
+    secret at `SessionStart`, keeps it in `~/.rondun/cloud/pair-<session>` (mode 600), tells the
+    agent to call `sync_pair`, and sends each event that moves the session to
+    `/v0/cloud/sessions/{CLAUDE_CODE_REMOTE_SESSION_ID}/events` with the secret in a header.
+    Open points:
+    - Whether a cloud key reaches the sandbox is asked at the start (`GET /v0/cloud-key`: 401
+      means none), unless the sandbox holds one in `RONDUN_CLOUD_KEY`. A key wins: nothing is
+      paired, and the same events go to the same route signed with the key (added by the proxy,
+      or sent as the bearer). The server takes them at once as the key's maker's, on the key's
+      repository, under a machine row of the cloud session's own.
+    - The checkout's `origin` is assumed to be the sandbox's git proxy,
+      `http://…@127.0.0.1:<port>/git/<owner>/<name>` (or `localhost`), read as
+      `github.com/<owner>/<name>` (`rules::cloud_pair::cloud_repository`). Anthropic's docs
+      (cloud-environments, security, claude-code-on-the-web; read 2026-12-16) describe the GitHub
+      proxy but give no remote form and no variable naming the repository, so none is used. The
+      form is the one the pairing work assumed, and the one a test in another of the owner's
+      projects uses (written in a web session); not seen in a session of rondun's yet: the
+      owner's check confirms it. Any other
+      form on the loopback address, a folder, or a host that isn't a domain is unknown: the
+      agent is told at the start, with the address, and nothing is sent. The server then needs
+      that repository in one of the person's teams (pairing) or to be the key's (a key).
+    - Before an edit isn't sent (it would hold the edit up), and the outbox keeps at most 200
+      events. A `SessionEnd` gets 1.5 seconds from Claude Code, so its send may be cut.
+    - The secret is in the agent's context by design: one session, 30 minutes, one pairing.
+    - The environment's network access must allow the team server's host. No API, command or
+      repository file sets it (as of 2026-12-16); the person does it once per environment in the
+      environment's settings. Pairing removes only the secret. When the sandbox's proxy refuses
+      the host (a 403 not in the server's words, or no connection), the hook says so once at a
+      start and asks the agent to have the person allow it; it isn't taken for signed out, and
+      requests then wait 30 seconds, doubling up to 10 minutes. The project files' step
+      (`files::cloud`) still asks the server at each start and prompt while it has no scope;
+      that is at most one quick request per prompt.
 
 ## GitHub App and merge gate (from server-github, 2026-12-13)
 
@@ -1316,7 +1350,7 @@ SE2. **Two versions of a project file: built.** The card offers Keep mine, Keep 
 
 SE3. **"Not now" on a share offer: built.** A share offer, a teammate's session to take over, a
     your-turn card and a plan to approve can be put aside ("Not now", "Leave it", "Clear", "Not
-    now"; `rules::attention::Card::aside_word`). The core keeps them (store version 17, table
+    now"; `rules::attention::Card::aside_word`). The core keeps them (store version 18, table
     `asides`; routes `local_card_aside` and `local_card_back`) with the mark of the card's
     subject, and the card comes back when the subject changes or its `until` passes
     (`rules::attention::still_aside`). "N put aside · Show" ends the list.
@@ -1401,7 +1435,7 @@ SE16. **Decided: joining and sharing say why they were refused (2026-12-16).** A
     time. A repository can be in one team only; moving it is leave, then join. A share of a
     project is refused for every answer that will not change on a retry (each 4xx but 408, 425
     and 429, and 403 `not_member`), not only `name_taken` and `not_allowed`; no answer, a 5xx,
-    401 and 426 wait. The refusal is kept (`projects.share_refused`, store version 19) and said
+    401 and 426 wait. The refusal is kept (`projects.share_refused`, store version 20) and said
     in one line where the share was offered: "Not shared: the team refused it. <the team's
     words>" (`rules::repository::refused_line`), on the share offer of Projects and Sessions,
     and on the repository's row in Projects and Settings. Every team the person is in is

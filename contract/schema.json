@@ -135,8 +135,11 @@
         "keep_both",
         "use_copy",
         "share_file",
+        "purge_file",
+        "purge_versions",
         "create_project",
         "delete_project",
+        "empty_deleted",
         "move_repository",
         "create_shortcut",
         "remove_shortcut",
@@ -159,12 +162,15 @@
         "delete_checkpoint": "Delete saved work",
         "delete_file": "Delete",
         "delete_project": "Delete project",
+        "empty_deleted": "Empty deleted files",
         "follow_project": "Sync on this machine",
         "hold_back": "Hold back",
         "invite": "Invite someone",
         "keep_both": "Keep both",
         "move_repository": "Move to another project",
         "override_gate": "Let it merge",
+        "purge_file": "Delete permanently",
+        "purge_versions": "Delete old versions",
         "put_back": "Put the files back",
         "reject_note": "Decline",
         "release": "Let go",
@@ -1296,6 +1302,54 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "CloudEventsAnswer": {
+      "description": "One answer per change: 202 when it is held until the session pairs.",
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/ChangeResult"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/CloudPairStateOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "state",
+        "results"
+      ],
+      "type": "object"
+    },
+    "CloudEventsRequest": {
+      "description": "`POST /v0/cloud/sessions/{session}/events`: a cloud session's hook events, keyed by the\ncloud's own session id, with the pairing secret in [`PAIR_SECRET_HEADER`]. No sign-in: the\nfirst request makes the pairing and owns it. Only `session_event` changes are taken.\n\nWith a cloud key (`Authorization: Bearer asc_…`, added by the cloud's proxy or sent by the\nhook), no secret is needed and none is used: the events count at once as the key's maker's,\non the key's repository, which must be `repository`. The answer's state is then `paired`.",
+      "properties": {
+        "changes": {
+          "description": "At most `requests::BATCH_MAX`, in order.",
+          "items": {
+            "$ref": "#/$defs/Change"
+          },
+          "type": "array"
+        },
+        "repository": {
+          "description": "The repository's cleaned remote address, such as `github.com/acme/shop`.",
+          "type": "string"
+        },
+        "repository_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "repository_name",
+        "changes"
+      ],
+      "type": "object"
+    },
     "CloudKeyCreate": {
       "description": "`POST …/cloud-keys`, in the browser: a key for one repository and one cloud.",
       "properties": {
@@ -1530,6 +1584,32 @@
         "actions"
       ],
       "type": "object"
+    },
+    "CloudPairState": {
+      "enum": [
+        "pending",
+        "paired",
+        "expired",
+        "revoked"
+      ],
+      "type": "string",
+      "x-labels": {
+        "expired": "Expired",
+        "paired": "Paired",
+        "pending": "Waiting to pair",
+        "revoked": "Revoked"
+      }
+    },
+    "CloudPairStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CloudPairState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "CloudView": {
       "description": "Whether a person, or a team, may use the cloud, and until when the trial runs\n(`rules::people::cloud`, `rules::people::team_cloud`), read when the answer is made.\nScreens show `rules::people::trial_line` of it, with the answer's `server_time` as now.",
@@ -6375,14 +6455,14 @@
     "LoopSignal": {
       "enum": [
         "same_test_failing",
-        "no_change",
-        "same_command"
+        "same_command",
+        "same_tool_call"
       ],
       "type": "string",
       "x-labels": {
-        "no_change": "Tools keep running without an edit",
         "same_command": "The same command keeps running",
-        "same_test_failing": "The same test keeps failing"
+        "same_test_failing": "The same test keeps failing",
+        "same_tool_call": "The same tool call keeps repeating"
       }
     },
     "LoopSignalOrUnknown": {
@@ -7734,6 +7814,67 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "PairAnswer": {
+      "description": "What `sync_pair` answers.",
+      "properties": {
+        "events_applied": {
+          "description": "How many of the events that waited for the pairing were applied now.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "repository_name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/CloudPairStateOrUnknown"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "state",
+        "team",
+        "repository",
+        "repository_name",
+        "events_applied"
+      ],
+      "type": "object"
+    },
+    "PairInput": {
+      "additionalProperties": false,
+      "description": "`sync_pair`: the cloud session's id and the secret its hook made (`rules::cloud_pair`).",
+      "properties": {
+        "cloud_session": {
+          "description": "The cloud session's id, as the hook gave it (not a rondun session handle).",
+          "type": "string"
+        },
+        "secret": {
+          "description": "The secret, as the hook gave it: 64 hexadecimal digits.",
+          "type": "string"
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only when the repository is in more than one of your teams: which one, from sync_places."
+        }
+      },
+      "required": [
+        "cloud_session",
+        "secret"
+      ],
+      "type": "object"
+    },
     "PathMode": {
       "enum": [
         "shared",
@@ -8042,6 +8183,46 @@
       ],
       "type": "object"
     },
+    "ProjectEmptiedAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "files": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "freed_bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectView"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "project",
+        "files",
+        "freed_bytes"
+      ],
+      "type": "object"
+    },
+    "ProjectEmptyDeleted": {
+      "description": "`POST …/projects/{project}/empty-deleted`: delete permanently every deleted file the caller\nmay delete, that was deleted at or before the change they saw.",
+      "properties": {
+        "seen_seq": {
+          "description": "The project's change number the caller saw (`ProjectView::seq`). A file deleted after it\nis left alone.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seen_seq"
+      ],
+      "type": "object"
+    },
     "ProjectFileContentAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
@@ -8081,6 +8262,59 @@
       "required": [
         "write",
         "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFileDeleteOne": {
+      "description": "One file of a `POST …/projects/{project}/delete-files`: what `project_file_delete` takes,\nwith the file's id.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "write": {
+          "$ref": "#/$defs/FileWriteId"
+        }
+      },
+      "required": [
+        "file",
+        "write",
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFileDeleteResult": {
+      "description": "The answer for one file of a `delete-files`: the file as `project_file_delete` would answer\nit, or that route's refusal. Exactly one of `file` and `error` is set.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorBody"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectFileId"
+        }
+      },
+      "required": [
+        "id"
       ],
       "type": "object"
     },
@@ -8135,6 +8369,55 @@
       },
       "required": [
         "file"
+      ],
+      "type": "object"
+    },
+    "ProjectFilePurge": {
+      "description": "`POST …/files/{file}/purge`: delete a deleted file permanently. Its content is cleared now,\nnot after its 30 days, and it can't be restored any more.",
+      "properties": {
+        "seen_version": {
+          "description": "The version the caller saw: the file's delete.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFilePurgeVersions": {
+      "description": "`POST …/files/{file}/purge-versions`: clear the content of every version but the newest.",
+      "properties": {
+        "seen_version": {
+          "description": "The newest version the caller saw: the one that is kept.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFilePurgedAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ProjectFileView"
+        },
+        "freed_bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "file",
+        "freed_bytes"
       ],
       "type": "object"
     },
@@ -8779,6 +9062,40 @@
       ],
       "type": "object"
     },
+    "ProjectFilesDelete": {
+      "description": "`POST …/projects/{project}/delete-files`: delete several files at once\n(`rules::project_file::DELETE_MANY_MAX` at most). Each is deleted, or refused, on its own;\na retry sends the same write ids and gets the same answers.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/ProjectFileDeleteOne"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
+    "ProjectFilesDeletedAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/ProjectFileDeleteResult"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "results"
+      ],
+      "type": "object"
+    },
     "ProjectFolder": {
       "enum": [
         "ok",
@@ -9220,7 +9537,7 @@
         "not_found": "Not found.",
         "not_member": "You are not in this team any more.",
         "path_held": "Another claim holds this path.",
-        "quota_full": "This project is full (2,000 files or 200 MiB). Delete files or old versions you don't need.",
+        "quota_full": "This project is full (2,000 files or 200 MiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
         "session_busy": "This session already holds another item. Release it first.",
         "session_over": "This session is over. Stop writing; don't start a new session by itself.",
         "signed_out": "Sign in again.",
@@ -12323,6 +12640,28 @@
       ]
     },
     {
+      "list": "cloud_pair_state",
+      "type": "CloudPairState",
+      "words": [
+        {
+          "label": "Waiting to pair",
+          "word": "pending"
+        },
+        {
+          "label": "Paired",
+          "word": "paired"
+        },
+        {
+          "label": "Expired",
+          "word": "expired"
+        },
+        {
+          "label": "Revoked",
+          "word": "revoked"
+        }
+      ]
+    },
+    {
       "list": "home",
       "type": "Home",
       "words": [
@@ -13639,12 +13978,12 @@
           "word": "same_test_failing"
         },
         {
-          "label": "Tools keep running without an edit",
-          "word": "no_change"
-        },
-        {
           "label": "The same command keeps running",
           "word": "same_command"
+        },
+        {
+          "label": "The same tool call keeps repeating",
+          "word": "same_tool_call"
         }
       ]
     },
@@ -13857,12 +14196,24 @@
           "word": "share_file"
         },
         {
+          "label": "Delete permanently",
+          "word": "purge_file"
+        },
+        {
+          "label": "Delete old versions",
+          "word": "purge_versions"
+        },
+        {
           "label": "New project",
           "word": "create_project"
         },
         {
           "label": "Delete project",
           "word": "delete_project"
+        },
+        {
+          "label": "Empty deleted files",
+          "word": "empty_deleted"
         },
         {
           "label": "Move to another project",
@@ -13977,7 +14328,7 @@
           "word": "name_taken"
         },
         {
-          "label": "This project is full (2,000 files or 200 MiB). Delete files or old versions you don't need.",
+          "label": "This project is full (2,000 files or 200 MiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
           "word": "quota_full"
         },
         {
@@ -14515,6 +14866,12 @@
       "description": "The saved versions of one project file, newest first. Read an older one with sync_file_read and its `version`.",
       "input": "RemoteFileHistoryInput",
       "name": "sync_file_history"
+    },
+    {
+      "answer": "PairAnswer",
+      "description": "Pair this cloud session with you, so it shows on your team's board as yours. Pass the cloud_session and secret rondun's hook gave at the session's start. Call it once, before other work.",
+      "input": "PairInput",
+      "name": "sync_pair"
     }
   ],
   "routes": [
@@ -14885,6 +15242,14 @@
       "name": "connector_grant_revoke",
       "path": "/v0/connector/grants/{grant}/revoke",
       "request": null
+    },
+    {
+      "answer": "CloudEventsAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "cloud_session_events",
+      "path": "/v0/cloud/sessions/{session}/events",
+      "request": "CloudEventsRequest"
     },
     {
       "answer": "TeamViewAnswer",
@@ -15391,6 +15756,38 @@
       "request": "ProjectFileShare"
     },
     {
+      "answer": "ProjectFilePurgedAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_purge",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/purge",
+      "request": "ProjectFilePurge"
+    },
+    {
+      "answer": "ProjectFilePurgedAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_purge_versions",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/purge-versions",
+      "request": "ProjectFilePurgeVersions"
+    },
+    {
+      "answer": "ProjectFilesDeletedAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_files_delete",
+      "path": "/v0/teams/{team}/projects/{project}/delete-files",
+      "request": "ProjectFilesDelete"
+    },
+    {
+      "answer": "ProjectEmptiedAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "project_empty_deleted",
+      "path": "/v0/teams/{team}/projects/{project}/empty-deleted",
+      "request": "ProjectEmptyDeleted"
+    },
+    {
       "answer": "LocalProjectsAnswer",
       "caller": "local",
       "method": "GET",
@@ -15746,5 +16143,5 @@
       "name": "sync_files_search"
     }
   ],
-  "version": "0.2.1"
+  "version": "0.2.4"
 }

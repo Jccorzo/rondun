@@ -35,6 +35,10 @@ pub struct Recorded {
     pub then: Option<SaveCheckpoint>,
     /// The store's ids of the session and repository, for the project files' step.
     pub ids: super::files::Ids,
+    /// The session as the store has it after the event, with the event's time and number: what
+    /// a cloud session that pairs sends to the team server (`local_core::cloud_pair`).
+    pub session: Option<store::SessionRow>,
+    pub clock: Option<(Millis, i64)>,
 }
 
 /// Read only the tail of this conversation under the configured Claude projects folder.
@@ -105,6 +109,7 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
             reply,
             then: None,
             ids,
+            ..Recorded::default()
         });
     }
     // The tool's process, so a commit made below it names this session (open question G1).
@@ -164,7 +169,13 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
             transcript: ev.transcript.as_ref().map(|t| t.text.clone()),
             folder: repo.root.clone(),
         });
-    Some(Recorded { reply, then, ids })
+    Some(Recorded {
+        reply,
+        then,
+        ids,
+        session: Some(session.clone()),
+        clock: Some((now, seq)),
+    })
 }
 
 fn open(folders: &Folders) -> Option<store::Store> {
@@ -203,6 +214,15 @@ pub fn store_event(
         at: now.0,
         seq,
         paths: paths.to_vec(),
+        tool_digests: ev
+            .tool_actions
+            .iter()
+            .map(|a| store::ToolDigest {
+                fingerprint: local_core::loops::tool_digest(a.is_shell, &a.key),
+                is_shell: a.is_shell,
+                is_edit: a.is_edit,
+            })
+            .collect(),
         title: ev.title.clone(),
         repeat_key: ev.repeat_key(),
         ran_shell: ev.ran_shell,

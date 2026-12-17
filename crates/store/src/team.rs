@@ -8,7 +8,7 @@ use crate::{Result, Store, new_id};
 use api::requests::{Board, JoinAnswer, JoinItem, JoinRequest, JoinSession};
 use rules::item::TrackerState;
 use rules::moves::{JOIN_MAX_SESSIONS, MoveHistory, join_carries, join_takes_session};
-use rules::repository::{Home, HomeMove, UploadState, home_step};
+use rules::repository::{Home, HomeMove, JoinFrom, UploadState, confirm_join_refusal, home_step};
 use rules::session::SessionState;
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -123,6 +123,29 @@ pub(crate) fn leave_in(tx: &Transaction<'_>, repository: &str) -> Result<Reposit
     }
 }
 
+/// Why a join of `repo` to `team` can't start, in the words of
+/// `rules::repository::confirm_join_refusal`, from what this machine knows of the teams: the one
+/// it is in may be the person's own workspace, where it moves instead.
+fn join_refusal(tx: &Transaction<'_>, repo: &RepositoryRow, team: &str) -> Result<Refusal> {
+    let own_workspace = match repo.team_id.as_deref() {
+        Some(id) => tx
+            .query_row("SELECT is_personal FROM teams WHERE id = ?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .is_some_and(|p| p == 1),
+        None => false,
+    };
+    let name: Option<String> = tx
+        .query_row("SELECT name FROM teams WHERE id = ?1", [team], |r| r.get(0))
+        .optional()?;
+    let argument = rules::moves::team_argument(name.as_deref().unwrap_or(team), team);
+    Ok(confirm_join_refusal(
+        repo.home,
+        JoinFrom::of(repo.team_id.as_deref(), own_workspace, team, &argument),
+    ))
+}
+
 /// [`Store::start_join`], inside a write.
 pub(crate) fn join_in(
     tx: &Transaction<'_>,
@@ -133,7 +156,9 @@ pub(crate) fn join_in(
     now: Millis,
 ) -> Result<i64> {
     let repo = repositories::get(tx, repository)?;
-    let to = home_step(repo.home, HomeMove::ConfirmJoin)?;
+    let Ok(to) = home_step(repo.home, HomeMove::ConfirmJoin) else {
+        return Err(join_refusal(tx, &repo, team)?.into());
+    };
     let n = tx.execute(
         "UPDATE repositories SET home = ?1, team_id = ?2, version = version + 1, placing = 0
          WHERE id = ?3 AND home = ?4",
@@ -737,6 +762,51 @@ mod tests {
             s.join_answered(seq, &wrong, T0).unwrap_err().code(),
             Some(Code::IdReused)
         );
+    }
+
+    /// A join of a repository that is in a team already is refused in words that say where it
+    /// is and what to do, never in the bare label of `wrong_state`.
+    #[test]
+    fn a_join_of_a_team_repository_says_why_it_is_refused() {
+        let mut s = store();
+        let r = team_repo(&mut s);
+        let e = s
+            .start_join_with(&r.id, "other", &[], MoveHistory::FromNow, T0)
+            .unwrap_err();
+        assert_eq!(e.code(), Some(Code::WrongState));
+        assert_ne!(e.to_string(), Code::WrongState.label());
+        assert_eq!(
+            e.to_string(),
+            "This repository is in another team. Make it local only first, then share it with \
+             this team."
+        );
+        let e = s
+            .start_join_with(&r.id, "t", &[], MoveHistory::FromNow, T0)
+            .unwrap_err();
+        assert_eq!(e.to_string(), "This repository is in that team already.");
+        // In the person's own workspace it moves instead, and the words give the command.
+        let team = |id: &str, name: &str, is_personal| crate::TeamCacheRow {
+            id: id.into(),
+            name: name.into(),
+            role: rules::people::Role::Owner,
+            is_personal,
+            updated_at: T0,
+            cloud: None,
+        };
+        s.save_teams(
+            &[team("t", "Ana", true), team("other", "Acme Inc", false)],
+            T0,
+        )
+        .unwrap();
+        let e = s
+            .start_join_with(&r.id, "other", &[], MoveHistory::FromNow, T0)
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "This repository is in your own workspace. Move it to the team instead: rondun move \
+             \"Acme Inc\""
+        );
+        assert_eq!(e.code(), Some(Code::WrongState));
     }
 
     #[test]

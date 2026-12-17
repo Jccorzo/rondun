@@ -195,6 +195,23 @@ update must succeed, leaving `rondun.old-*.exe` until that process ends. Then th
 tools' hooks as plan 05, section 8, probe 7 lists, including the committed
 `.claude/settings.json` above on a machine without Git Bash (does it fail, and how loudly).
 
+## Claude Code cloud with only the connector
+
+After the server with cloud pairing is deployed and a release of rondun has it:
+
+1. In claude.ai, add rondun's connector (Settings > Connectors; the URL is under Settings >
+   Claude connector in the web app). Make a cloud environment for a repository of your team
+   that ran `rondun connect --cloud claude-code`, with no rondun network secret.
+   In the environment's network access, allow `api.rondun.com` (the team server's host). Nothing
+   can set this for you: it is a one-time step per environment. Pairing removes only the
+   token paste. Without the host the agent says it can't reach it and asks you to allow it.
+2. Start a session and send a first prompt. The agent should call `sync_pair` before anything
+   else. Within a minute the board (web app, or `sync_board` through the connector) shows the
+   session as yours, with its title.
+3. If it doesn't: note what `sync_pair` answered, and in the sandbox
+   `git remote get-url origin` (the hook reads `github.com/<owner>/<name>` from the git
+   proxy's address), and `ls -l ~/.rondun/cloud/`. Don't paste the secret anywhere.
+
 ## Check that a real Claude Code plan reaches plan.md
 
 The session plan reader was built from plan 07's description of Claude Code's conversation

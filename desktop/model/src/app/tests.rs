@@ -1598,6 +1598,12 @@ fn a_refused_loop_action_says_why_and_reads_again() {
 }
 
 #[test]
+fn non_working_sessions_never_show_a_loop_warning() {
+    let m = connected_with_ledger(&[("waiting", "sess-a")], ledger_with("warned"));
+    assert_eq!(row_of(&m, "sess-a").loop_warning, None);
+}
+
+#[test]
 fn share_counts_shows_only_in_a_pilot_and_saves_the_choice() {
     let mut m = connected(&[("working", "a")]);
     assert_eq!(m.settings_props(T0).share_counts, None);
@@ -2136,4 +2142,179 @@ fn a_typed_project_name_is_kept_when_the_folder_is_typed() {
     m.update(Msg::SetAddRepoProjectName("storefront".into()));
     m.update(Msg::SetAddRepoFolder("/Users/ana/shop-web".into()));
     assert_eq!(m.add_repo.project_name, "storefront");
+}
+
+fn signed_in_with(teams: &[&str]) -> api::local::AccountAnswer {
+    let mut me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    me.person.name = "Ana".into();
+    let team = me.teams[0].clone();
+    me.teams = teams
+        .iter()
+        .map(|n| api::views::TeamView {
+            id: api::TeamId::new(*n),
+            name: (*n).into(),
+            ..team.clone()
+        })
+        .collect();
+    api::local::AccountAnswer::SignedIn {
+        server: "https://sync.example.com".into(),
+        me,
+    }
+}
+
+fn account_asked(out: &[Out]) -> Vec<u64> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::ReadAccount { generation } => Some(*generation),
+            _ => None,
+        })
+        .collect()
+}
+
+fn team_names(m: &AppModel) -> Vec<String> {
+    m.account
+        .signed_in()
+        .map(|me| me.teams.iter().map(|t| t.name.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// A team made on the web shows without opening Settings: the account is read again on the
+/// clock, every minute, not at every board poll.
+#[test]
+fn the_account_is_read_again_every_minute_while_signed_in() {
+    let mut m = connected(&[("working", "a")]);
+    account_read(&mut m, signed_in_with(&["shop"]));
+
+    let out = m.update(Msg::Tick {
+        now: T0 + Millis(POLL_EVERY_MS),
+    });
+    assert!(account_asked(&out).is_empty(), "not at every board poll");
+
+    let out = m.update(Msg::Tick {
+        now: T0 + Millis(ACCOUNT_READ_EVERY_MS),
+    });
+    let [g] = account_asked(&out)[..] else {
+        panic!("the minute passed: read again, {out:?}");
+    };
+    // Still waiting: the next tick doesn't start a second read beside it.
+    let out = m.update(Msg::Tick {
+        now: T0 + Millis(2 * ACCOUNT_READ_EVERY_MS),
+    });
+    assert!(account_asked(&out).is_empty(), "one read at a time");
+
+    m.update(Msg::AccountRead {
+        generation: g,
+        read: Ok(signed_in_with(&["shop", "made-on-the-web"])),
+        failed: None,
+    });
+    assert_eq!(team_names(&m), ["shop", "made-on-the-web"]);
+}
+
+#[test]
+fn signed_out_the_clock_doesnt_read_the_account() {
+    let mut m = connected(&[("working", "a")]);
+    account_read(&mut m, api::local::AccountAnswer::SignedOut);
+    let out = m.update(Msg::Tick {
+        now: T0 + Millis(ACCOUNT_READ_EVERY_MS),
+    });
+    assert!(account_asked(&out).is_empty(), "{out:?}");
+}
+
+/// The window coming forward reads the account, unless a read is already waiting.
+#[test]
+fn the_window_coming_forward_reads_the_account_once() {
+    let mut m = AppModel::new(Offset(0));
+    // The read at launch is still waiting: no second one beside it.
+    let mut out = Vec::new();
+    m.read_account(&mut out);
+    let [launch] = account_asked(&out)[..] else {
+        panic!("{out:?}");
+    };
+    let out = m.update(Msg::WindowActivated { now: T0 });
+    assert!(account_asked(&out).is_empty(), "{out:?}");
+    m.update(Msg::AccountRead {
+        generation: launch,
+        read: Ok(signed_in_with(&["shop"])),
+        failed: None,
+    });
+
+    let out = m.update(Msg::WindowActivated { now: T0 });
+    let [g] = account_asked(&out)[..] else {
+        panic!("the window came forward: read again, {out:?}");
+    };
+    m.update(Msg::AccountRead {
+        generation: g,
+        read: Ok(signed_in_with(&["shop", "made-on-the-web"])),
+        failed: None,
+    });
+    assert_eq!(team_names(&m), ["shop", "made-on-the-web"]);
+}
+
+/// A background read is overtaken by one the person asks for: its late answer is dropped.
+#[test]
+fn an_older_background_read_never_replaces_a_newer_read() {
+    let mut m = connected(&[("working", "a")]);
+    account_read(&mut m, signed_in_with(&["shop"]));
+    let out = m.update(Msg::WindowActivated { now: T0 });
+    let [background] = account_asked(&out)[..] else {
+        panic!("{out:?}");
+    };
+    let out = m.update(Msg::Show {
+        section: Section::Settings,
+        now: T0,
+    });
+    let [asked] = account_asked(&out)[..] else {
+        panic!("{out:?}");
+    };
+    m.update(Msg::AccountRead {
+        generation: asked,
+        read: Ok(signed_in_with(&["shop", "lab"])),
+        failed: None,
+    });
+    m.update(Msg::AccountRead {
+        generation: background,
+        read: Ok(signed_in_with(&["shop"])),
+        failed: None,
+    });
+    assert_eq!(team_names(&m), ["shop", "lab"]);
+}
+
+/// A background read that can't tell (the server didn't answer, the command couldn't run)
+/// leaves the signed-in read in place: the window doesn't flash "not signed in" and lose its
+/// teams on a blip. What it can tell (signed out elsewhere) is shown.
+#[test]
+fn a_background_read_that_cant_tell_keeps_the_teams() {
+    let mut m = connected(&[("working", "a")]);
+    account_read(&mut m, signed_in_with(&["shop"]));
+    let footer = m.shell_props().footer;
+    for read in [
+        Ok(api::local::AccountAnswer::NoAnswer {
+            server: "https://sync.example.com".into(),
+            why: "timed out".into(),
+        }),
+        Err("the command didn't run".into()),
+    ] {
+        let out = m.update(Msg::WindowActivated { now: T0 });
+        let [g] = account_asked(&out)[..] else {
+            panic!("{out:?}");
+        };
+        m.update(Msg::AccountRead {
+            generation: g,
+            read,
+            failed: None,
+        });
+        assert_eq!(team_names(&m), ["shop"]);
+        assert_eq!(m.shell_props().footer, footer);
+    }
+    // Nothing is left waiting: the next activation reads again.
+    let out = m.update(Msg::WindowActivated { now: T0 });
+    let [g] = account_asked(&out)[..] else {
+        panic!("{out:?}");
+    };
+    m.update(Msg::AccountRead {
+        generation: g,
+        read: Ok(api::local::AccountAnswer::SignedOut),
+        failed: None,
+    });
+    assert!(m.account.signed_in().is_none());
 }

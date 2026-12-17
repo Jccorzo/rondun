@@ -473,6 +473,112 @@ fn antigravity_captures_title_on_later_invocations_too() {
     };
     assert_eq!(ev.event, HookEvent::AfterTools);
     assert_eq!(ev.title.as_deref(), Some("Fix the popover layering bug"));
+    assert!(ev.tool_actions.is_empty());
+}
+
+#[test]
+fn tool_actions_ignore_heartbeats_and_normalize_commands_and_json() {
+    // Non-tool heartbeats emit no tool actions.
+    let stop_not_idle = parse_sample(&sample("antigravity/stop-not-idle"));
+    let Parsed::Event(ev) = stop_not_idle else {
+        panic!("expected event");
+    };
+    assert_eq!(ev.event, HookEvent::AfterTools);
+    assert!(ev.tool_actions.is_empty());
+
+    // Shell commands normalize spacing and ignore description/summary fields.
+    let a = serde_json::to_vec(&json!({
+        "session_id": "s1",
+        "cwd": "/r",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "cargo   test  -p shop", "description": "first try" }
+    }))
+    .unwrap();
+    let b = serde_json::to_vec(&json!({
+        "session_id": "s1",
+        "cwd": "/r",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "cargo test -p shop", "description": "second try" }
+    }))
+    .unwrap();
+    let Parsed::Event(ea) = parse(Agent::ClaudeCode, "PostToolUse", &a, Env(&[])) else {
+        panic!();
+    };
+    let Parsed::Event(eb) = parse(Agent::ClaudeCode, "PostToolUse", &b, Env(&[])) else {
+        panic!();
+    };
+    assert_eq!(ea.tool_actions.len(), 1);
+    assert!(ea.tool_actions[0].is_shell);
+    assert!(!ea.tool_actions[0].is_edit);
+    assert_eq!(ea.tool_actions[0].key, "cargo test -p shop");
+    assert_eq!(ea.tool_actions, eb.tool_actions);
+
+    // Antigravity PostToolUse failed edit is not treated as an edit, so repeats can be caught.
+    let failed_edit = serde_json::to_vec(&json!({
+        "conversationId": "c1",
+        "workspaceRoot": "/r",
+        "hookEventName": "PostToolUse",
+        "error": "Target not found",
+        "toolCall": {
+            "id": "call-1",
+            "name": "edit_file",
+            "args": { "Path": "/r/a.rs", "Target": "old", "Replacement": "new" }
+        }
+    }))
+    .unwrap();
+    let Parsed::Event(ef) = parse(Agent::Antigravity, "PostToolUse", &failed_edit, Env(&[])) else {
+        panic!();
+    };
+    assert_eq!(ef.tool_actions.len(), 1);
+    assert!(!ef.tool_actions[0].is_edit);
+
+    // Non-shell tool calls canonicalize JSON object key order.
+    let r1 = serde_json::to_vec(&json!({
+        "conversationId": "c1",
+        "workspaceRoot": "/r",
+        "hookEventName": "PostToolUse",
+        "toolCall": {
+            "id": "call-1",
+            "name": "read_file",
+            "args": { "Path": "/r/a.rs", "StartLine": 1, "EndLine": 50 }
+        }
+    }))
+    .unwrap();
+    let r2 = serde_json::to_vec(&json!({
+        "conversationId": "c1",
+        "workspaceRoot": "/r",
+        "hookEventName": "PostToolUse",
+        "toolCall": {
+            "id": "call-2",
+            "name": "read_file",
+            "args": { "EndLine": 50, "Path": "/r/a.rs", "StartLine": 1 }
+        }
+    }))
+    .unwrap();
+    let r3 = serde_json::to_vec(&json!({
+        "conversationId": "c1",
+        "workspaceRoot": "/r",
+        "hookEventName": "PostToolUse",
+        "toolCall": {
+            "id": "call-3",
+            "name": "read_file",
+            "args": { "EndLine": 100, "Path": "/r/a.rs", "StartLine": 51 }
+        }
+    }))
+    .unwrap();
+    let Parsed::Event(e1) = parse(Agent::Antigravity, "PostToolUse", &r1, Env(&[])) else {
+        panic!();
+    };
+    let Parsed::Event(e2) = parse(Agent::Antigravity, "PostToolUse", &r2, Env(&[])) else {
+        panic!();
+    };
+    let Parsed::Event(e3) = parse(Agent::Antigravity, "PostToolUse", &r3, Env(&[])) else {
+        panic!();
+    };
+    assert_eq!(e1.tool_actions, e2.tool_actions);
+    assert_ne!(e1.tool_actions, e3.tool_actions);
 }
 
 /// A turn that failed on a usage limit keeps only the words that say when it resets, from

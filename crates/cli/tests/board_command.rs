@@ -73,6 +73,7 @@ fn start(s: &mut store::Store, root_key: &str, conv: &str, seq: i64) -> String {
         at: now().0,
         seq,
         paths: vec![],
+        tool_digests: vec![],
         title: None,
         repeat_key: None,
         ran_shell: false,

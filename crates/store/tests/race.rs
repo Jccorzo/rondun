@@ -49,6 +49,7 @@ fn event(n: u64, kind: HookEvent) -> Event {
         at: now().0,
         seq: seq(),
         paths: vec![],
+        tool_digests: vec![],
         title: None,
         repeat_key: None,
         ran_shell: false,

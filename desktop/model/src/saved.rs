@@ -3,9 +3,7 @@
 
 use api::views::{LedgerWeek, LoopView};
 use hot_ui::HotValue;
-use rules::ledger::{
-    LoopSignal, LoopState, NO_CHANGE_FOR, SAME_COMMAND, SAME_TEST_FAILS, TOOLS_WITHOUT_CHANGE,
-};
+use rules::ledger::{LoopSignal, LoopState, SAME_COMMAND, SAME_TEST_FAILS, SAME_TOOL_CALLS};
 
 /// "Report this to rondun's owner": a mail draft with a subject and questions, and nothing
 /// from a session. The tester adds the owner's address (it is not in this public repository).
@@ -62,15 +60,14 @@ fn reason(signal: Option<LoopSignal>) -> String {
         Some(LoopSignal::SameCommand) => {
             format!("the same command ran {SAME_COMMAND} times.")
         }
-        Some(LoopSignal::NoChange) => format!(
-            "{TOOLS_WITHOUT_CHANGE} tool calls and no edit in {} minutes.",
-            NO_CHANGE_FOR.0 / 60_000
-        ),
+        Some(LoopSignal::SameToolCall) => {
+            format!("the same tool call ran {SAME_TOOL_CALLS} times.")
+        }
         None => "it kept repeating itself.".into(),
     }
 }
 
-/// The warning for a session's watch, shown while the core says `warned`.
+/// The warning for a session's watch, shown while the core says `warned` with an active signal.
 pub fn loop_warning(
     tool: &str,
     watch: Option<&LoopView>,
@@ -78,7 +75,8 @@ pub fn loop_warning(
     error: Option<&str>,
 ) -> Option<LoopWarningProps> {
     let w = watch?;
-    if w.state.known() != Some(LoopState::Warned) && !busy {
+    let active = w.state.known() == Some(LoopState::Warned) && w.signal.is_some();
+    if !active && !busy {
         return None;
     }
     Some(LoopWarningProps {
@@ -235,6 +233,17 @@ mod tests {
             p.line,
             "Codex may be going in circles: the same test failed 3 times."
         );
+        v.signal = Some(LoopSignal::SameToolCall.into());
+        let p = loop_warning("Antigravity", Some(&v), false, None).unwrap();
+        assert_eq!(
+            p.line,
+            "Antigravity may be going in circles: the same tool call ran 5 times."
+        );
+        // Once the signal expires, a stale warned watch hides unless an action is in flight.
+        v.signal = None;
+        assert_eq!(loop_warning("Antigravity", Some(&v), false, None), None);
+        assert!(loop_warning("Antigravity", Some(&v), true, None).is_some());
+        v.signal = Some(LoopSignal::SameTestFailing.into());
         v.state = LoopState::Dismissed.into();
         assert_eq!(loop_warning("Codex", Some(&v), false, None), None);
         assert!(loop_warning("Codex", Some(&v), true, None).is_some());

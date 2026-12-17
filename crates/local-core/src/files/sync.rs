@@ -121,6 +121,15 @@ static FULL_SCANS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 /// When a project whose sending stopped (`quota_full`) last tried again.
 static STOPPED_TRIES: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
+/// Whether a file's send is a delete: its claimed write carries no content, or, not claimed yet,
+/// it is gone from the disk.
+fn is_delete(f: &FileRow) -> bool {
+    match f.write_id {
+        Some(_) => f.write_sha256.is_none(),
+        None => !f.on_disk,
+    }
+}
+
 fn due(map: &Mutex<Option<HashMap<String, Instant>>>, project: &str, every: Millis) -> bool {
     let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
     let m = m.get_or_insert_with(HashMap::new);
@@ -845,9 +854,9 @@ impl Pass<'_> {
         let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
             return Ok(());
         };
-        if quota_stopped(p) && !due(&STOPPED_TRIES, &p.id, Millis::HOUR) {
-            return Ok(());
-        }
+        // A project stopped `quota_full` still sends its deletes: a delete needs no room and is
+        // how a person makes some. Only its writes wait for the hourly try.
+        let writes_go = !quota_stopped(p) || due(&STOPPED_TRIES, &p.id, Millis::HOUR);
         let mut todo: Vec<FileRow> = self
             .store
             .files(&p.id)?
@@ -858,13 +867,15 @@ impl Pass<'_> {
             })
             .collect();
         let first = self.options.first.clone();
+        // Deletes first: a write refused `quota_full` ends the pass, and must not keep back the
+        // deletes queued behind it.
         todo.sort_by_key(|f| {
             let later = !first.as_deref().is_some_and(|pre| f.path.starts_with(pre));
-            (f.write_id.is_none(), later, f.changed_at)
+            (!is_delete(f), f.write_id.is_none(), later, f.changed_at)
         });
         let mut sent = 0;
         for f in todo {
-            if sent >= pf::SEND_PER_PASS || self.late() {
+            if sent >= pf::SEND_PER_PASS || self.late() || (!writes_go && !is_delete(&f)) {
                 self.report.left += 1;
                 continue;
             }
@@ -872,6 +883,11 @@ impl Pass<'_> {
             let Some(write) = self.claim(p, &f)? else {
                 continue;
             };
+            // The file came back on the disk since it was listed: a write after all.
+            if !writes_go && write.sha256.is_some() {
+                self.report.left += 1;
+                continue;
+            }
             sent += 1;
             let answer = match &write.sha256 {
                 Some(sha) => {
@@ -969,7 +985,10 @@ impl Pass<'_> {
                     &WriteAnswer::Stored(view),
                 )?;
                 self.report.sent += 1;
-                if p.stopped.is_some() {
+                // A delete is taken even by a full project, so it says nothing about room for
+                // writes: a `quota_full` stop ends only with a write stored. (Trying a write
+                // after each delete would settle one more write as refused each time.)
+                if p.stopped.is_some() && !(quota_stopped(p) && write.sha256.is_none()) {
                     self.store.set_stopped(&p.id, None)?;
                 }
             }

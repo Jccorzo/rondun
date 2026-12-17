@@ -641,7 +641,9 @@ impl AppModel {
             .as_ref()
             .filter(|(s, _)| s == &r.session)
             .map(|(_, e)| e.as_str());
+        // A live warning shows only on a working session (or while its action is in flight).
         crate::saved::loop_warning(&r.tool, self.loop_of(&r.session), busy, error)
+            .filter(|_| r.group == Group::Working || busy)
     }
 
     fn may_continue(&self, r: &Row) -> bool {

@@ -45,6 +45,20 @@ impl<'a> Env<'a> {
     }
 }
 
+/// One tool invocation observed in an `after_tools` hook, in order, for loop detection.
+/// Kept in memory only; hashed to a digest before entering the store or spool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolAction {
+    /// Canonical key of this invocation: normalized command for shell tools, or `tool\0<json>`
+    /// for other tools.
+    pub key: String,
+    /// Whether this invocation ran a shell command.
+    pub is_shell: bool,
+    /// Whether this invocation succeeded in editing a file (including plans or files outside
+    /// the repository).
+    pub is_edit: bool,
+}
+
 /// One hook event in the common form (plan 01, section 5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
@@ -67,6 +81,9 @@ pub struct Event {
     pub cwd: Option<ToolPath>,
     /// The files an edit names (before an edit) or named (after tools), as the tool wrote them.
     pub paths: Vec<ToolPath>,
+    /// The tool invocations reported in `after_tools`, in order. Empty for non-tool heartbeats
+    /// such as Antigravity's `PreInvocation` or `Stop(fullyIdle=false)`.
+    pub tool_actions: Vec<ToolAction>,
     /// The tool call's id, the first of a batch.
     pub tool_call: Option<String>,
     /// The turn's id, when the tool gives one.

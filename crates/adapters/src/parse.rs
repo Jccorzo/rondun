@@ -3,7 +3,7 @@
 
 use crate::detect::{Dialect, real_agent};
 use crate::path::ToolPath;
-use crate::{Env, Event, redact};
+use crate::{Env, Event, ToolAction, redact};
 use rules::session::{Agent, HookEvent, PauseReason};
 use serde_json::Value;
 
@@ -111,6 +111,7 @@ pub fn parse(flag: Agent, tool_event: &str, input: &[u8], env: Env<'_>) -> Parse
         workspace: None,
         cwd: text(&v, &["cwd"]).map(clean_path),
         paths: Vec::new(),
+        tool_actions: Vec::new(),
         tool_call: None,
         turn: None,
         title: None,
@@ -180,10 +181,14 @@ fn claude_like(
         }
         "PostToolUse" => {
             let tool = tool_name(v);
+            let input = tool_input(v);
             ev.tool_call = tool_call_id(v);
             ev.ran_shell = is_shell(tool);
             if is_edit(tool) {
-                ev.paths = edit_paths(tool, tool_input(v), v.get("resolvedPath"));
+                ev.paths = edit_paths(tool, input, v.get("resolvedPath"));
+            }
+            if let Some(action) = tool_action(tool, input, is_edit(tool)) {
+                ev.tool_actions.push(action);
             }
             Ok(HookEvent::AfterTools)
         }
@@ -202,13 +207,17 @@ fn claude_like(
             }
             for call in &calls {
                 let tool = tool_name(call);
+                let input = tool_input(call);
                 ev.ran_shell |= is_shell(tool);
                 if is_edit(tool) {
-                    for p in edit_paths(tool, tool_input(call), None) {
+                    for p in edit_paths(tool, input, None) {
                         if !ev.paths.contains(&p) {
                             ev.paths.push(p);
                         }
                     }
+                }
+                if let Some(action) = tool_action(tool, input, is_edit(tool)) {
+                    ev.tool_actions.push(action);
                 }
             }
             Ok(HookEvent::AfterTools)
@@ -286,10 +295,15 @@ fn antigravity(
         }
         "PostToolUse" => {
             let tool = text(call, &["name"]).unwrap_or_default();
+            let args = call.get("args");
+            let failed = text(v, &["error"]).is_some();
             ev.tool_call = text(call, &["id"]).map(str::to_string);
             ev.ran_shell = is_shell(tool);
             if is_edit(tool) {
-                ev.paths = edit_paths(tool, call.get("args"), None);
+                ev.paths = edit_paths(tool, args, None);
+            }
+            if let Some(action) = tool_action(tool, args, is_edit(tool) && !failed) {
+                ev.tool_actions.push(action);
             }
             Ok(HookEvent::AfterTools)
         }
@@ -338,10 +352,14 @@ fn cursor(name: &str, v: &Value, env: Env<'_>, ev: &mut Event) -> Result<HookEve
         }
         "postToolUse" => {
             let tool = tool_name(v);
+            let input = tool_input(v);
             ev.tool_call = tool_call_id(v);
             ev.ran_shell = is_shell(tool);
             if is_edit(tool) {
-                ev.paths = edit_paths(tool, tool_input(v), None);
+                ev.paths = edit_paths(tool, input, None);
+            }
+            if let Some(action) = tool_action(tool, input, is_edit(tool)) {
+                ev.tool_actions.push(action);
             }
             Ok(HookEvent::AfterTools)
         }
@@ -350,6 +368,11 @@ fn cursor(name: &str, v: &Value, env: Env<'_>, ev: &mut Event) -> Result<HookEve
                 .map(ToolPath::new)
                 .into_iter()
                 .collect();
+            ev.tool_actions.push(ToolAction {
+                key: "afterFileEdit".into(),
+                is_shell: false,
+                is_edit: true,
+            });
             Ok(HookEvent::AfterTools)
         }
         "stop" => match text(v, &["status"]) {
@@ -437,6 +460,76 @@ fn is_edit(tool: &str) -> bool {
 
 fn is_shell(tool: &str) -> bool {
     SHELL_TOOLS.contains(&tool)
+}
+
+/// Keys a shell tool's input puts its command string in.
+const COMMAND_KEYS: &[&str] = &["command", "CommandLine", "cmd", "Command"];
+
+fn tool_action(tool: &str, input: Option<&Value>, edited: bool) -> Option<ToolAction> {
+    if tool.is_empty() {
+        return None;
+    }
+    if is_shell(tool)
+        && let Some(cmd) = input.and_then(|v| text(v, COMMAND_KEYS))
+    {
+        let normalized = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !normalized.is_empty() {
+            return Some(ToolAction {
+                key: normalized,
+                is_shell: true,
+                is_edit: edited,
+            });
+        }
+    }
+    let mut key = String::with_capacity(tool.len() + 64);
+    key.push_str(tool);
+    key.push('\0');
+    if let Some(input) = input {
+        write_canonical(input, &mut key);
+    }
+    Some(ToolAction {
+        key,
+        is_shell: false,
+        is_edit: edited,
+    })
+}
+
+/// Deterministic JSON serialization with object keys sorted, so key order never splits repeats.
+fn write_canonical(v: &Value, out: &mut String) {
+    match v {
+        Value::Object(map) => {
+            out.push('{');
+            let mut entries: Vec<(&str, &Value)> =
+                map.iter().map(|(k, val)| (k.as_str(), val)).collect();
+            entries.sort_unstable_by_key(|(k, _)| *k);
+            for (i, (k, val)) in entries.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                if let Ok(s) = serde_json::to_string(k) {
+                    out.push_str(&s);
+                }
+                out.push(':');
+                write_canonical(val, out);
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical(item, out);
+            }
+            out.push(']');
+        }
+        other => {
+            if let Ok(s) = serde_json::to_string(other) {
+                out.push_str(&s);
+            }
+        }
+    }
 }
 
 fn tool_name(v: &Value) -> &str {

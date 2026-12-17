@@ -3,9 +3,10 @@
 //! Every pass (with the tidy loop) reads the new part of each watched session's conversation:
 //! only the file its hooks named (Claude Code, Codex, Grok Build's terminal), from the saved
 //! offset. It keeps SHA-256 digests of commands and of failing test names, never their text.
-//! Antigravity and Grok Build's app name no file: they have only the no-change signal, which
-//! the store counts from hooks. Whether a session loops is `rules::ledger::loop_signal`, on
-//! read; the pass moves a `clear` watch to `warned` once (`Store::warn_loop`).
+//! Antigravity and Grok Build's app name no scanned file: their hooks supply SHA-256 digests of
+//! repeated commands and tool calls. Whether a session loops is `rules::ledger::loop_signal`, on
+//! read and only while working; the pass moves a `clear` watch to `warned` once
+//! (`Store::warn_loop`).
 //!
 //! "Pause and save" takes a checkpoint first, then pauses the session and marks the watch
 //! `pausing` in one write, then interrupts the tool. The pass finishes a pause the core did not
@@ -33,6 +34,36 @@ fn digest(kind: &str, text: &str) -> [u8; 32] {
     h.finalize().into()
 }
 
+/// SHA-256 digest of a hook tool call's canonical key (normalized command for shell tools, or
+/// canonical `tool\0<json>` for non-shell tools). Never stores text.
+pub fn tool_digest(is_shell: bool, key: &str) -> [u8; 32] {
+    digest(if is_shell { "command" } else { "tool" }, key)
+}
+
+/// File-editing tool names as they appear in conversation transcripts.
+fn is_edit_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "Edit"
+            | "Write"
+            | "MultiEdit"
+            | "NotebookEdit"
+            | "StrReplace"
+            | "EditNotebook"
+            | "Delete"
+            | "search_replace"
+            | "hashline_edit"
+            | "write"
+            | "delete_file"
+            | "apply_patch"
+            | "write_file"
+            | "edit_file"
+            | "write_to_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+    )
+}
+
 /// A command with its spacing made plain, so `cargo  test` and `cargo test` are one.
 fn normalized(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -42,10 +73,10 @@ fn normalized(command: &str) -> String {
 pub fn fold(w: &mut Watch, ran: &Ran) {
     let command = normalized(&ran.command);
     let fp = digest("command", &command);
-    if w.command == Some(fp) {
+    if w.facts.command_fingerprint == Some(fp) {
         w.facts.same_command_repeats += 1;
     } else {
-        w.command = Some(fp);
+        w.facts.command_fingerprint = Some(fp);
         w.facts.same_command_repeats = 1;
     }
     if !is_test_command(&command) {
@@ -144,11 +175,33 @@ pub fn scan(old: &Watch, path: &Path) -> Option<Watch> {
     if len < old.offset {
         new.facts.failing_fingerprint = None;
         new.facts.failing_repeats = 0;
-        new.command = None;
+        new.facts.command_fingerprint = None;
         new.facts.same_command_repeats = 0;
     }
-    for ran in t.commands() {
-        fold(&mut new, &ran);
+    let mut commands = t.commands().into_iter();
+    for entry in &t.entries {
+        match entry {
+            Entry::User { .. } => {
+                new.facts.failing_fingerprint = None;
+                new.facts.failing_repeats = 0;
+                new.facts.command_fingerprint = None;
+                new.facts.same_command_repeats = 0;
+            }
+            Entry::Call { name, input, .. } => {
+                if transcript::shell_command(name, input).is_some() {
+                    if let Some(ran) = commands.next() {
+                        fold(&mut new, &ran);
+                    }
+                } else if is_edit_tool(name) {
+                    // Edits between runs of the same command (e.g. `cargo check`) are progress,
+                    // not a command loop; failing-test repeats stay so edit-and-fail loops still
+                    // warn.
+                    new.facts.command_fingerprint = None;
+                    new.facts.same_command_repeats = 0;
+                }
+            }
+            Entry::Agent { .. } | Entry::Result { .. } => {}
+        }
     }
     new.offset = start + (begin + used) as u64;
     (new != *old).then_some(new)
@@ -321,6 +374,7 @@ mod tests {
             at: NOW.0 + seq,
             seq,
             paths: vec![],
+            tool_digests: vec![],
             title: None,
             repeat_key: None,
             ran_shell: true,
@@ -409,6 +463,47 @@ mod tests {
     }
 
     #[test]
+    fn edits_between_command_runs_do_not_warn_as_same_command() {
+        let root = root("loop-edit-cmd");
+        let mut agent = FakeAgent::new(&root.join("conversations"), "conv-1");
+        let mut db = store::Store::open_in_memory().unwrap();
+        let start = event(&root, HookEvent::Start, 1, Some(&agent.transcript));
+        let id = db.apply_event(&start, NOW).unwrap().session.unwrap().id;
+        for i in 0..6 {
+            agent.write(&root, "src/lib.rs", &format!("// step {i}\n"));
+            agent.bash("cargo check", "Finished dev", 0);
+        }
+        db.apply_event(&event(&root, HookEvent::AfterTools, 2, None), NOW)
+            .unwrap();
+        let local = StoreLocal::new(db, || NOW);
+        assert!(!pass(&local));
+        let w = local.with(|s, t| s.loop_watch(&id, t)).unwrap().unwrap();
+        assert_eq!(w.state, LoopState::Clear);
+        assert_eq!(w.facts.same_command_repeats, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn user_turn_in_transcript_resets_prior_failures() {
+        let root = root("loop-turn-reset");
+        let mut agent = FakeAgent::new(&root.join("conversations"), "conv-1");
+        let mut db = store::Store::open_in_memory().unwrap();
+        let start = event(&root, HookEvent::Start, 1, Some(&agent.transcript));
+        let id = db.apply_event(&start, NOW).unwrap().session.unwrap().id;
+        failing_run(&mut agent);
+        failing_run(&mut agent);
+        agent.user("Try a different approach");
+        failing_run(&mut agent);
+        db.apply_event(&event(&root, HookEvent::AfterTools, 2, None), NOW)
+            .unwrap();
+        let local = StoreLocal::new(db, || NOW);
+        assert!(!pass(&local));
+        let w = local.with(|s, t| s.loop_watch(&id, t)).unwrap().unwrap();
+        assert_eq!((w.state, w.facts.failing_repeats), (LoopState::Clear, 1));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_call_without_its_result_is_read_again_next_time() {
         let dir = root("loop-cut");
         let mut agent = FakeAgent::new(&dir, "conv-1");
@@ -422,9 +517,10 @@ mod tests {
         let old = Watch {
             session: "s".into(),
             repository: "r".into(),
+            session_state: rules::session::SessionState::Working,
             offset: 0,
+            hook_events: 0,
             facts: LoopFacts::default(),
-            command: None,
             state: LoopState::Clear,
             warned_at: None,
             paused_process: None,

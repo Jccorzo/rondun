@@ -65,6 +65,7 @@ fn event(external_id: &str, kind: HookEvent, seq: i64) -> Event {
         at: now().0,
         seq,
         paths: vec![],
+        tool_digests: Vec::new(),
         title: None,
         repeat_key: None,
         ran_shell: false,

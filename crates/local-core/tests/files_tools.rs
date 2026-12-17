@@ -67,6 +67,7 @@ impl Setup {
             at: T0.0,
             seq: 1,
             paths: vec![],
+            tool_digests: vec![],
             title: None,
             repeat_key: None,
             ran_shell: false,

@@ -10,8 +10,10 @@
 use crate::common::*;
 use crate::mcp::{Tool, descriptions};
 use crate::project::ProjectFileView;
+use crate::requests::{Change, ChangeResult};
 use crate::views::ActionView;
 use crate::word::{OpenWord, Word};
+use rules::cloud_pair::PairState;
 use rules::connector::{GrantStatus, RevokedWhy};
 use rules::message::MessageKind;
 use schemars::JsonSchema;
@@ -119,6 +121,12 @@ pub const REMOTE_TOOLS: &[Tool] = &[
         description: "The saved versions of one project file, newest first. Read an older one with sync_file_read and its `version`.",
         input: "RemoteFileHistoryInput",
         answer: "ProjectFileVersionsAnswer",
+    },
+    Tool {
+        name: "sync_pair",
+        description: "Pair this cloud session with you, so it shows on your team's board as yours. Pass the cloud_session and secret rondun's hook gave at the session's start. Call it once, before other work.",
+        input: "PairInput",
+        answer: "PairAnswer",
     },
 ];
 
@@ -231,6 +239,58 @@ pub struct RemoteFileHistoryInput {
     pub path: String,
 }
 
+/// `sync_pair`: the cloud session's id and the secret its hook made (`rules::cloud_pair`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PairInput {
+    /// The cloud session's id, as the hook gave it (not a rondun session handle).
+    pub cloud_session: String,
+    /// The secret, as the hook gave it: 64 hexadecimal digits.
+    pub secret: String,
+    /// Only when the repository is in more than one of your teams: which one, from sync_places.
+    pub team: Option<TeamId>,
+}
+
+/// What `sync_pair` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PairAnswer {
+    pub state: OpenWord<PairState>,
+    pub team: TeamId,
+    pub repository: RepositoryId,
+    pub repository_name: String,
+    /// How many of the events that waited for the pairing were applied now.
+    pub events_applied: u32,
+}
+
+// ---- A cloud session's events, before and after it pairs ----
+
+/// The header that carries a cloud session's pairing secret on the events route. Never logged.
+pub const PAIR_SECRET_HEADER: &str = "rondun-pair-secret";
+
+/// `POST /v0/cloud/sessions/{session}/events`: a cloud session's hook events, keyed by the
+/// cloud's own session id, with the pairing secret in [`PAIR_SECRET_HEADER`]. No sign-in: the
+/// first request makes the pairing and owns it. Only `session_event` changes are taken.
+///
+/// With a cloud key (`Authorization: Bearer asc_…`, added by the cloud's proxy or sent by the
+/// hook), no secret is needed and none is used: the events count at once as the key's maker's,
+/// on the key's repository, which must be `repository`. The answer's state is then `paired`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudEventsRequest {
+    /// The repository's cleaned remote address, such as `github.com/acme/shop`.
+    pub repository: String,
+    pub repository_name: String,
+    /// At most `requests::BATCH_MAX`, in order.
+    pub changes: Vec<Change>,
+}
+
+/// One answer per change: 202 when it is held until the session pairs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudEventsAnswer {
+    pub server_time: Time,
+    pub state: OpenWord<PairState>,
+    pub results: Vec<ChangeResult>,
+}
+
 /// The input schema of a remote tool, for MCP's `tools/list`.
 pub fn remote_input_schema(tool: &str) -> Option<serde_json::Value> {
     fn s<T: JsonSchema>() -> serde_json::Value {
@@ -247,6 +307,7 @@ pub fn remote_input_schema(tool: &str) -> Option<serde_json::Value> {
         "sync_file_read" => s::<RemoteFileReadInput>(),
         "sync_file_write" => s::<RemoteFileWriteInput>(),
         "sync_file_history" => s::<RemoteFileHistoryInput>(),
+        "sync_pair" => s::<PairInput>(),
         _ => return None,
     })
 }

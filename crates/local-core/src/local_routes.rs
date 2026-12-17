@@ -419,10 +419,23 @@ impl MachineFacts for StoreLocal {
                 }
                 Err(e) => return broken(&e.to_string()),
             };
+            let teams = s.cached_teams(now).unwrap_or_default();
+            let own_workspace = teams
+                .iter()
+                .any(|t| t.is_personal && Some(t.id.as_str()) == repo.team_id.as_deref());
+            let named = teams.iter().find(|t| t.id == req.team.as_str());
+            let argument = rules::moves::team_argument(
+                named.map_or(req.team.as_str(), |t| t.name.as_str()),
+                req.team.as_str(),
+            );
             let ask = match rules::repository::join_ask(
                 repo.home,
-                repo.team_id.as_deref(),
-                req.team.as_str(),
+                rules::repository::JoinFrom::of(
+                    repo.team_id.as_deref(),
+                    own_workspace,
+                    req.team.as_str(),
+                    &argument,
+                ),
             ) {
                 Ok(ask) => ask,
                 Err(r) => {

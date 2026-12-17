@@ -212,9 +212,27 @@ pub const SEND_PER_PASS: usize = 50;
 /// Files in one list answer; more is `more: true`.
 pub const LIST_LIMIT: usize = 500;
 
+/// The most files one `project_files_delete` names.
+pub const DELETE_MANY_MAX: usize = 500;
+
+/// The sentence of `quota_full` when the project has [`MAX_FILES`] live files. Deleting a file
+/// frees its place at once.
+pub const PROJECT_FILES_FULL: &str =
+    "This project has 2,000 files, the most it can hold. Delete files you don't need.";
+
+/// The sentence of `quota_full` when the project's stored bytes are full. Deleting a file
+/// doesn't free its bytes: they are kept 30 days so it can be restored, and old versions are
+/// kept too. Only [`crate::actions::Action::PurgeFile`],
+/// [`crate::actions::Action::EmptyDeleted`] and [`crate::actions::Action::PurgeVersions`] free
+/// them at once.
+pub const PROJECT_BYTES_FULL: &str = "This project is full (200 MiB). A deleted file keeps its \
+     space for 30 days: delete it permanently to free it now. Old versions take space too: \
+     delete the ones you don't need.";
+
 /// The sentence of `quota_full` when the team, not the project, is full.
-pub const TEAM_FULL: &str =
-    "This team's project files are full (2 GiB). Delete files or old versions you don't need.";
+pub const TEAM_FULL: &str = "This team's project files are full (2 GiB). A deleted file keeps \
+     its space for 30 days: delete it permanently to free it now. Old versions take space too: \
+     delete the ones you don't need.";
 
 /// The sentence of a write refused as `stale`, naming the conflict copy that keeps the caller's
 /// content.
@@ -983,10 +1001,11 @@ pub enum WriteOutcome {
 
 fn quota(f: &WriteFacts, new_live_file: bool) -> Result<(), Refusal> {
     let size = i64::try_from(f.size).unwrap_or(i64::MAX);
-    if (new_live_file && f.live_files + 1 > MAX_FILES)
-        || f.stored_bytes.saturating_add(size) > MAX_PROJECT_BYTES
-    {
-        return refuse(Code::QuotaFull);
+    if f.stored_bytes.saturating_add(size) > MAX_PROJECT_BYTES {
+        return Err(Refusal::with_message(Code::QuotaFull, PROJECT_BYTES_FULL));
+    }
+    if new_live_file && f.live_files + 1 > MAX_FILES {
+        return Err(Refusal::with_message(Code::QuotaFull, PROJECT_FILES_FULL));
     }
     if f.team_bytes.saturating_add(size) > MAX_TEAM_BYTES {
         return Err(Refusal::with_message(Code::QuotaFull, TEAM_FULL));
@@ -1046,6 +1065,10 @@ pub enum FileMove {
     /// The sweep purges it; `due`: its time is up (30 days deleted, or 7 days after its person
     /// left), read in the same `WHERE`.
     Purge { due: bool },
+    /// A person deletes a deleted file permanently, having seen version `seen` (its delete);
+    /// `head` is its head now. Its content is cleared now instead of after its 30 days. Asking
+    /// again for a file already purged is the same answer.
+    PurgeNow { seen: i64, head: i64 },
 }
 
 /// The one function that moves a file's stored state. `status` is [`file_status`] now. Who may
@@ -1056,6 +1079,19 @@ pub fn file_step(from: FileState, status: FileStatus, mv: FileMove) -> Result<Fi
             FileState::Purged => Ok(FileState::Purged),
             _ if due => Ok(FileState::Purged),
             _ => refuse(Code::WrongState),
+        },
+        // A deleted file whose 30 days are over reads `gone` but isn't purged yet: purging it
+        // now is what the sweep would do.
+        FileMove::PurgeNow { seen, head } => match from {
+            FileState::Purged => Ok(FileState::Purged),
+            FileState::Deleted => {
+                check_version(seen, head)?;
+                Ok(FileState::Purged)
+            }
+            FileState::Live => Err(Refusal::with_message(
+                Code::WrongState,
+                "Only a deleted file is deleted permanently. Delete it first.",
+            )),
         },
         _ if status == FileStatus::Gone => match mv {
             FileMove::Restore { .. } => Err(Refusal::with_message(
@@ -1097,6 +1133,46 @@ pub fn file_step(from: FileState, status: FileStatus, mv: FileMove) -> Result<Fi
             Ok(FileState::Live)
         }
     }
+}
+
+/// The guard of "Delete old versions" (clear the content of every version of a file but its
+/// newest): the file is live and the person saw its newest version, so the content they keep is
+/// the one they saw. Who may is [`can_delete`]'s. Asking again is the same answer: there is
+/// nothing left to clear.
+pub fn purge_versions(status: FileStatus, seen: i64, head: i64) -> Result<(), Refusal> {
+    match status {
+        FileStatus::Gone => refuse(Code::NotFound),
+        FileStatus::Deleted => Err(Refusal::with_message(
+            Code::WrongState,
+            "This file is deleted. Delete it permanently instead.",
+        )),
+        FileStatus::Live => check_version(seen, head),
+    }
+}
+
+/// The guard of one `project_files_delete`: one to [`DELETE_MANY_MAX`] files, each named once.
+/// Each file is then deleted as `project_file_delete` would, and refused on its own.
+pub fn check_delete_many(files: &[&str]) -> Result<(), Refusal> {
+    if files.is_empty() {
+        return Err(Refusal::with_message(
+            Code::BadInput,
+            "Name at least one file.",
+        ));
+    }
+    if files.len() > DELETE_MANY_MAX {
+        return Err(Refusal::with_message(
+            Code::BadInput,
+            "Delete at most 500 files at once.",
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !files.iter().all(|f| seen.insert(*f)) {
+        return Err(Refusal::with_message(
+            Code::BadInput,
+            "A file is named twice.",
+        ));
+    }
+    Ok(())
 }
 
 /// A file as readers see it (the twin of the SQL rule `file_status`). `delete_left`: it isn't
@@ -1381,10 +1457,12 @@ pub fn resolve(
 
 const GONE: &str = "It is gone.";
 
-/// The buttons of a file, for this reader.
+/// The buttons of a file, for this reader. `old_versions`: a version older than the newest
+/// still holds content.
 pub fn file_actions(
     status: FileStatus,
     is_open_conflict: bool,
+    old_versions: bool,
     visibility: Visibility,
     owner_is_reader: bool,
     reader: &Reader,
@@ -1396,6 +1474,8 @@ pub fn file_actions(
         Action::KeepBoth,
         Action::UseCopy,
         Action::ShareFile,
+        Action::PurgeFile,
+        Action::PurgeVersions,
     ];
     if reader.role.is_none() {
         return all.into_iter().map(|a| no(a, NOT_MEMBER)).collect();
@@ -1442,6 +1522,20 @@ pub fn file_actions(
             (Visibility::Personal, _) => no(Action::ShareFile, "It isn't in the project now."),
         }),
     );
+    out.push(person(Action::PurgeFile).unwrap_or(match status {
+        FileStatus::Deleted => yes(Action::PurgeFile),
+        FileStatus::Live => no(Action::PurgeFile, "Delete it first."),
+        FileStatus::Gone => no(Action::PurgeFile, GONE),
+    }));
+    out.push(person(Action::PurgeVersions).unwrap_or(match status {
+        FileStatus::Live if old_versions => yes(Action::PurgeVersions),
+        FileStatus::Live => no(Action::PurgeVersions, "It has no old versions kept."),
+        FileStatus::Deleted => no(
+            Action::PurgeVersions,
+            "It is deleted. Delete it permanently instead.",
+        ),
+        FileStatus::Gone => no(Action::PurgeVersions, GONE),
+    }));
     out
 }
 
@@ -1799,6 +1893,14 @@ mod tests {
         let r = write(&team).unwrap_err();
         assert_eq!(r.code, Code::QuotaFull);
         assert_eq!(r.message, TEAM_FULL);
+        // Each sentence names what frees the room it lacks: deleting frees a file's place, only
+        // a permanent delete or deleting old versions frees space.
+        assert_eq!(write(&files).unwrap_err().message, PROJECT_FILES_FULL);
+        assert_eq!(write(&bytes).unwrap_err().message, PROJECT_BYTES_FULL);
+        for m in [PROJECT_BYTES_FULL, TEAM_FULL] {
+            assert!(m.contains("delete it permanently"), "{m}");
+            assert!(m.contains("Old versions"), "{m}");
+        }
         let copy = WriteFacts {
             base_version: 1,
             live_files: MAX_FILES,
@@ -1920,7 +2022,14 @@ mod tests {
         for reader in [agent, key] {
             assert!(!can_delete(&reader, true, Visibility::Team));
             assert!(can_write(&reader, true, Visibility::Team));
-            for a in file_actions(FileStatus::Deleted, true, Visibility::Team, true, &reader) {
+            for a in file_actions(
+                FileStatus::Deleted,
+                true,
+                true,
+                Visibility::Team,
+                true,
+                &reader,
+            ) {
                 let expect = a.action == Action::WriteFile;
                 assert_eq!(a.allowed, expect, "{a:?}");
             }
@@ -2357,8 +2466,10 @@ mod tests {
                         for open in [false, true] {
                             for own in [false, true] {
                                 let r = person(*surface, role);
-                                for a in file_actions(*status, open, *vis, own, &r) {
-                                    assert_eq!(a.allowed, a.reason.is_none(), "{a:?}");
+                                for old in [false, true] {
+                                    for a in file_actions(*status, open, old, *vis, own, &r) {
+                                        assert_eq!(a.allowed, a.reason.is_none(), "{a:?}");
+                                    }
                                 }
                                 for v in VersionStatus::ALL {
                                     for a in version_actions(
@@ -2750,6 +2861,167 @@ Fix checkout when cart is empty.
         for home in [Home::Machine, Home::Joining, Home::Leaving] {
             let f = CopyFacts { home, ..clean };
             assert!(copy_answers(&f).iter().all(|v| !v.allowed), "{home:?}");
+        }
+    }
+
+    #[test]
+    fn a_person_deletes_a_deleted_file_permanently_and_asking_again_is_the_same() {
+        let purge = |seen| FileMove::PurgeNow { seen, head: 9 };
+        assert_eq!(
+            file_step(FileState::Deleted, FileStatus::Deleted, purge(9)),
+            Ok(FileState::Purged)
+        );
+        // Its 30 days are over but the sweep hasn't come: the same.
+        assert_eq!(
+            file_step(FileState::Deleted, FileStatus::Gone, purge(9)),
+            Ok(FileState::Purged)
+        );
+        assert_eq!(
+            file_step(FileState::Purged, FileStatus::Gone, purge(9)),
+            Ok(FileState::Purged)
+        );
+        // Restored and deleted again since: the person saw another delete.
+        assert_eq!(
+            file_step(FileState::Deleted, FileStatus::Deleted, purge(7))
+                .unwrap_err()
+                .code,
+            Code::Stale
+        );
+        let live = file_step(FileState::Live, FileStatus::Live, purge(9)).unwrap_err();
+        assert_eq!(live.code, Code::WrongState);
+        assert!(live.message.contains("Delete it first"), "{}", live.message);
+    }
+
+    #[test]
+    fn old_versions_are_cleared_only_from_a_live_file_whose_newest_the_person_saw() {
+        assert_eq!(purge_versions(FileStatus::Live, 5, 5), Ok(()));
+        assert_eq!(
+            purge_versions(FileStatus::Live, 4, 5).unwrap_err().code,
+            Code::Stale
+        );
+        assert_eq!(
+            purge_versions(FileStatus::Deleted, 5, 5).unwrap_err().code,
+            Code::WrongState
+        );
+        assert_eq!(
+            purge_versions(FileStatus::Gone, 5, 5).unwrap_err().code,
+            Code::NotFound
+        );
+    }
+
+    #[test]
+    fn deleting_many_names_one_to_five_hundred_files_each_once() {
+        assert_eq!(check_delete_many(&["a"]), Ok(()));
+        assert_eq!(check_delete_many(&[]).unwrap_err().code, Code::BadInput);
+        assert_eq!(
+            check_delete_many(&["a", "b", "a"]).unwrap_err().code,
+            Code::BadInput
+        );
+        let names: Vec<String> = (0..=DELETE_MANY_MAX).map(|i| i.to_string()).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(check_delete_many(&refs[..DELETE_MANY_MAX]), Ok(()));
+        assert_eq!(check_delete_many(&refs).unwrap_err().code, Code::BadInput);
+    }
+
+    #[test]
+    fn the_buttons_that_free_space_go_to_a_person_who_may_delete_the_file() {
+        let me = person(Surface::Browser, Some(Role::Member));
+        let verdict = |status, old, own, vis, r: &Reader, a: Action| {
+            file_actions(status, false, old, vis, own, r)
+                .into_iter()
+                .find(|x| x.action == a)
+                .unwrap()
+                .allowed
+        };
+        let team = Visibility::Team;
+        assert!(verdict(
+            FileStatus::Deleted,
+            false,
+            false,
+            team,
+            &me,
+            Action::PurgeFile
+        ));
+        assert!(!verdict(
+            FileStatus::Live,
+            true,
+            false,
+            team,
+            &me,
+            Action::PurgeFile
+        ));
+        assert!(!verdict(
+            FileStatus::Gone,
+            true,
+            false,
+            team,
+            &me,
+            Action::PurgeFile
+        ));
+        assert!(verdict(
+            FileStatus::Live,
+            true,
+            false,
+            team,
+            &me,
+            Action::PurgeVersions
+        ));
+        assert!(!verdict(
+            FileStatus::Live,
+            false,
+            false,
+            team,
+            &me,
+            Action::PurgeVersions
+        ));
+        assert!(!verdict(
+            FileStatus::Deleted,
+            true,
+            false,
+            team,
+            &me,
+            Action::PurgeVersions
+        ));
+        // Someone else's personal file, an agent, a cloud key: never.
+        let personal = Visibility::Personal;
+        assert!(!verdict(
+            FileStatus::Deleted,
+            true,
+            false,
+            personal,
+            &me,
+            Action::PurgeFile
+        ));
+        assert!(verdict(
+            FileStatus::Deleted,
+            true,
+            true,
+            personal,
+            &me,
+            Action::PurgeFile
+        ));
+        let agent = person(Surface::Agent, Some(Role::Owner));
+        let key = Reader {
+            via_cloud_key: true,
+            ..person(Surface::Command, Some(Role::Owner))
+        };
+        for r in [agent, key] {
+            assert!(!verdict(
+                FileStatus::Deleted,
+                true,
+                true,
+                team,
+                &r,
+                Action::PurgeFile
+            ));
+            assert!(!verdict(
+                FileStatus::Live,
+                true,
+                true,
+                team,
+                &r,
+                Action::PurgeVersions
+            ));
         }
     }
 }

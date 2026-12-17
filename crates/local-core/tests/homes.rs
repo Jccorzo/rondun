@@ -82,6 +82,7 @@ impl Machine {
             at: now().0,
             seq,
             paths: vec![],
+            tool_digests: Vec::new(),
             title: None,
             repeat_key: None,
             ran_shell: false,
