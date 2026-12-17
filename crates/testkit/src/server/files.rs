@@ -44,6 +44,23 @@ pub(super) struct Version {
     pub at: Millis,
     pub user: UserId,
     pub machine: Option<MachineId>,
+    /// The size of its bytes; 0 for a delete.
+    pub size: i64,
+    /// For a version in the bucket: its object's name (its bytes are in `World::bucket`).
+    pub object: Option<String>,
+    /// What it is, read from its first bytes; `None` for a delete.
+    pub meta: Option<super::big_files::Meta>,
+}
+
+/// What a write or a commit finds ([`World::write_target`]).
+pub(super) struct Target {
+    pub existing: Option<(FileStatus, i64)>,
+    pub taken_head: Option<i64>,
+    /// The file the bytes are compared with: the file itself, or the path's live file.
+    pub compared: Option<ProjectFileId>,
+    pub same_as_head: bool,
+    pub owner: Option<UserId>,
+    pub live_files: usize,
 }
 
 /// A file in the test server.
@@ -81,17 +98,29 @@ pub(super) struct Files {
     pub resolved: HashMap<FileWriteId, (ProjectFileId, ProjectFileId)>,
     /// Bytes counted as stored in a project beyond its files' versions (`fill_project`).
     pub filled: HashMap<ProjectId, i64>,
+    /// The bucket of big files: uploads, and whether the server has one.
+    pub big: super::big_files::Big,
 }
 
-fn b64(bytes: &[u8]) -> String {
+pub(super) fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-fn sha_hex(bytes: &[u8]) -> String {
+pub(super) fn sha_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The size a view shows: the bytes kept, the object's for a version in the bucket, 0 for a
+/// purged content (the server keeps the size; the fake keeps none), none for a delete.
+fn version_size(v: &Version) -> Option<i64> {
+    v.content
+        .as_ref()
+        .map(|c| c.len() as i64)
+        .or(v.object.as_ref().map(|_| v.size))
+        .or_else(|| v.sha256.as_ref().map(|_| 0))
 }
 
 pub(super) fn one<T: serde::Serialize>(status: u16, view: T, now: Millis) -> Answer {
@@ -151,7 +180,7 @@ impl World {
             open_conflicts: live.iter().filter(|f| f.conflict_of.is_some()).count() as i64,
             created_at: p.created_at.into(),
             actions: Vec::new(),
-            bucket: None,
+            bucket: self.bucket_use(id),
         }
     }
 
@@ -191,7 +220,7 @@ impl World {
         }
     }
 
-    fn file_view(&self, id: &ProjectFileId, now: Millis) -> ProjectFileView {
+    pub(super) fn file_view(&self, id: &ProjectFileId, now: Millis) -> ProjectFileView {
         let f = &self.files.files[id];
         let head = f.head();
         let status = f.status(now);
@@ -204,10 +233,7 @@ impl World {
             version: head.version,
             kind: head.kind.into(),
             seq: f.seq,
-            size: head.content.as_ref().map(|c| c.len() as i64).or_else(|| {
-                // A purged content keeps its size in the server; the fake keeps none.
-                head.sha256.as_ref().map(|_| 0)
-            }),
+            size: version_size(head),
             sha256: head.sha256.clone(),
             executable: head.executable,
             changed_at: head.at.into(),
@@ -235,35 +261,39 @@ impl World {
                 _ => None,
             },
             actions: Vec::new(),
-            stored: None,
+            stored: self.stored_view(head),
         }
     }
 
-    fn version_view(&self, v: &Version) -> ProjectFileVersionView {
+    pub(super) fn version_view(&self, v: &Version) -> ProjectFileVersionView {
         ProjectFileVersionView {
             write: v.write.clone(),
             version: v.version,
             kind: v.kind.into(),
             status: VersionStatus::Stored.into(),
             base_version: v.base,
-            size: v.content.as_ref().map(|c| c.len() as i64),
+            size: v
+                .content
+                .as_ref()
+                .map(|c| c.len() as i64)
+                .or(v.object.as_ref().map(|_| v.size)),
             sha256: v.sha256.clone(),
             executable: v.executable,
             at: v.at.into(),
             by: self.author(v),
             actions: Vec::new(),
-            stored: None,
+            stored: self.stored_view(v),
         }
     }
 
     /// Whether the caller may see the file: a team file, or its own personal one.
-    fn sees(&self, user: &UserId, f: &File) -> bool {
+    pub(super) fn sees(&self, user: &UserId, f: &File) -> bool {
         f.owner.as_ref().is_none_or(|o| o == user)
     }
 
     /// Whether `caller` may read the file: [`Self::sees`], and for a cloud key, its scope
     /// reaches the path (`rules::project::agent_reach`).
-    fn reaches(&self, caller: &Caller, f: &File) -> bool {
+    pub(super) fn reaches(&self, caller: &Caller, f: &File) -> bool {
         self.sees(&caller.user, f)
             && caller.scope.as_ref().is_none_or(|s| {
                 rules::project::agent_reach(s, f.project.as_str(), &f.path)
@@ -272,7 +302,7 @@ impl World {
     }
 
     /// The live file of a project at a path, for an audience.
-    fn live_at(
+    pub(super) fn live_at(
         &self,
         project: &ProjectId,
         owner: Option<&UserId>,
@@ -291,7 +321,7 @@ impl World {
             .map(|(id, _)| id.clone())
     }
 
-    fn next_seq(&mut self, project: &ProjectId) -> i64 {
+    pub(super) fn next_seq(&mut self, project: &ProjectId) -> i64 {
         let p = self.files.projects.get_mut(project).expect("project");
         p.last_seq += 1;
         p.last_seq
@@ -376,8 +406,6 @@ impl World {
         if let Err(r) = pf::check_path(&req.path) {
             return refusal(r);
         }
-        let team = self.files.projects[project].team.clone();
-        let owner = (pf::visibility(&req.path) == Visibility::Personal).then(|| user.clone());
         let sha = sha_hex(&bytes);
         // The same write again.
         if let Some((fid, v)) = self.files.files.iter().find_map(|(id, f)| {
@@ -417,16 +445,74 @@ impl World {
                 },
             };
         }
-        let existing = match self.files.files.get(&file) {
+        let found =
+            match self.write_target(user, project, &file, &req.path, &sha, req.executable, now) {
+                Ok(f) => f,
+                Err(a) => return a,
+            };
+        let team = self.files.projects[project].team.clone();
+        let facts = WriteFacts {
+            repeated: None,
+            file: found.existing,
+            path_taken_by: found.taken_head,
+            same_as_head: found.same_as_head,
+            base_version: req.base_version,
+            size: bytes.len(),
+            live_files: found.live_files,
+            stored_bytes: self.stored_bytes(project),
+            team_bytes: self.team_bytes(&team),
+        };
+        let outcome = match pf::write(&facts) {
+            Ok(o) => o,
+            Err(r) => return refusal(r),
+        };
+        let meta = self
+            .files
+            .big
+            .on
+            .then(|| super::big_files::Meta::of(&bytes));
+        let template = Version {
+            write: write.clone(),
+            version: 0,
+            kind: VersionKind::Write,
+            base: req.base_version,
+            sha256: Some(sha.clone()),
+            size: bytes.len() as i64,
+            content: Some(bytes),
+            executable: req.executable,
+            at: now,
+            user: user.clone(),
+            machine: machine.cloned(),
+            object: None,
+            meta,
+        };
+        self.apply_write(outcome, project, file, &req.path, found, template, now)
+    }
+
+    /// What a write or an upload's commit finds: the file, the path's live file, and whether
+    /// the bytes equal the head's. `Err`: the file is not the caller's to write.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn write_target(
+        &self,
+        user: &UserId,
+        project: &ProjectId,
+        file: &ProjectFileId,
+        path: &str,
+        sha: &str,
+        executable: bool,
+        now: Millis,
+    ) -> Result<Target, Answer> {
+        let owner = (pf::visibility(path) == Visibility::Personal).then(|| user.clone());
+        let existing = match self.files.files.get(file) {
             Some(f) if &f.project != project || !self.sees(user, f) => {
-                return refusal(Refusal::new(Code::NotFound));
+                return Err(refusal(Refusal::new(Code::NotFound)));
             }
             Some(f) => Some((f.status(now), f.head().version)),
             None => None,
         };
         let taken = match existing {
             Some(_) => None,
-            None => self.live_at(project, owner.as_ref(), &req.path),
+            None => self.live_at(project, owner.as_ref(), path),
         };
         let compared = if existing.is_some() {
             Some(file.clone())
@@ -435,7 +521,7 @@ impl World {
         };
         let same_as_head = compared.as_ref().is_some_and(|id| {
             let h = self.files.files[id].head();
-            h.sha256.as_deref() == Some(sha.as_str()) && h.executable == req.executable
+            h.sha256.as_deref() == Some(sha) && h.executable == executable
         });
         let live_files = self
             .files
@@ -443,32 +529,37 @@ impl World {
             .values()
             .filter(|f| &f.project == project && f.state == FileState::Live)
             .count();
-        let facts = WriteFacts {
-            repeated: None,
-            file: existing,
-            path_taken_by: taken.as_ref().map(|id| self.files.files[id].head().version),
+        Ok(Target {
+            existing,
+            taken_head: taken.as_ref().map(|id| self.files.files[id].head().version),
+            compared,
             same_as_head,
-            base_version: req.base_version,
-            size: bytes.len(),
+            owner,
             live_files,
-            stored_bytes: self.stored_bytes(project),
-            team_bytes: self.team_bytes(&team),
-        };
-        let outcome = match pf::write(&facts) {
-            Ok(o) => o,
-            Err(r) => return refusal(r),
-        };
+        })
+    }
+
+    /// Makes what a write's or a commit's outcome says, from `template`: the new version's
+    /// bytes and author (its number and kind are set here).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_write(
+        &mut self,
+        outcome: WriteOutcome,
+        project: &ProjectId,
+        file: ProjectFileId,
+        path: &str,
+        found: Target,
+        template: Version,
+        now: Millis,
+    ) -> Answer {
+        let write = template.write.clone();
+        let Target {
+            compared, owner, ..
+        } = found;
         let version = |n: i64, kind: VersionKind| Version {
-            write: write.clone(),
             version: n,
             kind,
-            base: req.base_version,
-            sha256: Some(sha.clone()),
-            content: Some(bytes.clone()),
-            executable: req.executable,
-            at: now,
-            user: user.clone(),
-            machine: machine.cloned(),
+            ..template.clone()
         };
         match outcome {
             WriteOutcome::Same => unreachable!("handled above"),
@@ -492,7 +583,7 @@ impl World {
                     File {
                         project: project.clone(),
                         owner,
-                        path: req.path.clone(),
+                        path: path.to_owned(),
                         state: FileState::Live,
                         seq,
                         conflict_of: None,
@@ -540,11 +631,13 @@ impl World {
             }
             WriteOutcome::ConflictCopy => {
                 let original = compared.expect("a conflict copy names a file");
-                let who = machine
+                let who = template
+                    .machine
+                    .as_ref()
                     .and_then(|m| self.machines.get(m))
                     .map(|m| m.name.clone())
                     .unwrap_or_else(|| "cloud".to_owned());
-                let copy_path = pf::conflict_path(&req.path, &who, now, |p| {
+                let copy_path = pf::conflict_path(path, &who, now, |p| {
                     self.live_at(project, owner.as_ref(), p).is_some()
                 });
                 let seq = self.next_seq(project);
@@ -557,7 +650,7 @@ impl World {
                         path: copy_path,
                         state: FileState::Live,
                         seq,
-                        conflict_of: Some((original.clone(), req.base_version)),
+                        conflict_of: Some((original.clone(), template.base)),
                         versions: vec![version(1, VersionKind::Write)],
                         deleted_at: None,
                     },
@@ -570,7 +663,7 @@ impl World {
         }
     }
 
-    fn stale_with_copy(
+    pub(super) fn stale_with_copy(
         &self,
         original: &ProjectFileId,
         copy: &ProjectFileId,
@@ -645,6 +738,9 @@ impl World {
             at: now,
             user: user.clone(),
             machine: machine.cloned(),
+            size: 0,
+            object: None,
+            meta: None,
         });
         f.state = FileState::Deleted;
         f.deleted_at = Some(now);
@@ -761,6 +857,9 @@ impl World {
                     at: now,
                     user: caller.user.clone(),
                     machine: Some(caller.machine.clone()),
+                    size: 0,
+                    object: None,
+                    meta: None,
                 });
                 c.state = FileState::Deleted;
                 c.deleted_at = Some(now);
@@ -918,6 +1017,9 @@ pub(super) fn route(
         return Some(refusal(Refusal::new(Code::NotFound)));
     }
     let file = ProjectFileId::new(p("file"));
+    if let Some(a) = super::big_files::route(w, caller, &project, &file, m, body, now) {
+        return Some(a);
+    }
     let visible = |w: &World, id: &ProjectFileId| {
         w.files
             .files
@@ -1096,9 +1198,18 @@ pub(super) fn route(
                 return Some(refusal(Refusal::new(Code::Stale)));
             }
             let mut freed = 0;
+            let mut objects = Vec::new();
             for v in f.versions.iter_mut().filter(|v| whole || v.version != head) {
                 freed += v.content.take().map_or(0, |c| c.len() as i64);
+                if let Some(o) = v.object.take() {
+                    freed += v.size;
+                    objects.push(o);
+                }
             }
+            for o in objects {
+                w.bucket.remove(&o);
+            }
+            let f = w.files.files.get_mut(&file).expect("file");
             if whole {
                 f.state = FileState::Purged;
             }
@@ -1200,7 +1311,12 @@ impl super::FakeServer {
                     path: f.path.clone(),
                     state: f.state,
                     version: f.head().version,
-                    content: f.head().content.clone(),
+                    content: f.head().content.clone().or_else(|| {
+                        f.head()
+                            .object
+                            .as_ref()
+                            .and_then(|o| w.bucket.get(o).cloned())
+                    }),
                     executable: f.head().executable,
                     conflict_of: f.conflict_of.as_ref().map(|c| c.0.clone()),
                 })

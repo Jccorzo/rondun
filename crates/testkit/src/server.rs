@@ -56,10 +56,12 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod big_files;
 mod cloud;
 mod files;
 mod me_feed;
 mod people;
+pub use big_files::{BucketRequest, SIGNATURE_HEADER, ServerUpload};
 pub use files::ServerFile;
 pub use me_feed::FeedBody;
 
@@ -1016,6 +1018,9 @@ async fn serve(
     clock: &FakeClock,
     reachable: &AtomicBool,
 ) -> Result<Response<Either<Full<Bytes>, FeedBody>>, std::io::Error> {
+    if req.uri().path().starts_with("/files-bucket/") {
+        return big_files::serve_bucket(req, world, clock).await;
+    }
     let method = req.method().clone();
     let streams = req
         .headers()

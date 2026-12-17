@@ -33,6 +33,13 @@ pub(super) struct MeFeeds {
 /// The body of one stream: what the server writes to it, until it is ended.
 pub struct FeedBody(UnboundedReceiver<Bytes>);
 
+impl FeedBody {
+    /// A body of what is sent on `rx`, until its sender is dropped.
+    pub(super) fn of(rx: UnboundedReceiver<Bytes>) -> FeedBody {
+        FeedBody(rx)
+    }
+}
+
 impl hyper::body::Body for FeedBody {
     type Data = Bytes;
     type Error = std::io::Error;
