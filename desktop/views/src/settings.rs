@@ -6,7 +6,7 @@
 //! - Cloud Keys (scoped cloud keys overview + Manage in Web)
 
 use desktop_model::app::{SettingsTab, ThemeChoice};
-use desktop_model::moves::NewRepositoriesProps;
+use desktop_model::moves::{NEW_REPOSITORIES_HEADING, NewRepositoriesProps};
 use desktop_model::props::{Action, SettingsProps};
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -15,7 +15,6 @@ use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
 };
-use rules::settings::NEW_REPOSITORIES_HEADING;
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};

@@ -454,7 +454,7 @@ fn step_link_repo(
                     .gap_3()
                     .items_center()
                     .flex_wrap()
-                    .child(parts::quiet(rules::settings::NEW_REPOSITORIES_HEADING, pal))
+                    .child(parts::quiet(desktop_model::moves::NEW_REPOSITORIES_HEADING, pal))
                     .child(crate::settings::new_repositories(
                         "ob-new-repositories",
                         &n,

@@ -15,10 +15,15 @@ use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
 use rules::attention::{TeamCopyAnswer, team_copy_question, work_in_team_label};
-use rules::moves::{JoinAllOutcome, MOVE_TO_A_TEAM, MoveHistory, move_to_label, moving_line};
+use rules::moves::{JoinAllOutcome, MoveHistory, move_to_label, moving_line};
 use rules::people::{may_use_cloud, trial_line};
 use rules::repository::Home;
 use rules::settings::NewRepositories;
+
+/// The words of the frame around a move, from `rules`, for the views (which take `rules` only
+/// through this crate).
+pub use rules::moves::{HISTORY_QUESTION, MOVE_TO_A_TEAM};
+pub use rules::settings::NEW_REPOSITORIES_HEADING;
 
 use crate::app::{AppModel, Out, Target};
 use crate::load::Failure;
