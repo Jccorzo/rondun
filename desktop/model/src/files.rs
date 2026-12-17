@@ -1189,6 +1189,7 @@ impl Files {
             }),
             look,
             undo: None,
+            move_button: None,
         }
     }
 }
@@ -1610,6 +1611,8 @@ pub struct FilesProps {
     pub look: LookProps,
     /// The line at the bottom after a share held for its undo: "Sharing shop with Acme · Undo".
     pub undo: Option<crate::sessions::UndoLineProps>,
+    /// [Move to a team]: the one list, while signed in and a repository can move.
+    pub move_button: Option<String>,
 }
 
 #[cfg(test)]

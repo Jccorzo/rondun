@@ -2597,6 +2597,14 @@ pub fn render_files(
                 .child(parts::title("Projects", pal))
                 .child(div().flex_1())
                 .children(parts::look_line(&props.look, pal))
+                .when_some(props.move_button.clone(), |el, label| {
+                    el.child(parts::plain(
+                        "projects-move-to-team",
+                        label,
+                        Action::OpenMoveList,
+                        &on_action,
+                    ))
+                })
                 .child(parts::primary(
                     "projects-new-project",
                     "+ New project",

@@ -7,6 +7,8 @@ use crate::props::Action;
 use crate::sessions::{CardProps, SessionsKey};
 use crate::undo::UNDO_FOR;
 use rules::attention::TeamCopyAnswer;
+use rules::moves::{JoinAllOutcome, MoveHistory};
+use rules::repository::Home;
 use rules::settings::NewRepositories;
 use serde_json::{Value, json};
 
@@ -339,4 +341,225 @@ fn a_team_whose_cloud_ended_cant_take_it() {
     );
     let _ = WORKSPACE;
     let _ = NOTES;
+}
+
+// ---- The one list ----
+
+/// `shop` only on this machine, `notes` in Ana's workspace, `site` in Acme already.
+fn three_repositories() -> Value {
+    let mut l = testkit::example("local.repositories_moving");
+    let repos = l["repositories"].as_array_mut().unwrap();
+    repos[0].as_object_mut().unwrap().remove("team_copy");
+    repos[1].as_object_mut().unwrap().remove("moving_to");
+    let mut site = repos[1].clone();
+    site["repository"] = json!({"id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a62", "name": "site", "home": "team", "team": ACME});
+    site["team"] = ACME.into();
+    repos.push(site);
+    l
+}
+
+fn with_three() -> AppModel {
+    let mut m = signed_in();
+    list(&mut m, three_repositories());
+    m
+}
+
+fn one_list(m: &AppModel) -> crate::moves::MoveListProps {
+    m.move_list_props(m.now).expect("the one list is open")
+}
+
+fn names(p: &crate::moves::MoveListProps) -> Vec<(&str, &str, bool)> {
+    p.repos
+        .iter()
+        .map(|r| (r.name.as_str(), r.from.as_str(), r.ticked))
+        .collect()
+}
+
+#[test]
+fn the_one_list_has_every_repository_that_can_move_all_ticked() {
+    let mut m = with_three();
+    assert_eq!(
+        m.move_button().as_deref(),
+        Some(crate::moves::MOVE_TO_A_TEAM)
+    );
+    assert!(m.move_list_props(m.now).is_none());
+    m.update(Msg::OpenMoveList);
+    let p = one_list(&m);
+    // A team first, the workspace last.
+    let teams: Vec<(&str, bool)> = p
+        .teams
+        .iter()
+        .map(|t| (t.name.as_str(), t.selected))
+        .collect();
+    assert_eq!(teams, [("Acme", true), ("Ana", false)]);
+    // This machine's and the workspace's; not the one Acme has.
+    assert_eq!(
+        names(&p),
+        [
+            ("shop", Home::Machine.label(), true),
+            ("notes", "Ana", true)
+        ]
+    );
+    let history: Vec<(&str, bool)> = p
+        .history
+        .as_ref()
+        .expect("asked for a team")
+        .iter()
+        .map(|h| (h.label.as_str(), h.selected))
+        .collect();
+    assert_eq!(
+        history,
+        [
+            (MoveHistory::FromNow.label(), true),
+            (MoveHistory::All.label(), false)
+        ]
+    );
+    assert_eq!(p.button, "Move to Acme");
+    assert!(p.can_send);
+
+    // To her own workspace: only this machine's, and no question about the past.
+    m.update(Msg::SetMoveTeam(TeamId::new(WORKSPACE)));
+    let p = one_list(&m);
+    assert_eq!(names(&p), [("shop", Home::Machine.label(), true)]);
+    assert_eq!(p.history, None);
+}
+
+#[test]
+fn the_move_is_held_for_the_undo_then_sent_once_for_all() {
+    let mut m = with_three();
+    m.update(Msg::OpenMoveList);
+    m.update(Msg::SetMoveHistory(MoveHistory::All));
+    m.update(Msg::ToggleMoveRepo(RepositoryId::new(SHOP)));
+    assert!(!one_list(&m).repos[0].ticked);
+    m.update(Msg::ToggleMoveRepo(RepositoryId::new(SHOP)));
+    let out = press(&mut m, Action::HoldMove);
+    assert!(asks(&out).is_empty(), "held");
+    let p = one_list(&m);
+    assert_eq!(
+        p.undo.as_ref().map(|u| u.text.as_str()),
+        Some("Moving to Acme")
+    );
+    assert!(!p.can_send);
+    // Undo in time: nothing was sent, the list is as it was.
+    let out = m.update(Msg::SessionsKey {
+        key: SessionsKey::Undo,
+        typing: false,
+        now: m.now,
+    });
+    assert!(asks(&out).is_empty());
+    assert!(one_list(&m).can_send);
+
+    m.update(Msg::ToggleMoveRepo(RepositoryId::new(NOTES)));
+    press(&mut m, Action::HoldMove);
+    let out = m.update(Msg::Tick {
+        now: m.now + UNDO_FOR,
+    });
+    let a = ask_for(&out, "/local/repositories/join-all");
+    assert_eq!(
+        a.body.clone().unwrap(),
+        json!({"team": ACME, "repositories": [SHOP], "share_projects": true, "history": "all"})
+    );
+    assert!(one_list(&m).busy);
+
+    // Each repository says what happened, in the contract's words.
+    let mut refused = testkit::example("local.join_all")["results"][3].clone();
+    refused["repository"] = NOTES.into();
+    let out = answer(
+        &mut m,
+        &a,
+        json!({"server_time": T0.0, "results": [
+            {"repository": SHOP, "outcome": "joining"},
+            refused,
+        ]}),
+    );
+    ask_for(&out, "/local/repositories");
+    let p = one_list(&m);
+    assert!(p.answered);
+    assert!(!p.can_send);
+    let shown: Vec<(&str, Option<&str>)> = p
+        .repos
+        .iter()
+        .map(|r| (r.name.as_str(), r.outcome.as_deref()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("shop", Some(JoinAllOutcome::Joining.label())),
+            ("notes", Some(JoinAllOutcome::Refused.label()))
+        ]
+    );
+    assert!(p.repos[1].refused.is_some());
+    // The team has it already: switch to its copy, held like the card's answer.
+    let switch = p.repos[1]
+        .switch
+        .clone()
+        .expect("switch to the team's copy");
+    assert_eq!(switch.label, "Work on it in Acme");
+    press(&mut m, switch.action);
+    assert!(matches!(
+        m.undo.held(),
+        Some(crate::undo::Held::TeamCopy { team: Some(t), .. }) if t.as_str() == ACME
+    ));
+}
+
+#[test]
+fn a_move_to_the_own_workspace_carries_everything_without_asking() {
+    let mut m = with_three();
+    m.update(Msg::OpenMoveList);
+    m.update(Msg::SetMoveTeam(TeamId::new(WORKSPACE)));
+    press(&mut m, Action::HoldMove);
+    assert_eq!(
+        m.undo_line_props(m.now).map(|u| u.text),
+        Some("Moving to Ana".into())
+    );
+    let out = m.update(Msg::Tick {
+        now: m.now + UNDO_FOR,
+    });
+    let a = ask_for(&out, "/join-all");
+    assert_eq!(a.body.unwrap()["history"], Value::Null);
+}
+
+#[test]
+fn a_move_the_core_refuses_whole_says_why() {
+    let mut m = with_three();
+    m.update(Msg::OpenMoveList);
+    press(&mut m, Action::HoldMove);
+    let out = m.update(Msg::Tick {
+        now: m.now + UNDO_FOR,
+    });
+    refused(
+        &mut m,
+        &ask_for(&out, "/join-all"),
+        refusal("Sign in first."),
+    );
+    let p = one_list(&m);
+    assert_eq!(p.failed.as_deref(), Some("Sign in first."));
+    assert!(!p.busy);
+}
+
+#[test]
+fn a_team_whose_cloud_ended_is_not_a_place_to_move_to() {
+    let mut m = connected(&[("working", "w")]);
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana() else {
+        unreachable!()
+    };
+    me.teams[0].cloud = Some(serde_json::from_value(testkit::example("cloud.ended")).unwrap());
+    account_read(&mut m, api::local::AccountAnswer::SignedIn { server, me });
+    list(&mut m, three_repositories());
+    m.update(Msg::OpenMoveList);
+    let p = one_list(&m);
+    assert!(!p.teams[0].enabled);
+    assert!(p.teams[0].reason.is_some());
+    assert!(!p.can_send);
+    assert!(asks(&press(&mut m, Action::HoldMove)).is_empty());
+    assert!(m.undo.held().is_none());
+}
+
+#[test]
+fn signed_out_nothing_offers_to_move() {
+    let mut m = with_three();
+    account_read(&mut m, api::local::AccountAnswer::SignedOut);
+    assert_eq!(m.move_button(), None);
+    m.update(Msg::OpenMoveList);
+    assert!(one_list(&m).repos.is_empty());
 }

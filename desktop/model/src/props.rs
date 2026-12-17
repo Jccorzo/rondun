@@ -834,6 +834,8 @@ pub struct ShellProps {
     pub new_file: Option<NewFileModalProps>,
     pub new_plan: Option<NewPlanModalProps>,
     pub new_project: Option<NewProjectModalProps>,
+    /// The one list that moves repositories to a team.
+    pub move_list: Option<crate::moves::MoveListProps>,
 }
 
 /// A lane: where the last event sits on the last two hours, and how it is drawn.
@@ -1158,6 +1160,8 @@ pub struct SettingsProps {
     pub projects: Vec<(String, String)>,
     pub available_teams: Vec<(String, String)>,
     pub repo_manage_error: Option<String>,
+    /// [Move to a team]: the one list, while signed in and a repository can move.
+    pub move_button: Option<String>,
     pub may_write: bool,
     pub web_url: Option<String>,
     /// Machine-level default handover provider (`ask`, `claude-code`, `antigravity`, `codex`, `cursor`).
@@ -1768,6 +1772,7 @@ impl AppModel {
                 .new_project
                 .open
                 .then(|| self.new_project_modal_props()),
+            move_list: self.move_list_props(self.now),
         }
     }
 
@@ -2118,6 +2123,7 @@ impl AppModel {
             n.share.is_none() || !self.share_held(&api::ProjectId::new(n.project.clone()))
         });
         p.undo = self.undo_line_props(now);
+        p.move_button = self.move_button();
         p
     }
 
@@ -2401,6 +2407,7 @@ impl AppModel {
             projects,
             available_teams,
             repo_manage_error: self.repo_manage_error.clone(),
+            move_button: self.move_button(),
             may_write: self.connection.may_write(),
             web_url,
             continue_with: self.continue_with_setting().as_str().to_owned(),

@@ -623,12 +623,24 @@ fn repositories_tab(
                     pal,
                 )))
                 .child(
-                    div().flex_none().child(parts::primary(
-                        "settings-track-folder",
-                        "+ Track folder…",
-                        Action::OpenAddRepo,
-                        on_action,
-                    )),
+                    v_flex()
+                        .flex_none()
+                        .gap_2()
+                        .items_end()
+                        .child(parts::primary(
+                            "settings-track-folder",
+                            "+ Track folder…",
+                            Action::OpenAddRepo,
+                            on_action,
+                        ))
+                        .when_some(props.move_button.clone(), |el, label| {
+                            el.child(parts::plain(
+                                "settings-move-to-team",
+                                label,
+                                Action::OpenMoveList,
+                                on_action,
+                            ))
+                        }),
                 )
                 .into_any_element(),
         ))

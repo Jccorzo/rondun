@@ -410,6 +410,15 @@ impl AppModel {
             .collect()
     }
 
+    /// [Move to a team], where repositories are listed: only while signed in and some
+    /// repository can move.
+    pub fn move_button(&self) -> Option<String> {
+        self.move_teams()
+            .iter()
+            .any(|t| !self.movable_to(&t.id).is_empty())
+            .then(|| MOVE_TO_A_TEAM.to_owned())
+    }
+
     /// "Move to a team" opens the one list, every repository ticked.
     pub(crate) fn open_move_list(&mut self) {
         let team = self.move_teams().first().map(|t| t.id.clone());
@@ -677,6 +686,9 @@ impl AppModel {
         self.read_projects(out, now);
     }
 }
+
+/// The button that opens the one list.
+pub const MOVE_TO_A_TEAM: &str = "Move to a team";
 
 /// The one list's button: "Move to Acme".
 fn moving_button(team: &str) -> String {
