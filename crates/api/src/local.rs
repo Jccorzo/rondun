@@ -26,7 +26,12 @@ fn default_true() -> bool {
 /// A repository or linked folder this machine watches, with its folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocalRepository {
+    /// By this machine's id: what the core's routes take.
     pub repository: RepositoryRef,
+    /// The id the team knows the repository by, once it is in a team. It can differ from
+    /// `repository.id`. A link to the web uses this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_repository: Option<RepositoryId>,
     /// The folder of its main checkout (or plain folder), as the system writes it.
     pub folder: String,
     /// True when the folder has `.git`; false when it is a plain non-git folder.

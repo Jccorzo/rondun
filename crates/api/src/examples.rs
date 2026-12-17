@@ -375,6 +375,7 @@ fn local_repositories() -> crate::local::RepositoriesAnswer {
                 team: None,
                 ..repository()
             },
+            team_repository: None,
             folder: "/Users/ana/code/shop".into(),
             is_git: true,
             team: None,

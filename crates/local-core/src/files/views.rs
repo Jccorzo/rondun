@@ -160,6 +160,7 @@ pub fn project_view(
             .map(|a| crate::local_routes::detail_of_answer(&a));
         repository_details.push(api::project::ProjectRepositoryDetail {
             id: api::RepositoryId::new(&r.id),
+            team_repository: None,
             name: r.name.clone(),
             home: r.home.into(),
             is_git,

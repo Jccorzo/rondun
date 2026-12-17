@@ -5970,7 +5970,8 @@
           ]
         },
         "repository": {
-          "$ref": "#/$defs/RepositoryRef"
+          "$ref": "#/$defs/RepositoryRef",
+          "description": "By this machine's id: what the core's routes take."
         },
         "team": {
           "anyOf": [
@@ -5993,6 +5994,17 @@
             }
           ],
           "description": "One of the person's teams has this repository, and the person has not answered the card\n`rules::attention::Card::TeamHasIt` yet: that team's copy (the first by team name)."
+        },
+        "team_repository": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The id the team knows the repository by, once it is in a team. It can differ from\n`repository.id`. A link to the web uses this one."
         }
       },
       "required": [
@@ -6107,7 +6119,8 @@
           ]
         },
         "repository": {
-          "$ref": "#/$defs/RepositoryRef"
+          "$ref": "#/$defs/RepositoryRef",
+          "description": "By this machine's id: what the core's routes take."
         },
         "server_time": {
           "$ref": "#/$defs/Time"
@@ -6133,6 +6146,17 @@
             }
           ],
           "description": "One of the person's teams has this repository, and the person has not answered the card\n`rules::attention::Card::TeamHasIt` yet: that team's copy (the first by team name)."
+        },
+        "team_repository": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The id the team knows the repository by, once it is in a team. It can differ from\n`repository.id`. A link to the web uses this one."
         }
       },
       "required": [
@@ -9220,7 +9244,8 @@
           "$ref": "#/$defs/HomeOrUnknown"
         },
         "id": {
-          "$ref": "#/$defs/RepositoryId"
+          "$ref": "#/$defs/RepositoryId",
+          "description": "This machine's id for the repository: what the core's routes take."
         },
         "is_git": {
           "type": "boolean"
@@ -9244,6 +9269,17 @@
             "string",
             "null"
           ]
+        },
+        "team_repository": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The id the team knows the repository by, once it is in a team. It can differ from\n`id`. A link to the web uses this one."
         }
       },
       "required": [
