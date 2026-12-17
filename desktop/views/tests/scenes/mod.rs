@@ -2148,7 +2148,8 @@ pub fn move_moving() -> Scene {
     moves_with(ana_signed_in(), projects, repos, Section::Settings)
 }
 
-/// The first run, signed in, at its step that links a repository: where new repositories go.
+/// The first run, signed in, at its step that links a repository: where new repositories go,
+/// and the workspace that follows it.
 pub fn move_first_run() -> Scene {
     let mut s = welcome();
     s.account = ana_signed_in();

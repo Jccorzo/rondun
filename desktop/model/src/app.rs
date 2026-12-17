@@ -790,6 +790,8 @@ pub struct AddRepoState {
     pub scanned: Load<ScanRepositoriesAnswer>,
     pub folder: String,
     pub team: Option<TeamId>,
+    /// The person chose the workspace: the first run no longer follows where new repositories go.
+    pub team_picked: bool,
     pub project: Option<ProjectId>,
     pub locked_project: bool,
     pub project_name: String,
@@ -2021,6 +2023,7 @@ impl AppModel {
     pub fn update(&mut self, msg: Msg) -> Vec<Out> {
         let mut out = self.update_one(msg);
         self.keep_selection(&mut out);
+        self.follow_new_repositories();
         out
     }
 
@@ -3322,6 +3325,7 @@ impl AppModel {
                     scanned: Load::Idle,
                     folder: String::new(),
                     team,
+                    team_picked: true,
                     project: None,
                     locked_project: false,
                     project_name: name,
@@ -3444,7 +3448,10 @@ impl AppModel {
                 }
                 self.add_repo.error = None;
             }
-            Msg::SetAddRepoTeam(team) => self.add_repo.team = team,
+            Msg::SetAddRepoTeam(team) => {
+                self.add_repo.team = team;
+                self.add_repo.team_picked = true;
+            }
             Msg::SetAddRepoProject(project) => {
                 if let Some(ref pid) = project {
                     self.add_repo.team = self.files.project(pid).and_then(|v| v.team.clone());

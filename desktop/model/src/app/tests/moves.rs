@@ -741,3 +741,90 @@ fn paid_or_signed_out_the_account_has_no_trial_line() {
     account_read(&mut m, api::local::AccountAnswer::SignedOut);
     assert_eq!(trial(&m), (None, false));
 }
+
+// ---- The first run's workspace ----
+
+fn first_run(m: &mut AppModel) {
+    m.screen = crate::app::Screen::Welcome;
+    m.update(Msg::SetOnboardingStep {
+        step: crate::app::OnboardingStep::LinkRepo,
+        now: m.now,
+    });
+}
+
+fn first_run_team(m: &AppModel) -> Option<String> {
+    m.onboarding_props(m.now).add_repo.selected_team
+}
+
+/// Sets where new repositories go and the core keeps it.
+fn set_new_repositories(m: &mut AppModel, choice: &str) {
+    let out = press(m, Action::SetNewRepositories(choice.into()));
+    let a = ask_for(&out, "/local/settings");
+    let mut saved = testkit::example("local.settings");
+    saved["new_repositories"] = choice.into();
+    answer(m, &a, saved);
+}
+
+#[test]
+fn the_first_run_links_to_the_own_workspace_when_new_repositories_go_to_the_cloud() {
+    let mut m = connected(&[("working", "w")]);
+    account_read(&mut m, ana());
+    first_run(&mut m);
+    assert_eq!(first_run_team(&m).as_deref(), Some(WORKSPACE));
+}
+
+#[test]
+fn signed_out_or_this_machine_only_the_first_run_starts_on_local_only() {
+    let mut m = connected(&[("working", "w")]);
+    account_read(&mut m, api::local::AccountAnswer::SignedOut);
+    first_run(&mut m);
+    assert_eq!(first_run_team(&m), None);
+
+    let mut m = connected(&[("working", "w")]);
+    account_read(&mut m, ana());
+    set_new_repositories(&mut m, "machine");
+    first_run(&mut m);
+    assert_eq!(first_run_team(&m), None);
+}
+
+#[test]
+fn the_first_runs_workspace_follows_the_setting_until_the_person_picks_one() {
+    let mut m = connected(&[("working", "w")]);
+    account_read(&mut m, ana());
+    first_run(&mut m);
+    assert_eq!(first_run_team(&m).as_deref(), Some(WORKSPACE));
+    set_new_repositories(&mut m, "machine");
+    assert_eq!(first_run_team(&m), None);
+    set_new_repositories(&mut m, "cloud");
+    assert_eq!(first_run_team(&m).as_deref(), Some(WORKSPACE));
+
+    // Picked by hand: the setting no longer moves it.
+    m.update(Msg::SetAddRepoTeam(Some(api::TeamId::new(ACME))));
+    set_new_repositories(&mut m, "machine");
+    assert_eq!(first_run_team(&m).as_deref(), Some(ACME));
+    m.update(Msg::SetAddRepoTeam(None));
+    set_new_repositories(&mut m, "cloud");
+    assert_eq!(first_run_team(&m), None, "Local only, picked by hand");
+}
+
+#[test]
+fn settings_offers_no_share_with_a_team_whose_cloud_ended() {
+    let shared = |m: &AppModel| -> Vec<String> {
+        m.settings_props(m.now)
+            .available_teams
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect()
+    };
+    let m = with_three();
+    assert_eq!(shared(&m), ["Acme", "Ana"]);
+
+    let mut m = connected(&[("working", "w")]);
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana() else {
+        unreachable!()
+    };
+    me.teams[0].cloud = Some(serde_json::from_value(testkit::example("cloud.ended")).unwrap());
+    account_read(&mut m, api::local::AccountAnswer::SignedIn { server, me });
+    list(&mut m, three_repositories());
+    assert_eq!(shared(&m), ["Ana"]);
+}

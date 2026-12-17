@@ -2093,11 +2093,7 @@ impl AppModel {
             .unwrap_or_default();
         let account = self.account.props();
         let web_origin = account.server.as_deref().map(crate::account::web_origin);
-        let available_teams: Vec<(String, String)> = account
-            .teams
-            .iter()
-            .map(|t| (t.id.clone(), t.name.clone()))
-            .collect();
+        let available_teams = self.teams_to_share_with(&account);
         let linkable_repos = self
             .files
             .open
@@ -2282,11 +2278,7 @@ impl AppModel {
             .map(|v| (v.project.id.as_str().to_owned(), v.project.name.clone()))
             .collect();
         projects.sort_by(|a, b| a.1.cmp(&b.1));
-        let available_teams: Vec<(String, String)> = account
-            .teams
-            .iter()
-            .map(|t| (t.id.clone(), t.name.clone()))
-            .collect();
+        let available_teams = self.teams_to_share_with(&account);
         let repos: Vec<SettingsRepoItemProps> = repo_list
             .iter()
             .map(|l| {

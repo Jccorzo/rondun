@@ -225,6 +225,43 @@ impl AppModel {
         })
     }
 
+    /// Where the first run links a repository unless the person picks: their own workspace
+    /// when new repositories go to the cloud and they are signed in, else this machine only.
+    pub fn first_run_team(&self) -> Option<TeamId> {
+        if self.new_repositories() != NewRepositories::Cloud {
+            return None;
+        }
+        self.me()?
+            .teams
+            .iter()
+            .find(|t| t.is_personal)
+            .map(|t| t.id.clone())
+    }
+
+    /// The first run's workspace follows where new repositories go until the person picks one.
+    pub(crate) fn follow_new_repositories(&mut self) {
+        if self.screen == crate::app::Screen::Welcome
+            && !self.add_repo.open
+            && !self.add_repo.team_picked
+        {
+            self.add_repo.team = self.first_run_team();
+        }
+    }
+
+    /// The teams a repository may be shared with: every team of the account but one whose
+    /// cloud ended (`may_use_cloud`); its repositories say why.
+    pub(crate) fn teams_to_share_with(
+        &self,
+        account: &crate::account::AccountProps,
+    ) -> Vec<(String, String)> {
+        account
+            .teams
+            .iter()
+            .filter(|t| self.cloud_ended_line(&TeamId::new(t.id.clone())).is_none())
+            .map(|t| (t.id.clone(), t.name.clone()))
+            .collect()
+    }
+
     // ---- The card of a repository a team already has ----
 
     /// The repositories whose team's copy waits for the person's answer.

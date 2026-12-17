@@ -1398,6 +1398,13 @@ fn move_trial() {
 /// Settings, Repositories: Acme's cloud ended.
 fn move_cloud_ended() {
     let scene = scenes::move_cloud_ended();
+    assert!(
+        settings(&scene)
+            .available_teams
+            .iter()
+            .all(|(_, name)| name != "Acme"),
+        "no Share with Acme"
+    );
     let line = rules::people::may_use_cloud(rules::people::CloudAccess::Ended, Some("Acme"))
         .unwrap_err()
         .message;
