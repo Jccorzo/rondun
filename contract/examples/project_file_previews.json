@@ -1,0 +1,63 @@
+{
+  "links": [
+    {
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "image/jpeg"
+        }
+      ],
+      "size": "large",
+      "url": "https://files.example.com/projects/9a0e0000-0000-4000-8000-000000000001/f11e0000-0000-4000-8000-000000000003/e1e00000-0000-4000-8000-000000000103.large.jpg?X-Amz-Expires=900&X-Amz-Signature=example"
+    },
+    {
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": "image/jpeg"
+        }
+      ],
+      "size": "small",
+      "url": "https://files.example.com/projects/9a0e0000-0000-4000-8000-000000000001/f11e0000-0000-4000-8000-000000000003/e1e00000-0000-4000-8000-000000000103.small.jpg?X-Amz-Expires=900&X-Amz-Signature=example"
+    }
+  ],
+  "links_expire_at": 1797164100000,
+  "server_time": 1797163200000,
+  "version": {
+    "actions": [
+      {
+        "action": "restore_version",
+        "allowed": true
+      }
+    ],
+    "at": 1797152400000,
+    "base_version": 2,
+    "by": {
+      "cloud": false,
+      "machine": "Ana's MacBook",
+      "session": "5e55a1c0-0000-4000-8000-000000000001",
+      "surface": "agent",
+      "user": {
+        "id": "a0a00000-0000-4000-8000-000000000001",
+        "name": "Ana"
+      }
+    },
+    "executable": false,
+    "kind": "write",
+    "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+    "size": 39845888,
+    "status": "stored",
+    "stored": {
+      "facts": {
+        "height": 4000,
+        "width": 6000
+      },
+      "kind": "picture",
+      "media_type": "image/png",
+      "place": "bucket",
+      "preview": "waiting"
+    },
+    "version": 3,
+    "write": "e1e00000-0000-4000-8000-000000000103"
+  }
+}

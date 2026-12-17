@@ -1032,6 +1032,11 @@ fn project_view(state: rules::project::ProjectState) -> ProjectView {
         open_conflicts: 1,
         created_at: at(-60 * 24 * 7),
         actions: action_views(rules::project::project_actions(state, &browser_reader())),
+        bucket: Some(crate::project_media::BucketUse {
+            bytes: PICTURE_SIZE,
+            team_bytes: 157_286_400,
+            team_max_bytes: rules::project_upload::MAX_TEAM_BUCKET_BYTES,
+        }),
     }
 }
 
@@ -1081,6 +1086,19 @@ pub fn project_file(status: rules::project_file::FileStatus) -> ProjectFileView 
             false,
             &file_reader(),
         )),
+        stored: (!deleted).then(text_stored),
+    }
+}
+
+/// A text file's bytes, kept in the database.
+fn text_stored() -> crate::project_media::StoredView {
+    use rules::project_media::{FileKind, TEXT_MEDIA_TYPE, first_preview_state};
+    crate::project_media::StoredView {
+        place: rules::project_file::Place::Database.into(),
+        kind: Some(FileKind::Text.into()),
+        media_type: Some(TEXT_MEDIA_TYPE.into()),
+        facts: None,
+        preview: Some(first_preview_state(FileKind::Text, TEXT_MEDIA_TYPE).into()),
     }
 }
 
@@ -1136,6 +1154,7 @@ fn file_version(n: i64, status: rules::project_file::VersionStatus) -> ProjectFi
             false,
             &file_reader(),
         )),
+        stored: Some(text_stored()),
     }
 }
 
@@ -1184,6 +1203,7 @@ fn local_project(folder: rules::project::FolderState) -> LocalProjectView {
             conflicts: 1,
             refused: 0,
             incoming: 1,
+            not_here: 1,
         },
         last_sync_at: Some(at(-1)),
         stopped: None,
@@ -1227,6 +1247,17 @@ fn local_file(word: rules::project_file::FileWord) -> LocalFileView {
         seen: Some("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into()),
         plan_of: plan.then(|| SessionId::new(SESSION)),
         copy: None,
+        stored: Some(Box::new(crate::project_media::LocalStoredView {
+            place: rules::project_file::Place::Database.into(),
+            kind: Some(rules::project_media::FileKind::Text.into()),
+            media_type: Some(rules::project_media::TEXT_MEDIA_TYPE.into()),
+            facts: None,
+            preview: Some(rules::project_media::PreviewState::None.into()),
+            preview_path: None,
+            presence: None,
+            actions: Vec::new(),
+            transfer: None,
+        })),
     }
 }
 
@@ -1272,6 +1303,13 @@ fn file_entry() -> FileEntry {
         read_only: false,
         conflict_of: None,
         seen: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+        stored: Some(crate::project_media::EntryStored {
+            kind: Some(rules::project_media::FileKind::Text.into()),
+            media_type: Some(rules::project_media::TEXT_MEDIA_TYPE.into()),
+            facts: None,
+            presence: None,
+            preview_path: None,
+        }),
     }
 }
 
@@ -1286,6 +1324,12 @@ fn project_examples(out: &mut Vec<Example>) {
         "projects".into(),
         &one(Projects {
             projects: vec![project_view(ProjectState::Active)],
+            team: Some(crate::project_media::TeamFilesUse {
+                stored_bytes: 81_920,
+                max_stored_bytes: rules::project_file::MAX_TEAM_BYTES,
+                bucket_bytes: 157_286_400,
+                max_bucket_bytes: rules::project_upload::MAX_TEAM_BUCKET_BYTES,
+            }),
         }),
     );
     push(
@@ -1530,6 +1574,7 @@ fn project_examples(out: &mut Vec<Example>) {
         &FileRead {
             file: file_entry(),
             text: "# Rollout\n".into(),
+            not_text: None,
         },
     );
     push(
@@ -1570,6 +1615,589 @@ fn project_examples(out: &mut Vec<Example>) {
                 read_only: false,
             }],
             more: false,
+        },
+    );
+}
+
+// ---- Big files, kinds and previews ----
+
+const PICTURE: &str = "f11e0000-0000-4000-8000-000000000003";
+const PICTURE_WRITE: &str = "e1e00000-0000-4000-8000-000000000103";
+const PICTURE_SHA: &str = "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b";
+/// 38 MiB: in the bucket, sent in one request.
+const PICTURE_SIZE: i64 = 39_845_888;
+const PICTURE_PATH: &str = "design/hero.png";
+const PICTURE_TYPE: &str = "image/png";
+const LARGE_PREVIEW_BYTES: i64 = 412_004;
+const SMALL_PREVIEW_BYTES: i64 = 18_220;
+
+fn picture_facts() -> crate::project_media::FileFacts {
+    crate::project_media::FileFacts {
+        width: Some(6_000),
+        height: Some(4_000),
+        duration_ms: None,
+        pages: None,
+    }
+}
+
+fn picture_stored(preview: rules::project_media::PreviewState) -> crate::project_media::StoredView {
+    crate::project_media::StoredView {
+        place: rules::project_file::place_for(PICTURE_SIZE as u64).into(),
+        kind: Some(rules::project_media::FileKind::Picture.into()),
+        media_type: Some(PICTURE_TYPE.into()),
+        facts: Some(picture_facts()),
+        preview: Some(preview.into()),
+    }
+}
+
+/// A 38 MiB picture in the bucket, with its previews ready.
+fn picture_file() -> ProjectFileView {
+    let mut v = project_file(rules::project_file::FileStatus::Live);
+    v.id = ProjectFileId::new(PICTURE);
+    v.path = PICTURE_PATH.into();
+    v.version = 3;
+    v.size = Some(PICTURE_SIZE);
+    v.sha256 = Some(PICTURE_SHA.into());
+    v.open_conflicts = 0;
+    v.stored = Some(picture_stored(rules::project_media::PreviewState::Ready));
+    v
+}
+
+fn picture_version(preview: rules::project_media::PreviewState) -> ProjectFileVersionView {
+    let mut v = file_version(3, rules::project_file::VersionStatus::Stored);
+    v.write = FileWriteId::new(PICTURE_WRITE);
+    v.size = Some(PICTURE_SIZE);
+    v.sha256 = Some(PICTURE_SHA.into());
+    v.stored = Some(picture_stored(preview));
+    v
+}
+
+/// A link of the example bucket. The real host and signature are the server's.
+fn bucket_url(object: &str, query: &str) -> String {
+    format!("https://files.example.com/{object}?{query}X-Amz-Expires=900&X-Amz-Signature=example")
+}
+
+fn upload(
+    status: rules::project_upload::UploadStatus,
+    size: i64,
+) -> crate::project_media::FileUploadView {
+    use rules::project_upload::{PIECE_BYTES, Sending, UploadStatus, abandon_at, sending};
+    let pieces = match sending(size as u64).expect("a size an upload takes") {
+        Sending::OneRequest => 0,
+        Sending::Pieces { count } => i64::from(count),
+    };
+    let begun_at = if status == UploadStatus::Expired {
+        at(-60 * 25)
+    } else {
+        at(-3)
+    };
+    crate::project_media::FileUploadView {
+        write: FileWriteId::new(PICTURE_WRITE),
+        file: ProjectFileId::new(PICTURE),
+        path: PICTURE_PATH.into(),
+        base_version: 2,
+        size,
+        sha256: PICTURE_SHA.into(),
+        executable: false,
+        status: status.into(),
+        pieces,
+        piece_bytes: if pieces == 0 {
+            size
+        } else {
+            PIECE_BYTES as i64
+        },
+        begun_at,
+        abandon_at: abandon_at(begun_at.into()).into(),
+        received: Vec::new(),
+    }
+}
+
+/// The links of a begun upload: one per piece, or one for the whole file.
+fn piece_links(u: &crate::project_media::FileUploadView) -> Vec<crate::project_media::PieceLink> {
+    use crate::project_media::{LinkHeader, PieceLink};
+    let object = rules::project_upload::object_name(PROJECT, PICTURE, PICTURE_WRITE);
+    if u.pieces == 0 {
+        return vec![PieceLink {
+            number: 1,
+            start: 0,
+            end: u.size,
+            url: bucket_url(&object, ""),
+            headers: vec![LinkHeader {
+                name: "Content-Length".into(),
+                value: u.size.to_string(),
+            }],
+        }];
+    }
+    (1..=u.pieces as u32)
+        .map(|n| {
+            let range = rules::project_upload::piece_range(u.size as u64, n).expect("a piece");
+            PieceLink {
+                number: i64::from(n),
+                start: range.start as i64,
+                end: range.end as i64,
+                url: bucket_url(&object, &format!("partNumber={n}&uploadId=example&")),
+                headers: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+fn picture_entry(presence: rules::project_presence::Presence) -> FileEntry {
+    use rules::project_presence::Presence;
+    FileEntry {
+        project: "shop".into(),
+        path: PICTURE_PATH.into(),
+        visibility: rules::project_file::Visibility::Team.into(),
+        size: PICTURE_SIZE,
+        changed_at: at(-3),
+        word: rules::project_file::FileWord::Synced.into(),
+        held: None,
+        read_only: false,
+        conflict_of: None,
+        seen: PICTURE_SHA.into(),
+        stored: Some(crate::project_media::EntryStored {
+            kind: Some(rules::project_media::FileKind::Picture.into()),
+            media_type: Some(PICTURE_TYPE.into()),
+            facts: Some(picture_facts()),
+            presence: Some(presence.into()),
+            preview_path: (presence != Presence::Going).then(preview_path),
+        }),
+    }
+}
+
+fn preview_path() -> String {
+    format!("/Users/ana/Library/Caches/rondun/previews/{PICTURE_WRITE}.large.jpg")
+}
+
+fn transfer(
+    direction: rules::project_presence::TransferDirection,
+    done: i64,
+) -> crate::project_media::LocalTransferView {
+    crate::project_media::LocalTransferView {
+        project: ProjectId::new(PROJECT),
+        file: ProjectFileId::new(PICTURE),
+        path: PICTURE_PATH.into(),
+        direction: direction.into(),
+        done_bytes: done,
+        total_bytes: PICTURE_SIZE,
+        started_at: at(-1),
+    }
+}
+
+/// The picture as this machine has it: `presence`, and `unsent` when this machine changed it
+/// and its upload is going.
+fn local_picture(presence: rules::project_presence::Presence, unsent: bool) -> LocalFileView {
+    use rules::project_file::FileWord;
+    use rules::project_presence::{Presence, TransferDirection, presence_actions};
+    let mut f = local_file(if unsent {
+        FileWord::Pending
+    } else {
+        FileWord::Synced
+    });
+    f.id = ProjectFileId::new(PICTURE);
+    f.path = PICTURE_PATH.into();
+    f.visibility = rules::project_file::Visibility::Team.into();
+    f.plan_of = None;
+    f.size = Some(PICTURE_SIZE);
+    let here = matches!(presence, Presence::Here | Presence::Going);
+    f.seen = here.then(|| PICTURE_SHA.into());
+    f.stored = Some(Box::new(crate::project_media::LocalStoredView {
+        place: rules::project_file::Place::Bucket.into(),
+        kind: Some(rules::project_media::FileKind::Picture.into()),
+        media_type: Some(PICTURE_TYPE.into()),
+        facts: Some(picture_facts()),
+        preview: Some(rules::project_media::PreviewState::Ready.into()),
+        preview_path: Some(preview_path()),
+        presence: Some(presence.into()),
+        actions: presence_actions(presence, unsent)
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        transfer: match presence {
+            Presence::Coming => Some(transfer(TransferDirection::Getting, 12_582_912)),
+            Presence::Here if unsent => Some(transfer(TransferDirection::Sending, 25_165_824)),
+            _ => None,
+        },
+    }));
+    f
+}
+
+fn picture_line() -> String {
+    rules::project_media::facts_line(
+        rules::project_media::FileKind::Picture,
+        PICTURE_TYPE,
+        PICTURE_SIZE,
+        &picture_facts().rules(),
+    )
+}
+
+fn look_image() -> crate::project_media::LookImage {
+    crate::project_media::LookImage {
+        size: rules::project_media::PreviewSize::Large.into(),
+        media_type: rules::project_media::PREVIEW_MEDIA_TYPE.into(),
+        bytes: LARGE_PREVIEW_BYTES,
+    }
+}
+
+fn picture_not_text() -> crate::project_media::NotText {
+    use rules::project_media::{FileKind, not_text_line};
+    crate::project_media::NotText {
+        kind: FileKind::Picture.into(),
+        media_type: PICTURE_TYPE.into(),
+        facts: Some(picture_facts()),
+        line: not_text_line(
+            FileKind::Picture,
+            PICTURE_TYPE,
+            PICTURE_SIZE,
+            &picture_facts().rules(),
+        ),
+    }
+}
+
+/// Uploads to the bucket, links, previews, a big file on this machine, and the tools that look
+/// at a file that isn't text.
+fn media_examples(out: &mut Vec<Example>) {
+    use crate::project_media::*;
+    use rules::project_media::{FileKind, PreviewSize, PreviewState, serve};
+    use rules::project_presence::{
+        FETCH_UP_TO_DEFAULT, FETCH_UP_TO_MAX, FETCH_UP_TO_MIN, Presence, TransferDirection,
+    };
+    use rules::project_upload::{LINK_LIFE, UploadMove, UploadState, UploadStatus, upload_step};
+
+    push(out, "project_file.picture".into(), &one(picture_file()));
+    push(
+        out,
+        "project_file_version.picture".into(),
+        &one(picture_version(PreviewState::Ready)),
+    );
+    let links_expire_at: Time = (rules::Millis::from(NOW) + LINK_LIFE).into();
+
+    // Uploads.
+    push(
+        out,
+        "project_file_upload_begin".into(),
+        &ProjectFileUploadBegin {
+            path: PICTURE_PATH.into(),
+            base_version: 2,
+            size: PICTURE_SIZE,
+            sha256: PICTURE_SHA.into(),
+            executable: false,
+            session: Some(SessionId::new(SESSION)),
+            facts: Some(picture_facts()),
+        },
+    );
+    for s in UploadStatus::ALL {
+        let u = upload(*s, PICTURE_SIZE);
+        let begun = *s == UploadStatus::Begun;
+        let answer = ProjectFileUpload {
+            links: if begun { piece_links(&u) } else { Vec::new() },
+            links_expire_at: begun.then_some(links_expire_at),
+            written: (*s == UploadStatus::Committed).then(|| ProjectFileWritten {
+                file: picture_file(),
+                created: false,
+                restored: false,
+                unchanged: false,
+            }),
+            upload: u,
+        };
+        push(out, format!("project_file_upload.{s}"), &one(answer));
+    }
+    {
+        // 80 MiB, in five pieces; two are in the bucket already, after a break.
+        let mut u = upload(UploadStatus::Begun, 83_886_080);
+        u.received = (1..=2)
+            .map(|n| PieceReceived {
+                number: n,
+                tag: format!("\"{n:032x}\""),
+                size: rules::project_upload::PIECE_BYTES as i64,
+            })
+            .collect();
+        let answer = ProjectFileUpload {
+            links: piece_links(&u),
+            links_expire_at: Some(links_expire_at),
+            written: None,
+            upload: u,
+        };
+        push(out, "project_file_upload.pieces".into(), &one(answer));
+    }
+    push(
+        out,
+        "project_file_upload_commit".into(),
+        &ProjectFileUploadCommit {
+            pieces: (1..=5)
+                .map(|n| PieceTag {
+                    number: n,
+                    tag: format!("\"{n:032x}\""),
+                })
+                .collect(),
+        },
+    );
+    let refused = |r: rules::Refusal| ErrorBody::from_refusal(&r, None);
+    push(
+        out,
+        "error.team_bucket_full".into(),
+        &refused(
+            rules::project_upload::check_bucket_room(
+                rules::project_upload::MAX_TEAM_BUCKET_BYTES - 1_048_576,
+                PICTURE_SIZE,
+            )
+            .expect_err("full"),
+        ),
+    );
+    push(
+        out,
+        "error.upload_size_differs".into(),
+        &refused(
+            upload_step(
+                UploadState::Begun,
+                UploadMove::Commit {
+                    time_left: true,
+                    said: PICTURE_SIZE,
+                    found: Some(PICTURE_SIZE - 4_096),
+                },
+            )
+            .expect_err("another size"),
+        ),
+    );
+    push(
+        out,
+        "error.upload_expired".into(),
+        &refused(
+            upload_step(
+                UploadState::Begun,
+                UploadMove::Commit {
+                    time_left: false,
+                    said: PICTURE_SIZE,
+                    found: Some(PICTURE_SIZE),
+                },
+            )
+            .expect_err("expired"),
+        ),
+    );
+
+    // Links.
+    let shown = serve(FileKind::Picture, PICTURE_TYPE);
+    push(
+        out,
+        "project_file_link".into(),
+        &one(ProjectFileLink {
+            file: ProjectFileId::new(PICTURE),
+            version: 3,
+            preview: None,
+            url: bucket_url(
+                &rules::project_upload::object_name(PROJECT, PICTURE, PICTURE_WRITE),
+                "",
+            ),
+            expires_at: links_expire_at,
+            size: PICTURE_SIZE,
+            sha256: Some(PICTURE_SHA.into()),
+            kind: FileKind::Picture.into(),
+            media_type: PICTURE_TYPE.into(),
+            inline: shown.inline,
+            content_type: shown.content_type,
+        }),
+    );
+    let preview_shown = serve(FileKind::Picture, rules::project_media::PREVIEW_MEDIA_TYPE);
+    push(
+        out,
+        "project_file_link.preview".into(),
+        &one(ProjectFileLink {
+            file: ProjectFileId::new(PICTURE),
+            version: 3,
+            preview: Some(PreviewSize::Large.into()),
+            url: bucket_url(
+                &rules::project_upload::preview_object_name(
+                    PROJECT,
+                    PICTURE,
+                    PICTURE_WRITE,
+                    PreviewSize::Large,
+                ),
+                "",
+            ),
+            expires_at: links_expire_at,
+            size: LARGE_PREVIEW_BYTES,
+            sha256: None,
+            kind: FileKind::Picture.into(),
+            media_type: rules::project_media::PREVIEW_MEDIA_TYPE.into(),
+            inline: preview_shown.inline,
+            content_type: preview_shown.content_type,
+        }),
+    );
+
+    // Previews.
+    push(
+        out,
+        "project_file_previews_begin".into(),
+        &ProjectFilePreviewsBegin {
+            previews: [
+                (PreviewSize::Large, LARGE_PREVIEW_BYTES),
+                (PreviewSize::Small, SMALL_PREVIEW_BYTES),
+            ]
+            .into_iter()
+            .map(|(size, bytes)| PreviewSend {
+                size: size.into(),
+                bytes,
+                sha256: format!("{bytes:064x}"),
+            })
+            .collect(),
+        },
+    );
+    push(
+        out,
+        "project_file_previews".into(),
+        &one(ProjectFilePreviews {
+            version: picture_version(PreviewState::Waiting),
+            links: [PreviewSize::Large, PreviewSize::Small]
+                .into_iter()
+                .map(|size| PreviewLink {
+                    size: size.into(),
+                    url: bucket_url(
+                        &rules::project_upload::preview_object_name(
+                            PROJECT,
+                            PICTURE,
+                            PICTURE_WRITE,
+                            size,
+                        ),
+                        "",
+                    ),
+                    headers: vec![LinkHeader {
+                        name: "Content-Type".into(),
+                        value: rules::project_media::PREVIEW_MEDIA_TYPE.into(),
+                    }],
+                })
+                .collect(),
+            links_expire_at: Some(links_expire_at),
+        }),
+    );
+    push(
+        out,
+        "project_file_previews_commit".into(),
+        &ProjectFilePreviewsCommit {
+            made: Some(true),
+            facts: Some(picture_facts()),
+        },
+    );
+
+    // This machine.
+    for p in Presence::ALL {
+        push(
+            out,
+            format!("local.file.{p}"),
+            &one(local_picture(*p, false)),
+        );
+    }
+    push(
+        out,
+        "local.file.sending".into(),
+        &one(local_picture(Presence::Here, true)),
+    );
+    push(
+        out,
+        "local.file_put".into(),
+        &LocalFilePut {
+            from: "/Users/ana/Desktop/hero.png".into(),
+            path: PICTURE_PATH.into(),
+            seen: None,
+        },
+    );
+    push(
+        out,
+        "local.transfers".into(),
+        &one(LocalTransfers {
+            transfers: vec![
+                transfer(TransferDirection::Getting, 12_582_912),
+                transfer(TransferDirection::Sending, 25_165_824),
+            ],
+        }),
+    );
+    push(
+        out,
+        "local.files_settings".into(),
+        &one(LocalFilesSettings {
+            version: 1,
+            fetch_up_to: FETCH_UP_TO_DEFAULT,
+            fetch_up_to_min: FETCH_UP_TO_MIN,
+            fetch_up_to_max: FETCH_UP_TO_MAX,
+        }),
+    );
+    push(
+        out,
+        "local.files_settings_change".into(),
+        &LocalFilesSettingsChange {
+            seen_version: 1,
+            fetch_up_to: 100 * 1_048_576,
+        },
+    );
+
+    // Tools.
+    push(
+        out,
+        "files_list.big".into(),
+        &FilesList {
+            project: project_ref(),
+            folder: Some("/Users/ana/rondun/projects/shop/".into()),
+            files: vec![picture_entry(Presence::NotHere), file_entry()],
+            read_only: Vec::new(),
+            more: false,
+        },
+    );
+    push(
+        out,
+        "file_read.not_text".into(),
+        &FileRead {
+            file: picture_entry(Presence::NotHere),
+            text: String::new(),
+            not_text: Some(picture_not_text()),
+        },
+    );
+    let look = FileLook {
+        file: picture_entry(Presence::NotHere),
+        line: picture_line(),
+        image: Some(look_image()),
+    };
+    push(out, "file_look".into(), &look);
+    push(
+        out,
+        "tool_result.file_look".into(),
+        &crate::mcp::ToolResult::new(200, serde_json::to_value(&look).expect("JSON")).with_image(
+            rules::project_media::PREVIEW_MEDIA_TYPE,
+            "/9j/4AAQSkZJRgABAQAAAQABAAD".into(),
+        ),
+    );
+    push(
+        out,
+        "file_got.coming".into(),
+        &FileGot {
+            file: picture_entry(Presence::Coming),
+            disk_path: None,
+        },
+    );
+    push(
+        out,
+        "file_got.here".into(),
+        &FileGot {
+            file: picture_entry(Presence::Here),
+            disk_path: Some(format!("/Users/ana/rondun/projects/shop/{PICTURE_PATH}")),
+        },
+    );
+    push(
+        out,
+        "remote_file_look".into(),
+        &RemoteFileLook {
+            file: picture_file(),
+            version: 3,
+            line: picture_line(),
+            image: Some(look_image()),
+        },
+    );
+    push(
+        out,
+        "remote_file_read.not_text".into(),
+        &crate::connector::RemoteFileRead {
+            file: picture_file(),
+            version: 3,
+            text: String::new(),
+            not_text: Some(picture_not_text()),
         },
     );
 }
@@ -1722,6 +2350,7 @@ pub fn all() -> Vec<Example> {
     };
     push(&mut out, "session.unknown_word".into(), &one(unknown));
     project_examples(&mut out);
+    media_examples(&mut out);
     move_examples(&mut out);
     account_examples(&mut out);
     out

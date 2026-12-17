@@ -1,0 +1,42 @@
+{
+  "changed_at": 1797163020000,
+  "conflict_of": null,
+  "held": null,
+  "id": "f11e0000-0000-4000-8000-000000000003",
+  "path": "design/hero.png",
+  "plan_of": null,
+  "refused": null,
+  "seen": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+  "server_time": 1797163200000,
+  "size": 39845888,
+  "stored": {
+    "actions": [
+      {
+        "action": "get",
+        "allowed": false,
+        "reason": "It is on this machine."
+      },
+      {
+        "action": "free",
+        "allowed": true
+      },
+      {
+        "action": "cancel",
+        "allowed": false,
+        "reason": "It isn't being fetched."
+      }
+    ],
+    "facts": {
+      "height": 4000,
+      "width": 6000
+    },
+    "kind": "picture",
+    "media_type": "image/png",
+    "place": "bucket",
+    "presence": "here",
+    "preview": "ready",
+    "preview_path": "/Users/ana/Library/Caches/rondun/previews/e1e00000-0000-4000-8000-000000000103.large.jpg"
+  },
+  "visibility": "team",
+  "word": "synced"
+}

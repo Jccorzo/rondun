@@ -10,6 +10,12 @@
       "refused": null,
       "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "size": 2311,
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "visibility": "team",
       "word": "only_here"
     },
@@ -23,6 +29,12 @@
       "refused": null,
       "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "size": 2311,
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "visibility": "team",
       "word": "pending"
     },
@@ -36,6 +48,12 @@
       "refused": null,
       "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "size": 2311,
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "visibility": "personal",
       "word": "synced"
     },
@@ -49,6 +67,12 @@
       "refused": null,
       "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "size": 2311,
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "visibility": "team",
       "word": "incoming"
     },
@@ -63,6 +87,12 @@
       "secret": "an AWS access key",
       "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "size": 2311,
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "visibility": "team",
       "word": "held_back"
     },
@@ -79,6 +109,12 @@
       },
       "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "size": 2311,
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "visibility": "team",
       "word": "refused"
     },
@@ -92,6 +128,12 @@
       "refused": null,
       "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "size": 2311,
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "visibility": "team",
       "word": "conflict"
     },
@@ -123,6 +165,12 @@
       "refused": null,
       "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "size": 2311,
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "visibility": "team",
       "word": "synced"
     }

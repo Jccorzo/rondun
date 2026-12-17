@@ -59,6 +59,8 @@ pub mod descriptions {
     pub const BOARD: &str = "Ready items, live claims and your open questions.";
     pub const MESSAGE: &str = "Tell or ask whoever holds an item, one session, or everyone.";
     pub const ANSWER: &str = "Answer a question sent to you.";
+    /// `sync_file_look`, on both servers.
+    pub const FILE_LOOK: &str = "See what one project file is without reading it: its kind, size and facts (such as a picture's pixels or a video's length) in one line, and for a picture, a preview image. Use it for a file that sync_file_read says isn't text.";
     pub const FILE_WRITE_REMOTE: &str = "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.";
 }
 
@@ -126,7 +128,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_file_read",
-        description: "Read one project file as text. Returns `seen`, which you pass to sync_file_write.",
+        description: "Read one project file as text. Returns `seen`, which you pass to sync_file_write. For a file that isn't text, such as a picture or a video, it says what the file is instead; see it with sync_file_look.",
         input: "FileReadInput",
         answer: "FileRead",
     },
@@ -148,7 +150,65 @@ pub const TOOLS: &[Tool] = &[
         input: "FilesSearchInput",
         answer: "FilesSearch",
     },
+    Tool {
+        name: "sync_file_look",
+        description: descriptions::FILE_LOOK,
+        input: "FileLookInput",
+        answer: "FileLook",
+    },
+    Tool {
+        name: "sync_file_get",
+        description: "Bring one project file that is not on this machine yet (a big file kept in the team's file storage) into the project's folder, so you can open it from disk. Answers its full path once it is there; until then call it again.",
+        input: "FileGetInput",
+        answer: "FileGot",
+    },
 ];
+
+/// One block of a tool's `content` (MCP's `CallToolResult`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolContent {
+    /// The answer's JSON as text, for clients that don't read `structuredContent`.
+    Text { text: String },
+    /// A picture: base64 of its bytes (standard alphabet, with padding).
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+}
+
+/// What a tool call answers, on both servers: the JSON as text, the same JSON as
+/// `structuredContent`, and for `sync_file_look` a preview as an image block after the text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolResult {
+    pub content: Vec<ToolContent>,
+    pub structured_content: serde_json::Value,
+    pub is_error: bool,
+}
+
+impl ToolResult {
+    /// The answer of a route with this HTTP status: an error unless it is 2xx.
+    pub fn new(status: u16, body: serde_json::Value) -> ToolResult {
+        ToolResult {
+            content: vec![ToolContent::Text {
+                text: body.to_string(),
+            }],
+            structured_content: body,
+            is_error: !(200..300).contains(&status),
+        }
+    }
+
+    /// Adds a picture after the text.
+    pub fn with_image(mut self, mime_type: &str, base64: String) -> ToolResult {
+        self.content.push(ToolContent::Image {
+            data: base64,
+            mime_type: mime_type.to_owned(),
+        });
+        self
+    }
+}
 
 /// `sync_board`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -268,6 +328,8 @@ pub fn input_schema(tool: &str) -> Option<serde_json::Value> {
         "sync_file_write" => s::<crate::project::FileWriteInput>(),
         "sync_file_history" => s::<crate::project::FileHistoryInput>(),
         "sync_files_search" => s::<crate::project::FilesSearchInput>(),
+        "sync_file_look" => s::<crate::project_media::FileLookInput>(),
+        "sync_file_get" => s::<crate::project_media::FileGetInput>(),
         _ => return None,
     })
 }
@@ -307,6 +369,25 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_tool_result_is_the_json_twice_and_then_the_picture() {
+        let r = ToolResult::new(200, serde_json::json!({"line": "Picture."}))
+            .with_image("image/jpeg", "AAEC".into());
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            serde_json::json!({
+                "content": [
+                    {"type": "text", "text": "{\"line\":\"Picture.\"}"},
+                    {"type": "image", "data": "AAEC", "mimeType": "image/jpeg"},
+                ],
+                "structuredContent": {"line": "Picture."},
+                "isError": false,
+            })
+        );
+        assert!(ToolResult::new(409, serde_json::json!({})).is_error);
+        assert!(!ToolResult::new(201, serde_json::json!({})).is_error);
     }
 
     #[test]

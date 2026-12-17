@@ -106,7 +106,7 @@ pub const REMOTE_TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_file_read",
-        description: "Read one project file as text. Returns its `version`, which you pass to sync_file_write as `seen_version`.",
+        description: "Read one project file as text. Returns its `version`, which you pass to sync_file_write as `seen_version`. For a file that isn't text, such as a picture or a video, it says what the file is instead; see it with sync_file_look, or download it with sync_file_link.",
         input: "RemoteFileReadInput",
         answer: "RemoteFileRead",
     },
@@ -121,6 +121,18 @@ pub const REMOTE_TOOLS: &[Tool] = &[
         description: "The saved versions of one project file, newest first. Read an older one with sync_file_read and its `version`.",
         input: "RemoteFileHistoryInput",
         answer: "ProjectFileVersionsAnswer",
+    },
+    Tool {
+        name: "sync_file_look",
+        description: descriptions::FILE_LOOK,
+        input: "RemoteFileLookInput",
+        answer: "RemoteFileLook",
+    },
+    Tool {
+        name: "sync_file_link",
+        description: "A link, good for a few minutes, to download one project file or a picture's preview. Use it for a file that sync_file_read says isn't text, or is too big to read.",
+        input: "RemoteFileLinkInput",
+        answer: "ProjectFileLinkAnswer",
     },
     Tool {
         name: "sync_pair",
@@ -215,7 +227,11 @@ pub struct RemoteFileRead {
     pub file: ProjectFileView,
     /// The version read.
     pub version: i64,
+    /// Empty when `not_text` is set.
     pub text: String,
+    /// For a file that isn't text, or is kept in the bucket: what it is, in place of its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_text: Option<crate::project_media::NotText>,
 }
 
 /// `sync_file_write`.
@@ -307,6 +323,8 @@ pub fn remote_input_schema(tool: &str) -> Option<serde_json::Value> {
         "sync_file_read" => s::<RemoteFileReadInput>(),
         "sync_file_write" => s::<RemoteFileWriteInput>(),
         "sync_file_history" => s::<RemoteFileHistoryInput>(),
+        "sync_file_look" => s::<crate::project_media::RemoteFileLookInput>(),
+        "sync_file_link" => s::<crate::project_media::RemoteFileLinkInput>(),
         "sync_pair" => s::<PairInput>(),
         _ => return None,
     })

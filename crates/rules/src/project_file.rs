@@ -99,11 +99,28 @@ closed_list! {
     pub enum HeldBack("project_file_held") {
         Secret = "secret", "It holds a secret",
         SecretFile = "secret_file", "Key and .env files stay on this machine",
+        /// Over [`MAX_FILE_BYTES`], held back by a core that sends no file to the bucket. A
+        /// core that does holds back only a file over the top, as [`HeldBack::OverTop`].
         TooLarge = "too_large", "It is over 1 MiB",
         BadName = "bad_name", "Its name can't be used on every system",
         /// A file of another project that this machine reaches only through a shortcut: it is
         /// pulled, never sent.
         ReadOnly = "read_only", "From another project: read only",
+        /// Over [`TOP_FILE_BYTES`]: no project keeps a file this big ([`check_size`]). A file
+        /// over [`MAX_FILE_BYTES`] and up to the top is sent to the bucket ([`place_for`]).
+        OverTop = "over_top", "It is over 5 GiB",
+    }
+}
+
+closed_list! {
+    /// Where the bytes of one version are kept. Decided by its size alone ([`place_for`]), when
+    /// the version is made; never moved afterwards.
+    pub enum Place("project_file_place") {
+        /// Up to [`MAX_FILE_BYTES`]: in the database, sealed with the project's key, as before.
+        Database = "database", "On the team server",
+        /// Over [`MAX_FILE_BYTES`], up to [`TOP_FILE_BYTES`]: an object in the bucket
+        /// (`crate::project_upload::object_name`), not sealed again.
+        Bucket = "bucket", "In file storage",
     }
 }
 
@@ -179,8 +196,14 @@ impl PlanStep {
 
 // ---- Limits and times. Other crates never write these numbers. ----
 
-/// The largest file that is sent: 1 MiB.
+/// The largest file kept in the database, sent as base64 in a write's JSON: 1 MiB. A bigger
+/// file, up to [`TOP_FILE_BYTES`], goes to the bucket in an upload ([`place_for`],
+/// `crate::project_upload`). Also the CHECK of `project_file_versions.size` for content in the
+/// database.
 pub const MAX_FILE_BYTES: usize = 1_048_576;
+/// The top size of one project file, in the bucket: 5 GiB. One plain upload request of the
+/// bucket is capped at the same size.
+pub const TOP_FILE_BYTES: i64 = 5 * 1_024 * 1_048_576;
 /// The longest path, in bytes.
 pub const MAX_PATH_BYTES: usize = 400;
 /// The longest part of a path, in bytes.
@@ -233,6 +256,60 @@ pub const PROJECT_BYTES_FULL: &str = "This project is full (200 MiB). A deleted 
 pub const TEAM_FULL: &str = "This team's project files are full (2 GiB). A deleted file keeps \
      its space for 30 days: delete it permanently to free it now. Old versions take space too: \
      delete the ones you don't need.";
+
+/// The sentence of a write refused because its content is over [`MAX_FILE_BYTES`]: a bigger file
+/// is sent with an upload (`crate::project_upload`), never in a write.
+pub const WRITE_TOO_BIG: &str = "This file is over 1 MiB. Send it with an upload, not in a write.";
+
+/// Where a version of `size` bytes is kept: in the database up to [`MAX_FILE_BYTES`], in the
+/// bucket above it. The size alone decides, so the server, the machine and the browser agree
+/// before anything is sent. A size over [`TOP_FILE_BYTES`] is kept nowhere: see
+/// [`check_size`].
+pub fn place_for(size: u64) -> Place {
+    if size <= MAX_FILE_BYTES as u64 {
+        Place::Database
+    } else {
+        Place::Bucket
+    }
+}
+
+/// The sentence of a file refused because it is over [`TOP_FILE_BYTES`].
+pub const OVER_TOP_SIZE: &str =
+    "This file is over 5 GiB, the largest a project keeps. It stays on its machine.";
+
+/// The guard of any size a file is saved with: 0 to [`TOP_FILE_BYTES`]. Over it, `bad_input`
+/// with [`OVER_TOP_SIZE`]; on a machine such a file is held back as [`HeldBack::OverTop`].
+pub fn check_size(size: i64) -> Result<(), Refusal> {
+    if !(0..=TOP_FILE_BYTES).contains(&size) {
+        return Err(Refusal::with_message(Code::BadInput, OVER_TOP_SIZE));
+    }
+    Ok(())
+}
+
+/// A size as people read it, in the binary units the limits use: "0 bytes", "1 byte",
+/// "512 bytes", "3.4 KiB", "38 MiB", "1.5 GiB". One decimal below 10 of a unit, none above.
+/// The web app's `size` gives the same text.
+pub fn size_words(bytes: i64) -> String {
+    if bytes < 1_024 {
+        return if bytes == 1 {
+            "1 byte".to_owned()
+        } else {
+            format!("{bytes} bytes")
+        };
+    }
+    let mut value = bytes as f64 / 1_024.0;
+    for unit in ["KiB", "MiB", "GiB"] {
+        if value < 1_024.0 || unit == "GiB" {
+            return if value < 10.0 {
+                format!("{value:.1} {unit}")
+            } else {
+                format!("{} {unit}", value.round() as i64)
+            };
+        }
+        value /= 1_024.0;
+    }
+    unreachable!("GiB returns")
+}
 
 /// The sentence of a write refused as `stale`, naming the conflict copy that keeps the caller's
 /// content.
@@ -1023,29 +1100,44 @@ pub fn write(f: &WriteFacts) -> Result<WriteOutcome, Refusal> {
         };
     }
     if f.size > MAX_FILE_BYTES {
-        return Err(Refusal::with_message(
-            Code::BadInput,
-            "This file is over 1 MiB. It stays on its machine.",
-        ));
+        return Err(Refusal::with_message(Code::BadInput, WRITE_TOO_BIG));
     }
-    let outcome = match f.file {
+    let outcome = outcome_of(f.file, f.path_taken_by, f.same_as_head, f.base_version)?;
+    if outcome == WriteOutcome::Unchanged {
+        return Ok(outcome);
+    }
+    quota(f, makes_live_file(outcome))?;
+    Ok(outcome)
+}
+
+/// What a write, or an upload's commit, makes of a file, before any limit: the one table for
+/// [`write`] and `crate::project_upload::upload_commit`. `Unchanged` stores nothing.
+pub(crate) fn outcome_of(
+    file: Option<(FileStatus, i64)>,
+    path_taken_by: Option<i64>,
+    same_as_head: bool,
+    base_version: i64,
+) -> Result<WriteOutcome, Refusal> {
+    Ok(match file {
         Some((FileStatus::Gone, _)) => return refuse(Code::NotFound),
         Some((FileStatus::Deleted, _)) => WriteOutcome::Restored,
-        Some((FileStatus::Live, _)) if f.same_as_head => return Ok(WriteOutcome::Unchanged),
-        Some((FileStatus::Live, head)) if f.base_version == head => WriteOutcome::NewVersion,
+        Some((FileStatus::Live, _)) if same_as_head => WriteOutcome::Unchanged,
+        Some((FileStatus::Live, head)) if base_version == head => WriteOutcome::NewVersion,
         Some((FileStatus::Live, _)) => WriteOutcome::ConflictCopy,
-        None => match f.path_taken_by {
-            Some(_) if f.same_as_head => return Ok(WriteOutcome::Unchanged),
+        None => match path_taken_by {
+            Some(_) if same_as_head => WriteOutcome::Unchanged,
             Some(_) => WriteOutcome::ConflictCopy,
             None => WriteOutcome::Created,
         },
-    };
-    let new_live_file = matches!(
+    })
+}
+
+/// Whether a write makes one more live file: a new file, a deleted one back, or a conflict copy.
+pub fn makes_live_file(outcome: WriteOutcome) -> bool {
+    matches!(
         outcome,
         WriteOutcome::Created | WriteOutcome::Restored | WriteOutcome::ConflictCopy
-    );
-    quota(f, new_live_file)?;
-    Ok(outcome)
+    )
 }
 
 // ---- Other moves of a file, on the server ----
@@ -1918,7 +2010,47 @@ mod tests {
             size: MAX_FILE_BYTES + 1,
             ..facts()
         };
-        assert_eq!(write(&big).unwrap_err().code, Code::BadInput);
+        let refused = write(&big).unwrap_err();
+        assert_eq!(refused.code, Code::BadInput);
+        assert_eq!(refused.message, WRITE_TOO_BIG);
+    }
+
+    #[test]
+    fn the_size_alone_decides_where_the_bytes_live() {
+        assert_eq!(place_for(0), Place::Database);
+        assert_eq!(place_for(MAX_FILE_BYTES as u64), Place::Database);
+        assert_eq!(place_for(MAX_FILE_BYTES as u64 + 1), Place::Bucket);
+        assert_eq!(place_for(TOP_FILE_BYTES as u64), Place::Bucket);
+        assert_eq!(
+            MAX_FILE_BYTES, 1_048_576,
+            "the database's limit never moves"
+        );
+        assert_eq!(TOP_FILE_BYTES, 5_368_709_120);
+        assert!(check_size(0).is_ok());
+        assert!(check_size(TOP_FILE_BYTES).is_ok());
+        let over = check_size(TOP_FILE_BYTES + 1).unwrap_err();
+        assert_eq!(over.code, Code::BadInput);
+        assert_eq!(over.message, OVER_TOP_SIZE);
+        assert!(check_size(-1).is_err());
+        // The old word keeps its meaning; the top has a word of its own.
+        assert_eq!(HeldBack::TooLarge.label(), "It is over 1 MiB");
+        assert_eq!(HeldBack::OverTop.label(), "It is over 5 GiB");
+        assert_eq!(HeldBack::ALL.last(), Some(&HeldBack::OverTop));
+    }
+
+    #[test]
+    fn sizes_read_as_the_web_app_writes_them() {
+        assert_eq!(size_words(0), "0 bytes");
+        assert_eq!(size_words(1), "1 byte");
+        assert_eq!(size_words(1_023), "1023 bytes");
+        assert_eq!(size_words(1_024), "1.0 KiB");
+        assert_eq!(size_words(3_482), "3.4 KiB");
+        assert_eq!(size_words(10 * 1_024), "10 KiB");
+        assert_eq!(size_words(1_048_576), "1.0 MiB");
+        assert_eq!(size_words(38 * 1_048_576 + 100), "38 MiB");
+        assert_eq!(size_words(TOP_FILE_BYTES), "5.0 GiB");
+        assert_eq!(size_words(20 * 1_073_741_824), "20 GiB");
+        assert_eq!(size_words(3_000 * 1_073_741_824), "3000 GiB");
     }
 
     #[test]

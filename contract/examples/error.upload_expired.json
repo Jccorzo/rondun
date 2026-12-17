@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "expired",
+    "message": "This upload wasn't finished within a day, so its space was let go. Send the file again, with a new write id."
+  }
+}

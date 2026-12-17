@@ -73,6 +73,7 @@ pub fn file_view(store: &mut Store, blobs: &Blobs, f: &FileRow) -> LocalFileView
         plan_of: f.plan_of_session.as_deref().map(api::SessionId::new),
         secret,
         copy,
+        stored: None,
     }
 }
 
@@ -103,6 +104,7 @@ pub fn project_view(
             .iter()
             .filter(|f| f.head_version > f.base_version)
             .count() as i64,
+        not_here: 0,
     };
     let missing = (p.folder_state != FolderState::Ok).then(|| {
         let gone: Vec<String> = on_disk

@@ -1,0 +1,49 @@
+{
+  "files": [
+    {
+      "changed_at": 1797163020000,
+      "conflict_of": null,
+      "held": null,
+      "path": "design/hero.png",
+      "project": "shop",
+      "read_only": false,
+      "seen": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+      "size": 39845888,
+      "stored": {
+        "facts": {
+          "height": 4000,
+          "width": 6000
+        },
+        "kind": "picture",
+        "media_type": "image/png",
+        "presence": "not_here",
+        "preview_path": "/Users/ana/Library/Caches/rondun/previews/e1e00000-0000-4000-8000-000000000103.large.jpg"
+      },
+      "visibility": "team",
+      "word": "synced"
+    },
+    {
+      "changed_at": 1797163020000,
+      "conflict_of": null,
+      "held": null,
+      "path": "notes/rollout.md",
+      "project": "shop",
+      "read_only": false,
+      "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 2311,
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8"
+      },
+      "visibility": "team",
+      "word": "synced"
+    }
+  ],
+  "folder": "/Users/ana/rondun/projects/shop/",
+  "more": false,
+  "project": {
+    "id": "9a0e0000-0000-4000-8000-000000000001",
+    "name": "shop"
+  },
+  "read_only": []
+}

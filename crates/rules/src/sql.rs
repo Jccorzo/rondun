@@ -15,8 +15,11 @@ use crate::message::MessageState;
 use crate::moves::{PastRecord, closed_at_move, visible_to};
 use crate::project::{ShortcutState, shortcut_status};
 use crate::project_file::{
-    FileState, FileSync, VersionState, file_status, file_word, version_status,
+    FileState, FileSync, MAX_FILE_BYTES, Place, TOP_FILE_BYTES, VersionState, file_status,
+    file_word, version_status,
 };
+use crate::project_media::{FileKind, PreviewState};
+use crate::project_upload::{MAX_PIECES, UploadState as FileUploadState, upload_status};
 use crate::repository::{Home, UploadState, share_status};
 use crate::session::{SessionState, SessionStatus, session_status, session_word};
 use crate::takeover::{TakeoverState, takeover_status};
@@ -174,6 +177,15 @@ pub const CLOSED_AT_MOVE: Rule = Rule {
 
 /// Every rule, in the order they were added. A database made before a rule was added needs a
 /// migration of its own that creates it ([`postgres_function`] is `CREATE OR REPLACE`).
+/// The rule of [`crate::project_upload::upload_status`]: `time_left` is `begun_at +
+/// ABANDON_AFTER > now()`.
+pub const FILE_UPLOAD_STATUS: Rule = Rule {
+    name: "file_upload_status",
+    params: &[("state", SqlType::Text), ("time_left", SqlType::Bool)],
+    returns: SqlType::Text,
+    body: include_str!("sql/file_upload_status.sql"),
+};
+
 pub const RULES: &[Rule] = &[
     SESSION_STATUS,
     CLAIM_STATUS,
@@ -188,6 +200,7 @@ pub const RULES: &[Rule] = &[
     FILE_WORD,
     VISIBLE_TO,
     CLOSED_AT_MOVE,
+    FILE_UPLOAD_STATUS,
 ];
 
 /// The Postgres function for a rule, named `<schema>.r_<name>` (plan 01, 3.1).
@@ -410,6 +423,46 @@ pub fn rate_counter_checks() -> Vec<String> {
     ]
 }
 
+// ---- The CHECKs of big project files ----
+//
+// Suggested texts for the server's migrations, with the column names each function documents;
+// a test there can assert the migration contains each one, as it does for `check_in`.
+
+/// `rondun.project_file_uploads`: one row per upload, keyed by its write id, with `state`,
+/// `size` (the declared bytes), `pieces` (0 for one request, else the count of
+/// [`crate::project_upload::sending`]), `sha256` (32 bytes) and `settled_at` (when it left
+/// `begun`).
+pub fn project_file_upload_checks() -> Vec<String> {
+    vec![
+        check_in::<FileUploadState>("state"),
+        check_between("size", MAX_FILE_BYTES as i64 + 1, TOP_FILE_BYTES),
+        check_between("pieces", 0, i64::from(MAX_PIECES)),
+        "CHECK ((state = 'begun') = (settled_at IS NULL))".to_owned(),
+        "CHECK (octet_length(sha256) = 32)".to_owned(),
+    ]
+}
+
+/// `rondun.project_file_versions` gains `place`, `file_kind`, `media_type`, `facts` and
+/// `preview` (NULL for a delete, like `size`), and `size` becomes `bigint` up to the top size.
+/// The old `size BETWEEN 0 AND 1048576` CHECK is dropped by the migration that adds these. A
+/// version's place follows its size ([`crate::project_file::place_for`]). A version made before
+/// has no place, kind or preview (NULL: read as `database`, not known yet); a version in the
+/// bucket always has its kind, read by the server at commit.
+pub fn project_file_version_checks() -> Vec<String> {
+    vec![
+        check_in::<Place>("place"),
+        check_in::<FileKind>("file_kind"),
+        check_in::<PreviewState>("preview"),
+        format!("CHECK (size IS NULL OR size BETWEEN 0 AND {TOP_FILE_BYTES})"),
+        format!(
+            "CHECK (size IS NULL OR place IS NULL OR (place = 'database') = (size <= {MAX_FILE_BYTES}))"
+        ),
+        "CHECK (size IS NOT NULL OR place IS NULL)".to_owned(),
+        "CHECK (place IS DISTINCT FROM 'bucket' OR (file_kind IS NOT NULL AND media_type IS NOT NULL AND preview IS NOT NULL))".to_owned(),
+        "CHECK (place IS DISTINCT FROM 'bucket' OR content IS NULL)".to_owned(),
+    ]
+}
+
 /// A value in a combination: a word, a boolean or NULL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Value {
@@ -467,7 +520,7 @@ pub const SAMPLE_PATHS: &[&str] = &["a", "a/", "a/b", "a/b/", "a/bc", "ab", "b/"
 /// upload when the record has no outbox row). That is 12 + 56 + 72 + 14 + 16 = 170 combinations,
 /// plus 8 of `takeover_status`, 8 + 12 + 8 + 40 of the project file rules, and 6 of `visible_to`
 /// and 28 of `closed_at_move` (each kind with the states of its own list, and both values of
-/// its flag).
+/// its flag), and 6 of `file_upload_status`.
 /// Plan 01 reports 138; it doesn't list its inputs. One reading that gives exactly 138 limits
 /// `item_status`'s claim to what a held claim can read as (`live`, `paused`, `expired`, none)
 /// and `share_status`'s home to `machine` and `team`: 12 + 56 + 48 + 14 + 8. This list is a
@@ -657,6 +710,15 @@ pub fn combinations() -> Vec<Case> {
             });
         }
     }
+    for &state in FileUploadState::ALL {
+        for time_left in bools {
+            out.push(Case {
+                rule: FILE_UPLOAD_STATUS,
+                args: vec![word(state), Value::Bool(time_left)],
+                expected: word(upload_status(state, time_left)),
+            });
+        }
+    }
     for &a in SAMPLE_PATHS {
         for &b in SAMPLE_PATHS {
             out.push(Case {
@@ -764,6 +826,7 @@ mod tests {
         assert_eq!(count(FILE_WORD), 40);
         assert_eq!(count(VISIBLE_TO), 6);
         assert_eq!(count(CLOSED_AT_MOVE), 28);
+        assert_eq!(count(FILE_UPLOAD_STATUS), 6);
         assert_eq!(
             count(PATHS_OVERLAP),
             SAMPLE_PATHS.len() * SAMPLE_PATHS.len()
@@ -805,6 +868,18 @@ mod tests {
             "CHECK (state <> 'accepted' OR opened_at IS NOT NULL)"
         );
         assert_eq!(user_checks().len(), 6);
+        assert_eq!(
+            project_file_upload_checks()[..3],
+            [
+                "CHECK (state IN ('begun','committed','abandoned'))",
+                "CHECK (size BETWEEN 1048577 AND 5368709120)",
+                "CHECK (pieces BETWEEN 0 AND 10000)",
+            ]
+        );
+        assert_eq!(
+            project_file_version_checks()[0],
+            "CHECK (place IN ('database','bucket'))"
+        );
         assert_eq!(
             sign_in_device_check(),
             "CHECK (state = 'waiting' OR device_sealed IS NULL)"

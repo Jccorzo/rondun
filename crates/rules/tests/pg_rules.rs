@@ -329,3 +329,70 @@ fn postgres_lists_the_invitations_rust_lists() {
         .collect();
     assert_eq!(got, expected);
 }
+
+/// The CHECKs of big project files (`rules::sql::project_file_*_checks`) are valid in Postgres,
+/// take the rows the rules make, and refuse the ones they call impossible.
+#[test]
+fn the_big_file_checks_hold_in_postgres() {
+    use rules::sql::{project_file_upload_checks, project_file_version_checks};
+    let h = "'\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea";
+    let mut sql = String::from("BEGIN;\n");
+    sql.push_str(&format!(
+        "CREATE TEMP TABLE uploads (state text, size bigint, pieces int, sha256 bytea, settled_at timestamptz, {});\n",
+        project_file_upload_checks().join(", ")
+    ));
+    sql.push_str(&format!(
+        "CREATE TEMP TABLE versions (size bigint, place text, file_kind text, media_type text, preview text, content bytea, {});\n",
+        project_file_version_checks().join(", ")
+    ));
+    let good = [
+        format!("INSERT INTO uploads VALUES ('begun', 1048577, 0, {h}, NULL)"),
+        format!("INSERT INTO uploads VALUES ('committed', 5368709120, 320, {h}, now())"),
+        format!("INSERT INTO uploads VALUES ('abandoned', 67108865, 5, {h}, now())"),
+        // A row from before: no place, kind or preview yet; a delete.
+        "INSERT INTO versions (size, content) VALUES (10, '\\x00')".to_owned(),
+        "INSERT INTO versions VALUES (NULL, NULL, NULL, NULL, NULL, NULL)".to_owned(),
+        "INSERT INTO versions VALUES (1048576, 'database', 'text', 'text/plain', 'none', '\\x00')"
+            .to_owned(),
+        "INSERT INTO versions VALUES (1048577, 'bucket', 'picture', 'image/png', 'waiting', NULL)"
+            .to_owned(),
+        "INSERT INTO versions VALUES (5368709120, 'bucket', 'video', 'video/mp4', 'none', NULL)"
+            .to_owned(),
+    ];
+    let bad = [
+        format!("INSERT INTO uploads VALUES ('begun', 1048576, 0, {h}, NULL)"),
+        format!("INSERT INTO uploads VALUES ('begun', 5368709121, 0, {h}, NULL)"),
+        format!("INSERT INTO uploads VALUES ('begun', 2000000, 10001, {h}, NULL)"),
+        format!("INSERT INTO uploads VALUES ('begun', 2000000, 0, {h}, now())"),
+        format!("INSERT INTO uploads VALUES ('committed', 2000000, 0, {h}, NULL)"),
+        format!("INSERT INTO uploads VALUES ('sending', 2000000, 0, {h}, NULL)"),
+        "INSERT INTO uploads VALUES ('begun', 2000000, 0, '\\x00', NULL)".to_owned(),
+        "INSERT INTO versions VALUES (1048577, 'database', 'text', 'text/plain', 'none', '\\x00')"
+            .to_owned(),
+        "INSERT INTO versions VALUES (10, 'bucket', 'text', 'text/plain', 'none', NULL)".to_owned(),
+        "INSERT INTO versions VALUES (2000000, 'bucket', 'video', 'video/mp4', 'none', '\\x00')"
+            .to_owned(),
+        "INSERT INTO versions VALUES (5368709121, 'bucket', 'video', 'video/mp4', 'none', NULL)"
+            .to_owned(),
+        "INSERT INTO versions VALUES (2000000, 'bucket', NULL, 'video/mp4', 'none', NULL)"
+            .to_owned(),
+        "INSERT INTO versions VALUES (10, 'database', 'movie', 'text/plain', 'none', '\\x00')"
+            .to_owned(),
+        "INSERT INTO versions VALUES (10, 'database', 'text', 'text/plain', 'maybe', '\\x00')"
+            .to_owned(),
+        "INSERT INTO versions VALUES (NULL, 'database', 'text', 'text/plain', 'none', NULL)"
+            .to_owned(),
+    ];
+    for g in &good {
+        sql.push_str(g);
+        sql.push_str(";\n");
+    }
+    for (i, b) in bad.iter().enumerate() {
+        sql.push_str(&format!(
+            "DO $do$ BEGIN {b}; RAISE EXCEPTION 'bad row {i} was accepted'; \
+             EXCEPTION WHEN check_violation THEN NULL; END $do$;\n"
+        ));
+    }
+    sql.push_str("ROLLBACK;\n");
+    psql(&url(), &sql);
+}

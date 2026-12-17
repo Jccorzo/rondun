@@ -62,6 +62,12 @@
     "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
     "size": 2311,
     "status": "live",
+    "stored": {
+      "kind": "text",
+      "media_type": "text/plain; charset=utf-8",
+      "place": "database",
+      "preview": "none"
+    },
     "version": 8,
     "visibility": "team"
   },
@@ -92,6 +98,12 @@
       "sha256": "0000000000000000000000000000000000000000000000000000000000000008",
       "size": 2008,
       "status": "stored",
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "version": 8,
       "write": "e1e00000-0000-4000-8000-000000000008"
     },
@@ -120,6 +132,12 @@
       "sha256": "0000000000000000000000000000000000000000000000000000000000000007",
       "size": 2007,
       "status": "expired",
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "version": 7,
       "write": "e1e00000-0000-4000-8000-000000000007"
     },
@@ -148,6 +166,12 @@
       "sha256": "0000000000000000000000000000000000000000000000000000000000000006",
       "size": 2006,
       "status": "purged",
+      "stored": {
+        "kind": "text",
+        "media_type": "text/plain; charset=utf-8",
+        "place": "database",
+        "preview": "none"
+      },
       "version": 6,
       "write": "e1e00000-0000-4000-8000-000000000006"
     }

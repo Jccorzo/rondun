@@ -9,6 +9,11 @@
       "allowed": true
     }
   ],
+  "bucket": {
+    "bytes": 39845888,
+    "team_bytes": 157286400,
+    "team_max_bytes": 21474836480
+  },
   "created_at": 1796558400000,
   "id": "9a0e0000-0000-4000-8000-000000000001",
   "live_files": 12,

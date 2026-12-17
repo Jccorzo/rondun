@@ -194,6 +194,13 @@ routes! {
     "project_file_purge_versions" Post "/v0/teams/{team}/projects/{project}/files/{file}/purge-versions" "ProjectFilePurgeVersions" => "ProjectFilePurgedAnswer" Both,
     "project_files_delete" Post "/v0/teams/{team}/projects/{project}/delete-files" "ProjectFilesDelete" => "ProjectFilesDeletedAnswer" Both,
     "project_empty_deleted" Post "/v0/teams/{team}/projects/{project}/empty-deleted" "ProjectEmptyDeleted" => "ProjectEmptiedAnswer" Both,
+    "project_file_upload" Put "/v0/teams/{team}/projects/{project}/files/{file}/uploads/{write}" "ProjectFileUploadBegin" => "ProjectFileUploadAnswer" Both,
+    "project_file_upload_read" Get "/v0/teams/{team}/projects/{project}/files/{file}/uploads/{write}" - => "ProjectFileUploadAnswer" Both,
+    "project_file_upload_commit" Post "/v0/teams/{team}/projects/{project}/files/{file}/uploads/{write}/commit" "ProjectFileUploadCommit" => "ProjectFileWrittenAnswer" Both,
+    "project_file_upload_abandon" Post "/v0/teams/{team}/projects/{project}/files/{file}/uploads/{write}/abandon" - => "ProjectFileUploadAnswer" Both,
+    "project_file_link" Get "/v0/teams/{team}/projects/{project}/files/{file}/link" - => "ProjectFileLinkAnswer" Both,
+    "project_file_previews" Put "/v0/teams/{team}/projects/{project}/files/{file}/versions/{version}/previews" "ProjectFilePreviewsBegin" => "ProjectFilePreviewsAnswer" Both,
+    "project_file_previews_commit" Post "/v0/teams/{team}/projects/{project}/files/{file}/versions/{version}/previews/commit" "ProjectFilePreviewsCommit" => "ProjectFileVersionViewAnswer" Both,
     "local_projects"     Get  "/v0/local/projects" - => "LocalProjectsAnswer" Local,
     "local_project_files" Get "/v0/local/projects/{project}/files" - => "LocalProjectFilesAnswer" Local,
     "local_project_file_create" Post "/v0/local/projects/{project}/files/create" "LocalFileCreate" => "LocalFileViewAnswer" Local,
@@ -203,6 +210,13 @@ routes! {
     "local_project_file_restore" Post "/v0/local/projects/{project}/files/{file}/restore" "LocalFileRestore" => "LocalFileViewAnswer" Local,
     "local_project_files_delete" Post "/v0/local/projects/{project}/files/delete" "LocalFilesDelete" => "LocalFilesDeletedAnswer" Local,
     "local_project_file_resolve" Post "/v0/local/projects/{project}/files/{file}/resolve" "LocalFileResolve" => "LocalFileViewAnswer" Local,
+    "local_project_file_get" Post "/v0/local/projects/{project}/files/{file}/get" - => "LocalFileViewAnswer" Local,
+    "local_project_file_free" Post "/v0/local/projects/{project}/files/{file}/free" - => "LocalFileViewAnswer" Local,
+    "local_project_file_cancel" Post "/v0/local/projects/{project}/files/{file}/cancel" - => "LocalFileViewAnswer" Local,
+    "local_project_file_put" Post "/v0/local/projects/{project}/files/put" "LocalFilePut" => "LocalFileViewAnswer" Local,
+    "local_transfers" Get "/v0/local/transfers" - => "LocalTransfersAnswer" Local,
+    "local_files_settings" Get "/v0/local/files/settings" - => "LocalFilesSettingsAnswer" Local,
+    "local_files_settings_change" Put "/v0/local/files/settings" "LocalFilesSettingsChange" => "LocalFilesSettingsAnswer" Local,
     "local_project_delete" Post "/v0/local/projects/{project}/delete" - => "LocalProjectViewAnswer" Local,
     "local_project_folder" Post "/v0/local/projects/{project}/folder" "FolderDecision" => "LocalProjectViewAnswer" Local,
     "local_project_follow" Post "/v0/local/projects/{project}/follow" "FollowSet" => "LocalProjectViewAnswer" Local,
@@ -262,6 +276,13 @@ pub const CLOUD_KEY_PROJECT_ROUTES: &[&str] = &[
     "project_file",
     "project_file_versions",
     "project_file_write",
+    "project_file_upload",
+    "project_file_upload_read",
+    "project_file_upload_commit",
+    "project_file_upload_abandon",
+    "project_file_link",
+    "project_file_previews",
+    "project_file_previews_commit",
 ];
 
 /// The local socket routes of project files (plan 07, 4.6).
@@ -280,6 +301,20 @@ pub const LOCAL_PROJECT_ROUTES: &[&str] = &[
     "local_repository_project_remove",
     "local_shortcut",
     "local_shortcut_remove",
+];
+
+/// The local socket routes of files over 1 MiB, kept in the bucket: getting and freeing a
+/// file's bytes on this machine, saving a file from anywhere on the machine, the transfers going
+/// now, and this machine's settings of project files. Listed apart from
+/// [`LOCAL_PROJECT_ROUTES`] until the core serves them.
+pub const LOCAL_BIG_FILE_ROUTES: &[&str] = &[
+    "local_project_file_get",
+    "local_project_file_free",
+    "local_project_file_cancel",
+    "local_project_file_put",
+    "local_transfers",
+    "local_files_settings",
+    "local_files_settings_change",
 ];
 
 /// The team routes of projects and project files (plan 07, 4.3). The local core doesn't serve
@@ -306,6 +341,13 @@ pub const PROJECT_ROUTES: &[&str] = &[
     "project_file_purge_versions",
     "project_files_delete",
     "project_empty_deleted",
+    "project_file_upload",
+    "project_file_upload_read",
+    "project_file_upload_commit",
+    "project_file_upload_abandon",
+    "project_file_link",
+    "project_file_previews",
+    "project_file_previews_commit",
 ];
 
 /// The route of a name.
@@ -445,6 +487,7 @@ mod tests {
         for name in PROJECT_ROUTES
             .iter()
             .chain(LOCAL_PROJECT_ROUTES)
+            .chain(LOCAL_BIG_FILE_ROUTES)
             .chain(CLOUD_KEY_PROJECT_ROUTES)
         {
             assert!(route(name).is_some(), "{name}");
@@ -468,8 +511,11 @@ mod tests {
         for name in SIGNED_OUT_ROUTES {
             assert_eq!(route(name).unwrap().caller, Caller::Browser, "{name}");
         }
-        for name in LOCAL_PROJECT_ROUTES {
+        for name in LOCAL_PROJECT_ROUTES.iter().chain(LOCAL_BIG_FILE_ROUTES) {
             assert_eq!(route(name).unwrap().caller, Caller::Local, "{name}");
+        }
+        for name in LOCAL_BIG_FILE_ROUTES {
+            assert!(!LOCAL_PROJECT_ROUTES.contains(name), "{name}");
         }
         // No project route uses the server's storage links path.
         for r in ROUTES {

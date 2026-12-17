@@ -1609,6 +1609,47 @@ ID2. **Fixed (contract, local-core, desktop): the link to a repository on the we
     the id the server answers with (`Store::project_joined`), so a team project's id is the
     team's. Still open, small: while a project is `joining`, its web link names a project the
     team may not have yet.
+
+## Project files over 1 MiB, in a bucket (contract, 2026-12-17)
+
+A file over `MAX_FILE_BYTES` (still 1 MiB, still the limit of content in the database) and up
+to `TOP_FILE_BYTES` (5 GiB) is now sent to a bucket in an upload (`rules::project_upload`,
+`api::project_media`). The contract has the shapes and the rules; the server and the core build
+them.
+
+BF1. **Open: a client from before big files meets a version in the bucket.** It reads the
+    changes feed, sees a live file of 38 MiB, and asks `project_file` for its content, which is
+    not in the database. The contract says `project_file` answers `wrong_state` for a version
+    in the bucket ("read it with project_file_link"), so that client marks the file refused
+    and goes on. The server may also leave bucket versions out of the feed for a client older
+    than the version that reads them (`VERSION_HEADER`). Not decided.
+BF2. **Open: the word `over_top` in a store made before it.** `HeldBack::OverTop` (over 5 GiB)
+    is a new word: `too_large` keeps its meaning ("It is over 1 MiB", a core that sends nothing
+    to the bucket). The store's `project_files.held` CHECK lists the words of the day it was
+    made, so a store made before refuses `over_top` until it is rebuilt. Until then a core can
+    hold such a file back as `too_large`, which is still true of it.
+BF3. **Open: restoring an old version that is in the bucket.** `project_file_restore` and a
+    conflict answer that keeps an old version make a new version from an old one's bytes. For a
+    version in the bucket, the object is named after its write (`object_name`), so the new
+    version needs a copy in the bucket (counted again) or a second name for the same object.
+    Left to the server; whichever it picks, the new version's `stored` says `bucket`.
+BF4. **Open: the sender's facts are trusted.** Width, height, duration and pages come from the
+    machine or browser that sent the file (`ProjectFileUploadBegin.facts`,
+    `ProjectFilePreviewsCommit.facts`). `rules::project_media::check_facts` bounds them; nothing
+    checks them against the bytes. They are set once and never changed.
+BF5. **Open: no limit per project in the bucket.** The bucket has a team limit only
+    (`MAX_TEAM_BUCKET_BYTES`, 20 GiB). `MAX_PROJECT_BYTES` still counts only the database's
+    bytes. Previews are not counted.
+BF6. **Decided (contract): the core's new routes are listed apart.** `LOCAL_BIG_FILE_ROUTES`
+    holds the seven socket routes of big files (get, free, cancel, put, transfers, settings)
+    until the core serves them; `local-core`'s test that answers every `LOCAL_PROJECT_ROUTES`
+    stays as it is. The two MCP tools (`sync_file_look`, `sync_file_get`) and the connector's
+    (`sync_file_look`, `sync_file_link`) are in `TOOLS` and `REMOTE_TOOLS` at once: a server
+    that doesn't serve them yet answers them as unknown tools.
+BF7. **Open: a team server with no bucket.** Self-hosted or test servers may have none. The
+    contract has no word for it; the upload, link and preview routes would answer
+    `unavailable`, and the core would keep a file over 1 MiB held back as `too_large`.
+
 22. **Who accepted an invitation, told to whoever holds its link.** A 409 from
     `invitation_accept` carries the invitation (`Current::Invitation`), and with it
     `accepted_by`, so the invitation page can say "Ana accepted this invitation already." Anyone

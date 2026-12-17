@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "quota_full",
+    "message": "This team's big files are full (20 GiB). A deleted file keeps its space for 30 days: delete it permanently to free it now. Old versions take space too: delete the ones you don't need."
+  }
+}

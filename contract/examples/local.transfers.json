@@ -1,0 +1,23 @@
+{
+  "server_time": 1797163200000,
+  "transfers": [
+    {
+      "direction": "getting",
+      "done_bytes": 12582912,
+      "file": "f11e0000-0000-4000-8000-000000000003",
+      "path": "design/hero.png",
+      "project": "9a0e0000-0000-4000-8000-000000000001",
+      "started_at": 1797163140000,
+      "total_bytes": 39845888
+    },
+    {
+      "direction": "sending",
+      "done_bytes": 25165824,
+      "file": "f11e0000-0000-4000-8000-000000000003",
+      "path": "design/hero.png",
+      "project": "9a0e0000-0000-4000-8000-000000000001",
+      "started_at": 1797163140000,
+      "total_bytes": 39845888
+    }
+  ]
+}
