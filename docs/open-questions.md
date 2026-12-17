@@ -1560,3 +1560,28 @@ CW16. **Decided (client): `rondun join <team>` uses the team's copy; `rondun mov
     `rules::moves::team_copy_command_line` ("To work on Acme's copy, run this in shop: rondun
     join Acme"). `rondun leave` and the app's Leave both go through `Store::leave`, which
     refuses while a move waits (`rules::repository::may_leave`).
+
+## Freeing a project's space from the app (2026-12-17)
+
+FS1. **Open: another machine keeps a purged file's contents.** "Delete permanently", "Delete
+    old versions" and "Empty deleted files" from the app go to the team server, and the core
+    that forwarded them then forgets the file's local history and blobs and ends a full stop
+    (`MachineFacts::space_freed`, `local_routes::Freed`). Purging doesn't bump the project's
+    change number, so the other machines of the team learn nothing: their local history keeps
+    the purged versions until they are cleared there. Nothing can bring the file back to the
+    server (a write of an unknown file is a new file), but the contents stay on those disks.
+    A purge event in the feed, or a "purged" list the files pass reads, would carry it.
+FS2. **Open: emptying forgets every deleted file this machine knows.** After "Empty deleted
+    files" answers, the core forgets the local history of every synced deleted file of the
+    project (`Store::forget_deleted`), including one deleted after the list was read, which the
+    server kept (`seen_seq`). The server still has it, so it can still be restored from Deleted;
+    only this machine's local versions of it are gone. The answer could list what it purged.
+FS3. **Decided (client): the app's delete outcome is said by the core, not the server.** Files
+    deleted from the app go from the folder through the core (`POST
+    /v0/local/projects/{project}/files/delete`), and the sync sends each delete. The sentence
+    says "They are sent to the team", not "deleted for the team", because the server hasn't
+    answered yet; a delete the server refuses shows on the file like any refused write.
+FS4. **Open: no Restore in the app's Deleted list.** The web app restores a deleted file from
+    Deleted; the desktop app only deletes permanently there. The team route
+    (`project_file_restore`) is open to the app, and the files pass would bring the file back
+    to the folder; it was left out of this change.
