@@ -50,6 +50,58 @@ pub struct RepositoryRef {
     pub id: RepositoryId,
     pub name: String,
     pub home: OpenWord<Home>,
+    /// The team it is in now, on the server's answers (the board, the settings, the notes, the
+    /// teams of `me`). A machine that reads another team here than the one it keeps for the
+    /// repository learns that the repository moved (by a move from another of the person's
+    /// machines, or the browser): it settles its own pending move as accepted, or takes
+    /// `repository::HomeMove::Rehome` to that team. `None` from an older server, and for a
+    /// repository on this machine only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamId>,
+}
+
+/// Whether a person, or a team, may use the cloud, and until when the trial runs
+/// (`rules::people::cloud`, `rules::people::team_cloud`), read when the answer is made.
+/// Screens show `rules::people::trial_line` of it, with the answer's `server_time` as now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CloudView {
+    pub access: OpenWord<rules::people::CloudAccess>,
+    /// When the trial ends: set for `trial` and `ended`, `None` for `paid` and `free`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_ends: Option<Time>,
+}
+
+impl From<rules::people::Cloud> for CloudView {
+    fn from(c: rules::people::Cloud) -> CloudView {
+        CloudView {
+            access: c.access.into(),
+            trial_ends: c.trial_ends.map(Time::from),
+        }
+    }
+}
+
+impl CloudView {
+    /// The `rules` value back, for `rules::people::trial_line` and `may_use_cloud`. An access
+    /// this version doesn't know reads as `None`: show nothing, refuse nothing.
+    pub fn known(&self) -> Option<rules::people::Cloud> {
+        Some(rules::people::Cloud {
+            access: self.access.known()?,
+            trial_ends: self.trial_ends.map(rules::Millis::from),
+        })
+    }
+}
+
+/// A team of the person that already has a repository with a given address (root key): the
+/// team's own repository. Answered by `team_copies`, carried by a move refused because the
+/// target has the repository, and shown by the card `rules::attention::Card::TeamHasIt`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TeamCopy {
+    pub team: TeamId,
+    pub team_name: String,
+    /// The team's repository: its id there, its name, `home: team` and `team`.
+    pub repository: RepositoryRef,
+    /// The address it was found by (`github:<number>` or the cleaned remote address).
+    pub root_key: String,
 }
 
 /// An agent session.
@@ -80,6 +132,26 @@ pub struct SessionView {
     /// existed: read as none.
     #[serde(default)]
     pub touched: Vec<TouchView>,
+    /// For a session stopped at a usage limit: when the limit resets, when the tool said
+    /// (`rules::stop::reset_at`). Cleared when the session works again. Missing from older
+    /// servers and cores: read as not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at: Option<Time>,
+    /// The session's plan in short, when it has one. Missing from older servers and cores:
+    /// read as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<PlanProgress>,
+}
+
+/// A session's plan in short: its steps done and all of them (dropped ones aside), and whether
+/// the person approved it in its tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlanProgress {
+    pub done: u32,
+    pub total: u32,
+    /// `None` when the plan says neither (`rules::project_file::plan_approval`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<OpenWord<rules::project_file::PlanApproval>>,
 }
 
 /// A path a session edited (`touches`), with the last time it did.
@@ -310,6 +382,11 @@ pub struct TeamView {
     #[serde(default)]
     pub is_personal: bool,
     pub repositories: Vec<RepositoryRef>,
+    /// The team's cloud: the best of its owners' (`rules::people::team_cloud`). Clients use it
+    /// to say why nothing is sent, and to turn off a move to a team that may not use the cloud.
+    /// `None` from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<CloudView>,
 }
 
 /// A cloud key: one repository and one provider's cloud. `secret` is sent once, in the answer

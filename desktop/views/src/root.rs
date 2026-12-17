@@ -3,17 +3,20 @@
 //! them into pure `#[hot_ui]` views through `UiSlots`.
 
 use desktop_model::props::{Action, ScreenProps, ShellProps};
+use desktop_model::sessions::SessionsKey;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div,
-    px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _, Render,
+    Styled as _, Subscription, Window, div, px,
 };
 
 use crate::brand::{self, Palette};
 use crate::hot_bridge::{UiCallback, UiSlots};
-use crate::{files, first_steps, history, now, review, settings, shell, tools, welcome, work};
+use crate::{
+    files, first_steps, history, now, plans, review, settings, shell, tools, welcome, work,
+};
 
 /// Draws one screen's view.
 pub fn render_screen(
@@ -28,6 +31,7 @@ pub fn render_screen(
         ScreenProps::Welcome(p) => welcome::render_welcome(p, pal, slots, on_action, window, cx),
         ScreenProps::Now(p) => now::render_now(p, pal, slots, on_action, window, cx),
         ScreenProps::History(p) => history::render_history(p, pal, slots, on_action, window, cx),
+        ScreenProps::Plans(p) => plans::render_plans(p, pal, slots, on_action, window, cx),
         ScreenProps::Files(p) => files::render_files(p, pal, slots, on_action, window, cx),
         ScreenProps::Tools(p) => tools::render_tools(p, pal, slots, on_action, window, cx),
         ScreenProps::Settings(p) => settings::render_settings(p, pal, slots, on_action, window, cx),
@@ -441,6 +445,32 @@ impl Root {
     }
 }
 
+/// The key of the Sessions screen a keystroke is, if any: 1 to 9 and the arrows without a
+/// modifier, Enter, and Cmd+Z (Ctrl+Z off macOS) for Undo.
+pub fn sessions_key(k: &Keystroke) -> Option<SessionsKey> {
+    let m = &k.modifiers;
+    let undo_mod = if cfg!(target_os = "macos") {
+        m.platform && !m.control
+    } else {
+        m.control && !m.platform
+    };
+    if k.key == "z" && undo_mod && !m.alt && !m.shift {
+        return Some(SessionsKey::Undo);
+    }
+    if m.platform || m.control || m.alt || m.function {
+        return None;
+    }
+    match k.key.as_str() {
+        "up" => Some(SessionsKey::Up),
+        "down" => Some(SessionsKey::Down),
+        "enter" => Some(SessionsKey::Enter),
+        d if d.len() == 1 && ("1"..="9").contains(&d) => {
+            d.parse::<u8>().ok().map(SessionsKey::Number)
+        }
+        _ => None,
+    }
+}
+
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Root>) -> impl IntoElement {
         self.ensure_inputs(window, cx);
@@ -517,12 +547,39 @@ impl Render for Root {
         }
         let key_cb = self.on_action.clone();
         let new_plan_can_submit = self.shell.new_plan.as_ref().is_some_and(|m| m.can_submit);
+        // The keys of Sessions go nowhere else: a text field that has the focus keeps its own
+        // keys (the model checks `typing`, and that no dialog is open).
+        let on_sessions = matches!(self.screen, ScreenProps::Now(_));
+        // Projects draws the undo line too: Cmd+Z works there.
+        let on_projects = matches!(self.screen, ScreenProps::Files(_));
+        let text_fields: Vec<FocusHandle> = self.inputs.as_ref().map_or(Vec::new(), |i| {
+            vec![
+                i.file_search.read(cx).focus_handle(cx),
+                i.add_repo_folder.read(cx).focus_handle(cx),
+                i.add_repo_project.read(cx).focus_handle(cx),
+                i.create_team_name.read(cx).focus_handle(cx),
+                i.new_file_path.read(cx).focus_handle(cx),
+                i.new_file_content.read(cx).focus_handle(cx),
+                i.new_plan_title.read(cx).focus_handle(cx),
+                i.new_plan_steps.read(cx).focus_handle(cx),
+                i.new_project_name.read(cx).focus_handle(cx),
+            ]
+        });
+        // Nothing has the focus at first: the window's own handle takes it, so keys arrive.
+        if window.focused(cx).is_none() {
+            focus.focus(window, cx);
+        }
         div()
             .size_full()
             .track_focus(&focus)
             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     key_cb.emit(Action::DismissOverlay, window, cx);
+                } else if let Some(key) = sessions_key(&ev.keystroke)
+                    && (on_sessions || (on_projects && key == SessionsKey::Undo))
+                {
+                    let typing = text_fields.iter().any(|h| h.contains_focused(window, cx));
+                    key_cb.emit(Action::SessionsKey { key, typing }, window, cx);
                 } else if new_plan_can_submit
                     && ev.keystroke.key == "enter"
                     && (ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control)
@@ -538,5 +595,34 @@ impl Render for Root {
                 window,
                 cx,
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keys_of_sessions() {
+        fn k(s: &'static str) -> Option<SessionsKey> {
+            sessions_key(&Keystroke::parse(s).expect("a keystroke"))
+        }
+        assert_eq!(k("1"), Some(SessionsKey::Number(1)));
+        assert_eq!(k("9"), Some(SessionsKey::Number(9)));
+        assert_eq!(k("0"), None);
+        assert_eq!(k("a"), None);
+        assert_eq!(k("up"), Some(SessionsKey::Up));
+        assert_eq!(k("down"), Some(SessionsKey::Down));
+        assert_eq!(k("enter"), Some(SessionsKey::Enter));
+        let (undo, other) = if cfg!(target_os = "macos") {
+            ("cmd-z", "ctrl-z")
+        } else {
+            ("ctrl-z", "cmd-z")
+        };
+        assert_eq!(k(undo), Some(SessionsKey::Undo));
+        assert_eq!(k(other), None);
+        assert_eq!(k("z"), None);
+        assert_eq!(k("ctrl-1"), None);
+        assert_eq!(k("cmd-enter"), None);
     }
 }

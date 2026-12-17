@@ -49,6 +49,7 @@ fn error_answer(e: StoreError, current: Option<Current>) -> ApiAnswer {
                     message: other.to_string(),
                 },
                 current: None,
+                team_copy: None,
             },
         ),
     }
@@ -448,6 +449,11 @@ impl Local for StoreLocal {
             .map_err(local_err)
     }
 
+    fn forget_person(&self) -> LocalResult<()> {
+        self.with(|s, now| s.save_teams(&[], now))
+            .map_err(local_err)
+    }
+
     fn outcome(&self, seq: i64) -> LocalResult<Option<Settled>> {
         let row = self
             .with(|s, now| s.outbox_row(seq, now))
@@ -479,6 +485,96 @@ impl Local for StoreLocal {
             .with(|s, now| s.shared_id(repo.as_str(), item.as_str(), now))
             .map_err(local_err)?;
         Ok(shared.map(api::ItemId::new).unwrap_or_else(|| item.clone()))
+    }
+    fn to_place(&self) -> LocalResult<Vec<crate::local::NewRepository>> {
+        let rows = self
+            .with(|s, now| s.repositories_to_place(now))
+            .map_err(local_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| crate::local::NewRepository {
+                id: RepositoryId::new(r.id),
+                root_key: r.root_key,
+            })
+            .collect())
+    }
+
+    fn place(
+        &self,
+        repo: &RepositoryId,
+        step: rules::moves::NewRepositoryStep,
+        workspace: Option<&TeamId>,
+        copy: Option<&api::views::TeamCopy>,
+    ) -> LocalResult<()> {
+        self.with(|s, now| {
+            s.place_repository(
+                repo.as_str(),
+                step,
+                workspace.map(TeamId::as_str),
+                copy,
+                now,
+            )
+        })
+        .map(|_| ())
+        .map_err(local_err)
+    }
+
+    fn new_repositories(&self) -> LocalResult<rules::settings::NewRepositories> {
+        self.with(|s, now| s.new_repositories(now))
+            .map_err(local_err)
+    }
+
+    fn cache_me(&self, me: &api::requests::MeAnswer) -> LocalResult<()> {
+        self.with(|s, now| {
+            let rows: Vec<store::TeamCacheRow> = me
+                .teams
+                .iter()
+                .map(|t| store::TeamCacheRow::of_view(t, now))
+                .collect();
+            s.save_teams(&rows, now)
+        })
+        .map_err(local_err)
+    }
+
+    fn pending_moves(&self) -> LocalResult<Vec<crate::local::PendingMove>> {
+        let rows = self
+            .with(|s, now| s.pending_moves(now))
+            .map_err(local_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|m| crate::local::PendingMove {
+                id: api::MoveId::new(&m.id),
+                from: TeamId::new(&m.from_team),
+                request: m.request(),
+            })
+            .collect())
+    }
+
+    fn move_answered(
+        &self,
+        id: &api::MoveId,
+        answer: &api::requests::MoveAnswer,
+    ) -> LocalResult<()> {
+        self.with(|s, now| s.move_answered(id.as_str(), answer, now))
+            .map(|_| ())
+            .map_err(local_err)
+    }
+
+    fn move_refused(&self, id: &api::MoveId, body: &ErrorBody) -> LocalResult<()> {
+        self.with(|s, now| s.move_refused(id.as_str(), body, now))
+            .map(|_| ())
+            .map_err(local_err)
+    }
+
+    fn rehome(&self, repo: &RepositoryId, from: &TeamId, to: &TeamId) -> LocalResult<()> {
+        self.with(|s, now| s.rehome(repo.as_str(), from.as_str(), to.as_str(), now))
+            .map(|_| ())
+            .map_err(local_err)
+    }
+
+    fn left_behind(&self, session: &api::SessionId) -> LocalResult<bool> {
+        self.with(|s, now| s.left_behind(session.as_str(), now))
+            .map_err(local_err)
     }
 }
 

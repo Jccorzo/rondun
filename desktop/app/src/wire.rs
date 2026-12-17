@@ -46,8 +46,9 @@ pub fn request(ask: Ask) -> SocketRequest {
 }
 
 /// Sends the model's requests and returns everything else for the app to do. A request the
-/// link can't send (the core is away) is dropped here: the model already failed it when the
-/// link reported `Disconnected`, and asks again after `Connected`.
+/// link can't send (the core is away) is dropped here. The model fails what was waiting when
+/// the link reports `Disconnected`; it keeps what is asked after that and sends it when the
+/// link reports `Connected`.
 pub fn send(link: &Link, outs: Vec<Out>) -> Vec<Out> {
     let mut rest = Vec::new();
     for out in outs {

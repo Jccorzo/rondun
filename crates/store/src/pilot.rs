@@ -300,6 +300,7 @@ mod tests {
                 continue_with: ContinueWith::Ask.into(),
                 team_features: TeamFeatures::Off.into(),
                 share_counts: share.into(),
+                new_repositories: None,
             },
             T0,
         )

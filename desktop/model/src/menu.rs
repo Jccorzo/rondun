@@ -40,9 +40,18 @@ pub enum MenuAction {
 /// Which visual section of the menu bar popover a row belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
 pub enum MenuSection {
+    /// "2 sessions need you", the first line. The macOS popover says it with its Needs you
+    /// heading and does not draw this line.
+    Headline,
     Attention,
-    Active,
+    /// Your turn: the session waits for the person's next message.
     Waiting,
+    Active,
+    /// Their turn: a teammate's session that waits for its own person, or stopped and not
+    /// the person's to take over.
+    TheirTurn,
+    /// Quiet: no news for a while, nothing asked.
+    Quiet,
     #[default]
     Info,
     Footer,
@@ -99,10 +108,15 @@ fn work_row(
     plan_badge: Option<String>,
     provenance: Option<String>,
 ) -> MenuRow {
-    let detail = if r.project == r.repo_name {
+    let place = if r.project == r.repo_name {
         format!("{} · {}", r.tool, r.project)
     } else {
         format!("{} · {} / {}", r.tool, r.project, r.repo_name)
+    };
+    // A teammate's session names the person first.
+    let detail = match &r.person {
+        Some(name) => format!("{name} · {place}"),
+        None => place,
     };
     let continue_action = (section == MenuSection::Attention && r.can_continue())
         .then(|| MenuAction::ContinueWork(r.session.0.clone()));
@@ -162,9 +176,10 @@ pub fn menu_with_files(
     offset: Offset,
     files_need_you: bool,
 ) -> Menu {
-    menu_rich(
+    let sessions = rows.iter().filter(|r| r.group == Group::NeedsYou).count() as u32;
+    let mut m = menu_rich(
         rows,
-        badge,
+        (sessions, 0),
         now,
         offset,
         files_need_you,
@@ -172,15 +187,38 @@ pub fn menu_with_files(
         Vec::new(),
         &std::collections::BTreeMap::new(),
         &std::collections::BTreeMap::new(),
-    )
+    );
+    m.badge = badge;
+    m
+}
+
+/// "2 sessions need you", "2 sessions and 1 project file need you": the first line, which
+/// says what the number beside the icon counts.
+fn headline(sessions: u32, files: u32) -> Option<String> {
+    let count = |n: u32, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    };
+    let s = count(sessions, "session", "sessions");
+    let f = count(files, "project file", "project files");
+    match (sessions, files) {
+        (0, 0) => None,
+        (1, 0) => Some(format!("{s} needs you")),
+        (0, 1) => Some(format!("{f} needs you")),
+        (_, 0) => Some(format!("{s} need you")),
+        (0, _) => Some(format!("{f} need you")),
+        _ => Some(format!("{s} and {f} need you")),
+    }
 }
 
 /// The full menu with workspace header, provider strip, provenance tags, and per-session plan
 /// badges for the macOS popover (while remaining a clean flat list on Linux and Windows).
+/// `needs`: what Sessions' Needs you group holds, sessions (plans to approve among them) and
+/// project files; their sum is the number beside the icon.
 #[allow(clippy::too_many_arguments)]
 pub fn menu_rich(
     rows: &[Row],
-    badge: u32,
+    needs: (u32, u32),
     now: Millis,
     offset: Offset,
     files_need_you: bool,
@@ -190,6 +228,14 @@ pub fn menu_rich(
     provenances: &std::collections::BTreeMap<api::SessionId, String>,
 ) -> Menu {
     let mut out = Vec::new();
+    if let Some(text) = headline(needs.0, needs.1) {
+        out.push(line(
+            text,
+            MenuSection::Headline,
+            MenuAction::OpenNow,
+            false,
+        ));
+    }
     if files_need_you {
         out.push(MenuRow {
             text: "Project files need you".into(),
@@ -217,32 +263,26 @@ pub fn menu_rich(
             provenances.get(&r.session).cloned(),
         ));
     }
-    let working: Vec<&&Row> = by_time
-        .iter()
-        .filter(|r| r.group == Group::Working)
-        .collect();
-    for r in working {
-        out.push(work_row(
-            r,
-            MenuSection::Active,
-            plan_badges.get(&r.session).cloned(),
-            provenances.get(&r.session).cloned(),
-        ));
+    // The order of the Sessions screen: Your turn, Working, Their turn, Quiet.
+    for (group, section) in [
+        (Group::YourTurn, MenuSection::Waiting),
+        (Group::Working, MenuSection::Active),
+        (Group::TheirTurn, MenuSection::TheirTurn),
+        (Group::Quiet, MenuSection::Quiet),
+    ] {
+        for r in by_time.iter().filter(|r| r.group == group) {
+            out.push(work_row(
+                r,
+                section,
+                plan_badges.get(&r.session).cloned(),
+                provenances.get(&r.session).cloned(),
+            ));
+        }
     }
-    let waiting: Vec<&&Row> = by_time
+    if out
         .iter()
-        .filter(|r| r.group == Group::YourTurn)
-        .chain(by_time.iter().filter(|r| r.group == Group::Quiet))
-        .collect();
-    for r in waiting {
-        out.push(work_row(
-            r,
-            MenuSection::Waiting,
-            plan_badges.get(&r.session).cloned(),
-            provenances.get(&r.session).cloned(),
-        ));
-    }
-    if out.iter().all(|r| r.action == MenuAction::OpenFiles) {
+        .all(|r| r.action == MenuAction::OpenFiles || r.section == MenuSection::Headline)
+    {
         out.push(line(
             "No agent is working".into(),
             MenuSection::Info,
@@ -302,7 +342,7 @@ pub fn menu_rich(
     ));
     Menu {
         rows: out,
-        badge,
+        badge: needs.0 + needs.1,
         active_team,
         providers,
     }
@@ -374,21 +414,48 @@ mod tests {
             .iter()
             .filter(|r| r.section == MenuSection::Waiting)
             .collect();
+        let quiet: Vec<_> = m
+            .rows
+            .iter()
+            .filter(|r| r.section == MenuSection::Quiet)
+            .collect();
         assert_eq!(attn.len(), 2);
         assert!(attn[0].detail.starts_with("Stopped"));
-        assert!(attn[1].detail.starts_with("No news since"));
+        assert!(attn[1].detail.starts_with("Quiet since"));
         assert_eq!(
             attn[0].continue_action,
             Some(MenuAction::ContinueWork("s1".into()))
         );
-        // All 5 working sessions and waiting + quiet unclaimed sessions are shown cleanly.
+        // All 5 working sessions, the 2 that wait and the quiet one that holds no work.
         assert_eq!(active.len(), 5);
-        assert_eq!(waiting.len(), 3);
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(quiet.len(), 1);
+        // The order of Sessions: Needs you, Your turn, Working, Quiet.
+        let order: Vec<MenuSection> = m
+            .rows
+            .iter()
+            .map(|r| r.section)
+            .filter(|s| !matches!(s, MenuSection::Info | MenuSection::Footer))
+            .collect::<Vec<_>>()
+            .chunk_by(|a, b| a == b)
+            .map(|c| c[0])
+            .collect();
+        assert_eq!(
+            order,
+            [
+                MenuSection::Headline,
+                MenuSection::Attention,
+                MenuSection::Waiting,
+                MenuSection::Active,
+                MenuSection::Quiet
+            ]
+        );
+        assert_eq!(m.rows[0].text, "2 sessions need you");
         assert!(waiting.iter().all(|r| r.continue_action.is_none()));
         assert!(m.rows.iter().any(|r| r.text == "1 ended today"));
         assert!(m.rows.iter().any(|r| r.text == "History"));
         assert_eq!(m.badge, 2);
-        assert_eq!(m.rows[0].action, MenuAction::OpenWork("s1".into()));
+        assert_eq!(m.rows[1].action, MenuAction::OpenWork("s1".into()));
     }
 
     #[test]
@@ -403,6 +470,31 @@ mod tests {
         let n = m.rows.len();
         assert_eq!(m.rows[n - 2].text, "rondun 0.1.3 is ready");
         assert_eq!(m.rows[n - 1].action, MenuAction::Quit);
+    }
+
+    #[test]
+    fn the_first_line_says_what_the_number_counts() {
+        assert_eq!(headline(0, 0), None);
+        assert_eq!(headline(1, 0).unwrap(), "1 session needs you");
+        assert_eq!(headline(3, 0).unwrap(), "3 sessions need you");
+        assert_eq!(headline(0, 1).unwrap(), "1 project file needs you");
+        assert_eq!(
+            headline(2, 1).unwrap(),
+            "2 sessions and 1 project file need you"
+        );
+        let m = menu_rich(
+            &[],
+            (2, 1),
+            Millis(0),
+            Offset(0),
+            true,
+            None,
+            Vec::new(),
+            &Default::default(),
+            &Default::default(),
+        );
+        assert_eq!(m.badge, 3);
+        assert_eq!(m.rows[0].text, "2 sessions and 1 project file need you");
     }
 
     #[test]

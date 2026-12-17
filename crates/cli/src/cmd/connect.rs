@@ -9,6 +9,7 @@ use super::Exit;
 pub use local_core::setup_journal::{StoreJournal, import_old_journal};
 
 pub(crate) mod gate;
+mod instructions;
 use rules::session::Agent;
 use rules::{ClosedList, Millis};
 use settings_writer::diff::{self, Line};
@@ -260,11 +261,16 @@ fn worse(a: Exit, b: Exit) -> Exit {
 
 fn connect(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -> Exit {
     let exit = connect_tools(env, tool, preview_only, yes);
-    if exit == Exit::Done {
+    let exit = if exit == Exit::Done {
         git_hook(preview_only, yes)
     } else {
         exit
+    };
+    // Where repositories rondun sees for the first time go, and how to change it.
+    if let Some(line) = super::team::new_repositories_line(&env.folders) {
+        println!("{line}");
     }
+    exit
 }
 
 /// In a git repository, offers the `prepare-commit-msg` hook that names the agent session of a
@@ -350,7 +356,7 @@ fn connect_tools(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -
     };
     let mut exit = Exit::Done;
     let mut previews = Vec::new();
-    for agent in agents {
+    for agent in agents.iter().copied() {
         println!("{}:", label(agent));
         let p = w.preview(agent);
         for f in &p.files {
@@ -367,10 +373,15 @@ fn connect_tools(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -
         }
         previews.push(p);
     }
+    let repo = instructions::connect_plan(&agents);
+    if let Some(r) = &repo {
+        r.show();
+    }
     let to_write = previews
         .iter()
         .flat_map(|p| p.files.iter().flatten())
-        .any(|f| !f.already);
+        .any(|f| !f.already)
+        || repo.as_ref().is_some_and(instructions::Plan::changes);
     if preview_only || !to_write {
         if preview_only && to_write {
             println!("Nothing was written (--preview).");
@@ -409,7 +420,31 @@ fn connect_tools(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -
             }
         }
     }
+    if let Some(r) = repo.as_ref().filter(|r| r.changes())
+        && let Err(e) = r.apply()
+    {
+        println!("{e}");
+        exit = worse(exit, Exit::Conflict);
+    }
     exit
+}
+
+/// In a git repository, removes our section from its agent instruction files.
+fn remove_instructions(preview_only: bool) -> Exit {
+    let Some(r) = instructions::disconnect_plan() else {
+        return Exit::Done;
+    };
+    r.show();
+    if preview_only || !r.changes() {
+        return Exit::Done;
+    }
+    match r.apply() {
+        Ok(()) => Exit::Done,
+        Err(e) => {
+            println!("{e}");
+            Exit::Conflict
+        }
+    }
 }
 
 fn undo_word(how: &Undone) -> &'static str {
@@ -491,9 +526,10 @@ fn disconnect(env: &Env, tool: Option<&str>, preview_only: bool) -> Exit {
         Ok(a) => a,
         Err(e) => return e,
     };
-    let exit = undo_tools(env, &agents, preview_only, None);
+    let mut exit = undo_tools(env, &agents, preview_only, None);
     if tool.is_none() {
         remove_git_hook(preview_only);
+        exit = worse(exit, remove_instructions(preview_only));
     }
     exit
 }
@@ -511,6 +547,9 @@ fn uninstall(env: &Env, yes: bool) -> Exit {
     }
     if !w.connected_agents().is_empty() {
         return Exit::Done;
+    }
+    if remove_instructions(false) != Exit::Done {
+        return Exit::Conflict;
     }
     println!("2. Remove the command:");
     let command = env.folders.command();
@@ -574,6 +613,13 @@ fn doctor(env: &Env) -> Exit {
                 word.label()
             );
         }
+    }
+    if let Some((lines, n)) = instructions::doctor() {
+        println!("Agent instructions in this repository:");
+        for l in lines {
+            println!("  {l}");
+        }
+        problems += n;
     }
     let command = env.folders.command();
     let connected = !w.connected_agents().is_empty();

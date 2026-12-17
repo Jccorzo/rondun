@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 15;
+pub const VERSION: i64 = 21;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -42,6 +42,12 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (13, version_loop_folder),
     (14, version_pilot),
     (15, version_loop_tool_repeats),
+    (16, version_claim_path_parts),
+    (17, version_save_nudge),
+    (18, version_asides),
+    (19, version_limit_resets),
+    (20, version_share_refused),
+    (21, version_moves),
 ];
 
 /// Tool-call repetition digests on `loop_watch`, clearing any stale `NoChange` warnings left by
@@ -57,6 +63,153 @@ UPDATE loop_watch
    AND command_repeats = 0;
 "#
     .to_owned()
+}
+
+/// Where new repositories go and moves between homes (`rules::moves`):
+///
+/// - the machine setting `new_repositories` (`rules::settings::NewRepositories`);
+/// - `repositories.placing`: 1 for a repository rondun saw for the first time, until the core
+///   took `rules::moves::new_repository_step` for it. Rows from before this version are 0:
+///   only a repository new from now on is placed;
+/// - `repositories.team_copy`: one of the person's teams has this repository (an
+///   `api::views::TeamCopy`, as JSON), for the card `rules::attention::Card::TeamHasIt`, and
+///   `team_copy_answer`, the person's answer (`rules::attention::TeamCopyAnswer`): once set,
+///   the card is not asked again;
+/// - `moves` and `move_repositories`: a move of repositories from the person's own workspace
+///   to a team, sent as `PUT …/moves/{move}` with its id, its upload state moved by
+///   `rules::repository::upload_step`; a refused one keeps the server's answer;
+/// - `join_sessions`: the past sessions of a repository when its join started, and whether the
+///   join carried each one (the server took it). Checkpoints of a session left behind are never
+///   sent;
+/// - `teams.cloud`: the team's cloud as `GET /v0/me` said it (`api::views::CloudView`, JSON);
+/// - `asides` again with the cards of today in its check, so the card
+///   `rules::attention::Card::TeamHasIt` can be put aside in a store made before it existed.
+fn version_moves() -> String {
+    use rules::attention::TeamCopyAnswer;
+    use rules::moves::MoveHistory;
+    use rules::settings::NewRepositories;
+    let refused = UploadState::Refused.as_str();
+    format!(
+        r#"
+ALTER TABLE machine_settings ADD COLUMN new_repositories TEXT NOT NULL DEFAULT '{default}'
+  {setting};
+ALTER TABLE repositories ADD COLUMN placing INTEGER NOT NULL DEFAULT 0
+  CHECK (placing IN (0, 1));
+ALTER TABLE repositories ADD COLUMN team_copy TEXT
+  CHECK (team_copy IS NULL OR json_valid(team_copy));
+ALTER TABLE repositories ADD COLUMN team_copy_answer TEXT {answer};
+ALTER TABLE teams ADD COLUMN cloud TEXT CHECK (cloud IS NULL OR json_valid(cloud));
+
+CREATE TABLE moves (
+  id TEXT PRIMARY KEY,
+  from_team TEXT NOT NULL CHECK (length(from_team) > 0),
+  to_team TEXT NOT NULL CHECK (length(to_team) > 0 AND to_team <> from_team),
+  history TEXT NOT NULL {history},
+  -- New names for projects whose name the target has: `api::requests::ProjectName`, JSON.
+  project_names TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(project_names)),
+  upload TEXT NOT NULL DEFAULT 'pending' {upload},
+  -- The server's refusal (`api::ErrorBody`, JSON).
+  answer TEXT CHECK (answer IS NULL OR json_valid(answer)),
+  at INTEGER NOT NULL,
+  settled_at INTEGER,
+  CHECK ((upload = '{refused}') = (answer IS NOT NULL))
+) STRICT;
+
+CREATE TABLE move_repositories (
+  move_id TEXT NOT NULL REFERENCES moves ON DELETE CASCADE,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  PRIMARY KEY (move_id, repository_id)
+) STRICT;
+CREATE INDEX move_repositories_repository ON move_repositories (repository_id);
+
+CREATE TABLE join_sessions (
+  session_id TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE,
+  repository_id TEXT NOT NULL REFERENCES repositories ON DELETE CASCADE,
+  carried INTEGER NOT NULL CHECK (carried IN (0, 1))
+) STRICT;
+
+CREATE TABLE asides_now (
+    card TEXT NOT NULL {card},
+    subject TEXT NOT NULL CHECK (subject <> ''),
+    mark TEXT NOT NULL,
+    until INTEGER,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (card, subject)
+);
+INSERT INTO asides_now (card, subject, mark, until, at)
+  SELECT card, subject, mark, until, at FROM asides;
+DROP TABLE asides;
+ALTER TABLE asides_now RENAME TO asides;
+"#,
+        card = check_in::<rules::attention::Card>("card"),
+        default = NewRepositories::default().as_str(),
+        setting = check_in::<NewRepositories>("new_repositories"),
+        answer = check_in_or_null::<TeamCopyAnswer>("team_copy_answer"),
+        history = check_in::<MoveHistory>("history"),
+        upload = check_in::<UploadState>("upload"),
+    )
+}
+
+/// Why the team refused a project's last share (the refusal, as JSON), kept while the project is
+/// on this machine only again; cleared by the next share.
+fn version_share_refused() -> String {
+    "ALTER TABLE projects ADD COLUMN share_refused TEXT
+       CHECK (share_refused IS NULL OR json_valid(share_refused));"
+        .to_owned()
+}
+
+/// When a session stopped at a usage limit can work again, when its tool said
+/// (`rules::stop::reset_at`). Cleared when the session works again.
+fn version_limit_resets() -> String {
+    "ALTER TABLE sessions ADD COLUMN limit_resets_at INTEGER;".to_owned()
+}
+
+/// Cards of the Sessions screen put aside (`crate::asides`): one row per card and subject. The
+/// mark is what the card's subject was when it was put aside; `until`, when set, ends it.
+fn version_asides() -> String {
+    format!(
+        "CREATE TABLE asides (
+    card TEXT NOT NULL {},
+    subject TEXT NOT NULL CHECK (subject <> ''),
+    mark TEXT NOT NULL,
+    until INTEGER,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (card, subject)
+);",
+        check_in::<rules::attention::Card>("card")
+    )
+}
+
+/// The nudge at a turn's end: when the session's changed files were last looked at
+/// (`crate::save_nudge`).
+fn version_save_nudge() -> String {
+    "ALTER TABLE sessions ADD COLUMN save_nudge_at INTEGER;".to_owned()
+}
+
+/// A claimed path may have two dots inside a name (`app/[...slug]/page.tsx`): only a part that
+/// is `..` is refused, as `rules::claim::check_claim_path` says. The table's check refused two
+/// dots anywhere. SQLite can't change a check, so the table is made again with its rows.
+fn version_claim_path_parts() -> String {
+    format!(
+        r#"
+CREATE TABLE claim_paths_15 (
+  claim_id TEXT NOT NULL REFERENCES claims ON DELETE CASCADE,
+  path TEXT NOT NULL CHECK (
+    length(CAST(path AS BLOB)) BETWEEN 1 AND {path_max}
+    AND substr(path, 1, 1) <> '/' AND instr(path, '*') = 0
+    AND path <> '..' AND substr(path, 1, 3) <> '../' AND substr(path, -3) <> '/..'
+    AND instr(path, '/../') = 0
+    AND instr(path, char(92)) = 0 AND NOT (substr(path, 2, 1) = ':')),
+  mode TEXT NOT NULL {path_mode},
+  PRIMARY KEY (claim_id, path)
+) STRICT;
+INSERT INTO claim_paths_15 (claim_id, path, mode) SELECT claim_id, path, mode FROM claim_paths;
+DROP TABLE claim_paths;
+ALTER TABLE claim_paths_15 RENAME TO claim_paths;
+"#,
+        path_max = rules::claim::PATH_MAX_BYTES,
+        path_mode = check_in::<PathMode>("mode"),
+    )
 }
 
 /// The pilot: a random id made on this machine when it joins, the sends to the product's server
@@ -1249,15 +1402,34 @@ mod tests {
                 )
                 .is_err()
         );
-        // Bad claimed paths.
-        for path in ["/abs", "a/../b", "a*", "a\\b", "C:/x", ""] {
-            assert!(
-                s.conn()
-                    .execute(
-                        "INSERT INTO claim_paths (claim_id, path, mode) VALUES ('c1', ?1, 'shared')",
-                        [path],
-                    )
-                    .is_err(),
+        // Claimed paths: the same verdicts as `rules::claim::check_claim_path`.
+        for path in [
+            "/abs",
+            "a/../b",
+            "a*",
+            "a\\b",
+            "C:/x",
+            "",
+            "..",
+            "../a",
+            "a/..",
+            "a/../",
+            "app/[...slug]/page.tsx",
+            "notes/v1..v2.md",
+            "..hidden",
+            "src/",
+            "a",
+        ] {
+            let stored = s
+                .conn()
+                .execute(
+                    "INSERT INTO claim_paths (claim_id, path, mode) VALUES ('c1', ?1, 'shared')",
+                    [path],
+                )
+                .is_ok();
+            assert_eq!(
+                stored,
+                rules::claim::check_claim_path(path).is_ok(),
                 "{path}"
             );
         }
@@ -1471,6 +1643,39 @@ INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
             15,
             "UPDATE loop_watch SET tool_fingerprint = zeroblob(32), tool_repeats = 2 WHERE session_id = 'sess-working';",
         ),
+        (
+            16,
+            "INSERT INTO claim_paths (claim_id, path, mode)
+  VALUES ('claim-1', 'app/[...slug]/page.tsx', 'shared');",
+        ),
+        (
+            17,
+            "UPDATE sessions SET save_nudge_at = 3000 WHERE id = 'sess-working';",
+        ),
+        (
+            18,
+            "INSERT INTO asides (card, subject, mark, until, at)
+  VALUES ('your_turn', 'sess-working', 'session:waiting:2000', NULL, 2500);",
+        ),
+        (
+            19,
+            "UPDATE sessions SET limit_resets_at = 9000 WHERE id = 'sess-working';",
+        ),
+        (
+            20,
+            r#"UPDATE projects SET share_refused = '{"code":"name_taken","message":"Taken."}';"#,
+        ),
+        (
+            21,
+            r#"UPDATE machine_settings SET new_repositories = 'machine';
+INSERT INTO repositories (id, root_key, name, placing, team_copy)
+  VALUES ('repo-new', 'github:1002', 'site', 1,
+    '{"team":"team-2","team_name":"Acme","repository":{"id":"srv-repo-2","name":"site","home":"team","team":"team-2"},"root_key":"github:1002"}');
+INSERT INTO moves (id, from_team, to_team, history, at) VALUES ('move-1', 'team-1', 'team-2', 'from_now', 2400);
+INSERT INTO move_repositories (move_id, repository_id) VALUES ('move-1', 'repo-team');
+INSERT INTO join_sessions (session_id, repository_id, carried) VALUES ('sess-paused', 'repo-team', 0);
+UPDATE teams SET cloud = '{"access":"trial","trial_ends":1800000000000}';"#,
+        ),
     ];
 
     #[test]
@@ -1632,6 +1837,28 @@ INSERT INTO restatement_grades VALUES ('take-1', 'right', 500);",
                 .board("repo-team", rules::actions::Surface::Command, now)
                 .unwrap();
             assert!(!store.pending("repo-team", 10, now).unwrap().is_empty());
+            // A store from before version 17 has no card put aside; one from it keeps its own.
+            assert_eq!(store.asides(now).unwrap().len(), usize::from(at >= 17));
+            assert_eq!(
+                store.new_repositories(now).unwrap(),
+                if at >= 20 {
+                    rules::settings::NewRepositories::Machine
+                } else {
+                    rules::settings::NewRepositories::Cloud
+                }
+            );
+            // Every card of today may be put aside, whatever version the store was made at.
+            store
+                .put_aside(
+                    rules::attention::Card::TeamHasIt,
+                    "repo-new",
+                    "repository:team-2",
+                    None,
+                    now,
+                )
+                .unwrap_or_else(|e| panic!("from {at}: {e}"));
+            // From version 18 a session keeps when its limit resets; before, none is known.
+            assert_eq!(s.limit_resets_at, (at >= 18).then_some(rules::Millis(9000)));
             drop(store);
             std::fs::remove_dir_all(&dir).unwrap();
         }

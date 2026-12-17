@@ -142,6 +142,27 @@ closed_list! {
     }
 }
 
+closed_list! {
+    /// Whether the person approved a plan in its tool, as the plan's heading says
+    /// ([`parse_plan_steps`]: `## Plan (approved …)` or `## Plan (not approved)`).
+    pub enum PlanApproval("plan_approval") {
+        Approved = "approved", "Approved",
+        NotApproved = "not_approved", "Not approved yet",
+    }
+}
+
+/// The approval of a plan from [`ParsedPlan::approved`]; `None` when the heading says neither
+/// (the plan was not shown to the person yet, or it was written by hand).
+pub fn plan_approval(approved: Option<bool>) -> Option<PlanApproval> {
+    approved.map(|a| {
+        if a {
+            PlanApproval::Approved
+        } else {
+            PlanApproval::NotApproved
+        }
+    })
+}
+
 impl PlanStep {
     /// The step for a tool's own status word: `completed` is done; `deleted` and `cancelled` are
     /// dropped; the rest by name. `None` for a word no tool is known to use.
@@ -267,11 +288,27 @@ pub fn check_path(path: &str) -> Result<(), Refusal> {
                 "a part is a Windows device name (CON, NUL, COM1…)",
             ));
         }
-    }
-    if parts.last() == Some(&MARKER) {
-        return Err(bad_path("the name .rondun-project is rondun's own"));
+        if part.eq_ignore_ascii_case(MARKER) {
+            return Err(bad_path("the name .rondun-project is rondun's own"));
+        }
+        if is_git_folder(part) {
+            return Err(bad_path("a part is named .git"));
+        }
     }
     Ok(())
+}
+
+/// Whether a file system may read `part` as `.git`: in any letter case, with characters HFS+
+/// leaves out of a name, or as the short name Windows gives it. A file below such a folder can
+/// run programs when git reads it (hooks, `config`), so a project never has one.
+fn is_git_folder(part: &str) -> bool {
+    const LEFT_OUT: &[char] = &[
+        '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}',
+        '\u{202d}', '\u{202e}', '\u{206a}', '\u{206b}', '\u{206c}', '\u{206d}', '\u{206e}',
+        '\u{206f}', '\u{feff}',
+    ];
+    let name: String = part.chars().filter(|c| !LEFT_OUT.contains(c)).collect();
+    name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1")
 }
 
 /// The path's key: two paths with the same key are one file. Lower case, from the standard
@@ -346,8 +383,9 @@ fn cut(s: &str, max: usize) -> &str {
 /// `notes/rollout (conflict, ana-s-macbook, 2026-12-13 1502).md`. `who` is cleaned by
 /// [`crate::project::name_from`] and cut to 40 characters; `at` is shown in UTC. While
 /// `taken(path)` is true, ` 2`, ` 3`… goes before the closing bracket. For any `path` that passes
-/// [`check_path`], the result does too: a long name is cut, and a copy that can't fit in its
-/// folder goes to the top of the project.
+/// [`check_path`], the result does too, and is as visible as `path` ([`visibility`]): a long name
+/// is cut, and a copy that can't fit in its folder goes to the top of the project, or to the top
+/// of `personal/` for a personal file.
 pub fn conflict_path(path: &str, who: &str, at: Millis, taken: impl Fn(&str) -> bool) -> String {
     let (dir, name) = match path.rsplit_once('/') {
         Some((d, n)) => (Some(d), n),
@@ -357,6 +395,11 @@ pub fn conflict_path(path: &str, who: &str, at: Millis, taken: impl Fn(&str) -> 
         Some(i) if i > 0 && name.len() - i <= 16 => (&name[..i], &name[i..]),
         _ => (name, ""),
     };
+    // A personal file's copy stays personal: when it can't fit in its folder, it goes to the top
+    // of `personal/`, written as the path writes it.
+    let personal = dir
+        .and_then(|d| d.split('/').next())
+        .filter(|_| visibility(path) == Visibility::Personal);
     let who = crate::project::name_from(who);
     let who = cut(&who, 40).trim_end_matches('-');
     let date = utc_minute(at);
@@ -368,7 +411,9 @@ pub fn conflict_path(path: &str, who: &str, at: Millis, taken: impl Fn(&str) -> 
         };
         let suffix = format!(" (conflict, {who}, {date}{number}){ext}");
         let room = MAX_SEGMENT_BYTES - suffix.len();
-        let dir_here = dir.filter(|d| d.len() + 1 + suffix.len() < MAX_PATH_BYTES);
+        let dir_here = dir
+            .filter(|d| d.len() + 1 + suffix.len() < MAX_PATH_BYTES)
+            .or(personal);
         let room = match dir_here {
             Some(d) => room.min(MAX_PATH_BYTES - d.len() - 1 - suffix.len()),
             None => room,
@@ -413,6 +458,24 @@ pub fn plan_path(date: &str, name: &str) -> String {
         .take(10)
         .collect();
     format!("personal/plans/{date}-{name}.md")
+}
+
+/// Where a review of a session's work is written: `reviews/<date>-<name>.md`, the session's
+/// title cleaned by [`crate::project::name_from`] (`work` when it has no letters) and cut to 40
+/// characters, so the result always passes [`check_path`].
+pub fn review_path(date: &str, title: &str) -> String {
+    let name = if title.chars().any(|c| c.is_ascii_alphanumeric()) {
+        crate::project::name_from(title)
+    } else {
+        "work".to_owned()
+    };
+    let name = cut(&name, 40).trim_end_matches('-');
+    let date: String = date
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '-')
+        .take(10)
+        .collect();
+    format!("reviews/{date}-{name}.md")
 }
 
 /// The folder of the saved plans: every path [`plan_path`] makes starts with it.
@@ -660,6 +723,196 @@ pub fn parse_plan_steps(markdown: &str) -> ParsedPlan {
         }
     }
     ParsedPlan { approved, steps }
+}
+
+// ---- The nudge at a turn's end ----
+
+/// The words that make a Markdown file in the repository read as a plan or a document for a
+/// person, when they are a word of its path or of its first heading.
+pub const DOCUMENT_WORDS: &[&str] = &[
+    "plan",
+    "plans",
+    "proposal",
+    "proposals",
+    "notes",
+    "design",
+    "roadmap",
+    "todo",
+];
+
+/// File names that are never a document for the person, whatever they hold (letter case
+/// ignored): the files a repository keeps about itself, and the agents' instruction files.
+pub const NOT_DOCUMENTS: &[&str] = &[
+    "readme.md",
+    "changelog.md",
+    "changes.md",
+    "history.md",
+    "license.md",
+    "contributing.md",
+    "code_of_conduct.md",
+    "security.md",
+    "agents.md",
+    "claude.md",
+    "gemini.md",
+];
+
+/// Folders whose Markdown is never the agent's document: other people's code.
+const NOT_DOCUMENT_FOLDERS: &[&str] = &["node_modules", "vendor", "third_party"];
+
+/// The most bytes of a file [`plan_like`] needs: its first heading and its checklist are near
+/// the top.
+pub const PLAN_LIKE_READ_MAX: usize = 64 * 1024;
+
+/// Whether a Markdown file the session changed in the repository reads as a plan or a document
+/// for a person, which belongs in the project files (the nudge at a turn's end). `path`: the
+/// repository path, with `/`; `text`: the file's first bytes ([`PLAN_LIKE_READ_MAX`]), `None`
+/// when it can't be read (gone, or not text).
+///
+/// The rule, cheap and with few false alarms:
+///
+/// - Only `.md` and `.markdown` files, and none that is gone.
+/// - Never a file named in [`NOT_DOCUMENTS`], never under a folder whose name starts with a dot
+///   (`.github/`, `.rondun/`, a tool's own folder), and never under `node_modules/`, `vendor/`
+///   or `third_party/`.
+/// - Then it is plan-like when a word of its path (folders and name, split at anything but a
+///   letter or digit) or of its first heading is one of [`DOCUMENT_WORDS`], or when it holds a
+///   Markdown checklist of at least two steps ([`parse_plan_steps`]).
+///
+/// Ordinary docs of the repository (`docs/api.md`, `docs/open-questions.md`) are not plan-like
+/// unless their name, heading or checklist says so.
+///
+/// It is also the one rule both sides use to tie a project file to a session's plan (the
+/// machine's store and the server's `session_plans`), so a plan-shaped file outside `plans/`
+/// counts too: add no rule of a path beside it.
+pub fn plan_like(path: &str, text: Option<&str>) -> bool {
+    let Some(text) = text else {
+        return false;
+    };
+    let lower = path.to_lowercase();
+    if !(lower.ends_with(".md") || lower.ends_with(".markdown")) {
+        return false;
+    }
+    let mut parts: Vec<&str> = lower.split('/').filter(|p| !p.is_empty()).collect();
+    let Some(name) = parts.pop() else {
+        return false;
+    };
+    if NOT_DOCUMENTS.contains(&name)
+        || parts
+            .iter()
+            .any(|d| d.starts_with('.') || NOT_DOCUMENT_FOLDERS.contains(d))
+    {
+        return false;
+    }
+    let says = |t: &str| {
+        words(t)
+            .iter()
+            .any(|w| DOCUMENT_WORDS.contains(&w.as_str()))
+    };
+    let stem = name
+        .strip_suffix(".markdown")
+        .or_else(|| name.strip_suffix(".md"))
+        .unwrap_or(name);
+    if parts.iter().any(|d| says(d)) || says(stem) {
+        return true;
+    }
+    let heading = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with('#'))
+        .map(|l| l.trim_start_matches('#'));
+    if heading.is_some_and(says) {
+        return true;
+    }
+    parse_plan_steps(text).steps.len() >= 2
+}
+
+/// The most files [`save_nudge`] names.
+pub const SAVE_NUDGE_FILES_MAX: usize = 3;
+
+/// What the agent is told, once, after a turn in which it changed plan-like Markdown in the
+/// repository and saved no project file. `paths` is not empty.
+pub fn save_nudge(paths: &[String]) -> String {
+    let shown = paths.len().min(SAVE_NUDGE_FILES_MAX);
+    let mut list = paths[..shown].join(", ");
+    if paths.len() > shown {
+        list.push_str(&format!(" and {} more", paths.len() - shown));
+    }
+    format!(
+        "rondun: you wrote {list} in the repository and saved no project file. If it is a plan, a proposal, notes or another document for a person, save it as a project file with sync_file_write (or in the project's folder named at the session's start; plans as personal/plans/<name>.md); if it belongs in git, ignore this."
+    )
+}
+
+/// The words a list of plans shows for one plan (the desktop app's Plans screen).
+///
+/// - A session's saved plan (`# Plan`, then `Session s_ab12cd, Claude Code. Item #42 "Add CSV
+///   export". …`): the item's title.
+/// - Else the text's first heading, unless it only says "Plan".
+/// - Else the file's name in words, without its date and item number:
+///   `personal/plans/2026-12-13-42-add-csv-export.md` reads "Add csv export".
+///
+/// `start`: the file's first bytes, when it is text. Never empty: a name with no letters reads
+/// "Plan".
+pub fn plan_title(path: &str, start: Option<&str>) -> String {
+    if let Some(text) = start {
+        let header = text.lines().take(5).find(|l| l.starts_with("Session "));
+        if let Some(title) = header.and_then(title_in_header) {
+            return title.to_owned();
+        }
+        if let Some(h) = first_heading(text)
+            && !h.eq_ignore_ascii_case("plan")
+            && header.is_none()
+        {
+            return h.to_owned();
+        }
+    }
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = match file.rfind('.') {
+        Some(dot) if dot > 0 => &file[..dot],
+        _ => file,
+    };
+    let mut parts: Vec<&str> = stem
+        .split(['-', '_', ' '])
+        .filter(|p| !p.is_empty())
+        .collect();
+    // `<yyyy>-<mm>-<dd>-` and the item's number after it.
+    let dated = parts.len() > 3
+        && parts[0].len() == 4
+        && parts[1].len() == 2
+        && parts[2].len() == 2
+        && parts[..3]
+            .iter()
+            .all(|p| p.bytes().all(|b| b.is_ascii_digit()));
+    if dated {
+        parts.drain(..3);
+        if parts.len() > 1 && parts[0].bytes().all(|b| b.is_ascii_digit()) {
+            parts.remove(0);
+        }
+    }
+    let words = parts.join(" ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => "Plan".to_owned(),
+    }
+}
+
+/// The item's title in `plan.md`'s line under its heading: ` Item #42 "Title".` or ` Item
+/// "Title".`. `None` when the line names no title.
+fn title_in_header(line: &str) -> Option<&str> {
+    let at = line.find(". Item ")? + ". Item ".len();
+    let rest = &line[at..];
+    let open = rest.find('"')?;
+    // Only a number and a space may stand before the title.
+    if !rest[..open]
+        .chars()
+        .all(|c| c == '#' || c == ' ' || c.is_ascii_digit())
+    {
+        return None;
+    }
+    let title = &rest[open + 1..];
+    let end = title.find("\". ").or_else(|| title.rfind("\"."))?;
+    let title = title[..end].trim();
+    (!title.is_empty()).then_some(title)
 }
 
 /// The shortest cleaned title that counts as a mention: shorter ones (`fix`, `docs`) are in
@@ -1021,12 +1274,12 @@ pub fn file_word(home: Home, sync: FileSync, incoming: bool) -> FileWord {
 }
 
 /// Whether the server's refusal of a file write settles it (`refused`). Not a member, signed
-/// out and update required leave it `pending` for the sending loop to handle; so does a failure
-/// that may pass if sent again (500, 503), which isn't a refusal of the write.
+/// out, update required and cloud ended leave it `pending` for the sending loop to handle; so
+/// does a failure that may pass if sent again (500, 503), which isn't a refusal of the write.
 pub fn push_refusal_settles(code: Code) -> bool {
     !matches!(
         code,
-        Code::NotMember | Code::SignedOut | Code::UpdateRequired
+        Code::NotMember | Code::SignedOut | Code::UpdateRequired | Code::CloudEnded
     ) && !code.is_retryable()
 }
 
@@ -1223,6 +1476,153 @@ pub fn version_actions(
     vec![verdict]
 }
 
+// ---- The two versions of a file, answered by a person on this machine (3.7) ----
+
+closed_list! {
+    /// A person's answer to the two versions of a file: the file, and a conflict copy beside
+    /// it. Each is one request to the team server ([`CopyAnswer::request`]), and none can be
+    /// taken back once it is sent.
+    pub enum CopyAnswer("conflict_copy_answer") {
+        /// The copy's content becomes the file's next version, and the copy goes.
+        UseCopy = "use_copy", "Use the copy",
+        /// The file stays as it is, and the copy is deleted.
+        KeepFile = "keep_file", "Keep the file",
+        /// Both stay, as two ordinary files.
+        KeepBoth = "keep_both", "Keep both",
+    }
+}
+
+/// What an answer asks of the team server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyRequest {
+    /// `project_file_resolve` on the copy, with this action. `seen_original` is the version of
+    /// the file this machine has on disk.
+    Resolve(ResolveAction),
+    /// `project_file_delete` on the copy, with the copy's version as `seen_version`. Deleting a
+    /// copy is a person's delete like any other ([`file_actions`]); it ends the conflict.
+    DeleteCopy,
+}
+
+impl CopyAnswer {
+    /// The request this answer makes.
+    pub fn request(self) -> CopyRequest {
+        match self {
+            CopyAnswer::UseCopy => CopyRequest::Resolve(ResolveAction::UseCopy),
+            CopyAnswer::KeepFile => CopyRequest::DeleteCopy,
+            CopyAnswer::KeepBoth => CopyRequest::Resolve(ResolveAction::KeepBoth),
+        }
+    }
+
+    /// The words on the button. "Keep mine" and "Keep theirs" are true only when this machine
+    /// made the copy (`made_here`): its save came second, so the copy holds what it wrote and
+    /// the file holds the version that came first. Otherwise the neutral words of the list.
+    pub fn button(self, made_here: bool) -> &'static str {
+        match (self, made_here) {
+            (CopyAnswer::UseCopy, true) => "Keep mine",
+            (CopyAnswer::KeepFile, true) => "Keep theirs",
+            (a, _) => crate::ClosedList::label(a),
+        }
+    }
+
+    /// The line while the answer is held for its undo: "Keeping your version of
+    /// notes/rollout.md". Nothing is sent until the time to undo it is over.
+    pub fn held_line(self, made_here: bool, path: &str) -> String {
+        match (self, made_here) {
+            (CopyAnswer::UseCopy, true) => format!("Keeping your version of {path}"),
+            (CopyAnswer::KeepFile, true) => format!("Keeping their version of {path}"),
+            (CopyAnswer::UseCopy, false) => format!("Using the copy of {path}"),
+            (CopyAnswer::KeepFile, false) => format!("Keeping {path} and deleting its copy"),
+            (CopyAnswer::KeepBoth, _) => format!("Keeping both versions of {path}"),
+        }
+    }
+}
+
+/// What this machine knows of a conflict copy and of its file, read when the answers are
+/// listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyFacts {
+    /// Where the project lives. Only a team's project has a server to answer.
+    pub home: Home,
+    /// The copy's sync here.
+    pub copy: FileSync,
+    /// The file's sync here and whether the team's newest version of it is a delete; `None`
+    /// when this machine has no row for it.
+    pub file: Option<(FileSync, bool)>,
+}
+
+/// One answer, and whether it may be given now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyVerdict {
+    pub answer: CopyAnswer,
+    pub allowed: bool,
+    /// Why not, in plain words.
+    pub reason: Option<&'static str>,
+}
+
+/// The answers the card of two versions offers, in the order drawn: use the copy, keep the
+/// file, keep both. The server decides again with [`resolve`] and [`file_step`]; this only
+/// leaves out what it would refuse, and what would lose an edit not sent yet.
+pub fn copy_answers(f: &CopyFacts) -> Vec<CopyVerdict> {
+    const COPY_EDITED: &str = "The copy has an edit that isn't sent yet.";
+    const FILE_EDITED: &str = "The file has an edit that isn't sent yet.";
+    const FILE_GONE: &str = "The file was deleted. Keep both, or restore the file first.";
+    let verdict = |answer, why: Option<&'static str>| CopyVerdict {
+        answer,
+        allowed: why.is_none(),
+        reason: why,
+    };
+    let away = match f.home {
+        Home::Team => None,
+        Home::Machine => Some("This project is only on this computer."),
+        Home::Joining => Some("This project is still joining its team."),
+        Home::Leaving => Some("This project is leaving its team."),
+    };
+    let copy_clean = f.copy == FileSync::Synced;
+    let use_copy = match f.file {
+        _ if away.is_some() => away,
+        _ if !copy_clean => Some(COPY_EDITED),
+        None | Some((_, true)) => Some(FILE_GONE),
+        Some((sync, false)) if sync != FileSync::Synced => Some(FILE_EDITED),
+        Some(_) => None,
+    };
+    let keep_file = match away {
+        Some(why) => Some(why),
+        None if !copy_clean => Some(COPY_EDITED),
+        None => None,
+    };
+    let keep_both = away;
+    vec![
+        verdict(CopyAnswer::UseCopy, use_copy),
+        verdict(CopyAnswer::KeepFile, keep_file),
+        verdict(CopyAnswer::KeepBoth, keep_both),
+    ]
+}
+
+/// The sentence of the card of two versions.
+pub fn two_versions_text(project: &str, made_here: bool) -> String {
+    if made_here {
+        format!(
+            "Two saves met in project {project}. The file has the one that came first; the copy beside it has yours from this computer."
+        )
+    } else {
+        format!(
+            "Two saves met in project {project}, so both were kept: the file, and a copy beside it."
+        )
+    }
+}
+
+/// The line under the answers when the team server refused one with `stale` or `wrong_state`:
+/// someone changed the file or its copy since this machine read them.
+pub fn copy_moved_line(path: &str) -> String {
+    format!("{path} or its copy changed meanwhile, so nothing was done. Look at both again.")
+}
+
+/// The line under the answers while this computer isn't signed in to the project's team.
+pub const COPY_SIGNED_OUT: &str = "Sign in to the team to choose. Until then both stay.";
+
+/// The line under the answers while the team server doesn't answer.
+pub const COPY_NO_ANSWER: &str = "The team server isn't answering. Until it does, both stay.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1265,6 +1665,7 @@ mod tests {
             FileWord::LIST,
             HeldBack::LIST,
             ResolveAction::LIST,
+            CopyAnswer::LIST,
             PlanStep::LIST,
             VersionSource::LIST,
             crate::project::ProjectState::LIST,
@@ -1639,6 +2040,17 @@ mod tests {
             ("x/Nul.txt", "device"),
             ("LPT9.tar.gz", "device"),
             ("x/.rondun-project", "rondun's own"),
+            // A file system that folds letter case reads these as the marker.
+            (".Rondun-Project", "rondun's own"),
+            ("x/.RONDUN-PROJECT", "rondun's own"),
+            (".rondun-project/x.md", "rondun's own"),
+            // Git runs what a `.git` folder holds.
+            (".git/config", "named .git"),
+            (".git", "named .git"),
+            ("notes/.Git/hooks/pre-commit", "named .git"),
+            (".GIT/config", "named .git"),
+            ("GIT~1/config", "named .git"),
+            (".g\u{200c}it/config", "named .git"),
         ];
         for (path, why) in cases {
             let r = check_path(path).expect_err(path);
@@ -1653,6 +2065,11 @@ mod tests {
             "COM10",
             "a b/c d.txt",
             "日本/メモ.md",
+            ".gitignore",
+            "notes/.github/x.yml",
+            "git/notes.md",
+            "x.git",
+            "rondun-project",
         ] {
             assert!(check_path(ok).is_ok(), "{ok}");
         }
@@ -1683,6 +2100,10 @@ mod tests {
             format!("{}/{}", "f".repeat(200), "g".repeat(199)),
             format!("x.{}", "y".repeat(100)),
             "日本語のメモ.md".repeat(10),
+            // A personal file deep in its folder: the copy must stay personal.
+            format!("personal/{dir}/{}", "c".repeat(20)),
+            format!("Personal/{dir}/notes.md"),
+            format!("personal/{}/{}", "f".repeat(200), "g".repeat(180)),
         ];
         let who = "w".repeat(90);
         for input in &inputs {
@@ -1699,9 +2120,37 @@ mod tests {
                     check_path(&c)
                 );
                 assert!(c.contains("(conflict, "), "{c}");
-                assert_eq!(visibility(&c), visibility(input));
+                assert_eq!(visibility(&c), visibility(input), "{input} -> {c}");
             }
         }
+        let deep = format!("Personal/{dir}/notes.md");
+        assert_eq!(
+            conflict_path(&deep, "cloud", at, |_| false),
+            "Personal/notes (conflict, cloud, 2026-12-13 1415).md"
+        );
+        assert_eq!(
+            conflict_path("personal/plans/a.md", "cloud", at, |_| false),
+            "personal/plans/a (conflict, cloud, 2026-12-13 1415).md"
+        );
+    }
+
+    #[test]
+    fn review_paths_are_short_and_pass_check_path() {
+        let p = review_path(
+            "2026-12-16",
+            "Fix the login page so it shows the error, then the retry",
+        );
+        assert!(
+            p.starts_with("reviews/2026-12-16-fix-the-login-page"),
+            "{p}"
+        );
+        assert!(p.len() <= "reviews/2026-12-16-".len() + 40 + 3, "{p}");
+        assert!(check_path(&p).is_ok(), "{p}");
+        assert_eq!(
+            review_path("2026-12-16", "  "),
+            "reviews/2026-12-16-work.md"
+        );
+        assert!(check_path(&review_path("2026-12-16", "  ")).is_ok());
     }
 
     #[test]
@@ -1881,7 +2330,7 @@ mod tests {
         for code in Code::ALL {
             let waits = matches!(
                 code,
-                Code::NotMember | Code::SignedOut | Code::UpdateRequired
+                Code::NotMember | Code::SignedOut | Code::UpdateRequired | Code::CloudEnded
             ) || code.is_retryable();
             assert_eq!(push_refusal_settles(*code), !waits, "{code}");
         }
@@ -2040,6 +2489,114 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_is_titled_by_its_item_its_heading_or_its_name() {
+        let saved = "# Plan\n\nSession s_ab12cd, Claude Code. Item #42 \"Add CSV export\". Last changed 2026-12-13 15:02 UTC.\n";
+        assert_eq!(
+            plan_title(
+                "personal/plans/2026-12-13-42-add-csv-export.md",
+                Some(saved)
+            ),
+            "Add CSV export"
+        );
+        let no_number = "# Plan\n\nSession s_ab12cd, Codex. Item \"Fix the \"flaky\" test\". Last changed 2026-12-13 15:02 UTC.\n";
+        assert_eq!(
+            plan_title("personal/plans/x.md", Some(no_number)),
+            "Fix the \"flaky\" test"
+        );
+        // A saved plan with no item: its name, not the heading "Plan".
+        let no_item =
+            "# Plan\n\nSession s_ab12cd, Claude Code. Last changed 2026-12-13 15:02 UTC.\n";
+        assert_eq!(
+            plan_title("personal/plans/2026-12-13-s-ab12cd.md", Some(no_item)),
+            "S ab12cd"
+        );
+        assert_eq!(
+            plan_title(
+                "plans/rollout.md",
+                Some("\n# Stripe webhook retries\n\n- [ ] one\n")
+            ),
+            "Stripe webhook retries"
+        );
+        // No heading, unread or not text: the name, without the date and the item's number.
+        assert_eq!(
+            plan_title("personal/plans/2026-12-13-42-add-csv-export.md", None),
+            "Add csv export"
+        );
+        assert_eq!(
+            plan_title("plans/2026/checkout_flow.md", Some("- [ ] one")),
+            "Checkout flow"
+        );
+        assert_eq!(plan_title("plans/2026-12-13.md", None), "2026 12 13");
+        assert_eq!(plan_title("plans/---.md", None), "Plan");
+        assert_eq!(plan_title("plans/élan.md", None), "Élan");
+    }
+
+    #[test]
+    fn plan_like_markdown_is_told_by_its_path_its_heading_or_its_checklist() {
+        let plain = Some("Some text.\n");
+        // By a word of the path.
+        assert!(plan_like("docs/gtm-plan.md", plain));
+        assert!(plan_like("Plans/q3.md", plain));
+        assert!(plan_like("design/auth.markdown", plain));
+        assert!(plan_like("NOTES.md", plain));
+        assert!(plan_like("roadmap.md", plain));
+        // By the first heading.
+        assert!(plan_like("docs/q3.md", Some("\n# Proposal: one inbox\n")));
+        assert!(plan_like("x.md", Some("## Design notes\ntext")));
+        // By a checklist of two steps.
+        assert!(plan_like("work.md", Some("# Work\n- [x] one\n- [ ] two\n")));
+    }
+
+    #[test]
+    fn plan_like_leaves_ordinary_docs_and_others_files_alone() {
+        let plain = Some("Some text.\n");
+        let checklist = Some("# Plan\n- [ ] one\n- [ ] two\n");
+        // Ordinary docs: nothing in the name, the heading or a checklist says so.
+        assert!(!plan_like("docs/open-questions.md", plain));
+        assert!(!plan_like("docs/api.md", Some("# The API\n")));
+        // A single checkbox is not a plan.
+        assert!(!plan_like("notes-free.txt", checklist));
+        assert!(!plan_like("x.md", Some("- [ ] milk\n")));
+        // Words must be whole: planner, designer, notebook.
+        assert!(!plan_like("planner.md", plain));
+        assert!(!plan_like("docs/designer.md", plain));
+        // The repository's own files and the agents' instruction files, whatever they hold.
+        for name in [
+            "README.md",
+            "docs/README.md",
+            "CHANGELOG.md",
+            "LICENSE.md",
+            "CONTRIBUTING.md",
+            "AGENTS.md",
+            "CLAUDE.md",
+        ] {
+            assert!(!plan_like(name, checklist), "{name}");
+        }
+        // Hidden folders, project files, other people's code.
+        assert!(!plan_like(".github/plan.md", checklist));
+        assert!(!plan_like(".rondun/files/shop/plan.md", checklist));
+        assert!(!plan_like("node_modules/x/plan.md", checklist));
+        assert!(!plan_like("vendor/plan.md", checklist));
+        // Not Markdown, or gone.
+        assert!(!plan_like("plan.txt", checklist));
+        assert!(!plan_like("plan.md", None));
+    }
+
+    #[test]
+    fn the_save_nudge_names_three_files_and_the_tool() {
+        let one = save_nudge(&["docs/gtm-plan.md".into()]);
+        assert!(
+            one.contains("you wrote docs/gtm-plan.md in the repository"),
+            "{one}"
+        );
+        assert!(one.contains("sync_file_write"), "{one}");
+        assert!(one.contains("personal/plans/<name>.md"), "{one}");
+        let many: Vec<String> = (0..5).map(|i| format!("p{i}.md")).collect();
+        let text = save_nudge(&many);
+        assert!(text.contains("p0.md, p1.md, p2.md and 2 more"), "{text}");
+    }
+
+    #[test]
     fn parse_plan_steps_reads_rendered_and_plain_markdown_checklists() {
         let md = "\
 # Plan
@@ -2096,5 +2653,103 @@ Fix checkout when cart is empty.
         assert_eq!(refused.counts().done, 1);
         assert_eq!(refused.counts().pending, 1);
         assert_eq!(refused.counts().current_step.as_deref(), Some("Step B"));
+    }
+
+    #[test]
+    fn the_answers_to_two_versions_say_mine_and_theirs_only_for_a_copy_made_here() {
+        let words = |made_here: bool| -> Vec<&str> {
+            CopyAnswer::ALL
+                .iter()
+                .map(|a| a.button(made_here))
+                .collect()
+        };
+        assert_eq!(words(true), ["Keep mine", "Keep theirs", "Keep both"]);
+        assert_eq!(words(false), ["Use the copy", "Keep the file", "Keep both"]);
+        assert_eq!(
+            CopyAnswer::UseCopy.request(),
+            CopyRequest::Resolve(ResolveAction::UseCopy)
+        );
+        assert_eq!(CopyAnswer::KeepFile.request(), CopyRequest::DeleteCopy);
+        assert_eq!(
+            CopyAnswer::KeepBoth.request(),
+            CopyRequest::Resolve(ResolveAction::KeepBoth)
+        );
+        assert_eq!(
+            CopyAnswer::UseCopy.held_line(true, "notes/rollout.md"),
+            "Keeping your version of notes/rollout.md"
+        );
+        assert_eq!(
+            CopyAnswer::KeepFile.held_line(true, "notes/rollout.md"),
+            "Keeping their version of notes/rollout.md"
+        );
+        assert_eq!(
+            CopyAnswer::UseCopy.held_line(false, "a.md"),
+            "Using the copy of a.md"
+        );
+        assert_eq!(
+            CopyAnswer::KeepFile.held_line(false, "a.md"),
+            "Keeping a.md and deleting its copy"
+        );
+        assert_eq!(
+            CopyAnswer::KeepBoth.held_line(false, "a.md"),
+            "Keeping both versions of a.md"
+        );
+        assert!(two_versions_text("shop", true).contains("yours from this computer"));
+        assert!(!two_versions_text("shop", false).contains("yours"));
+    }
+
+    #[test]
+    fn the_answers_to_two_versions_never_lose_an_edit_not_sent() {
+        let allowed = |f: CopyFacts| -> Vec<(CopyAnswer, bool)> {
+            copy_answers(&f)
+                .into_iter()
+                .map(|v| {
+                    assert_eq!(v.allowed, v.reason.is_none(), "{v:?}");
+                    (v.answer, v.allowed)
+                })
+                .collect()
+        };
+        use CopyAnswer::*;
+        let clean = CopyFacts {
+            home: Home::Team,
+            copy: FileSync::Synced,
+            file: Some((FileSync::Synced, false)),
+        };
+        assert_eq!(
+            allowed(clean),
+            [(UseCopy, true), (KeepFile, true), (KeepBoth, true)]
+        );
+        // The file was edited here and not sent: using the copy would write over it.
+        let file_edited = CopyFacts {
+            file: Some((FileSync::Pending, false)),
+            ..clean
+        };
+        assert_eq!(
+            allowed(file_edited),
+            [(UseCopy, false), (KeepFile, true), (KeepBoth, true)]
+        );
+        // The copy was edited here: deleting it or using what the team has of it loses that.
+        let copy_edited = CopyFacts {
+            copy: FileSync::Pending,
+            ..clean
+        };
+        assert_eq!(
+            allowed(copy_edited),
+            [(UseCopy, false), (KeepFile, false), (KeepBoth, true)]
+        );
+        // The file is deleted on the team: only keep both, as the server says.
+        let gone = CopyFacts {
+            file: Some((FileSync::Synced, true)),
+            ..clean
+        };
+        assert_eq!(
+            allowed(gone),
+            [(UseCopy, false), (KeepFile, true), (KeepBoth, true)]
+        );
+        // No team: nothing.
+        for home in [Home::Machine, Home::Joining, Home::Leaving] {
+            let f = CopyFacts { home, ..clean };
+            assert!(copy_answers(&f).iter().all(|v| !v.allowed), "{home:?}");
+        }
     }
 }

@@ -6,6 +6,7 @@
 //! - Cloud Keys (scoped cloud keys overview + Manage in Web)
 
 use desktop_model::app::{SettingsTab, ThemeChoice};
+use desktop_model::moves::{NEW_REPOSITORIES_HEADING, NewRepositoriesProps};
 use desktop_model::props::{Action, SettingsProps};
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -19,6 +20,58 @@ use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::widgets::{ProjectBadge, ProviderIcon, UiIcon};
 use crate::{account, parts};
+
+/// Where new repositories go: the two places (the words of `rules::settings::NewRepositories`,
+/// under `NEW_REPOSITORIES_HEADING`), and why the last change didn't happen.
+pub(crate) fn new_repositories(
+    id: &str,
+    n: &NewRepositoriesProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    v_flex()
+        .id(SharedString::from(id.to_owned()))
+        .test_support()
+        .role(Role::RadioGroup)
+        .aria_label(NEW_REPOSITORIES_HEADING)
+        .gap_2()
+        .child(crate::shell::choices(
+            id,
+            &n.choices,
+            n.enabled,
+            Action::SetNewRepositories,
+            on_action,
+        ))
+        .when_some(n.failed.clone(), |el, why| {
+            el.child(parts::banner(
+                &format!("{id}-failed"),
+                &why,
+                Tone::Stop,
+                pal,
+            ))
+        })
+        .into_any_element()
+}
+
+/// "Moving to Acme": a quiet line with the dot of something on its way.
+pub(crate) fn moving_line(id: &str, line: &str, pal: &Palette) -> AnyElement {
+    let wait = pal.signal(Tone::Wait);
+    h_flex()
+        .id(SharedString::from(id.to_owned()))
+        .test_support()
+        .role(Role::Status)
+        .aria_label(SharedString::from(line.to_owned()))
+        .gap(px(6.))
+        .items_center()
+        .child(div().size(px(7.)).rounded_full().bg(c(wait.mark)))
+        .child(
+            div()
+                .text_size(brand::TEXT_12)
+                .text_color(c(wait.text))
+                .child(line.to_owned()),
+        )
+        .into_any_element()
+}
 
 fn section_card(title: &str, pal: &Palette, body: AnyElement) -> AnyElement {
     v_flex()
@@ -151,6 +204,13 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                 })
                 .into_any_element(),
         ))
+        .when_some(props.new_repositories.clone(), |el, n| {
+            el.child(section_card(
+                NEW_REPOSITORIES_HEADING,
+                pal,
+                new_repositories("settings-new-repositories", &n, pal, on_action),
+            ))
+        })
         .when_some(props.share_counts, |el, on| {
             el.child(section_card(
                 "Pilot",
@@ -623,12 +683,24 @@ fn repositories_tab(
                     pal,
                 )))
                 .child(
-                    div().flex_none().child(parts::primary(
-                        "settings-track-folder",
-                        "+ Track folder…",
-                        Action::OpenAddRepo,
-                        on_action,
-                    )),
+                    v_flex()
+                        .flex_none()
+                        .gap_2()
+                        .items_end()
+                        .child(parts::primary(
+                            "settings-track-folder",
+                            "+ Track folder…",
+                            Action::OpenAddRepo,
+                            on_action,
+                        ))
+                        .when_some(props.move_button.clone(), |el, label| {
+                            el.child(parts::plain(
+                                "settings-move-to-team",
+                                label,
+                                Action::OpenMoveList,
+                                on_action,
+                            ))
+                        }),
                 )
                 .into_any_element(),
         ))
@@ -782,7 +854,7 @@ fn repositories_tab(
                             })
                             .when(r.is_local_only, |row| {
                                 row.child(parts::quiet("Local only", pal)).children(
-                                    props.available_teams.iter().take(2).map(|(tid, tname)| {
+                                    props.available_teams.iter().map(|(tid, tname)| {
                                         parts::ghost(
                                             SharedString::from(format!(
                                                 "settings-join-{}-{tid}",
@@ -800,6 +872,25 @@ fn repositories_tab(
                                 )
                             }),
                     )
+                    .when_some(r.moving.clone(), |el, line| {
+                        el.child(moving_line(&format!("settings-moving-{}", r.id), &line, pal))
+                    })
+                    .when_some(r.refused.clone(), |el, why| {
+                        el.child(parts::banner(
+                            &format!("settings-refused-{}", r.id),
+                            &why,
+                            Tone::Stop,
+                            pal,
+                        ))
+                    })
+                    .when_some(r.cloud_ended.clone(), |el, why| {
+                        el.child(parts::banner(
+                            &format!("settings-cloud-ended-{}", r.id),
+                            &why,
+                            Tone::Warn,
+                            pal,
+                        ))
+                    })
             })))
         })
         .into_any_element()

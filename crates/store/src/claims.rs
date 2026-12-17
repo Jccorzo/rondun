@@ -90,6 +90,24 @@ pub(crate) fn held_item(tx: &Transaction<'_>, session: &str) -> Result<Option<St
         .optional()?)
 }
 
+/// The item of the session's newest claim, when that claim ended only because its lease ran
+/// out. `None` when the session never held an item, or released its last one, or lost it to a
+/// takeover.
+pub(crate) fn lapsed_item(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    let last: Option<(String, String)> = tx
+        .query_row(
+            "SELECT item_id, state FROM claims WHERE session_id = ?1
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match last {
+        Some((item, state)) if word::<ClaimState>(&state)? == ClaimState::Expired => Some(item),
+        _ => None,
+    })
+}
+
 /// Renews the session's held claim: a renewal never shortens a lease. Works late, too, as long
 /// as nobody took the item (`WHERE session_id = ? AND state = 'held'`).
 pub(crate) fn renew(
@@ -892,6 +910,38 @@ mod tests {
             s.claim(&other, &a, None, rules::actions::Surface::Agent, T0)
                 .is_ok()
         );
+    }
+
+    /// Two dots inside a name are not the folder above: such a path is claimed like any other.
+    #[test]
+    fn a_path_with_dots_inside_a_name_is_claimed() {
+        let mut s = store();
+        let (a, _, item) = two_sessions(&mut s);
+        let ca = s
+            .claim(&item, &a, None, rules::actions::Surface::Agent, T0)
+            .unwrap();
+        let path = "app/[...slug]/page.tsx";
+        s.set_paths(
+            &a,
+            &[(path.into(), PathMode::Exclusive)],
+            ca.claim().paths_version,
+            rules::actions::Surface::Agent,
+            T0,
+        )
+        .unwrap();
+        let stored: String = s
+            .conn()
+            .query_row("SELECT path FROM claim_paths", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, path);
+        let refused = s.set_paths(
+            &a,
+            &[("app/../secret".into(), PathMode::Shared)],
+            ca.claim().paths_version + 1,
+            rules::actions::Surface::Agent,
+            T0,
+        );
+        assert!(matches!(refused, Err(crate::StoreError::Refused(r)) if r.code == Code::BadInput));
     }
 
     #[test]

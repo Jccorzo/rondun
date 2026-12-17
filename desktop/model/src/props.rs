@@ -17,7 +17,7 @@ use crate::app::{
 };
 use crate::clock::{hh_mm, when};
 use crate::connection::Connection;
-use crate::files::FilesViewMode;
+use crate::files::{FilesViewMode, NeedKind};
 use crate::load::{Load, Look};
 use crate::now::{Group, Order, Row, history_rows, now_rows};
 use crate::review::{Review, apply_label};
@@ -32,6 +32,9 @@ use crate::work::{
 pub enum Action {
     ShowNow,
     ShowHistory,
+    /// Every plan of the workspace, from every provider.
+    ShowPlans,
+    SetPlansOrder(crate::plans::PlansOrder),
     ShowTools,
     ShowSettings,
     LookForTools,
@@ -59,6 +62,11 @@ pub enum Action {
         session: String,
         tool: Option<String>,
     },
+    /// "Ask <provider> to review": a session id and the provider's word.
+    AskReview {
+        session: String,
+        tool: String,
+    },
     /// "Pause and save" on a session's loop warning.
     PauseAndSave(String),
     /// "Dismiss" on a session's loop warning.
@@ -74,6 +82,12 @@ pub enum Action {
     OpenTerminal,
     CancelContinue,
     SetOrder(Order),
+    /// A pill filter of Sessions.
+    SetSessionsFilter(crate::now::Filter),
+    /// Sessions shows only this person's sessions; `None`: everyone's.
+    FilterPerson(Option<crate::now::Whose>),
+    /// A session chosen on Sessions (its id): it shows beside the list.
+    SelectSession(String),
     /// Start at login: on (`true`) or off.
     SetStartAtLogin(bool),
     ShowFiles,
@@ -82,6 +96,7 @@ pub enum Action {
     /// A project's id and a file's id (single click: open in the side inspector).
     OpenFileHistory(String, String),
     /// A project's id and a file's id (double click: open in the full-screen reader).
+    OpenPlanFile(String, String),
     OpenFileFullScreen(String, String),
     /// Toggle full-screen mode for the currently selected file.
     SetFileFullScreen(bool),
@@ -95,8 +110,61 @@ pub enum Action {
     FolderDecision(String, String),
     /// A project's id; kept on this machine (`true`) or not.
     SetFollow(String, bool),
-    /// A project's id and the team's id.
-    ShareProject(String, String),
+    /// [Share with <team>] on a card of Sessions or on Projects (the project's id and the team's
+    /// id): held until the time to undo it is over.
+    HoldShare(String, String),
+    /// An answer to the two versions of a file on a card of Sessions (the project's id, the
+    /// copy's id, the answer's word): held until the time to undo it is over.
+    HoldResolve {
+        project: String,
+        copy: String,
+        answer: String,
+    },
+    /// An answer about a team's copy of a repository (the repository's id, the answer's word,
+    /// and for `team` the team's id): held until the time to undo it is over.
+    HoldTeamCopy {
+        repo: String,
+        answer: String,
+        team: Option<String>,
+    },
+    /// Where new repositories go (`rules::settings::NewRepositories`'s word).
+    SetNewRepositories(String),
+    /// "Move to a team": the one list.
+    OpenMoveList,
+    CloseMoveList,
+    /// A team's id.
+    SetMoveTeam(String),
+    /// A repository's id: ticked or not.
+    ToggleMoveRepo(String),
+    /// `rules::moves::MoveHistory`'s word.
+    SetMoveHistory(String),
+    /// [Move to <team>]: held until the time to undo it is over.
+    HoldMove,
+    /// A card chosen on Sessions, by its id.
+    SelectCard(String),
+    /// The quiet button of a card: the card's word, its subject, the mark of its subject now,
+    /// its title, and until when (a stopped card waits until its usage limit resets).
+    PutAside {
+        card: String,
+        subject: String,
+        mark: String,
+        title: String,
+        until: Option<i64>,
+    },
+    /// [Bring back] on a card put aside: the card's word and its subject.
+    BringBack {
+        card: String,
+        subject: String,
+    },
+    /// "Show" or "Hide" the cards put aside.
+    ShowAside(bool),
+    /// [Undo] on the line at the bottom of Sessions.
+    Undo,
+    /// A key on Sessions; `typing`: a text field has the focus.
+    SessionsKey {
+        key: crate::sessions::SessionsKey,
+        typing: bool,
+    },
     /// A project's id, a file's id and the version's number.
     RestoreVersion(String, String, i64),
     /// Opens a folder or a file with the system's own program.
@@ -220,6 +288,11 @@ impl Action {
                 section: Section::History,
                 now,
             },
+            Action::ShowPlans => Msg::Show {
+                section: Section::Plans,
+                now,
+            },
+            Action::SetPlansOrder(order) => Msg::SetPlansOrder(order),
             Action::ShowTools => Msg::Show {
                 section: Section::Tools,
                 now,
@@ -264,6 +337,11 @@ impl Action {
                 },
                 now,
             },
+            Action::AskReview { session, tool } => Msg::AskReview {
+                session: api::SessionId::new(session),
+                tool: Agent::parse(&tool)?,
+                now,
+            },
             Action::PauseAndSave(session) => Msg::PauseAndSave {
                 session: api::SessionId::new(session),
                 now,
@@ -286,6 +364,9 @@ impl Action {
             Action::OpenTerminal => Msg::OpenTerminal,
             Action::CancelContinue => Msg::CancelContinue { now },
             Action::SetOrder(order) => Msg::SetOrder(order),
+            Action::SetSessionsFilter(f) => Msg::SetSessionsFilter(f),
+            Action::FilterPerson(p) => Msg::FilterPerson(p),
+            Action::SelectSession(id) => Msg::SelectSession(api::SessionId::new(id)),
             Action::SetStartAtLogin(on) => Msg::AskStartAtLogin(on),
             Action::ShowFiles => Msg::Show {
                 section: Section::Files,
@@ -296,6 +377,11 @@ impl Action {
                 now,
             },
             Action::OpenFileHistory(p, f) => Msg::OpenFileHistory {
+                project: api::ProjectId::new(p),
+                file: api::ProjectFileId::new(f),
+                now,
+            },
+            Action::OpenPlanFile(p, f) => Msg::OpenPlanFile {
                 project: api::ProjectId::new(p),
                 file: api::ProjectFileId::new(f),
                 now,
@@ -317,11 +403,60 @@ impl Action {
                 choice: rules::project::FolderChoice::parse(&choice)?,
                 now,
             },
-            Action::ShareProject(p, t) => Msg::ShareProject {
+            Action::HoldShare(p, t) => Msg::HoldShare {
                 project: api::ProjectId::new(p),
                 team: api::TeamId::new(t),
                 now,
             },
+            Action::HoldResolve {
+                project,
+                copy,
+                answer,
+            } => Msg::HoldResolve {
+                project: api::ProjectId::new(project),
+                copy: api::ProjectFileId::new(copy),
+                answer: rules::project_file::CopyAnswer::parse(&answer)?,
+                now,
+            },
+            Action::HoldTeamCopy { repo, answer, team } => Msg::HoldTeamCopy {
+                repository: api::RepositoryId::new(repo),
+                answer: rules::attention::TeamCopyAnswer::parse(&answer)?,
+                team: team.map(api::TeamId::new),
+                now,
+            },
+            Action::SetNewRepositories(w) => Msg::SetNewRepositories {
+                choice: rules::settings::NewRepositories::parse(&w)?,
+                now,
+            },
+            Action::OpenMoveList => Msg::OpenMoveList,
+            Action::CloseMoveList => Msg::CloseMoveList,
+            Action::SetMoveTeam(t) => Msg::SetMoveTeam(api::TeamId::new(t)),
+            Action::ToggleMoveRepo(r) => Msg::ToggleMoveRepo(api::RepositoryId::new(r)),
+            Action::SetMoveHistory(w) => Msg::SetMoveHistory(rules::moves::MoveHistory::parse(&w)?),
+            Action::HoldMove => Msg::HoldMove { now },
+            Action::SelectCard(id) => Msg::SelectCard(id),
+            Action::PutAside {
+                card,
+                subject,
+                mark,
+                title,
+                until,
+            } => Msg::PutAside {
+                card: rules::attention::Card::parse(&card)?,
+                subject,
+                mark,
+                title,
+                until: until.map(Millis),
+                now,
+            },
+            Action::BringBack { card, subject } => Msg::BringBack {
+                card: rules::attention::Card::parse(&card)?,
+                subject,
+                now,
+            },
+            Action::ShowAside(on) => Msg::ShowAside(on),
+            Action::Undo => Msg::Undo { now },
+            Action::SessionsKey { key, typing } => Msg::SessionsKey { key, typing, now },
             Action::SetFollow(p, on) => Msg::SetFollow {
                 project: api::ProjectId::new(p),
                 follow: if on {
@@ -492,8 +627,10 @@ fn look<T>(load: &Load<T>, now: Millis, m: &AppModel) -> LookProps {
 
 /// The freshness line of one load at `now`.
 pub fn look_of<T>(load: &Load<T>, now: Millis, offset: crate::clock::Offset) -> LookProps {
+    // The failure of the request before this one stands until the retry answers.
     let failed = load
         .failure()
+        .or_else(|| load.retry_of().filter(|_| load.data().is_none()))
         .map(|f| format!("{} Nothing was changed.", f.message));
     match load.look(now) {
         Look::Loading { slow } => LookProps {
@@ -683,6 +820,8 @@ pub struct ShellProps {
     pub person_name: Option<String>,
     /// Projects listed in the left sidebar (clean, no repo count badges).
     pub projects: Vec<SidebarProjectProps>,
+    /// Every live session with its dot, at the bottom of the left panel.
+    pub agents: crate::sessions::AgentsNowProps,
     /// Bottom status bar segments.
     pub core_running: bool,
     pub core_status: String,
@@ -695,6 +834,8 @@ pub struct ShellProps {
     pub new_file: Option<NewFileModalProps>,
     pub new_plan: Option<NewPlanModalProps>,
     pub new_project: Option<NewProjectModalProps>,
+    /// The one list that moves repositories to a team.
+    pub move_list: Option<crate::moves::MoveListProps>,
 }
 
 /// A lane: where the last event sits on the last two hours, and how it is drawn.
@@ -742,7 +883,8 @@ pub struct RowProps {
     pub style: StateStyle,
     /// "for 12 min".
     pub since: String,
-    /// Compact time such as "12m" or "14:05".
+    /// A live row: how long since its last event, "12m" or "2h 5m". An ended row: when it
+    /// ended, "14:05" today and "2026-12-12 14:05" on another day.
     pub short_time: String,
     /// "last event 14:05".
     pub when: String,
@@ -767,12 +909,10 @@ pub struct RowProps {
 
 fn short_time_label(r: &Row, now: Millis, offset: crate::clock::Offset) -> String {
     if r.group == Group::Ended {
-        hh_mm(r.ended_at.unwrap_or(r.last_event_at), offset)
+        // History keeps 14 days: a time alone doesn't say which day.
+        when(r.ended_at.unwrap_or(r.last_event_at), now, offset)
     } else {
-        r.since(now)
-            .replace(" min", "m")
-            .replace(" hr", "h")
-            .replace(" s", "s")
+        r.short_since(now)
     }
 }
 
@@ -792,7 +932,7 @@ fn format_workspace_line(
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
+pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     let age = (now - r.last_event_at).0.max(0) as f32;
     let head = (1.0 - age / LANE_SPAN.0 as f32).clamp(0.0, 1.0);
     let summary = m
@@ -873,13 +1013,6 @@ fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     }
 }
 
-/// A group of Sessions with its own count.
-#[derive(Clone, Debug, PartialEq, HotValue)]
-pub struct GroupProps {
-    pub title: String,
-    pub rows: Vec<RowProps>,
-}
-
 /// Why a list is empty and the one next step.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct EmptyProps {
@@ -888,24 +1021,37 @@ pub struct EmptyProps {
     pub button: Option<String>,
 }
 
-/// Sessions (Live).
+/// Sessions (Live): the groups of cards and rows, with the pill filters, the person filter and
+/// the selected session.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct NowProps {
-    pub groups: Vec<GroupProps>,
-    pub order: Order,
+    /// "6 need you · 1 your turn · 2 working".
+    pub summary: String,
+    /// The person the list is filtered to ("You" or a teammate's name), with [Show everyone].
+    pub person: Option<String>,
+    pub pills: Vec<crate::sessions::PillProps>,
+    pub groups: Vec<crate::sessions::SessionGroupProps>,
+    /// Shown beside the list in a wide window.
+    pub selected: Option<crate::sessions::SelectedProps>,
     pub empty: Option<EmptyProps>,
     pub look: LookProps,
     /// Writes are off: the core can't be reached.
     pub read_only: bool,
-    /// "Project files need you: …", on top, linking to Projects.
+    /// "Project files need you: …" (a folder gone), on top, linking to Projects.
     pub files_need: Option<String>,
     /// Counts for the Live | History segmented tab.
     pub live_count: u32,
     pub history_count: u32,
     /// True when at least one project exists so the user can start a plan directly from Sessions.
     pub has_projects: bool,
+    /// True when a teammate's session is in the list: badges and names show.
+    pub has_teammates: bool,
     /// In a pilot, after a confirmed takeover: the one-time restatement question.
     pub grade: Option<crate::saved::GradeProps>,
+    /// "2 put aside · Show", at the end of the list.
+    pub aside: Option<crate::sessions::AsideListProps>,
+    /// What the last answer from a card did, with [Undo], at the bottom.
+    pub undo: Option<crate::sessions::UndoLineProps>,
 }
 
 /// Sessions (History): one line per piece of work that ended.
@@ -977,6 +1123,13 @@ pub struct SettingsRepoItemProps {
     pub selected: bool,
     pub cloud_agents: Vec<String>,
     pub cloud_keys_url: Option<String>,
+    /// "Moving to Acme" while a move of it waits for the server.
+    pub moving: Option<String>,
+    /// Its team's cloud ended: it stops sending and stays readable.
+    pub cloud_ended: Option<String>,
+    /// Why the team refused its last join or its project's share, in one line, under its
+    /// [Share with <team>].
+    pub refused: Option<String>,
 }
 
 /// Read-only live policy details for the selected repository in Settings → Policies.
@@ -1011,6 +1164,10 @@ pub struct SettingsProps {
     pub projects: Vec<(String, String)>,
     pub available_teams: Vec<(String, String)>,
     pub repo_manage_error: Option<String>,
+    /// [Move to a team]: the one list, while signed in and a repository can move.
+    pub move_button: Option<String>,
+    /// Where new repositories go: only while signed in.
+    pub new_repositories: Option<crate::moves::NewRepositoriesProps>,
     pub may_write: bool,
     pub web_url: Option<String>,
     /// Machine-level default handover provider (`ask`, `claude-code`, `antigravity`, `codex`, `cursor`).
@@ -1277,6 +1434,8 @@ pub struct WelcomeProps {
     pub demo_phase: DemoPhase,
     pub show_cli: bool,
     pub local_only: bool,
+    /// Where new repositories go: shown once signed in, under the account.
+    pub new_repositories: Option<crate::moves::NewRepositoriesProps>,
 }
 
 /// The words of the first open.
@@ -1312,6 +1471,7 @@ pub fn welcome_props() -> WelcomeProps {
         demo_phase: DemoPhase::Working,
         show_cli: false,
         local_only: false,
+        new_repositories: None,
     }
 }
 
@@ -1322,6 +1482,7 @@ pub enum ScreenProps {
     Welcome(WelcomeProps),
     Now(NowProps),
     History(HistoryProps),
+    Plans(crate::plans::PlansProps),
     Tools(ToolsProps),
     Review(ReviewProps),
     FirstSteps(FirstStepsProps),
@@ -1550,7 +1711,22 @@ impl AppModel {
                 },
                 Tone::Warn,
             )
-        } else if self.files.views().is_empty() {
+        } else if self
+            .files
+            .needs()
+            .iter()
+            .any(|n| n.kind == NeedKind::Stopped)
+        {
+            ("Sync stopped".into(), Tone::Stop)
+        } else if self
+            .files
+            .needs()
+            .iter()
+            .any(|n| n.kind == NeedKind::Refused)
+        {
+            ("Some files not sent".into(), Tone::Stop)
+        } else if self.files.views().iter().all(|v| v.team.is_none()) {
+            // Nothing here is in a team, so nothing is sent anywhere.
             ("Local".into(), Tone::Off)
         } else {
             ("Synced".into(), Tone::Ok)
@@ -1580,6 +1756,7 @@ impl AppModel {
             signed_in: self.account.signed_in().is_some(),
             person_name: account.person_name,
             projects,
+            agents: self.agents_now(),
             core_running,
             core_status,
             providers,
@@ -1604,6 +1781,7 @@ impl AppModel {
                 .new_project
                 .open
                 .then(|| self.new_project_modal_props()),
+            move_list: self.move_list_props(self.now),
         }
     }
 
@@ -1772,6 +1950,7 @@ impl AppModel {
             Screen::Welcome => ScreenProps::Welcome(self.onboarding_props(now)),
             Screen::Section(Section::Now) => ScreenProps::Now(self.now_props(now)),
             Screen::Section(Section::History) => ScreenProps::History(self.history_props(now)),
+            Screen::Section(Section::Plans) => ScreenProps::Plans(self.plans_props(now)),
             Screen::Section(Section::Tools) => ScreenProps::Tools(self.tools_props(now)),
             Screen::Section(Section::Files) => ScreenProps::Files(self.files_props(now)),
             Screen::Section(Section::Settings) => ScreenProps::Settings(self.settings_props(now)),
@@ -1785,7 +1964,7 @@ impl AppModel {
         let mut w = welcome_props();
         let tools = self.tools_props(now);
         w.step = self.onboarding_step;
-        w.account = self.account.props();
+        w.account = self.account_props(now);
         w.connected_count = tools
             .rows
             .iter()
@@ -1796,6 +1975,7 @@ impl AppModel {
         w.demo_phase = self.ob_demo_phase;
         w.show_cli = self.ob_show_cli;
         w.local_only = self.local_only_chosen;
+        w.new_repositories = self.new_repositories_props();
         w
     }
 
@@ -1803,10 +1983,14 @@ impl AppModel {
         if self.boards.is_empty() {
             return look(&self.repositories, now, self);
         }
-        // The oldest of the boards decides: one stale board dims the list.
+        // Grey shapes stand for a list with nothing to show yet. Once one board has answered,
+        // a board that is still read for the first time doesn't hide the rows of the others.
+        let some_data = self.boards.values().any(|b| b.data().is_some());
+        // The worst of the boards decides: one failed or stale board marks the list.
         self.boards
             .values()
             .map(|b| look(b, now, self))
+            .filter(|l| !(l.loading && some_data))
             .max_by_key(|l| (l.failed.is_some(), l.loading, l.stale_since.is_some()))
             .unwrap_or_default()
     }
@@ -1814,29 +1998,17 @@ impl AppModel {
     pub fn now_props(&self, now: Millis) -> NowProps {
         let all = self.filtered_rows();
         let history_count = history_rows(all.clone()).len() as u32;
-        let rows = now_rows(all, self.order);
-        let live_count = rows.len() as u32;
-        let mut groups: Vec<GroupProps> = Vec::new();
-        for r in &rows {
-            let title = match self.order {
-                Order::NeedsYouFirst => r.group.title().to_owned(),
-                Order::ByProject => r.project.clone(),
-            };
-            match groups.last_mut() {
-                Some(g) if g.title == title => g.rows.push(row_props(r, now, self)),
-                _ => groups.push(GroupProps {
-                    title,
-                    rows: vec![row_props(r, now, self)],
-                }),
-            }
-        }
+        let live_count = now_rows(all.clone(), Order::NeedsYouFirst).len() as u32;
+        let screen = self.sessions_screen(&all, now);
         let connected = self
             .tool_views()
             .iter()
             .any(|t| t.connection.known() != Some(ConnectionWord::NotConnected));
         let look = self.boards_look(now);
-        let empty = (rows.is_empty() && !look.loading).then(|| {
-            if connected {
+        // Cards put aside are not nothing: the list shows "N put aside · Show".
+        let nothing = screen.pills.first().is_none_or(|p| p.count == 0) && screen.aside.is_none();
+        let empty = if nothing && self.person_filter.is_none() && !look.loading {
+            Some(if connected {
                 EmptyProps {
                     title: "All providers are quiet".into(),
                     text: "Start a session in Claude Code, Antigravity, Codex or Grok Build. It appears here as soon as its first turn finishes.".into(),
@@ -1848,20 +2020,45 @@ impl AppModel {
                     text: "Connect a coding provider so rondun can save turns and hand off work when one hits a limit.".into(),
                     button: Some("Connect a provider".into()),
                 }
-            }
-        });
+            })
+        } else if screen.groups.is_empty()
+            && !look.loading
+            && (self.sessions_filter != crate::now::Filter::All || screen.aside.is_none())
+        {
+            let pill = screen
+                .pills
+                .iter()
+                .find(|p| p.selected)
+                .map_or("All", |p| p.label.as_str());
+            Some(EmptyProps {
+                title: format!("Nothing in {pill}"),
+                text: "No session is here now. Choose All to see every session.".into(),
+                button: None,
+            })
+        } else {
+            None
+        };
         NowProps {
-            groups,
-            order: self.order,
+            aside: screen.aside,
+            undo: screen.undo,
+            summary: screen.summary,
+            person: screen.person,
+            pills: screen.pills,
+            groups: screen.groups,
+            selected: screen.selected,
             empty,
             look,
             read_only: !self.connection.may_write(),
             files_need: self
-                .files_need()
-                .map(|n| format!("Project files need you: {n}")),
+                .files
+                .needs()
+                .into_iter()
+                .find(|n| matches!(n.kind, NeedKind::FolderMissing | NeedKind::ManyMissing))
+                .map(|n| format!("Project files need you: {}", n.text)),
             live_count,
             history_count,
             has_projects: !self.files.views().is_empty(),
+            has_teammates: screen.has_teammates,
             grade: crate::saved::grade_question(
                 self.ledger.data().map_or(&[][..], |l| &l.ungraded[..]),
                 self.grade_busy.as_ref().map(|(t, _)| t),
@@ -1896,11 +2093,7 @@ impl AppModel {
             .unwrap_or_default();
         let account = self.account.props();
         let web_origin = account.server.as_deref().map(crate::account::web_origin);
-        let available_teams: Vec<(String, String)> = account
-            .teams
-            .iter()
-            .map(|t| (t.id.clone(), t.name.clone()))
-            .collect();
+        let available_teams = self.teams_to_share_with(&account);
         let linkable_repos = self
             .files
             .open
@@ -1912,7 +2105,7 @@ impl AppModel {
             .open
             .as_ref()
             .is_some_and(|pid| self.confirm_delete_project.as_ref() == Some(pid));
-        self.files.props_with_context(
+        let mut p = self.files.props_with_context(
             now,
             self.offset,
             self.connection.may_write(),
@@ -1930,7 +2123,21 @@ impl AppModel {
             confirm_delete,
             self.delete_project_busy,
             self.delete_project_error.clone(),
-        )
+        );
+        // A share held for its undo, or on its way: its offer is out of view, as on Sessions.
+        p.needs.retain(|n| {
+            n.share.is_none() || !self.share_held(&api::ProjectId::new(n.project.clone()))
+        });
+        p.undo = self.undo_line_props(now);
+        p.move_button = self.move_button();
+        let rows = p
+            .projects
+            .iter_mut()
+            .chain(p.open.as_mut().map(|o| &mut o.project));
+        for d in rows.flat_map(|r| r.repo_details.iter_mut()) {
+            self.fill_move_lines(d);
+        }
+        p
     }
 
     pub fn history_props(&self, now: Millis) -> HistoryProps {
@@ -2038,8 +2245,8 @@ impl AppModel {
         }
     }
 
-    pub fn settings_props(&self, _now: Millis) -> SettingsProps {
-        let account = self.account.props();
+    pub fn settings_props(&self, now: Millis) -> SettingsProps {
+        let account = self.account_props(now);
         let web_url = account.server.as_deref().map(crate::account::web_origin);
         let core_version = match &self.connection {
             Connection::Connected { core_version, .. } | Connection::TooOld { core_version } => {
@@ -2071,11 +2278,7 @@ impl AppModel {
             .map(|v| (v.project.id.as_str().to_owned(), v.project.name.clone()))
             .collect();
         projects.sort_by(|a, b| a.1.cmp(&b.1));
-        let available_teams: Vec<(String, String)> = account
-            .teams
-            .iter()
-            .map(|t| (t.id.clone(), t.name.clone()))
-            .collect();
+        let available_teams = self.teams_to_share_with(&account);
         let repos: Vec<SettingsRepoItemProps> = repo_list
             .iter()
             .map(|l| {
@@ -2119,6 +2322,12 @@ impl AppModel {
                     selected: selected_id == Some(&l.repository.id),
                     cloud_agents: l.cloud_agents.clone(),
                     cloud_keys_url,
+                    refused: l
+                        .refused
+                        .as_ref()
+                        .map(|e| rules::repository::refused_line(&e.message)),
+                    moving: self.moving_line_of(l),
+                    cloud_ended: l.team.as_ref().and_then(|t| self.cloud_ended_line(t)),
                 }
             })
             .collect();
@@ -2209,6 +2418,8 @@ impl AppModel {
             projects,
             available_teams,
             repo_manage_error: self.repo_manage_error.clone(),
+            move_button: self.move_button(),
+            new_repositories: self.new_repositories_props(),
             may_write: self.connection.may_write(),
             web_url,
             continue_with: self.continue_with_setting().as_str().to_owned(),
@@ -2674,11 +2885,13 @@ impl AppModel {
                 | ContinuePhase::Cancelling
         );
         let can_continue = allowed && self.connection.may_write() && self.offers_continue();
-        let back_label = if work.return_to == Section::History {
-            "← History".into()
-        } else {
-            "← Sessions".into()
-        };
+        let back_label = match work.return_to {
+            Section::History => "← History",
+            Section::Plans => "← Plans",
+            Section::Files => "← Projects",
+            _ => "← Sessions",
+        }
+        .into();
         WorkProps {
             session_id: session.0.clone(),
             row: row.map(|r| row_props(r, now, self)),

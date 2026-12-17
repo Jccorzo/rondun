@@ -45,8 +45,21 @@ pub struct Health {
 }
 
 /// Where the core finds its server: the address and the machine token, read again whenever the
-/// core has none, so a sign-in or sign-out while it runs takes effect at the next poke.
+/// core has none, every [`SIGN_IN_READ_EVERY`], and after a 401, so a sign-in, a sign-out or a
+/// sign-in as another person while it runs takes effect within a minute.
 pub type FindServer = Box<dyn Fn() -> Option<Server> + Send + std::marker::Sync>;
+
+/// How often the core reads the stored sign-in again while it has a server.
+pub const SIGN_IN_READ_EVERY: Millis = Millis::MINUTE;
+
+/// What the core last read of the stored sign-in.
+#[derive(Clone, Debug, Default)]
+struct SignInRead {
+    /// When it was read (the core's clock); `None`: read it at the next ask.
+    at: Option<Millis>,
+    /// The token found, `None` when no sign-in was stored. `None` before the first read.
+    token: Option<Option<String>>,
+}
 
 /// A running core.
 pub struct Core<L: Local + LocalApi + 'static> {
@@ -57,6 +70,8 @@ pub struct Core<L: Local + LocalApi + 'static> {
     /// The token the server answered 401 to: until another one is found, the core is signed
     /// out and sends nothing.
     refused_token: Mutex<Option<String>>,
+    /// When the stored sign-in was last read, and what it said.
+    sign_in: Mutex<SignInRead>,
     pub poke: Arc<Notify>,
     pub events: broadcast::Sender<SocketEvent>,
     /// Projects whose files changed on this machine (a scan, a send or a fetch settled):
@@ -74,6 +89,9 @@ pub struct Core<L: Local + LocalApi + 'static> {
     /// Project files (plan 07, 5): each round runs one pass per followed project. Unset in tests
     /// that don't need it.
     pub files: std::sync::OnceLock<FilesCtx>,
+    /// The teams whose cloud ended (402): what this machine has for them waits, team by team
+    /// (`crate::cloud_wait`).
+    pub cloud_waits: Arc<crate::cloud_wait::CloudWaits>,
 }
 
 /// What the core's passes over project files use: their own connection to the store, held
@@ -128,6 +146,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             server: Mutex::new(None),
             find_server,
             refused_token: Mutex::new(None),
+            sign_in: Mutex::new(SignInRead::default()),
             poke: Arc::new(Notify::new()),
             events: broadcast::channel(256).0,
             files_changed: broadcast::channel(256).0,
@@ -135,24 +154,64 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             health: watch::Sender::new(Health::default()),
             shelf: std::sync::OnceLock::new(),
             files: std::sync::OnceLock::new(),
+            cloud_waits: Arc::default(),
         })
     }
 
-    /// The server to talk to, looked up again if there is none. A token the server refused
-    /// counts as none.
+    /// The server to talk to. The stored sign-in is read again when there is none, every
+    /// [`SIGN_IN_READ_EVERY`], and after a 401 ([`Core::told_signed_out`]): another address or
+    /// token replaces the one in use. A token the server refused counts as none.
+    ///
+    /// A sign-out (no sign-in stored) or a sign-in with another token empties what this machine
+    /// keeps of the person: the list of their teams (`Local::forget_person`).
     pub fn server(&self) -> Option<Server> {
+        let now = (self.now)();
         let mut server = self.server.lock().expect("server lock");
-        if server.is_none() {
-            let refused = self.refused_token.lock().expect("token lock").clone();
-            *server = (self.find_server)()
-                .filter(|s| refused.is_none() || s.token() != refused.as_deref());
+        let mut read = self.sign_in.lock().expect("sign-in lock");
+        let due = server.is_none()
+            || read
+                .at
+                .is_none_or(|at| now < at || now - at >= SIGN_IN_READ_EVERY);
+        if !due {
+            return server.clone();
+        }
+        read.at = Some(now);
+        let found = (self.find_server)();
+        let token = found.as_ref().and_then(|s| s.token().map(str::to_owned));
+        let changed = match &read.token {
+            // The first read: only a sign-out is news (the person's teams may still be kept).
+            None => found.is_none(),
+            Some(before) => *before != token,
+        };
+        read.token = Some(token);
+        if changed {
+            // Nothing kept is fine: the list is read again from the server when shown.
+            let _ = self.local.forget_person();
+        }
+        let refused = self.refused_token.lock().expect("token lock").clone();
+        let found = found.filter(|s| refused.is_none() || s.token() != refused.as_deref());
+        let same = match (&*server, &found) {
+            (Some(a), Some(b)) => a.base() == b.base() && a.token() == b.token(),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            *server = found;
         }
         server.clone()
+    }
+
+    /// The server answered 401 somewhere (the socket, a pass over files): the stored sign-in is
+    /// read again at the next ask.
+    pub fn told_signed_out(&self) {
+        self.sign_in.lock().expect("sign-in lock").at = None;
     }
 
     /// One round, with its effect on the wait and the health.
     pub async fn round(&self, backoff: &mut Backoff) -> Option<Stop> {
         let Some(server) = self.server() else {
+            // Signed out: a repository seen for the first time stays on this machine.
+            let _ = crate::homes::place_signed_out(self.local.as_ref());
             self.health.send_modify(|h| {
                 h.rounds += 1;
                 h.stopped = Some(Stop::SignedOut);
@@ -160,12 +219,29 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             return Some(Stop::SignedOut);
         };
         let now = (self.now)();
-        let mut result = Sync::new(self.local.clone(), server.clone()).round().await;
+        // New repositories and moves first, so a join to the workspace started here is sent in
+        // the same round.
+        let homes = crate::homes::pass(self.local.as_ref(), &server, &self.cloud_waits, now).await;
+        let mut result = match homes {
+            Err(stop) => Err(stop),
+            Ok(_) => {
+                Sync::new(self.local.clone(), server.clone())
+                    .waiting(self.cloud_waits.clone(), now)
+                    .round()
+                    .await
+            }
+        };
         // After the outbox, so a checkpoint never reaches the server before the session's
         // events saved before it.
         if let (Ok(_), Some(shelf)) = (&result, self.shelf.get())
-            && let Err(stop) =
-                crate::transfer::pass(self.local.as_ref(), &server, shelf, (self.now)()).await
+            && let Err(stop) = crate::transfer::pass_waiting(
+                self.local.as_ref(),
+                &server,
+                shelf,
+                (self.now)(),
+                &self.cloud_waits,
+            )
+            .await
         {
             result = Err(stop);
         }
@@ -222,9 +298,30 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         {
             let pre_mirror =
                 crate::files::mirror::sync_project_mirrors(&mut store, &ctx.folders, &p.id).ok();
-            let options = crate::files::PassOptions::core(FILES_PASS_BUDGET);
+            let mut options = crate::files::PassOptions::core(FILES_PASS_BUDGET);
+            let team = p.team_id.as_deref().map(api::TeamId::new);
+            if let Some(team) = &team
+                && !self.cloud_waits.may_send(team, (self.now)())
+            {
+                // The team's cloud ended: its files are read, not sent, until it is on again.
+                options.push = false;
+            }
             let r = crate::files::pass(&mut store, &ctx.folders, &p.id, server.as_ref(), &options)
                 .await;
+            if let (Some(team), Some(why)) = (&team, &r.stopped)
+                && why.code == rules::Code::CloudEnded
+            {
+                self.cloud_waits
+                    .ended(team, api::ErrorBody::from_refusal(why, None), (self.now)());
+            } else if let Some(team) = &team
+                && options.push
+                && r.sent > 0
+            {
+                self.cloud_waits.ended_wait(team);
+            }
+            if r.stopped.as_ref().map(|s| s.code) == Some(rules::Code::SignedOut) {
+                self.told_signed_out();
+            }
             if r.fetched + r.conflicts > 0 || pre_mirror.is_some_and(|m| m.canonical_changed > 0) {
                 let _ = crate::files::mirror::sync_project_mirrors(&mut store, &ctx.folders, &p.id);
             }
@@ -322,6 +419,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                     let c = Connection {
                         api: self.local.clone(),
                         server: self.server(),
+                        source: Some(self.clone()),
                         events: self.events.subscribe(),
                         now: self.now,
                         poke: Some(self.poke.clone()),
@@ -334,5 +432,15 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                 }
             }
         }
+    }
+}
+
+impl<L: Local + LocalApi + 'static> crate::socket::ServerSource for Core<L> {
+    fn current(&self) -> Option<Server> {
+        self.server()
+    }
+
+    fn signed_out(&self) {
+        self.told_signed_out();
     }
 }

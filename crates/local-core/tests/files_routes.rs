@@ -72,6 +72,7 @@ impl Setup {
             transcript_path: None,
             prompt: None,
             folder: Some("/work/shop".into()),
+            limit_resets_at: None,
         };
         let session = local
             .with(|s, now| s.apply_event(&event, now))
@@ -225,6 +226,16 @@ fn each_local_files_route_answers() {
     );
     answered.push("local_project_file_restore");
 
+    // A file that isn't a conflict copy has no two versions to answer.
+    let (status, body) = s.ask(
+        "local_project_file_resolve",
+        &[p, &file],
+        Some(json!({"answer": "keep_both"})),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "wrong_state");
+    answered.push("local_project_file_resolve");
+
     let (status, body) = s.ask("local_project_sync", &[p], None);
     assert_eq!(status, 200, "{body}");
     answered.push("local_project_sync");
@@ -377,6 +388,7 @@ fn new_local_routes_add_folder_create_file_and_summarize_plan_and_workspace() {
                 role: rules::people::Role::Owner,
                 is_personal: false,
                 updated_at: now,
+                cloud: None,
             },
             now,
         )
@@ -470,6 +482,51 @@ fn new_local_routes_add_folder_create_file_and_summarize_plan_and_workspace() {
         .expect("session summary present");
     assert_eq!(sum["plan"]["done"], 1);
     assert_eq!(sum["writing_projects"][0]["name"], "shop");
+
+    // local_plans lists the session's saved plan with its tool, and a plan a person wrote.
+    let shop = p;
+    let (status, body) = s.ask(
+        "local_project_file_create",
+        &[shop],
+        Some(json!({
+            "path": "plans/rollout.md",
+            "content": "# Stripe webhook retries\n\n- [x] Verify the signature\n- [ ] Add a queue\n",
+        })),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = s.ask(
+        "local_project_file_create",
+        &[shop],
+        Some(json!({"path": "notes/not-a-plan.md", "content": "- [ ] milk\n"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = s.ask("local_plans", &[], None);
+    assert_eq!(status, 200, "{body}");
+    let plans = body["plans"].as_array().unwrap();
+    assert!(
+        plans.iter().all(|p| p["path"] != "notes/not-a-plan.md"),
+        "{body}"
+    );
+    let saved = plans
+        .iter()
+        .find(|p| p["session"] == session_id)
+        .expect("the session's saved plan");
+    assert_eq!(saved["project"]["name"], "shop");
+    assert_eq!(saved["visibility"], "personal");
+    assert_eq!(saved["approved"], true);
+    assert_eq!(saved["summary"]["done"], 1);
+    assert_eq!(saved["summary"]["current_step"], "Wire desktop UI");
+    assert_eq!(saved["agents"].as_array().unwrap().len(), 1, "{body}");
+    let written = plans
+        .iter()
+        .find(|p| p["path"] == "plans/rollout.md")
+        .expect("the plan a person wrote");
+    assert_eq!(written["title"], "Stripe webhook retries");
+    assert_eq!(written["visibility"], "team");
+    assert_eq!(written["summary"]["done"], 1);
+    assert_eq!(written["summary"]["pending"], 1);
+    assert!(written.get("session").is_none(), "{body}");
+    assert_eq!(written["agents"], json!([]));
 }
 
 #[test]
@@ -579,6 +636,7 @@ fn prompt_referenced_plan_links_to_session_and_enriches_board_title() {
         transcript_path: None,
         prompt: None,
         folder: Some("/work/shop".into()),
+        limit_resets_at: None,
     };
     let codex_session = s.local.with(|st, now| {
         let id = st.apply_event(&ev, now).unwrap().session.unwrap().id;
@@ -629,4 +687,265 @@ fn prompt_referenced_plan_links_to_session_and_enriches_board_title() {
         codex_view["title"],
         "Build plan: fence and one-click continue"
     );
+}
+
+/// A person puts a card aside and brings it back; the sessions summary lists what is aside, and
+/// a card that can't be put aside, or an agent, is refused.
+#[test]
+fn cards_are_put_aside_and_brought_back() {
+    let s = Setup::new();
+    let aside = |card: &str, subject: &str| {
+        Some(json!({"card": card, "subject": subject, "mark": "session:waiting:1"}))
+    };
+    let (status, body) = s.ask("local_card_aside", &[], aside("your_turn", "sess-1"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["asides"][0]["card"], "your_turn");
+    assert_eq!(body["asides"][0]["subject"], "sess-1");
+    assert_eq!(body["asides"][0]["mark"], "session:waiting:1");
+    assert_eq!(body["asides"][0]["at"], T0.0);
+    assert!(body["asides"][0].get("until").is_none(), "{body}");
+
+    let (status, body) = s.ask(
+        "local_card_aside",
+        &[],
+        Some(json!({"card": "share_offer", "subject": s.project, "mark": "project:t1", "until": T0.0 + 60_000})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["asides"].as_array().unwrap().len(), 2);
+
+    let (status, summary) = s.ask("local_sessions_summary", &[], None);
+    assert_eq!(status, 200, "{summary}");
+    let asides = summary["asides"].as_array().unwrap();
+    assert_eq!(asides.len(), 2, "{summary}");
+    assert!(
+        asides
+            .iter()
+            .any(|a| a["card"] == "share_offer" && a["until"] == T0.0 + 60_000)
+    );
+
+    // A stopped session of one's own stays until it is answered.
+    let (status, body) = s.ask("local_card_aside", &[], aside("stopped", "sess-2"));
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "bad_input");
+    // Only a person.
+    let (status, body) = s.ask_as(
+        Surface::Agent,
+        "local_card_aside",
+        &[],
+        aside("your_turn", "sess-3"),
+    );
+    assert_eq!(status, 403, "{body}");
+
+    let back = Some(json!({"card": "your_turn", "subject": "sess-1"}));
+    let (status, body) = s.ask("local_card_back", &[], back.clone());
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["asides"].as_array().unwrap().len(), 1);
+    assert_eq!(body["asides"][0]["card"], "share_offer");
+    // Bringing back what is not aside changes nothing.
+    let (status, body) = s.ask("local_card_back", &[], back);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["asides"].as_array().unwrap().len(), 1);
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", dir)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// The files a session of this machine's repository edited are served with its workspace; once
+/// a checkpoint is saved, each one it lists has its lines added and removed, and the others it
+/// holds follow.
+#[test]
+fn a_sessions_changed_files_carry_the_line_counts_of_its_checkpoint() {
+    let s = Setup::new();
+    let session = s
+        .local
+        .with(|st, now| st.open_sessions(&s.repository, now).unwrap()[0].id.clone());
+    let edit = store::Event {
+        root_key: "path:/work/shop".into(),
+        repository_name: "shop".into(),
+        agent: Word(Agent::ClaudeCode),
+        external_id: "c1".into(),
+        parent_id: None,
+        event: Word(HookEvent::AfterTools),
+        reason: None,
+        attended: None,
+        at: T0.0 + 10,
+        seq: 2,
+        paths: vec!["src/login.rs".into(), "docs/a note.md".into()],
+        title: None,
+        repeat_key: None,
+        ran_shell: false,
+        carries_context: true,
+        transcript_path: None,
+        prompt: None,
+        folder: Some("/work/shop".into()),
+        limit_resets_at: None,
+    };
+    s.local.with(|st, now| st.apply_event(&edit, now)).unwrap();
+
+    // No checkpoint (no git here): the edited files, without counts.
+    let (status, body) = s.ask("local_session_workspace", &[&session], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["changed"],
+        json!([
+            {"path": "docs/a note.md", "at": T0.0 + 10},
+            {"path": "src/login.rs", "at": T0.0 + 10}
+        ])
+    );
+    assert!(body.get("counted_at").is_none(), "{body}");
+
+    // A checkpoint of a real repository.
+    let work = s.folders.data().join("work");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("src/login.rs"), "fn login() {}\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "first"]);
+    std::fs::write(work.join("src/login.rs"), "fn login() { 1 }\nfn out() {}\n").unwrap();
+    std::fs::create_dir_all(work.join("docs")).unwrap();
+    std::fs::write(work.join("docs/a note.md"), "a\n").unwrap();
+    std::fs::write(work.join("logo.png"), [0u8, 1, 2, 0, 3]).unwrap();
+    checkpoint::Shelf::new(s.folders.checkpoints())
+        .take(checkpoint::Take {
+            session: &session,
+            agent: Agent::ClaudeCode,
+            item: None,
+            mode: rules::checkpoint::CheckpointMode::Code,
+            now: T0,
+            folder: &work,
+            transcript_path: None,
+            hook_prompts: vec![],
+            redactor: &checkpoint::redact::Redactor::new(),
+            plan: None,
+        })
+        .unwrap();
+    let (status, body) = s.ask("local_session_workspace", &[&session], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["changed"],
+        json!([
+            {"path": "docs/a note.md", "at": T0.0 + 10, "added": 1, "removed": 0},
+            {"path": "src/login.rs", "at": T0.0 + 10, "added": 2, "removed": 1},
+            {"path": "logo.png"}
+        ])
+    );
+    assert_eq!(body["counted_at"], T0.0);
+}
+
+/// A join to another team is refused in plain words, the same team again answers as the first
+/// time, and a share the team refused is said on the repository and on the project until the
+/// next share.
+#[test]
+fn a_join_to_another_team_is_refused_and_a_refused_share_is_said() {
+    let s = Setup::new();
+    let (status, body) = s.ask(
+        "local_repository_join",
+        &[&s.repository],
+        Some(json!({"team": "t1", "share_project": true})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["repository"]["home"], "joining");
+    assert!(body.get("refused").is_none(), "{body}");
+    let (status, again) = s.ask(
+        "local_repository_join",
+        &[&s.repository],
+        Some(json!({"team": "t1", "share_project": true})),
+    );
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["repository"]["home"], "joining");
+    let (status, other) = s.ask(
+        "local_repository_join",
+        &[&s.repository],
+        Some(json!({"team": "t2", "share_project": true})),
+    );
+    assert_eq!(status, 409, "{other}");
+    assert_eq!(other["error"]["code"], "wrong_state");
+    assert!(
+        other["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("This repository is joining another team."),
+        "{other}"
+    );
+
+    // The team refuses the project's share.
+    s.local.with(|st, _| {
+        st.project_share_refused(
+            &s.project,
+            &rules::Refusal::with_message(
+                rules::Code::NameTaken,
+                "Another project of this team has that name.",
+            ),
+        )
+        .unwrap()
+    });
+    let (status, body) = s.ask("local_projects", &[], None);
+    assert_eq!(status, 200, "{body}");
+    let p = &body["projects"][0];
+    assert_eq!(p["home"], "machine");
+    assert_eq!(
+        p["share_refused"]["message"],
+        "Another project of this team has that name."
+    );
+    // The repository's join still waits; its row says why the project wasn't shared.
+    let (status, list) = s.ask("local_repositories", &[], None);
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list["repositories"][0]["repository"]["home"], "joining");
+    assert_eq!(
+        list["repositories"][0]["refused"]["message"],
+        "Another project of this team has that name."
+    );
+    s.local.with(|st, now| {
+        let join = st
+            .pending(&s.repository, 10, now)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.kind == store::OutboxKind::Join)
+            .unwrap();
+        let answer = serde_json::to_string(&api::ErrorBody::from_refusal(
+            &rules::Refusal::with_message(rules::Code::NotAllowed, "Only an owner adds it."),
+            None,
+        ))
+        .unwrap();
+        st.settle(
+            join.seq,
+            rules::repository::UploadState::Refused,
+            Some(&answer),
+            now,
+        )
+        .unwrap();
+    });
+    let (_, list) = s.ask("local_repositories", &[], None);
+    assert_eq!(list["repositories"][0]["repository"]["home"], "machine");
+    assert_eq!(
+        list["repositories"][0]["refused"]["message"],
+        "Only an owner adds it."
+    );
+    let (_, body) = s.ask("local_projects", &[], None);
+    assert_eq!(
+        body["projects"][0]["repository_details"][0]["refused"]["message"],
+        "Only an owner adds it."
+    );
+    // A new share starts afresh.
+    let (status, body) = s.ask(
+        "local_repository_join",
+        &[&s.repository],
+        Some(json!({"team": "t1", "share_project": true})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.get("refused").is_none(), "{body}");
+    let (_, body) = s.ask("local_projects", &[], None);
+    assert!(body["projects"][0].get("share_refused").is_none(), "{body}");
 }

@@ -152,6 +152,13 @@ pub fn record(ev: &Event, repo: &Repo, paths: &[String], carries: bool) -> Optio
                 };
             }
         }
+        HookEvent::TurnDone => {
+            // The nudge to save plan-like Markdown as a project file, said at the next event
+            // that carries text (`super::nudge`).
+            let _ = std::panic::catch_unwind(|| {
+                super::nudge::at_turn_end(&folders, &session.id, &repo.root, now)
+            });
+        }
         _ => {}
     }
     let then = (missed.is_some() || checkpoints::due_at(&folders, ev.event, &session.id, now))
@@ -223,7 +230,16 @@ pub fn store_event(
         transcript_path: ev.transcript.as_ref().map(|t| t.text.clone()),
         prompt: ev.prompt.clone(),
         folder: Some(repo.root.to_string_lossy().into_owned()),
+        limit_resets_at: limit_resets_at(ev, now, platform::utc_offset_minutes(now.0).ok()),
     }
+}
+
+/// When the usage limit of a failed turn resets, from the words the adapter kept, read in this
+/// machine's time zone (`offset`: its offset from UTC now, `None` when the system didn't say).
+/// Only the time goes on; the words stop here.
+fn limit_resets_at(ev: &Event, now: Millis, offset: Option<i32>) -> Option<i64> {
+    let words = ev.limit_phrase.as_deref()?;
+    rules::stop::reset_at(words, now, offset?).map(|at| at.0)
 }
 
 /// The tool's answer from the store's: before an edit, the verdict with its reason; at any other
@@ -473,6 +489,30 @@ pub(crate) mod takeover {
 mod tests {
     use super::*;
 
+    /// The recorded Grok Build limit ("Try again in 3 hours") and a clock time read in this
+    /// machine's zone; only the time goes on to the store.
+    #[test]
+    fn a_limits_words_become_its_reset_time() {
+        let now = Millis(1_797_440_400_000);
+        let s = testkit::hooks::sample("grok/stop-failure");
+        let flag = Agent::parse(&s.agent_flag).unwrap();
+        let adapters::Parsed::Event(mut ev) =
+            adapters::parse(flag, &s.event_arg, &s.input, adapters::Env(&s.env))
+        else {
+            panic!("an event")
+        };
+        assert_eq!(
+            limit_resets_at(&ev, now, Some(60)),
+            Some(now.0 + 3 * 3_600_000)
+        );
+        // A clock time needs the machine's offset: none without it.
+        ev.limit_phrase = Some("resets 7pm".into());
+        assert_eq!(limit_resets_at(&ev, now, None), None);
+        assert_eq!(limit_resets_at(&ev, now, Some(60)), Some(now.0 + 3_600_000));
+        ev.limit_phrase = None;
+        assert_eq!(limit_resets_at(&ev, now, Some(60)), None);
+    }
+
     #[test]
     fn warnings_and_refusals_answer_the_edit_and_other_text_goes_to_context() {
         let r = reply_of(
@@ -649,6 +689,27 @@ mod tests {
                 store::EventOutcome::Repeated
             ]
         );
+    }
+
+    /// A stop hook can send the agent back to work, so one turn stops twice: the second stop
+    /// counts too, and the session doesn't stay "working".
+    #[test]
+    fn the_second_stop_of_one_turn_counts() {
+        let mut store = store::Store::open_in_memory().unwrap();
+        let mut seq = T0;
+        let mut last = None;
+        for n in [
+            "claude-code/session-start",
+            "claude-code/user-prompt-submit",
+            "claude-code/stop",
+            "claude-code/pre-tool-use-edit",
+            "claude-code/stop",
+        ] {
+            let a = apply(&mut store, n, Some("one"), &mut seq);
+            assert_eq!(a.outcome, store::EventOutcome::Applied, "{n}");
+            last = a.session;
+        }
+        assert_eq!(last.unwrap().state, rules::session::SessionState::Idle);
     }
 
     /// Every tool's saved events, in the order a session sends them, make one session each.

@@ -75,6 +75,7 @@ impl Setup {
             transcript_path: None,
             prompt: None,
             folder: Some(format!("/work/{repository}")),
+            limit_resets_at: None,
         };
         let answer = self
             .local

@@ -62,7 +62,8 @@ fn need(n: &NeedProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElem
             parts::primary(
                 SharedString::from(format!("share-{}", n.id)),
                 label.clone(),
-                Action::ShareProject(n.project.clone(), team.clone()),
+                // Held for the undo, as on Sessions.
+                Action::HoldShare(n.project.clone(), team.clone()),
                 on_action,
             )
             .loading(n.busy)
@@ -1628,7 +1629,7 @@ fn repo_detail_row(
                         }))
                     })
                     .when(enabled && !is_team_repo && !available_teams.is_empty(), |row| {
-                        row.children(available_teams.iter().take(2).map(|(tid, tname)| {
+                        row.children(available_teams.iter().map(|(tid, tname)| {
                             parts::ghost(
                                 SharedString::from(format!("join-repo-{}-to-{tid}", r.id)),
                                 format!("Share with {tname}"),
@@ -1657,6 +1658,29 @@ fn repo_detail_row(
                         ))
                     }),
             )
+        })
+        .when_some(r.moving.clone(), |el, line| {
+            el.child(div().pl(px(44.)).child(crate::settings::moving_line(
+                &format!("repo-moving-{}", r.id),
+                &line,
+                pal,
+            )))
+        })
+        .when_some(r.refused.clone(), |el, why| {
+            el.child(div().pl(px(44.)).child(parts::banner(
+                &format!("repo-refused-{}", r.id),
+                &why,
+                Tone::Stop,
+                pal,
+            )))
+        })
+        .when_some(r.cloud_ended.clone(), |el, why| {
+            el.child(div().pl(px(44.)).child(parts::banner(
+                &format!("repo-cloud-ended-{}", r.id),
+                &why,
+                Tone::Warn,
+                pal,
+            )))
         })
         .into_any_element()
 }
@@ -2474,6 +2498,9 @@ pub fn render_files(
                     .min_h_0()
                     .child(opened(o, pal, slots, &on_action)),
             )
+            .when_some(props.undo.as_ref(), |el, u| {
+                el.child(crate::now::undo_line(u, pal, &on_action))
+            })
             .into_any_element();
     }
 
@@ -2585,6 +2612,14 @@ pub fn render_files(
                 .child(parts::title("Projects", pal))
                 .child(div().flex_1())
                 .children(parts::look_line(&props.look, pal))
+                .when_some(props.move_button.clone(), |el, label| {
+                    el.child(parts::plain(
+                        "projects-move-to-team",
+                        label,
+                        Action::OpenMoveList,
+                        &on_action,
+                    ))
+                })
                 .child(parts::primary(
                     "projects-new-project",
                     "+ New project",
@@ -2614,5 +2649,8 @@ pub fn render_files(
                         .child(content),
                 ),
         )
+        .when_some(props.undo.as_ref(), |el, u| {
+            el.child(crate::now::undo_line(u, pal, &on_action))
+        })
         .into_any_element()
 }

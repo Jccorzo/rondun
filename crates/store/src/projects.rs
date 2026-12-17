@@ -35,6 +35,9 @@ pub struct ProjectRow {
     pub last_sync_at: Option<Millis>,
     /// Why sending stopped for the whole project: the refusal, as `{"code","message"}`.
     pub stopped: Option<serde_json::Value>,
+    /// Why the team refused the last share, as `{"code","message"}`, while the project is on
+    /// this machine only again. Cleared by the next share.
+    pub share_refused: Option<serde_json::Value>,
 }
 
 /// A shortcut of a repository of this machine, with its status read now.
@@ -52,10 +55,11 @@ pub struct ShortcutRow {
     pub status: ShortcutStatus,
 }
 
-pub(crate) const COLUMNS: &str = "id, name, home, team_id, follow, read_only, folder, folder_state, cursor, last_scan_at, last_sync_at, stopped";
+pub(crate) const COLUMNS: &str = "id, name, home, team_id, follow, read_only, folder, folder_state, cursor, last_scan_at, last_sync_at, stopped, share_refused";
 
 fn from_row(r: &Row<'_>) -> Result<ProjectRow> {
     let stopped: Option<String> = r.get(11)?;
+    let share_refused: Option<String> = r.get(12)?;
     Ok(ProjectRow {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -69,6 +73,9 @@ fn from_row(r: &Row<'_>) -> Result<ProjectRow> {
         last_scan_at: r.get::<_, Option<i64>>(9)?.map(Millis),
         last_sync_at: r.get::<_, Option<i64>>(10)?.map(Millis),
         stopped: stopped.map(|s| serde_json::from_str(&s)).transpose()?,
+        share_refused: share_refused
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?,
     })
 }
 
@@ -174,6 +181,25 @@ fn rename_project(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
         "UPDATE project_files SET project_id = ?2 WHERE project_id = ?1",
         params![from, to],
     )?;
+    tx.execute(
+        "UPDATE session_project_access SET project_id = ?2 WHERE project_id = ?1",
+        params![from, to],
+    )?;
+    move_shortcuts(tx, from, to)
+}
+
+/// Shortcuts that show `from` show `to` instead. One that would be the second active shortcut
+/// of a repository to the same folder of `to` goes: the repository already has it.
+fn move_shortcuts(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE OR IGNORE project_shortcuts SET source_project_id = ?2
+         WHERE source_project_id = ?1",
+        params![from, to],
+    )?;
+    tx.execute(
+        "DELETE FROM project_shortcuts WHERE source_project_id = ?1",
+        [from],
+    )?;
     Ok(())
 }
 
@@ -206,6 +232,19 @@ fn merge_into(tx: &Transaction<'_>, from: &str, to: &str) -> Result<()> {
     tx.execute(
         "UPDATE project_repositories SET project_id = ?2 WHERE project_id = ?1",
         params![from, to],
+    )?;
+    // What sessions read and wrote moves too. A row `to` already has stays as it is, and the
+    // delete below takes the one left on `from`.
+    tx.execute(
+        "UPDATE OR IGNORE session_project_access SET project_id = ?2 WHERE project_id = ?1",
+        params![from, to],
+    )?;
+    move_shortcuts(tx, from, to)?;
+    // A shortcut shows another project, never the repository's own.
+    tx.execute(
+        "DELETE FROM project_shortcuts WHERE source_project_id = ?1 AND repository_id IN
+           (SELECT repository_id FROM project_repositories WHERE project_id = ?1)",
+        [to],
     )?;
     tx.execute("DELETE FROM projects WHERE id = ?1", [from])?;
     Ok(())
@@ -248,11 +287,19 @@ fn home_move(
     if mv == ProjectHomeMove::LeftCleared {
         crate::project_files::left_cleared(tx, id)?;
     }
+    // A share starts afresh: the last refusal is no longer the news.
     let changed = tx.execute(
         "UPDATE projects SET home = ?3, team_id = ?4,
-           cursor = CASE WHEN ?3 = 'machine' THEN 0 ELSE cursor END
+           cursor = CASE WHEN ?3 = 'machine' THEN 0 ELSE cursor END,
+           share_refused = CASE WHEN ?5 THEN NULL ELSE share_refused END
          WHERE id = ?1 AND home = ?2",
-        params![id, p.home.as_str(), to.as_str(), team_id],
+        params![
+            id,
+            p.home.as_str(),
+            to.as_str(),
+            team_id,
+            mv == ProjectHomeMove::Share
+        ],
     )?;
     if changed == 0 {
         return Err(Refusal::new(Code::Stale).into());
@@ -445,6 +492,44 @@ impl Store {
         team: Option<&str>,
     ) -> Result<ProjectRow> {
         self.write(Millis::ZERO, |tx| home_move(tx, id, mv, team))
+    }
+
+    /// The team refused the share of a project that is joining it: `joining → machine`
+    /// (`JoinRefused`, `WHERE home = 'joining'`) and the refusal kept, in one write, so the
+    /// place that offered the share can say why. Repeating it changes nothing.
+    pub fn project_share_refused(&mut self, id: &str, refusal: &Refusal) -> Result<ProjectRow> {
+        let kept = serde_json::json!({
+            "code": refusal.code.as_str(),
+            "message": refusal.message,
+        });
+        self.write(Millis::ZERO, |tx| {
+            let p = get(tx, id)?;
+            if p.home != Home::Joining {
+                return Ok(p);
+            }
+            home_move(tx, id, ProjectHomeMove::JoinRefused, None)?;
+            tx.execute(
+                "UPDATE projects SET share_refused = ?2 WHERE id = ?1 AND home = 'machine'",
+                params![id, kept.to_string()],
+            )?;
+            get(tx, id)
+        })
+    }
+
+    /// Keeps why the share of a project of this machine was refused before it started (the
+    /// core said no at once): the same place as the team's refusal.
+    pub fn keep_share_refusal(&mut self, id: &str, refusal: &Refusal) -> Result<()> {
+        let kept = serde_json::json!({
+            "code": refusal.code.as_str(),
+            "message": refusal.message,
+        });
+        self.write(Millis::ZERO, |tx| {
+            tx.execute(
+                "UPDATE projects SET share_refused = ?2 WHERE id = ?1 AND home = 'machine'",
+                params![id, kept.to_string()],
+            )?;
+            Ok(())
+        })
     }
 
     /// Moves the files of project `from` into `to`, keeping their history, and deletes `from`.
@@ -755,7 +840,7 @@ pub(crate) fn save_shortcuts(
     repository: &str,
     all: &[api::project::ShortcutView],
 ) -> Result<()> {
-    let mut keep = Vec::new();
+    let mut listed = Vec::new();
     for s in all {
         let status = s.status.known().ok_or_else(|| {
             StoreError::Refused(Refusal::with_message(
@@ -766,6 +851,29 @@ pub(crate) fn save_shortcuts(
                 ),
             ))
         })?;
+        listed.push((s, status));
+    }
+    // What the list no longer has goes first, then the removed ones, then the rest: a shortcut
+    // made again has a new id and the same repository, project and folder as the one it
+    // replaces, and only one of them may be active at a time.
+    // A removed one stays, so a later stale answer that still lists it can't make it again.
+    let ids: Vec<String> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id FROM project_shortcuts WHERE repository_id = ?1 AND state <> ?2",
+        )?;
+        stmt.query_map(params![repository, ShortcutState::Removed.as_str()], |r| {
+            r.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    for id in ids
+        .iter()
+        .filter(|id| !listed.iter().any(|(s, _)| s.id.as_str() == id.as_str()))
+    {
+        tx.execute("DELETE FROM project_shortcuts WHERE id = ?1", [id])?;
+    }
+    listed.sort_by_key(|(_, status)| *status != ShortcutStatus::Removed);
+    for (s, status) in listed {
         let state = if status == ShortcutStatus::Removed {
             ShortcutState::Removed
         } else {
@@ -794,19 +902,6 @@ pub(crate) fn save_shortcuts(
                 ShortcutState::Removed.as_str(),
             ],
         )?;
-        keep.push(s.id.as_str().to_owned());
-    }
-    // A removed one stays, so a later stale answer that still lists it can't make it again.
-    let mut stmt = tx.prepare_cached(
-        "SELECT id FROM project_shortcuts WHERE repository_id = ?1 AND state <> ?2",
-    )?;
-    let ids: Vec<String> = stmt
-        .query_map(params![repository, ShortcutState::Removed.as_str()], |r| {
-            r.get(0)
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    for id in ids.iter().filter(|id| !keep.contains(id)) {
-        tx.execute("DELETE FROM project_shortcuts WHERE id = ?1", [id])?;
     }
     Ok(())
 }
@@ -858,6 +953,116 @@ mod tests {
         assert_eq!(s.project_repositories("p-mine").unwrap(), vec![r.id]);
     }
 
+    fn other_repo(s: &mut crate::Store, name: &str) -> crate::RepositoryRow {
+        s.ensure_repository(
+            &crate::RepositorySpec {
+                root_key: format!("path:/work/{name}"),
+                name: name.into(),
+            },
+            T0,
+        )
+        .unwrap()
+    }
+
+    /// A project takes the team's id when it joins. The files a session read name the project
+    /// too, with a foreign key: left on the old id, the commit failed and the project stayed
+    /// `joining`. A shortcut that shows the project names it as well.
+    #[test]
+    fn a_project_that_takes_another_id_keeps_what_sessions_read_and_its_shortcuts() {
+        use crate::sessions::tests::event;
+        use rules::session::HookEvent;
+        let mut s = store();
+        let r = repo(&mut s);
+        let mine = s.ensure_project(&r.id, &folder, "p-mine", T0).unwrap();
+        let session = s
+            .apply_event(&event(HookEvent::Start, 1), T0)
+            .unwrap()
+            .session
+            .unwrap();
+        s.record_session_access(&session.id, &mine.id, "a.md", "read", "tool", T0)
+            .unwrap();
+        let web = other_repo(&mut s, "web");
+        s.put_shortcut("sc-1", &web.id, &mine.id, "design/")
+            .unwrap();
+
+        // No project has the team's id yet: this one takes it.
+        s.adopt_project(&mine.id, "p-team").unwrap();
+        let read = s.session_access(&session.id).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(
+            (read[0].project_id.as_str(), read[0].path.as_str()),
+            ("p-team", "a.md")
+        );
+        assert_eq!(s.shortcuts(&web.id).unwrap()[0].source_project_id, "p-team");
+
+        // A project with the next id is already here: this one goes into it.
+        s.create_project("p-next", "next", "next").unwrap();
+        s.record_session_access(&session.id, "p-next", "a.md", "read", "tool", T0)
+            .unwrap();
+        s.record_session_access(&session.id, "p-team", "b.md", "write", "tool", T0)
+            .unwrap();
+        s.adopt_project("p-team", "p-next").unwrap();
+        let mut read: Vec<(String, String)> = s
+            .session_access(&session.id)
+            .unwrap()
+            .into_iter()
+            .map(|a| (a.project_id, a.path))
+            .collect();
+        read.sort();
+        assert_eq!(
+            read,
+            [
+                ("p-next".to_owned(), "a.md".to_owned()),
+                ("p-next".to_owned(), "b.md".to_owned())
+            ]
+        );
+        assert_eq!(s.shortcuts(&web.id).unwrap()[0].source_project_id, "p-next");
+    }
+
+    /// The team's list of shortcuts replaces this machine's copy. One made again has a new id
+    /// and the same repository, project and folder as the one it replaces: the old one goes
+    /// first, or the index that allows one active shortcut of a kind refuses the new one.
+    #[test]
+    fn a_shortcut_made_again_under_a_new_id_replaces_the_old_one() {
+        use rules::project::ShortcutStatus;
+        let mut s = store();
+        let r = repo(&mut s);
+        let shortcut = |id: &str, status| {
+            let mut v = api::examples::shortcut(status);
+            v.id = api::common::ShortcutId::new(id);
+            v
+        };
+        s.save_shortcuts(&r.id, &[shortcut("sc-old", ShortcutStatus::Active)])
+            .unwrap();
+        // The old one is gone from the list.
+        s.save_shortcuts(&r.id, &[shortcut("sc-new", ShortcutStatus::Active)])
+            .unwrap();
+        let ids: Vec<String> = s
+            .shortcuts(&r.id)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect();
+        assert_eq!(ids, ["sc-new"]);
+        // The old one is still listed, as removed, after the new one.
+        s.save_shortcuts(
+            &r.id,
+            &[
+                shortcut("sc-newer", ShortcutStatus::Active),
+                shortcut("sc-new", ShortcutStatus::Removed),
+            ],
+        )
+        .unwrap();
+        let active: Vec<String> = s
+            .shortcuts(&r.id)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.status == ShortcutStatus::Active)
+            .map(|x| x.id)
+            .collect();
+        assert_eq!(active, ["sc-newer"]);
+    }
+
     #[test]
     fn detach_unlinks_local_repo_without_deleting_project() {
         let mut s = store();
@@ -881,5 +1086,33 @@ mod tests {
         assert!(s.project_of(&r.id).unwrap().is_none());
         // The repository itself stays tracked on this computer.
         assert!(s.repository(&r.id, T0).is_ok());
+    }
+    /// The team refused a share: the project is this machine's again and keeps why, until the
+    /// next share.
+    #[test]
+    fn a_refused_share_is_kept_until_the_next_share() {
+        use rules::project::ProjectHomeMove;
+        use rules::{Code, Refusal};
+        let mut s = store();
+        s.create_project("p1", "plans", "plans").unwrap();
+        s.project_home("p1", ProjectHomeMove::Share, Some("t1"))
+            .unwrap();
+        let why = Refusal::with_message(Code::NameTaken, "Another project has that name.");
+        let p = s.project_share_refused("p1", &why).unwrap();
+        assert_eq!(p.home, Home::Machine);
+        assert_eq!(p.team_id, None);
+        assert_eq!(
+            p.share_refused,
+            Some(
+                serde_json::json!({"code": "name_taken", "message": "Another project has that name."})
+            )
+        );
+        // Again: nothing changes.
+        assert_eq!(s.project_share_refused("p1", &why).unwrap(), p);
+        let p = s
+            .project_home("p1", ProjectHomeMove::Share, Some("t2"))
+            .unwrap();
+        assert_eq!(p.home, Home::Joining);
+        assert_eq!(p.share_refused, None);
     }
 }

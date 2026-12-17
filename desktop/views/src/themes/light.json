@@ -2,8 +2,9 @@
   "name": "rondun light",
   "mode": "light",
   "flow": {
-    "canvas": "#ffffff",
-    "panel": "#f5f6f8",
+    "canvas": "#fafafa",
+    "panel": "#f4f4f5",
+    "card": "#ffffff",
     "connector": "#e5e8ee",
     "text": "#11141a",
     "text_dim": "#58606d",
@@ -28,5 +29,5 @@
     "line_strong": "#cbd1dc", "text_quiet": "#58606d", "text_faint": "#858d9b",
     "lane_h": 12, "lane_gap": 2
   },
-  "shell": { "radius": 9, "radius_control": 6, "radius_mark": 2, "gap": 4, "inset": 16 }
+  "shell": { "radius": 9, "radius_card": 16, "radius_control": 6, "radius_mark": 2, "gap": 4, "inset": 16 }
 }

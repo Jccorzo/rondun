@@ -13,6 +13,12 @@ pub struct ErrorBody {
     pub error: ErrorDetail,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<Current>,
+    /// For a move refused because the target team has the repository already (`wrong_state`,
+    /// `rules::moves::move_check`): the team's own repository, so the person can switch to it.
+    /// A field of its own, not a `current`, because a client that doesn't know a `current`
+    /// can't read the body at all; one that doesn't know this field skips it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_copy: Option<Box<crate::views::TeamCopy>>,
 }
 
 /// The code and its sentence.
@@ -63,6 +69,7 @@ impl ErrorBody {
                 message: r.message.clone(),
             },
             current,
+            team_copy: None,
         }
     }
 

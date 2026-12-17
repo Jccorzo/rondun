@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use desktop_model::app::{Ask, Section};
 use desktop_model::clock::Offset;
-use desktop_model::props::{ScreenProps, ShellProps};
+use desktop_model::props::{Action, ScreenProps, ShellProps};
 use desktop_model::{AppModel, Msg, Out};
 use rules::Millis;
 use rules::session::{Agent, PauseReason};
@@ -27,6 +27,8 @@ pub struct Scene {
     pub now: Millis,
     /// What `rondun account --json` answers.
     pub account: api::local::AccountAnswer,
+    /// Drawn in a wide window, where the selected session shows beside the list.
+    pub wide: bool,
 }
 
 /// This computer's projects and their files, as the core's socket routes answer them.
@@ -39,6 +41,24 @@ pub struct FakeFiles {
     pub repositories: Option<Vec<Value>>,
     /// Optional override for `POST /v0/local/continue/start` `(status, body)`.
     pub continue_start: Option<(u16, Value)>,
+    /// What `GET /v0/local/plans` lists.
+    pub plans: Vec<Value>,
+    /// Sessions on the boards that are a teammate's: `(session, the person's name)`.
+    pub people: Vec<(String, String)>,
+    /// Items on the boards the person may not take over (the server refuses `take_over`).
+    pub no_take_over: Vec<String>,
+    /// The cards put aside, as the core keeps them.
+    pub asides: Vec<Value>,
+    /// The repository files a session changed, as the workspace answer lists them, and when
+    /// the checkpoint their counts come from was saved.
+    pub changed: Vec<Value>,
+    pub counted_at: Option<i64>,
+    /// Sessions on the boards whose usage limit resets at a time: `(session, time)`.
+    pub limit_resets: Vec<(String, i64)>,
+    /// Where new repositories go, as `GET /v0/local/settings` answers it.
+    pub new_repositories: Option<&'static str>,
+    /// What `POST /v0/local/repositories/join-all` answers.
+    pub join_all: Option<Value>,
 }
 
 /// The project folder's path in the scenes.
@@ -160,20 +180,42 @@ impl FakeFiles {
         {
             return Some((200, json!({"server_time": now, "repositories": repos})));
         }
+        // A repository of the list that the fake core has no board for: an empty board.
+        if method == api::Method::Get
+            && let Some(repos) = &self.repositories
+            && let Some(rest) = path.strip_prefix("/v0/teams/")
+            && let [_, "repositories", id, "board"] = rest.split('/').collect::<Vec<_>>()[..]
+            && id != REPO
+            && let Some(r) = repos.iter().find(|r| r["repository"]["id"] == id)
+        {
+            let mut b = testkit::example("board");
+            for list in ["items", "notes", "questions", "sessions"] {
+                b[list] = json!([]);
+            }
+            b["repository"] = r["repository"].clone();
+            return Some((200, b));
+        }
         if method == api::Method::Get && path == "/v0/local/stops" {
             return Some((200, json!({"server_time": now, "stops": []})));
         }
         if method == api::Method::Get && path == "/v0/local/settings" {
-            return Some((
-                200,
-                json!({
-                    "version": 1,
-                    "continue_with": "ask",
-                    "team_features": "off",
-                    "share_counts": "off",
-                    "pilot_phase": "none"
-                }),
-            ));
+            let mut settings = json!({
+                "version": 1,
+                "continue_with": "ask",
+                "team_features": "off",
+                "share_counts": "off",
+                "pilot_phase": "none"
+            });
+            if let Some(n) = self.new_repositories {
+                settings["new_repositories"] = n.into();
+            }
+            return Some((200, settings));
+        }
+        if method == api::Method::Post
+            && path == "/v0/local/repositories/join-all"
+            && let Some(answer) = &self.join_all
+        {
+            return Some((200, answer.clone()));
         }
         if method == api::Method::Post && path == "/v0/local/continue/start" {
             if let Some(ans) = &self.continue_start {
@@ -188,11 +230,28 @@ impl FakeFiles {
                 }),
             ));
         }
+        if method == api::Method::Get && path == "/v0/local/plans" {
+            return Some((200, json!({"server_time": now, "plans": self.plans})));
+        }
+        if method == api::Method::Post
+            && let Some(which) = path.strip_prefix("/v0/local/cards/")
+        {
+            let b = body.cloned().unwrap_or_default();
+            self.asides
+                .retain(|a| !(a["card"] == b["card"] && a["subject"] == b["subject"]));
+            if which == "aside" {
+                let mut a = b.clone();
+                a["at"] = now.into();
+                self.asides.push(a);
+            }
+            return Some((200, json!({"server_time": now, "asides": self.asides})));
+        }
         if method == api::Method::Get && path == "/v0/local/sessions/summary" {
             return Some((
                 200,
                 json!({
                     "server_time": now,
+                    "asides": self.asides,
                     "sessions": [{
                         "session": STOPPED,
                         "plan": {
@@ -265,7 +324,9 @@ impl FakeFiles {
                             "activity": [
                                 {"project": {"id": PROJECT, "name": "shop"}, "path": "notes/rollout.md", "access": "write", "source": "MCP write", "at": now - 180_000},
                                 {"project": {"id": "9a0e0000-0000-4000-8000-000000000002", "name": "brand"}, "path": "design/tokens.md", "access": "read", "source": "Shortcut read", "at": now - 420_000}
-                            ]
+                            ],
+                            "changed": self.changed,
+                            "counted_at": self.counted_at
                         }),
                     ));
                 }
@@ -360,6 +421,7 @@ impl Scene {
             model: AppModel::new(Offset(0)),
             now,
             account: api::local::AccountAnswer::SignedOut,
+            wide: false,
         };
         s.send(Msg::Connected {
             core_version: "0.1.0".into(),
@@ -372,7 +434,19 @@ impl Scene {
 
     /// Sends a message and answers every request it leads to, as the core would.
     pub fn send(&mut self, msg: Msg) {
-        let mut queue = self.model.update(msg);
+        let queue = self.model.update(msg);
+        self.run(queue);
+    }
+
+    /// Reads this computer's sign-in again: `account` is what the command answers.
+    pub fn read_account(&mut self) {
+        let mut out = Vec::new();
+        self.model.read_account(&mut out);
+        self.run(out);
+    }
+
+    /// Answers every request in `queue`, and those their answers lead to.
+    fn run(&mut self, mut queue: Vec<Out>) {
         while let Some(out) = queue.pop() {
             // The command's answers: reads and sign-outs are answered at once; a sign-in waits.
             if let Out::ReadAccount { generation } | Out::SignOut { generation } = out {
@@ -395,7 +469,7 @@ impl Scene {
                     .lock()
                     .unwrap()
                     .answer(method, &path, body.as_ref());
-                let (status, body) = files.unwrap_or_else(|| {
+                let (status, mut body) = files.unwrap_or_else(|| {
                     self.core.answer(&api::socket::SocketRequest {
                         id,
                         method,
@@ -403,6 +477,38 @@ impl Scene {
                         body,
                     })
                 });
+                // A board's sessions that are a teammate's carry that person.
+                if let Some(sessions) = body.get_mut("sessions").and_then(Value::as_array_mut) {
+                    let people = self.files.lock().unwrap().people.clone();
+                    let limits = self.files.lock().unwrap().limit_resets.clone();
+                    for v in sessions {
+                        if let Some((_, at)) = limits.iter().find(|(id, _)| v["id"] == **id) {
+                            v["limit_resets_at"] = (*at).into();
+                        }
+                        if let Some((_, name)) = people.iter().find(|(id, _)| v["id"] == **id) {
+                            v["person"] = json!({
+                                "id": format!("0be50000-0000-4000-8000-{:012}", name.len()),
+                                "name": name
+                            });
+                        }
+                    }
+                }
+                // Items the person may not take over.
+                if let Some(items) = body.get_mut("items").and_then(Value::as_array_mut) {
+                    let refused = self.files.lock().unwrap().no_take_over.clone();
+                    for i in items {
+                        if refused.iter().any(|id| i["id"] == **id)
+                            && let Some(actions) = i["actions"].as_array_mut()
+                        {
+                            for a in actions {
+                                if a["action"] == "take_over" {
+                                    a["allowed"] = false.into();
+                                    a["reason"] = "Ben's lease runs for 11 more minutes.".into();
+                                }
+                            }
+                        }
+                    }
+                }
                 queue.extend(self.model.update(Msg::Answer {
                     id,
                     status,
@@ -423,6 +529,18 @@ impl Scene {
         });
     }
 
+    /// The window's size: the app's first size, or a wide one.
+    pub fn size(&self) -> (f32, f32) {
+        if self.wide {
+            (1320., 860.)
+        } else {
+            (
+                desktop_views::brand::WINDOW_W,
+                desktop_views::brand::WINDOW_H,
+            )
+        }
+    }
+
     pub fn props(&self) -> (ShellProps, ScreenProps) {
         (self.model.shell_props(), self.model.screen_props(self.now))
     }
@@ -437,6 +555,10 @@ pub fn welcome() -> Scene {
 pub fn tools_found() -> Scene {
     let mut s = welcome();
     let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Tools,
+        now,
+    });
     s.send(Msg::LookForTools { now });
     s
 }
@@ -454,6 +576,10 @@ pub fn tools_all_found() -> Scene {
     }
     let mut s = s;
     let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Tools,
+        now,
+    });
     s.send(Msg::LookForTools { now });
     s
 }
@@ -575,10 +701,337 @@ pub fn now() -> Scene {
     Scene::new(FakeCore::demo(api::examples::NOW))
 }
 
-/// Now ordered by project.
-pub fn now_by_project() -> Scene {
+/// Sessions in a team: Ana's own, Ben's and Chloe's, with their badges and names.
+pub fn now_team() -> Scene {
     let mut s = now();
-    s.send(Msg::SetOrder(desktop_model::now::Order::ByProject));
+    s.account = ana_signed_in();
+    let id = |n: u32| format!("5e55a1c0-0000-4000-8000-0000000000a{n}");
+    s.files.lock().unwrap().people = vec![
+        (id(2), "Ben".into()),
+        (id(3), "Ben".into()),
+        (id(5), "Chloe".into()),
+    ];
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::SetSettingsTab {
+        tab: desktop_model::app::SettingsTab::Account,
+        now,
+    });
+    s.feed(api::feed::FeedKind::Session, &id(2));
+    s.send(Msg::Show {
+        section: Section::Now,
+        now,
+    });
+    s
+}
+
+/// Their turn, with its pill on: Chloe's session waits for Chloe, and Ben's stopped one is
+/// not Ana's to take over.
+pub fn now_their_turn() -> Scene {
+    let mut s = now_team();
+    let ben = "5e55a1c0-0000-4000-8000-0000000000a3";
+    s.files
+        .lock()
+        .unwrap()
+        .no_take_over
+        .push("17e40000-0000-4000-8000-0000000000b3".into());
+    s.core
+        .set_word(ben, SessionWord::Stopped, Some(PauseReason::RateLimit));
+    s.feed(api::feed::FeedKind::Session, ben);
+    s.send(Msg::SetSessionsFilter(
+        desktop_model::now::Filter::TheirTurn,
+    ));
+    s
+}
+
+/// Sessions filtered to Ben's, from his name under "Agents now".
+pub fn now_person() -> Scene {
+    let mut s = now_team();
+    s.send(Msg::FilterPerson(Some(
+        desktop_model::now::Whose::Teammate("Ben".into()),
+    )));
+    s
+}
+
+/// Sessions with the Working pill on.
+pub fn now_pill() -> Scene {
+    let mut s = now();
+    s.send(Msg::SetSessionsFilter(desktop_model::now::Filter::Working));
+    s
+}
+
+/// Every kind of card: my stopped session, a teammate's to take over, a plan to approve, a
+/// file kept in two versions (the copy made on this computer: Keep mine, Keep theirs, Keep
+/// both) and an offer to share a project.
+pub fn now_cards() -> Scene {
+    now_cards_with(true)
+}
+
+/// [`now_cards`] with the copy made on another computer: Use the copy, Keep the file, Keep
+/// both.
+pub fn now_two_versions_plain() -> Scene {
+    let mut s = now_cards_with(false);
+    s.wide = true;
+    select_two_versions(&mut s);
+    s
+}
+
+/// [`now_cards`] after Keep mine: the card leaves at once, and the answer waits for the time to
+/// undo it ("Keeping your version of notes/rollout.md · Undo").
+pub fn now_keeping() -> Scene {
+    let mut s = now_cards();
+    press(&mut s, "Keep mine");
+    s
+}
+
+fn now_cards_with(made_here: bool) -> Scene {
+    let mut s = now_team();
+    let mut conflict = project("ok");
+    conflict["counts"]["conflicts"] = 1.into();
+    // In Ana's own team, which her sign-in has: the answers may be given.
+    conflict["team"] = "7ea40000-0000-4000-8000-000000000001".into();
+    let mut files = synced_files();
+    files[0]["word"] = "conflict".into();
+    let mut copy = file(20, "", "synced", 1);
+    copy["path"] = rules::project_file::conflict_path(
+        "notes/rollout.md",
+        &machine_name(),
+        Millis(copy["changed_at"].as_i64().unwrap()),
+        |_| false,
+    )
+    .into();
+    copy["conflict_of"] = "notes/rollout.md".into();
+    copy["copy"] = json!({
+        "original": files[0]["id"].clone(),
+        "made_here": made_here,
+        "answers": [
+            {"answer": "use_copy", "allowed": true},
+            {"answer": "keep_file", "allowed": true},
+            {"answer": "keep_both", "allowed": true},
+        ],
+    });
+    files.push(copy);
+    let mut offer = machine_project();
+    offer["project"] = json!({"id": "9a0e0000-0000-4000-8000-000000000002", "name": "brand"});
+    offer["folder"] = "/Users/ana/rondun/projects/brand".into();
+    offer["repositories"] = json!([{"id": "0b8e3c3e-5d1a-4f2e-9b7a-00000000b4a0", "name": "brand-kit", "home": "team"}]);
+    offer["share_to"] = json!({"id": "7ea70000-0000-4000-8000-000000000001", "name": "Acme"});
+    let mut search = plan(
+        22,
+        (PROJECT, "shop"),
+        (
+            "personal/plans/2026-05-02-speed-up-the-product-search.md",
+            "Speed up the product search",
+        ),
+        (0, 0, 5),
+        (Some(4), None),
+        &["claude-code"],
+        2,
+    );
+    search["approved"] = false.into();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.projects = vec![conflict, offer];
+        f.lists = vec![(PROJECT.into(), files)];
+        f.plans = vec![search];
+    }
+    let now = s.now;
+    for section in [Section::Files, Section::Plans, Section::Now] {
+        s.send(Msg::Show { section, now });
+    }
+    s
+}
+
+/// Presses the first button of a card on Sessions whose label is `label`, as a click does.
+pub fn press(s: &mut Scene, label: &str) {
+    let action = s
+        .model
+        .now_props(s.now)
+        .groups
+        .into_iter()
+        .flat_map(|g| g.cards)
+        .flat_map(|c| c.answers.into_iter().chain(c.aside))
+        .find(|a| a.label == label)
+        .unwrap_or_else(|| panic!("no button {label}"))
+        .action;
+    let msg = action.msg(s.now, String::new).expect("a message");
+    s.send(msg);
+}
+
+/// [`now`] after Clear on the session that waits for Ana: it leaves the list and the counts,
+/// the line at the bottom says so with Undo, and "1 put aside · Show" ends the list. The
+/// Working pill is on, so the end of the list fits in the picture.
+pub fn now_aside() -> Scene {
+    let mut s = now();
+    press(&mut s, "Clear");
+    s.send(Msg::SetSessionsFilter(desktop_model::now::Filter::Working));
+    s
+}
+
+/// [`now_aside`] with the cards put aside shown, each with Bring back.
+pub fn now_aside_shown() -> Scene {
+    let mut s = now_aside();
+    s.send(Msg::ShowAside(true));
+    s
+}
+
+/// [`now_cards`] after Share with Acme: the card leaves at once, and the share waits for the
+/// time to undo it ("Sharing brand with Acme · Undo").
+pub fn now_sharing() -> Scene {
+    let mut s = now_cards();
+    press(&mut s, "Share with Acme");
+    s
+}
+
+/// [`now_cards`] in a wide window with the card of a file kept in two versions selected with the
+/// arrow keys: its buttons show their number keys, and no session shows beside the list.
+pub fn now_keys() -> Scene {
+    let mut s = now_cards();
+    s.wide = true;
+    select_two_versions(&mut s);
+    s
+}
+
+/// [`now_cards`] in a wide window with the selection moved down to the last card, the offer to
+/// share, which starts below the window: the list scrolls it into view.
+pub fn now_keys_down() -> Scene {
+    let mut s = now_cards();
+    s.wide = true;
+    select_down_to(&mut s, "share_offer");
+    s
+}
+
+/// Moves the selection down to the card of two versions, as the arrow keys do.
+fn select_two_versions(s: &mut Scene) {
+    select_down_to(s, "two_versions");
+}
+
+/// Moves the selection down, as the arrow keys do, until a card whose id holds `card` is
+/// selected.
+fn select_down_to(s: &mut Scene, card: &str) {
+    for _ in 0..8 {
+        if s.model
+            .selected_file
+            .as_deref()
+            .is_some_and(|f| f.contains(card))
+        {
+            break;
+        }
+        let now = s.now;
+        s.send(Msg::SessionsKey {
+            key: desktop_model::sessions::SessionsKey::Down,
+            typing: false,
+            now,
+        });
+    }
+}
+
+/// [`now_cards`] in a wide window: the selected session beside the list.
+pub fn now_wide() -> Scene {
+    let mut s = now_cards();
+    s.wide = true;
+    s
+}
+
+/// [`now`] in a wide window, alone.
+pub fn now_wide_mine() -> Scene {
+    let mut s = now();
+    s.wide = true;
+    s
+}
+
+/// The session that waits for Ana's next message, selected in a wide window: its card and its
+/// pane each offer "Ask Antigravity to review", with the number of its key.
+pub fn now_ask_review() -> Scene {
+    let mut s = now();
+    s.wide = true;
+    s.send(Msg::SelectSession(api::SessionId::new(WAITING)));
+    s
+}
+
+/// [`now_ask_review`] after the review could not start: the card and the pane say why.
+pub fn now_ask_review_refused() -> Scene {
+    let mut s = now_ask_review();
+    s.model.review_error = Some((
+        api::SessionId::new(WAITING),
+        "Antigravity was not found on this computer.".into(),
+    ));
+    s
+}
+
+/// The session of the demo that waits for Ana's next message.
+pub const WAITING: &str = "5e55a1c0-0000-4000-8000-0000000000a5";
+
+/// [`now_wide_mine`] with the files the selected session changed: each with the lines added
+/// and removed at its checkpoint, a binary file without, and a file only the checkpoint lists.
+pub fn now_changed() -> Scene {
+    let now = api::examples::NOW.0;
+    let ago = |m: i64| now - m * 60_000;
+    with_changed(
+        json!([
+            {"path": "src/checkout/cart.rs", "at": ago(3), "added": 31, "removed": 4},
+            {"path": "src/checkout/cart_test.rs", "at": ago(5), "added": 58, "removed": 0},
+            {"path": "src/checkout/totals.rs", "at": ago(12), "added": 6, "removed": 6},
+            {"path": "assets/empty-cart.png", "at": ago(14)},
+            {"path": "Cargo.lock", "added": 2, "removed": 2}
+        ]),
+        Some(ago(2)),
+    )
+}
+
+/// [`now_changed`] in a folder without git: the files the session edited, without counts.
+pub fn now_changed_plain() -> Scene {
+    let now = api::examples::NOW.0;
+    let ago = |m: i64| now - m * 60_000;
+    with_changed(
+        json!([
+            {"path": "notes/cart.md", "at": ago(3)},
+            {"path": "notes/totals.md", "at": ago(12)}
+        ]),
+        None,
+    )
+}
+
+fn with_changed(changed: Value, counted_at: Option<i64>) -> Scene {
+    let mut s = now_wide_mine();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.changed = changed.as_array().cloned().unwrap_or_default();
+        f.counted_at = counted_at;
+    }
+    // Select again, so the workspace is read with the files above.
+    s.model.selected = None;
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Now,
+        now,
+    });
+    s
+}
+
+/// [`now`] with the stopped session's usage limit resetting at 18:00, later today: the line
+/// on its card and "Wait until 18:00".
+pub fn now_limit_today() -> Scene {
+    with_limit(api::examples::NOW.0 + 6 * 3_600_000)
+}
+
+/// [`now`] with the limit resetting tomorrow at 09:00.
+pub fn now_limit_tomorrow() -> Scene {
+    with_limit(api::examples::NOW.0 + 21 * 3_600_000)
+}
+
+/// [`now`] with the limit reset five minutes ago: the card says so and has its usual answers.
+pub fn now_limit_reset() -> Scene {
+    with_limit(api::examples::NOW.0 - 5 * 60_000)
+}
+
+fn with_limit(at: i64) -> Scene {
+    let mut s = now();
+    s.files.lock().unwrap().limit_resets = vec![(STOPPED.into(), at)];
+    s.feed(api::feed::FeedKind::Session, STOPPED);
     s
 }
 
@@ -797,6 +1250,34 @@ pub fn files_share_offer() -> Scene {
     files_with(vec![p], synced_files(), false)
 }
 
+/// [`files_share_offer`] after the team refused the last share: the offer is back, and says why
+/// in one line under its text.
+pub fn files_share_refused() -> Scene {
+    let mut p = machine_project();
+    p["repositories"][0]["home"] = "team".into();
+    p["share_to"] = json!({"id": "7ea70000-0000-4000-8000-000000000001", "name": "Acme"});
+    p["share_refused"] =
+        json!({"code": "name_taken", "message": "Another project of this team has that name."});
+    files_with(vec![p], synced_files(), false)
+}
+
+/// [`files_share_offer`] after Share with Acme: the offer leaves at once and the share waits for
+/// the time to undo it, with the same line as on Sessions ("Sharing shop with Acme · Undo").
+pub fn files_sharing() -> Scene {
+    let mut s = files_share_offer();
+    let action = s
+        .model
+        .files_props(s.now)
+        .needs
+        .iter()
+        .find_map(|n| n.share.clone().map(|(team, _)| (n.project.clone(), team)))
+        .map(|(p, t)| Action::HoldShare(p, t))
+        .expect("an offer to share");
+    let msg = action.msg(s.now, String::new).expect("a message");
+    s.send(msg);
+    s
+}
+
 /// A file's local history, opened.
 pub fn files_history() -> Scene {
     let mut s = files_up_to_date();
@@ -851,6 +1332,130 @@ pub fn now_files_need_you() -> Scene {
     s
 }
 
+/// One plan as the core lists it. `work` is the demo session on it (its last digit) and the
+/// step it is on; `agents` are the tools that wrote and carried it, the first one first.
+fn plan(
+    i: usize,
+    project: (&str, &str),
+    (path, title): (&str, &str),
+    steps: (u32, u32, u32),
+    work: (Option<u32>, Option<&str>),
+    agents: &[&str],
+    minutes_ago: i64,
+) -> Value {
+    let (session, current) = work;
+    json!({
+        "project": {"id": project.0, "name": project.1},
+        "file": format!("f11e0000-0000-4000-8000-{i:012}"),
+        "path": path,
+        "title": title,
+        "visibility": if path.starts_with("personal/") { "personal" } else { "team" },
+        "approved": session.map(|_| true),
+        "summary": {
+            "done": steps.0,
+            "in_progress": steps.1,
+            "pending": steps.2,
+            "dropped": 0,
+            "current_step": current
+        },
+        "session": session.map(|n| format!("5e55a1c0-0000-4000-8000-0000000000a{n}")),
+        "agents": agents,
+        "changed_at": api::examples::NOW.0 - minutes_ago * 60_000
+    })
+}
+
+/// Plans on a busy computer: seven plans from three tools and one written by hand, in two
+/// projects. The first is the stopped session's plan.
+pub fn plans() -> Scene {
+    let mut s = files_up_to_date();
+    let shop = (PROJECT, "shop");
+    let brand = ("9a0e0000-0000-4000-8000-000000000002", "brand");
+    let stopped = stopped_plan();
+    s.files.lock().unwrap().plans = vec![
+        plan(
+            5,
+            shop,
+            (&stopped, "Checkout fails when the cart is empty"),
+            (3, 1, 2),
+            (Some(1), Some("Wire retry backoff into webhook worker")),
+            &["claude-code"],
+            4,
+        ),
+        plan(
+            21,
+            shop,
+            ("plans/coupon-field.md", "Add a coupon field to the cart"),
+            (2, 1, 3),
+            (Some(3), Some("Validate the code on the server")),
+            &["claude-code", "antigravity"],
+            1,
+        ),
+        plan(
+            22,
+            shop,
+            (
+                "personal/plans/2026-05-02-speed-up-the-product-search.md",
+                "Speed up the product search",
+            ),
+            (1, 1, 4),
+            (Some(4), Some("Add the trigram index")),
+            &["claude-code"],
+            2,
+        ),
+        plan(
+            23,
+            shop,
+            ("plans/rename-price-helpers.md", "Rename the price helpers"),
+            (4, 0, 1),
+            (Some(2), None),
+            &["antigravity"],
+            31,
+        ),
+        plan(
+            24,
+            brand,
+            ("plans/tokens-v2.md", "Move the colour tokens to v2"),
+            (0, 0, 5),
+            (None, None),
+            &["codex"],
+            190,
+        ),
+        plan(
+            25,
+            shop,
+            ("plans/q3-rollout.md", "Q3 rollout"),
+            (0, 0, 6),
+            (None, None),
+            &[],
+            1500,
+        ),
+        plan(
+            26,
+            shop,
+            ("plans/stripe-webhook-retries.md", "Stripe webhook retries"),
+            (5, 0, 0),
+            (None, None),
+            &["codex", "claude-code"],
+            2900,
+        ),
+    ];
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Plans,
+        now,
+    });
+    s
+}
+
+/// Plans under the tool that wrote each one.
+pub fn plans_by_provider() -> Scene {
+    let mut s = plans();
+    s.send(Msg::SetPlansOrder(
+        desktop_model::plans::PlansOrder::ByProvider,
+    ));
+    s
+}
+
 /// Every scene, by the name its pictures get.
 pub fn all() -> Vec<(&'static str, Scene)> {
     vec![
@@ -862,7 +1467,27 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("review-changed", review_changed()),
         ("first-steps", first_steps()),
         ("now", now()),
-        ("now-by-project", now_by_project()),
+        ("now-team", now_team()),
+        ("now-their-turn", now_their_turn()),
+        ("now-person", now_person()),
+        ("now-pill", now_pill()),
+        ("now-cards", now_cards()),
+        ("now-wide", now_wide()),
+        ("now-wide-mine", now_wide_mine()),
+        ("now-ask-review", now_ask_review()),
+        ("now-ask-review-refused", now_ask_review_refused()),
+        ("now-aside", now_aside()),
+        ("now-aside-shown", now_aside_shown()),
+        ("now-sharing", now_sharing()),
+        ("now-two-versions-plain", now_two_versions_plain()),
+        ("now-keeping", now_keeping()),
+        ("now-keys", now_keys()),
+        ("now-keys-down", now_keys_down()),
+        ("now-changed", now_changed()),
+        ("now-changed-plain", now_changed_plain()),
+        ("now-limit-today", now_limit_today()),
+        ("now-limit-tomorrow", now_limit_tomorrow()),
+        ("now-limit-reset", now_limit_reset()),
         ("now-offline", now_offline()),
         ("now-empty", now_empty()),
         ("work-stopped", work_stopped()),
@@ -873,6 +1498,8 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("continue-waiting", continue_waiting()),
         ("continued", continued()),
         ("history", history()),
+        ("plans", plans()),
+        ("plans-by-provider", plans_by_provider()),
         ("files-empty", files_empty()),
         ("files-up-to-date", files_up_to_date()),
         ("files-waiting", files_waiting()),
@@ -884,6 +1511,8 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("files-many-missing", files_many_missing()),
         ("files-offline", files_offline()),
         ("files-share-offer", files_share_offer()),
+        ("files-sharing", files_sharing()),
+        ("files-share-refused", files_share_refused()),
         ("files-history", files_history()),
         ("files-fullscreen", files_fullscreen()),
         ("work-with-plan", work_with_plan()),
@@ -892,12 +1521,23 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("projects-multi", projects_multi()),
         ("new-project-modal", new_project_modal()),
         ("settings-repositories", settings_repositories()),
+        ("settings-share-refused", settings_share_refused()),
+        ("move-team-has-it", move_team_has_it()),
+        ("move-list", move_list()),
+        ("move-sent", move_sent()),
+        ("move-moving", move_moving()),
+        ("move-first-run", move_first_run()),
+        ("move-settings-choice", move_settings_choice()),
+        ("move-trial", move_trial()),
+        ("move-cloud-ended", move_cloud_ended()),
     ]
 }
 
 /// Ana, signed in, in two teams.
 pub fn ana_signed_in() -> api::local::AccountAnswer {
     let mut me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    // The example has the team and a workspace; the scene builds its own two from the first.
+    me.teams.truncate(1);
     me.person.name = "Ana".into();
     me.teams[0].is_personal = true;
     me.teams[0].name = "Ana's Workspace".into();
@@ -1235,6 +1875,53 @@ pub fn settings_repositories() -> Scene {
     s
 }
 
+/// Ana in five teams: her workspace, Acme and three more.
+pub fn ana_in_five_teams() -> api::local::AccountAnswer {
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana_signed_in() else {
+        unreachable!("signed in")
+    };
+    let acme = me.teams[1].clone();
+    for (i, name) in ["Design guild", "Mobile", "Platform infrastructure"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut t = acme.clone();
+        t.id = api::TeamId::new(format!("7ea70000-0000-4000-8000-00000000001{i}"));
+        t.name = name.into();
+        me.teams.push(t);
+    }
+    api::local::AccountAnswer::SignedIn { server, me }
+}
+
+/// Settings → Repositories with Ana in five teams: a repository only on this computer offers
+/// each team (the buttons wrap), and the one whose join Acme refused says why under them.
+pub fn settings_share_refused() -> Scene {
+    let (projects, mut repos) = multi_projects_data();
+    repos[1]["refused"] = json!({
+        "code": "not_allowed",
+        "message": "Only an owner of Acme adds a repository."
+    });
+    let mut s = now();
+    s.account = ana_in_five_teams();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.projects = projects;
+        f.lists = vec![(PROJECT.into(), synced_files())];
+        f.repositories = Some(repos);
+    }
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::SetSettingsTab {
+        tab: desktop_model::app::SettingsTab::Account,
+        now,
+    });
+    s.send(Msg::OpenSettingsRepositories { now });
+    s
+}
+
 /// Stopped session opened on Plan tab showing the prominent Hero Stopped Callout Card.
 pub fn work_stop_hero() -> Scene {
     let mut s = work_with_plan();
@@ -1340,4 +2027,176 @@ pub fn saved_empty() -> Scene {
     );
     s.feed(api::feed::FeedKind::Session, STOPPED);
     s
+}
+
+// ---- Repositories that move to the cloud and to a team ----
+
+/// Acme in [`ana_signed_in`].
+pub const ACME_TEAM: &str = "7ea70000-0000-4000-8000-000000000002";
+/// Ana's own workspace in [`ana_signed_in`].
+pub const ANA_WORKSPACE: &str = "7ea40000-0000-4000-8000-000000000001";
+/// `notes`, in Ana's workspace.
+pub const NOTES_REPO: &str = "2e900000-0000-4000-8000-000000000007";
+/// `lignun`, only on this computer.
+pub const LIGNUN_REPO: &str = "2e900000-0000-4000-8000-000000000005";
+
+/// The repositories of [`projects_multi`], and `notes` in Ana's workspace.
+fn move_repositories() -> (Vec<Value>, Vec<Value>) {
+    let (projects, mut repos) = multi_projects_data();
+    repos.push(json!({
+        "folder": "/Users/ana/Code/notes",
+        "is_git": true,
+        "remote": "github.com/ana/notes",
+        "checkouts": ["/Users/ana/Code/notes"],
+        "team": ANA_WORKSPACE,
+        "repository": {"id": NOTES_REPO, "name": "notes", "home": "team", "team": ANA_WORKSPACE}
+    }));
+    (projects, repos)
+}
+
+/// Acme's own copy of `lignun`, as the core says it.
+fn acme_has_lignun() -> Value {
+    json!({
+        "repository": {
+            "id": "2e900000-0000-4000-8000-0000000000a5",
+            "name": "lignun",
+            "home": "team",
+            "team": ACME_TEAM
+        },
+        "root_key": "github:lignun",
+        "team": ACME_TEAM,
+        "team_name": "Acme"
+    })
+}
+
+/// Ana signed in as `account`, with `repos`, on `section`.
+fn moves_with(
+    account: api::local::AccountAnswer,
+    projects: Vec<Value>,
+    repos: Vec<Value>,
+    section: Section,
+) -> Scene {
+    let mut s = now();
+    s.account = account;
+    {
+        let mut f = s.files.lock().unwrap();
+        f.projects = projects;
+        f.lists = vec![(PROJECT.into(), synced_files())];
+        f.repositories = Some(repos);
+    }
+    let now = s.now;
+    s.read_account();
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::OpenSettingsRepositories { now });
+    s.send(Msg::Show { section, now });
+    s
+}
+
+/// Sessions with "Work on it in Acme?": Acme has `lignun` already.
+pub fn move_team_has_it() -> Scene {
+    let (projects, mut repos) = move_repositories();
+    repos[2]["team_copy"] = acme_has_lignun();
+    moves_with(ana_signed_in(), projects, repos, Section::Now)
+}
+
+/// Projects, "Move to a team" pressed: every repository that can move, ticked, for Acme.
+pub fn move_list() -> Scene {
+    let (projects, repos) = move_repositories();
+    let mut s = moves_with(ana_signed_in(), projects, repos, Section::Files);
+    s.send(Msg::OpenMoveList);
+    s
+}
+
+/// The move sent once its undo ran out: Acme had `lignun` already, so that one was refused,
+/// with its team's copy offered.
+pub fn move_sent() -> Scene {
+    let mut s = move_list();
+    s.files.lock().unwrap().join_all = Some(json!({
+        "server_time": api::examples::NOW.0,
+        "results": [
+            {"repository": "2e900000-0000-4000-8000-000000000003", "outcome": "joining"},
+            {
+                "repository": LIGNUN_REPO,
+                "outcome": "refused",
+                "refused": {
+                    "code": "wrong_state",
+                    "message": "Acme has this repository already. Use the team's copy; your past sessions stay in your workspace."
+                },
+                "team_copy": acme_has_lignun()
+            },
+            {"repository": "2e900000-0000-4000-8000-000000000006", "outcome": "joining"},
+            {"repository": NOTES_REPO, "outcome": "moving"}
+        ]
+    }));
+    let now = s.now;
+    s.send(Msg::HoldMove { now });
+    s.send(Msg::Tick {
+        now: Millis(now.0 + desktop_model::undo::UNDO_FOR.0),
+    });
+    s
+}
+
+/// Settings, Repositories: `notes` on its way from Ana's workspace to Acme.
+pub fn move_moving() -> Scene {
+    let (projects, mut repos) = move_repositories();
+    repos[4]["moving_to"] = ACME_TEAM.into();
+    // First, so the picture shows it.
+    repos.rotate_right(1);
+    moves_with(ana_signed_in(), projects, repos, Section::Settings)
+}
+
+/// The first run, signed in, at its step that links a repository: where new repositories go,
+/// and the workspace that follows it.
+pub fn move_first_run() -> Scene {
+    let mut s = welcome();
+    s.account = ana_signed_in();
+    s.read_account();
+    let now = s.now;
+    s.send(Msg::SetOnboardingStep {
+        step: desktop_model::app::OnboardingStep::LinkRepo,
+        now,
+    });
+    s
+}
+
+/// Settings, General, signed in: where new repositories go.
+pub fn move_settings_choice() -> Scene {
+    let mut s = now();
+    s.account = ana_signed_in();
+    s.read_account();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s
+}
+
+/// Settings, Account: the days left in the trial.
+pub fn move_trial() -> Scene {
+    let mut s = move_settings_choice();
+    let now = s.now;
+    s.send(Msg::SetSettingsTab {
+        tab: desktop_model::app::SettingsTab::Account,
+        now,
+    });
+    s
+}
+
+/// Settings, Repositories: Acme's cloud ended, so its repository says so.
+pub fn move_cloud_ended() -> Scene {
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana_signed_in() else {
+        unreachable!("signed in")
+    };
+    me.teams[1].cloud = Some(serde_json::from_value(testkit::example("cloud.ended")).unwrap());
+    let (projects, repos) = move_repositories();
+    moves_with(
+        api::local::AccountAnswer::SignedIn { server, me },
+        projects,
+        repos,
+        Section::Settings,
+    )
 }

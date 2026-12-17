@@ -38,14 +38,12 @@ fn context() -> HeadlessAppContext {
 /// Opens a window that shows the scene.
 pub fn open(cx: &mut HeadlessAppContext, scene: &Scene) -> AnyWindowHandle {
     let (shell, screen) = scene.props();
+    let (w, h) = scene.size();
     let window = cx
-        .open_window(
-            size(px(brand::WINDOW_W), px(brand::WINDOW_H)),
-            move |window, cx| {
-                let view = cx.new(|_| Root::new(shell, screen, UiCallback::<Action>::noop()));
-                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-            },
-        )
+        .open_window(size(px(w), px(h)), move |window, cx| {
+            let view = cx.new(|_| Root::new(shell, screen, UiCallback::<Action>::noop()));
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+        })
         .expect("the window opens headless");
     window.into()
 }
@@ -250,8 +248,379 @@ fn now() {
     check("now", scenes::now(), &["Sessions, 2 need you"]);
 }
 
-fn now_by_project() {
-    check("now-by-project", scenes::now_by_project(), &[]);
+/// Every session's title on Sessions, in order, with its card's status or "row".
+fn shown(scene: &Scene) -> Vec<(String, String)> {
+    scene
+        .model
+        .now_props(scene.now)
+        .groups
+        .iter()
+        .flat_map(|g| {
+            g.cards
+                .iter()
+                .map(|c| (c.title.clone(), c.status.clone()))
+                .chain(g.lines.iter().map(|l| (l.title.clone(), "row".to_owned())))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn now_team() {
+    let scene = scenes::now_team();
+    let p = scene.model.now_props(scene.now);
+    assert!(p.has_teammates);
+    let titles: Vec<&str> = p.groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(titles[0], "Needs you");
+    // Without a teammate's session no name or badge is drawn.
+    assert!(!scenes::now().model.now_props(scene.now).has_teammates);
+    let agents = scene.model.shell_props().agents;
+    let people: Vec<&str> = agents.people.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(people, ["You", "Ben", "Chloe"]);
+    check("now-team", scene, &["Agents now, 5", "Ben, 2 sessions"]);
+}
+
+fn now_their_turn() {
+    let scene = scenes::now_their_turn();
+    let p = scene.model.now_props(scene.now);
+    let theirs = p
+        .groups
+        .iter()
+        .find(|g| g.title == "Their turn")
+        .expect("the Their turn group");
+    let words: Vec<&str> = theirs.lines.iter().map(|l| l.status.as_str()).collect();
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!(words.contains(&"Waiting for its person"), "{words:?}");
+    assert!(words.iter().any(|w| w.starts_with("Stopped")), "{words:?}");
+    assert!(!p.summary.contains("your turn"), "{}", p.summary);
+    check("now-their-turn", scene, &["Their turn, 2"]);
+}
+
+fn now_person() {
+    let scene = scenes::now_person();
+    let p = scene.model.now_props(scene.now);
+    assert_eq!(p.person.as_deref(), Some("Ben"));
+    assert_eq!(shown(&scene).len(), 2, "{:?}", shown(&scene));
+    check(
+        "now-person",
+        scene,
+        &["Show everyone", "Ben, 2 sessions, shown alone"],
+    );
+}
+
+fn now_pill() {
+    let scene = scenes::now_pill();
+    let p = scene.model.now_props(scene.now);
+    assert!(p.groups.iter().all(|g| g.title == "Working"));
+    check("now-pill", scene, &["Working, 2"]);
+}
+
+fn now_cards() {
+    let scene = scenes::now_cards();
+    let statuses: Vec<String> = shown(&scene).into_iter().map(|(_, s)| s).collect();
+    for kind in ["Plan to approve", "Two versions", "Share with the team?"] {
+        assert!(
+            statuses.iter().any(|s| s == kind),
+            "no {kind}: {statuses:?}"
+        );
+    }
+    check(
+        "now-cards",
+        scene,
+        &[
+            "Open the plan",
+            "Keep mine",
+            "Keep theirs",
+            "Keep both",
+            "Show both in the folder",
+            "Share with Acme",
+        ],
+    );
+}
+
+/// The copy was made on another computer: the answers say what they do to the copy.
+fn now_two_versions_plain() {
+    check_without(
+        "now-two-versions-plain",
+        scenes::now_two_versions_plain(),
+        &[
+            "Use the copy",
+            "Keep the file",
+            "Keep both",
+            "Show both in the folder",
+        ],
+        &["Keep mine", "Keep theirs"],
+    );
+}
+
+/// Keep mine is held: the card left, and the line says what will happen.
+fn now_keeping() {
+    let scene = scenes::now_keeping();
+    let p = scene.model.now_props(scene.now);
+    let statuses: Vec<String> = shown(&scene).into_iter().map(|(_, s)| s).collect();
+    assert!(
+        !statuses.iter().any(|s| s == "Two versions"),
+        "{statuses:?}"
+    );
+    assert_eq!(
+        p.undo.unwrap().text,
+        "Keeping your version of notes/rollout.md"
+    );
+    check(
+        "now-keeping",
+        scene,
+        &["Keeping your version of notes/rollout.md", "Undo"],
+    );
+}
+
+fn now_wide() {
+    let scene = scenes::now_wide();
+    assert!(scene.model.now_props(scene.now).selected.is_some());
+    check(
+        "now-wide",
+        scene,
+        &["Selected: Checkout fails when the cart is empty"],
+    );
+}
+
+fn now_wide_mine() {
+    check("now-wide-mine", scenes::now_wide_mine(), &[]);
+}
+
+/// The session that waits for its next message offers a review by another provider, on its
+/// card and in its pane, with the same key.
+fn now_ask_review() {
+    let scene = scenes::now_ask_review();
+    let p = scene.model.now_props(scene.now);
+    let pane = p
+        .selected
+        .as_ref()
+        .expect("the waiting session is selected");
+    assert_eq!(pane.session, scenes::WAITING);
+    let card = p
+        .groups
+        .iter()
+        .flat_map(|g| &g.cards)
+        .find(|c| c.selected)
+        .expect("its card is selected");
+    let on_card: Vec<_> = card
+        .answers
+        .iter()
+        .map(|a| (a.key.as_str(), a.label.as_str()))
+        .collect();
+    assert_eq!(on_card, [("1", "Open"), ("2", "Ask Antigravity to review")]);
+    assert_eq!(pane.review.len(), 1);
+    assert_eq!(pane.review[0].key, "2");
+    let mut cx = context();
+    let window = open(&mut cx, &scene);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        shoot(&mut cx, window, "now-ask-review", mode);
+    }
+    cx.update_window(window, |_, window, _| {
+        // One on the card, one in the pane.
+        assert_eq!(
+            window.find_all_by_label("Ask Antigravity to review").len(),
+            2
+        );
+        assert!(window.try_find("answer-pane-review-antigravity").is_some());
+    })
+    .unwrap();
+}
+
+/// The review could not start: one plain line says why, on the card and in the pane.
+fn now_ask_review_refused() {
+    let said = "Antigravity was not found on this computer.";
+    let scene = scenes::now_ask_review_refused();
+    let p = scene.model.now_props(scene.now);
+    assert_eq!(p.selected.unwrap().review_note.as_deref(), Some(said));
+    let mut cx = context();
+    let window = open(&mut cx, &scene);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        shoot(&mut cx, window, "now-ask-review-refused", mode);
+    }
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("pane-review-note").is_some());
+        assert!(
+            window
+                .try_find(format!("card-note-{}", scenes::WAITING))
+                .is_some()
+        );
+    })
+    .unwrap();
+}
+
+/// Clear on the session that waits: it leaves the list and the counts, and Undo shows.
+fn now_aside() {
+    let scene = scenes::now_aside();
+    let p = scene.model.now_props(scene.now);
+    assert!(p.groups.iter().all(|g| g.title != "Your turn"));
+    assert!(p.undo.as_ref().unwrap().text.starts_with("Put aside: "));
+    check_without(
+        "now-aside",
+        scene,
+        &["Undo", "1 put aside, Show"],
+        &["Bring back"],
+    );
+}
+
+/// The cards put aside, shown again, each with Bring back.
+fn now_aside_shown() {
+    let scene = scenes::now_aside_shown();
+    assert_eq!(
+        scene.model.now_props(scene.now).aside.unwrap().cards.len(),
+        1
+    );
+    check(
+        "now-aside-shown",
+        scene,
+        &["1 put aside, Hide", "Bring back"],
+    );
+}
+
+/// Share with Acme is held: the card left, and the line says the share is on its way.
+fn now_sharing() {
+    let scene = scenes::now_sharing();
+    let p = scene.model.now_props(scene.now);
+    let statuses: Vec<String> = shown(&scene).into_iter().map(|(_, s)| s).collect();
+    assert!(
+        !statuses.iter().any(|s| s == "Share with the team?"),
+        "{statuses:?}"
+    );
+    assert_eq!(p.undo.unwrap().text, "Sharing brand with Acme");
+    check("now-sharing", scene, &["Sharing brand with Acme", "Undo"]);
+}
+
+/// Two versions of a file, selected with the arrow keys: its buttons show their keys.
+fn now_keys() {
+    let scene = scenes::now_keys();
+    let p = scene.model.now_props(scene.now);
+    let offer = p
+        .groups
+        .iter()
+        .flat_map(|g| &g.cards)
+        .find(|c| c.selected)
+        .expect("a selected card");
+    assert_eq!(offer.status, "Two versions");
+    assert!(offer.keys);
+    assert!(p.selected.is_none());
+    check("now-keys", scene, &["Keep mine", "Show both in the folder"]);
+}
+
+/// The arrow keys moved the selection to a card that starts below the window: the list scrolled,
+/// and the whole card is on screen, above the bottom bar.
+fn now_keys_down() {
+    let scene = scenes::now_keys_down();
+    let id = scene
+        .model
+        .selected_file
+        .clone()
+        .expect("a card is selected");
+    assert!(id.contains("share_offer"), "{id}");
+    let (_, h) = scene.size();
+    let mut cx = context();
+    let window = open(&mut cx, &scene);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        shoot(&mut cx, window, "now-keys-down", mode);
+    }
+    let (card, list) = cx
+        .update_window(window, |_, window, _| {
+            (
+                window
+                    .try_find(format!("card-{id}"))
+                    .expect("the card is drawn")
+                    .bounds(),
+                window
+                    .try_find("now-list")
+                    .expect("the list is drawn")
+                    .bounds(),
+            )
+        })
+        .unwrap();
+    assert!(
+        card.top() >= list.top() && card.bottom() <= list.bottom() && list.bottom() <= px(h),
+        "the selected card is out of view: card {card:?}, list {list:?}"
+    );
+}
+
+/// The selected session's changed files, each with "+31 −4" where the checkpoint counted
+/// its lines, and the line that says what the counts are.
+fn now_changed() {
+    let scene = scenes::now_changed();
+    let sel = scene.model.now_props(scene.now).selected.expect("selected");
+    assert_eq!(sel.files[0].added.as_deref(), Some("+31"));
+    assert_eq!(sel.files[0].removed.as_deref(), Some("\u{2212}4"));
+    assert_eq!(sel.files[3].added, None, "a binary file has no counts");
+    assert_eq!(sel.files[4].when, "", "only the checkpoint lists it");
+    let note = sel.files_note.clone().expect("the counts are explained");
+    check(
+        "now-changed",
+        scene,
+        &["src/checkout/cart.rs, 31 lines added, 4 removed, edited 11:57"],
+    );
+    assert!(
+        note.starts_with("Lines not committed yet at the checkpoint of "),
+        "{note}"
+    );
+}
+
+/// No git: the files the session edited, with no counts, no line about them and no warning.
+fn now_changed_plain() {
+    let scene = scenes::now_changed_plain();
+    let sel = scene.model.now_props(scene.now).selected.expect("selected");
+    assert!(sel.files.iter().all(|f| f.added.is_none()));
+    assert_eq!(sel.files_note, None);
+    check("now-changed-plain", scene, &["notes/cart.md, edited 11:57"]);
+}
+
+/// The stopped card says when its usage limit resets, and may wait until then.
+fn now_limit_today() {
+    let scene = scenes::now_limit_today();
+    let c = stopped_card(&scene);
+    assert_eq!(c.reset.as_deref(), Some("The limit resets at 18:00."));
+    assert_eq!(c.aside.expect("Wait until").label, "Wait until 18:00");
+    check(
+        "now-limit-today",
+        scene,
+        &["The limit resets at 18:00.", "Wait until 18:00"],
+    );
+}
+
+/// A reset on another day says the day.
+fn now_limit_tomorrow() {
+    let scene = scenes::now_limit_tomorrow();
+    let c = stopped_card(&scene);
+    assert_eq!(
+        c.reset.as_deref(),
+        Some("The limit resets tomorrow at 09:00.")
+    );
+    check(
+        "now-limit-tomorrow",
+        scene,
+        &[
+            "The limit resets tomorrow at 09:00.",
+            "Wait until tomorrow 09:00",
+        ],
+    );
+}
+
+/// Once the time has passed: the line says so and the usual answers are there.
+fn now_limit_reset() {
+    let scene = scenes::now_limit_reset();
+    let c = stopped_card(&scene);
+    assert_eq!(c.reset.as_deref(), Some("The limit has reset."));
+    assert!(c.aside.is_none());
+    assert!(c.answers.iter().any(|a| a.label.starts_with("Continue in")));
+    check("now-limit-reset", scene, &["The limit has reset."]);
+}
+
+fn stopped_card(scene: &scenes::Scene) -> desktop_model::sessions::CardProps {
+    scene
+        .model
+        .now_props(scene.now)
+        .groups
+        .into_iter()
+        .flat_map(|g| g.cards)
+        .find(|c| c.id == testkit::core::STOPPED)
+        .expect("the stopped card")
 }
 
 fn now_offline() {
@@ -318,6 +687,44 @@ fn history() {
     check("history", scenes::history(), &[]);
 }
 
+fn plans() {
+    let scene = scenes::plans();
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Plans(p) = screen else {
+        panic!("the Plans screen");
+    };
+    let titles: Vec<&str> = p.groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(titles, ["Needs you", "In progress", "Not started", "Done"]);
+    // The stopped session's plan is on top and offers Continue; a working one doesn't.
+    let first = &p.groups[0].rows[0];
+    assert!(first.can_continue);
+    assert_eq!(first.session.as_deref(), Some(testkit::core::STOPPED));
+    assert!(p.groups[1].rows.iter().all(|r| !r.can_continue));
+    check(
+        "plans",
+        scene,
+        &[
+            "Plans",
+            "Needs you, Checkout fails when the cart is empty, Claude Code, 3 of 6 steps done, shop",
+            "Not started, Q3 rollout, Written by hand, 0 of 6 steps done, shop",
+        ],
+    );
+}
+
+fn plans_by_provider() {
+    let scene = scenes::plans_by_provider();
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Plans(p) = screen else {
+        panic!("the Plans screen");
+    };
+    let titles: Vec<&str> = p.groups.iter().map(|g| g.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        ["Claude Code", "Antigravity", "Codex", "Written by hand"]
+    );
+    check("plans-by-provider", scene, &[]);
+}
+
 fn now_loop_warning() {
     let scene = scenes::now_loop_warning();
     let line = scene
@@ -325,8 +732,15 @@ fn now_loop_warning() {
         .now_props(scene.now)
         .groups
         .iter()
-        .flat_map(|g| &g.rows)
-        .find_map(|r| r.loop_warning.as_ref().map(|w| w.line.clone()))
+        .flat_map(|g| {
+            g.cards
+                .iter()
+                .filter_map(|c| c.loop_warning.as_ref())
+                .chain(g.lines.iter().filter_map(|l| l.loop_warning.as_ref()))
+                .collect::<Vec<_>>()
+        })
+        .map(|w| w.line.clone())
+        .next()
         .expect("a row with a loop warning");
     assert!(line.ends_with("may be going in circles: the same test failed 3 times."));
     check("now-loop-warning", scene, &[line.as_str()]);
@@ -429,6 +843,32 @@ fn files_share_offer() {
             "The files of project shop are only on this computer, and its repository shop is in team Acme now.",
             "Share with Acme",
         ],
+    );
+}
+
+/// The team refused the last share: the offer says why in one line.
+fn files_share_refused() {
+    check(
+        "files-share-refused",
+        scenes::files_share_refused(),
+        &[
+            "Share with Acme",
+            "Not shared: the team refused it. Another project of this team has that name.",
+        ],
+    );
+}
+
+/// Share with Acme on Projects is held as on Sessions: the offer left, and the line says so.
+fn files_sharing() {
+    let scene = scenes::files_sharing();
+    let p = scene.model.files_props(scene.now);
+    assert!(p.needs.is_empty(), "{:?}", p.needs);
+    assert_eq!(p.undo.unwrap().text, "Sharing shop with Acme");
+    check_without(
+        "files-sharing",
+        scene,
+        &["Sharing shop with Acme", "Undo"],
+        &["Share with Acme"],
     );
 }
 
@@ -631,6 +1071,18 @@ fn new_project_modal() {
     );
 }
 
+/// Five teams: each is offered, and the refused join says why under the buttons.
+fn settings_share_refused() {
+    let scene = scenes::settings_share_refused();
+    let p = scene.model.settings_props(scene.now);
+    assert_eq!(p.available_teams.len(), 5, "{:?}", p.available_teams);
+    check(
+        "settings-share-refused",
+        scene,
+        &["Not shared: the team refused it. Only an owner of Acme adds a repository."],
+    );
+}
+
 fn settings_repositories() {
     check(
         "settings-repositories",
@@ -775,7 +1227,27 @@ const TESTS: &[(&str, fn())] = &[
     ("review_changed", review_changed),
     ("first_steps", first_steps),
     ("now", now),
-    ("now_by_project", now_by_project),
+    ("now_team", now_team),
+    ("now_their_turn", now_their_turn),
+    ("now_person", now_person),
+    ("now_pill", now_pill),
+    ("now_cards", now_cards),
+    ("now_wide", now_wide),
+    ("now_wide_mine", now_wide_mine),
+    ("now_ask_review", now_ask_review),
+    ("now_ask_review_refused", now_ask_review_refused),
+    ("now_aside", now_aside),
+    ("now_aside_shown", now_aside_shown),
+    ("now_sharing", now_sharing),
+    ("now_two_versions_plain", now_two_versions_plain),
+    ("now_keeping", now_keeping),
+    ("now_keys", now_keys),
+    ("now_keys_down", now_keys_down),
+    ("now_changed", now_changed),
+    ("now_changed_plain", now_changed_plain),
+    ("now_limit_today", now_limit_today),
+    ("now_limit_tomorrow", now_limit_tomorrow),
+    ("now_limit_reset", now_limit_reset),
     ("now_offline", now_offline),
     ("now_empty", now_empty),
     ("work_stopped", work_stopped),
@@ -786,6 +1258,8 @@ const TESTS: &[(&str, fn())] = &[
     ("continue_waiting", continue_waiting),
     ("continued", continued),
     ("history", history),
+    ("plans", plans),
+    ("plans_by_provider", plans_by_provider),
     ("now_loop_warning", now_loop_warning),
     ("saved_week", saved_week),
     ("saved_empty", saved_empty),
@@ -800,6 +1274,8 @@ const TESTS: &[(&str, fn())] = &[
     ("files_many_missing", files_many_missing),
     ("files_offline", files_offline),
     ("files_share_offer", files_share_offer),
+    ("files_sharing", files_sharing),
+    ("files_share_refused", files_share_refused),
     ("files_history", files_history),
     ("files_fullscreen", files_fullscreen),
     (
@@ -816,13 +1292,124 @@ const TESTS: &[(&str, fn())] = &[
     ("projects_multi", projects_multi),
     ("new_project_modal", new_project_modal),
     ("settings_repositories", settings_repositories),
+    ("settings_share_refused", settings_share_refused),
     ("settings_notifications_off", settings_notifications_off),
     (
         "create_team_input_does_not_reenter_root",
         create_team_input_does_not_reenter_root,
     ),
     ("now_files_need_you", now_files_need_you),
+    ("move_team_has_it", move_team_has_it),
+    ("move_list", move_list),
+    ("move_sent", move_sent),
+    ("move_moving", move_moving),
+    ("move_first_run", move_first_run),
+    ("move_settings_choice", move_settings_choice),
+    ("move_trial", move_trial),
+    ("move_cloud_ended", move_cloud_ended),
 ];
+
+/// Sessions asks once where to work on a repository Acme has already.
+fn move_team_has_it() {
+    let scene = scenes::move_team_has_it();
+    let desktop_model::props::ScreenProps::Now(now) = scene.props().1 else {
+        panic!("Sessions is shown")
+    };
+    let card = now
+        .groups
+        .iter()
+        .flat_map(|g| &g.cards)
+        .find(|c| c.id.starts_with("repo-team_has_it-"))
+        .expect("the card of lignun");
+    assert_eq!(card.icon.as_deref(), Some("repo"));
+    let labels: Vec<&str> = card.answers.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            rules::attention::work_in_team_label("Acme").as_str(),
+            rules::ClosedList::label(rules::attention::TeamCopyAnswer::Machine)
+        ]
+    );
+    check("move-team-has-it", scene, &[]);
+}
+
+fn move_list_props(scene: &Scene) -> desktop_model::moves::MoveListProps {
+    scene.props().0.move_list.expect("the one list is open")
+}
+
+/// Projects, "Move to a team": every repository that can move, ticked.
+fn move_list() {
+    let scene = scenes::move_list();
+    let p = move_list_props(&scene);
+    let names: Vec<&str> = p.repos.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["rondun", "lignun", "lignun-notes", "notes"]);
+    assert!(p.repos.iter().all(|r| r.ticked));
+    assert!(p.can_send);
+    check("move-list", scene, &["Move to Acme"]);
+}
+
+/// The move sent: one refused, with Acme's copy offered.
+fn move_sent() {
+    let scene = scenes::move_sent();
+    let p = move_list_props(&scene);
+    let refused = p
+        .repos
+        .iter()
+        .find(|r| r.id == scenes::LIGNUN_REPO)
+        .expect("lignun");
+    assert!(refused.refused.is_some());
+    assert!(refused.switch.is_some(), "the team's copy is offered");
+    check("move-sent", scene, &[]);
+}
+
+/// Settings, Repositories: "Moving to Acme" on notes.
+fn move_moving() {
+    let scene = scenes::move_moving();
+    let line = rules::moves::moving_line("Acme");
+    assert!(
+        settings(&scene)
+            .repos
+            .iter()
+            .any(|r| r.moving.as_deref() == Some(line.as_str()))
+    );
+    check("move-moving", scene, &[&line]);
+}
+
+/// The first run, signed in: the trial line and where new repositories go.
+fn move_first_run() {
+    let scene = scenes::move_first_run();
+    check("move-first-run", scene, &["New repositories"]);
+}
+
+/// Settings, General: where new repositories go.
+fn move_settings_choice() {
+    let scene = scenes::move_settings_choice();
+    assert!(settings(&scene).new_repositories.is_some());
+    check("move-settings-choice", scene, &["New repositories"]);
+}
+
+/// Settings, Account: the days left in the trial.
+fn move_trial() {
+    let scene = scenes::move_trial();
+    let line = settings(&scene).account.trial.expect("a trial line");
+    check("move-trial", scene, &[&line]);
+}
+
+/// Settings, Repositories: Acme's cloud ended.
+fn move_cloud_ended() {
+    let scene = scenes::move_cloud_ended();
+    assert!(
+        settings(&scene)
+            .available_teams
+            .iter()
+            .all(|(_, name)| name != "Acme"),
+        "no Share with Acme"
+    );
+    let line = rules::people::may_use_cloud(rules::people::CloudAccess::Ended, Some("Acme"))
+        .unwrap_err()
+        .message;
+    check("move-cloud-ended", scene, &[&line]);
+}
 
 /// Why the screens can't be drawn here, if they can't: GPUI found no renderer. On Linux it
 /// draws with wgpu, which takes a software Vulkan driver (Mesa's lavapipe, the

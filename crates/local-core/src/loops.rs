@@ -382,6 +382,7 @@ mod tests {
             transcript_path: transcript.map(|t| t.to_string_lossy().into_owned()),
             prompt: None,
             folder: Some(root.to_string_lossy().into_owned()),
+            limit_resets_at: None,
         }
     }
 

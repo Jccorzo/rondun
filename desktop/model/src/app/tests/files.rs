@@ -66,20 +66,45 @@ fn files_props(m: &AppModel) -> crate::files::FilesProps {
     m.files_props(T0)
 }
 
+/// The status bar says "Synced" only when a project is in a team and nothing stopped.
 #[test]
-fn by_project_groups_by_the_projects_name() {
-    let mut m = with_projects(
+fn the_status_bar_never_says_synced_when_nothing_is_sent() {
+    let mut team = project("p1", "storefront", &[REPO], "ok");
+    team["team"] = "t1".into();
+    let m = with_projects(&[], std::slice::from_ref(&team));
+    assert_eq!(m.shell_props().files_status, "Synced");
+
+    let mut local = project("p2", "notes", &[], "ok");
+    local["team"] = Value::Null;
+    let m = with_projects(&[], &[local]);
+    assert_eq!(m.shell_props().files_status, "Local");
+
+    team["stopped"] = json!({"code": "over_limit", "message": "the team is over its limit"});
+    let m = with_projects(&[], &[team]);
+    assert_eq!(m.shell_props().files_status, "Sync stopped");
+}
+
+#[test]
+fn a_session_names_its_projects_name() {
+    let m = with_projects(
         &[("working", "a"), ("waiting", "b")],
         &[project("p1", "storefront", &[REPO], "ok")],
     );
-    m.update(Msg::SetOrder(Order::ByProject));
     let now = m.now_props(T0);
-    let titles: Vec<_> = now.groups.iter().map(|g| g.title.as_str()).collect();
-    assert_eq!(
-        titles,
-        ["storefront"],
-        "the project's name, not the repository's ({})",
-        m.rows()[0].project
+    let metas: Vec<String> = now
+        .groups
+        .iter()
+        .flat_map(|g| {
+            g.cards
+                .iter()
+                .map(|c| c.meta.clone())
+                .chain(g.lines.iter().map(|l| l.meta.clone()))
+        })
+        .collect();
+    assert_eq!(metas.len(), 2);
+    assert!(
+        metas.iter().all(|m| m.contains("storefront")),
+        "the project's name, not the repository's: {metas:?}"
     );
 }
 
@@ -591,30 +616,44 @@ fn the_share_offer_names_the_team_and_shares_there_once_the_core_says_so() {
     let n = &files_props(&m).needs[0];
     assert!(n.text.contains("Acme"), "{}", n.text);
     assert_eq!(n.share, Some(("t1".into(), "Share with Acme".into())));
-    let out = m.update(Msg::ShareProject {
+    // Held for the undo, as on Sessions: nothing is sent yet, the offer leaves, and the line
+    // says so on Projects too.
+    let out = m.update(Msg::HoldShare {
         project: api::ProjectId::new("p1"),
         team: api::TeamId::new("t1"),
         now: T0,
     });
+    assert!(asks(&out).iter().all(|a| !a.path.ends_with("/share")));
+    assert!(files_props(&m).needs.is_empty());
+    assert_eq!(files_props(&m).undo.unwrap().text, "Sharing shop with Acme");
+    let out = m.update(Msg::Tick {
+        now: T0 + crate::undo::UNDO_FOR,
+    });
     let ask = ask_for(&out, "/local/projects/p1/share");
     assert_eq!(ask.body, Some(json!({"team": "t1"})));
-    assert!(files_props(&m).needs[0].busy);
-    // Pressed again while busy: nothing more is sent.
-    assert!(
-        m.update(Msg::ShareProject {
-            project: api::ProjectId::new("p1"),
-            team: api::TeamId::new("t1"),
-            now: T0,
+    assert!(files_props(&m).undo.is_none());
+    assert!(files_props(&m).needs.is_empty(), "on its way: still out");
+    // Pressed again while it is on its way: nothing more is sent.
+    let again = m.update(Msg::HoldShare {
+        project: api::ProjectId::new("p1"),
+        team: api::TeamId::new("t1"),
+        now: T0 + crate::undo::UNDO_FOR,
+    });
+    let again = m
+        .update(Msg::Tick {
+            now: T0 + crate::undo::UNDO_FOR + crate::undo::UNDO_FOR,
         })
-        .is_empty()
-    );
+        .into_iter()
+        .chain(again)
+        .collect::<Vec<_>>();
+    assert!(asks(&again).iter().all(|a| !a.path.ends_with("/share")));
     let mut shared = only_here(false);
     shared["home"] = "team".into();
     shared["team"] = "t1".into();
     let out = answer(&mut m, &ask, json!({"server_time": T0.0}));
     assert!(
-        files_props(&m).needs[0].busy,
-        "busy until the new list is read"
+        files_props(&m).needs.is_empty(),
+        "out until the new list is read"
     );
     answer(
         &mut m,
@@ -622,6 +661,54 @@ fn the_share_offer_names_the_team_and_shares_there_once_the_core_says_so() {
         projects(&[shared]),
     );
     assert!(files_props(&m).needs.is_empty());
+}
+
+#[test]
+fn a_share_held_on_projects_is_undone_with_the_button_or_the_key() {
+    let mut p = project("p1", "shop", &["r1"], "ok");
+    p["home"] = "machine".into();
+    p["team"] = Value::Null;
+    p["share_to"] = json!({"id": "t1", "name": "Acme"});
+    let mut m = with_projects(&[], &[p]);
+    m.update(Msg::Show {
+        section: Section::Files,
+        now: T0,
+    });
+    for undo in [
+        Msg::Undo { now: T0 },
+        Msg::SessionsKey {
+            key: crate::sessions::SessionsKey::Undo,
+            typing: false,
+            now: T0,
+        },
+    ] {
+        m.update(Msg::HoldShare {
+            project: api::ProjectId::new("p1"),
+            team: api::TeamId::new("t1"),
+            now: T0,
+        });
+        assert!(files_props(&m).undo.is_some());
+        let out = m.update(undo);
+        assert!(asks(&out).is_empty());
+        assert!(files_props(&m).undo.is_none());
+        assert_eq!(files_props(&m).needs.len(), 1, "the offer is back");
+        let out = m.update(Msg::Tick {
+            now: T0 + crate::undo::UNDO_FOR,
+        });
+        assert!(asks(&out).iter().all(|a| !a.path.ends_with("/share")));
+    }
+    // Typing in a field, Cmd+Z is the field's own.
+    m.update(Msg::HoldShare {
+        project: api::ProjectId::new("p1"),
+        team: api::TeamId::new("t1"),
+        now: T0,
+    });
+    m.update(Msg::SessionsKey {
+        key: crate::sessions::SessionsKey::Undo,
+        typing: true,
+        now: T0,
+    });
+    assert!(files_props(&m).undo.is_some());
 }
 
 #[test]
@@ -735,4 +822,154 @@ fn markdown_detection_fullscreen_and_format_toggle_work() {
     // Explicit exit full screen button.
     m.update(Msg::SetFileFullScreen(false));
     assert!(!files_props(&m).open.unwrap().history.unwrap().full_screen);
+}
+
+/// A model with project p1 open and its file f-0 open in the inspector, text and history shown.
+fn with_open_file() -> AppModel {
+    let mut m = with_projects(&[], &[project("p1", "shop", &[], "ok")]);
+    let out = m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/files"),
+        files_of("p1", &[("plans/rollout.md", "synced")]),
+    );
+    let out = m.update(Msg::OpenFileHistory {
+        project: api::ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f-0"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/f-0/versions"),
+        testkit::example("local.file_versions"),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/f-0/content"),
+        content_of("- [ ] one"),
+    );
+    m
+}
+
+/// The text of file f-0, as the core answers a read of it.
+fn content_of(text: &str) -> Value {
+    json!({
+        "server_time": T0.0,
+        "file": files_of("p1", &[("plans/rollout.md", "synced")])["files"][0],
+        "text": text,
+        "size": text.len(),
+    })
+}
+
+fn open_text(m: &AppModel) -> Option<String> {
+    m.files
+        .history
+        .as_ref()
+        .and_then(|h| h.content.data())
+        .and_then(|c| c.text.clone())
+}
+
+#[test]
+fn a_files_event_reads_the_open_files_text_again() {
+    let mut m = with_open_file();
+    assert_eq!(open_text(&m).as_deref(), Some("- [ ] one"));
+    // An agent ticks the step; the core says the project's files changed.
+    let out = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    ask_for(&out, "/f-0/versions");
+    let read = ask_for(&out, "/f-0/content");
+    // The old text stays on screen until the new one arrives.
+    assert_eq!(open_text(&m).as_deref(), Some("- [ ] one"));
+    answer(&mut m, &read, content_of("- [x] one"));
+    assert_eq!(open_text(&m).as_deref(), Some("- [x] one"));
+    // Another project's change reads nothing of this file.
+    let other = m.update(Msg::FilesChanged {
+        project: api::ProjectId::new("p2"),
+        now: T0,
+    });
+    assert!(asks(&other).iter().all(|a| !a.path.contains("/f-0/")));
+}
+
+#[test]
+fn the_open_files_text_is_read_again_when_the_core_is_back() {
+    let mut m = with_open_file();
+    m.update(Msg::Disconnected { now: T0 });
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    ask_for(&out, "/f-0/versions");
+    let read = ask_for(&out, "/f-0/content");
+    answer(&mut m, &read, content_of("- [x] one"));
+    assert_eq!(open_text(&m).as_deref(), Some("- [x] one"));
+}
+
+/// A share or a join the team refused says why, in one line, where it was offered: the offer
+/// on Projects, its card on Sessions, the repository's row of the project and of Settings.
+#[test]
+fn a_refused_share_or_join_says_why_where_it_was_offered() {
+    let mut p = project("p1", "shop", &["r1"], "ok");
+    p["home"] = "machine".into();
+    p["team"] = Value::Null;
+    p["share_to"] = json!({"id": "t1", "name": "Acme"});
+    p["share_refused"] =
+        json!({"code": "name_taken", "message": "Another project of this team has that name."});
+    p["repository_details"] = json!([{
+        "id": "r1", "name": "shop", "home": "machine", "is_git": true,
+        "refused": {"code": "not_allowed", "message": "Only an owner adds a repository."}
+    }]);
+    let mut m = with_projects(&[], &[p]);
+    let share_line = "Not shared: the team refused it. Another project of this team has that name.";
+    let props = files_props(&m);
+    assert_eq!(props.needs[0].said.as_deref(), Some(share_line));
+    assert_eq!(
+        props.projects[0].repo_details[0].refused.as_deref(),
+        Some("Not shared: the team refused it. Only an owner adds a repository.")
+    );
+    let card = m
+        .now_props(T0)
+        .groups
+        .into_iter()
+        .flat_map(|g| g.cards)
+        .find(|c| c.title == "Share project shop with Acme?")
+        .expect("the offer's card");
+    assert_eq!(card.note.as_deref(), Some(share_line));
+
+    // Settings: the repository's row says why, and every team is offered.
+    let mut list = testkit::example("local.repositories");
+    list["repositories"][0]["refused"] =
+        json!({"code": "not_allowed", "message": "Only an owner adds a repository."});
+    let out = m.update(Msg::Tick {
+        now: T0 + Millis(api::feed::POLL_EVERY_MS),
+    });
+    answer(&mut m, &ask_for(&out, "/local/repositories"), list);
+    let mut me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    let first = me.teams[0].clone();
+    me.teams = (1..=5)
+        .map(|i| {
+            let mut t = first.clone();
+            t.id = api::TeamId::new(format!("t{i}"));
+            t.name = format!("Team {i}");
+            t
+        })
+        .collect();
+    super::account_read(
+        &mut m,
+        api::local::AccountAnswer::SignedIn {
+            server: "https://sync.example.com".into(),
+            me,
+        },
+    );
+    let s = m.settings_props(T0);
+    assert_eq!(s.available_teams.len(), 5);
+    assert_eq!(
+        s.repos[0].refused.as_deref(),
+        Some("Not shared: the team refused it. Only an owner adds a repository.")
+    );
 }

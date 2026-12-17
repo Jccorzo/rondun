@@ -20,6 +20,7 @@
 //! The plan this follows is plan 01, sections 2 and 3.
 
 pub mod actions;
+pub mod attention;
 pub mod checkpoint;
 pub mod claim;
 pub mod cloud_pair;
@@ -32,6 +33,7 @@ pub mod job;
 pub mod launch;
 pub mod ledger;
 pub mod message;
+pub mod moves;
 pub mod note;
 pub mod people;
 pub mod project;
@@ -162,6 +164,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<people::MachineState>(),
         info::<people::CloudKeyState>(),
         info::<people::CloudKeyStatus>(),
+        info::<people::CloudAccess>(),
         info::<connector::GrantState>(),
         info::<connector::RevokedWhy>(),
         info::<connector::GrantStatus>(),
@@ -184,6 +187,12 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<session::PauseReason>(),
         info::<session::SessionStatus>(),
         info::<session::SessionWord>(),
+        info::<attention::SessionGroup>(),
+        info::<attention::Card>(),
+        info::<attention::Dot>(),
+        info::<attention::OthersWord>(),
+        info::<attention::AsideWord>(),
+        info::<attention::TeamCopyAnswer>(),
         info::<fence::FenceSupport>(),
         info::<fence::FenceRefusal>(),
         info::<stop::StopKind>(),
@@ -192,6 +201,10 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<settings::TeamFeatures>(),
         info::<settings::ShareCounts>(),
         info::<settings::PilotPhase>(),
+        info::<settings::NewRepositories>(),
+        info::<moves::MoveHistory>(),
+        info::<moves::PastKind>(),
+        info::<moves::JoinAllOutcome>(),
         info::<item::Source>(),
         info::<item::TrackerState>(),
         info::<item::Intake>(),
@@ -242,7 +255,9 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<project_file::FileWord>(),
         info::<project_file::HeldBack>(),
         info::<project_file::ResolveAction>(),
+        info::<project_file::CopyAnswer>(),
         info::<project_file::PlanStep>(),
+        info::<project_file::PlanApproval>(),
         info::<project_file::VersionSource>(),
     ]
 }

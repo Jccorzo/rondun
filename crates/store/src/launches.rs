@@ -241,6 +241,7 @@ impl Store {
                 paths:hook.paths.clone(),tool_digests:Vec::new(),title:hook.title.clone(),repeat_key:hook.repeat_key.as_ref().map(|k|format!("{id}:{k}")),
                 ran_shell:hook.ran_shell,carries_context:hook.carries_context,transcript_path:None,
                 prompt:hook.prompt.clone(),folder:Some(launch.folder),
+                limit_resets_at: None,
             };
             let mut answer=sessions::apply(tx,&event,now)?;
             let Some(s)=answer.session.as_ref() else {

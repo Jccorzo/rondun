@@ -405,6 +405,7 @@ mod tests {
             transcript_path: None,
             prompt: None,
             folder: None,
+            limit_resets_at: None,
         };
         let answer = db.apply_event(&edit, now).unwrap();
         let offer = db

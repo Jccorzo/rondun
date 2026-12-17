@@ -218,4 +218,50 @@ mod tests {
         };
         assert_eq!(req.path, "/v0/teams/local/repositories/r1/board");
     }
+
+    #[test]
+    fn moves_and_where_new_repositories_go_use_the_local_paths() {
+        for (name, method, values, path) in [
+            (
+                "local_settings",
+                api::Method::Get,
+                &[][..],
+                "/v0/local/settings",
+            ),
+            (
+                "local_settings_change",
+                api::Method::Put,
+                &[][..],
+                "/v0/local/settings",
+            ),
+            (
+                "local_repository_team_copy",
+                api::Method::Post,
+                &["r1"][..],
+                "/v0/local/repositories/r1/team-copy",
+            ),
+            (
+                "local_repositories_join_all",
+                api::Method::Post,
+                &[][..],
+                "/v0/local/repositories/join-all",
+            ),
+        ] {
+            let r = api::routes::route(name).expect("a route");
+            assert_eq!(r.method, method, "{name}");
+            assert_eq!(api::routes::fill(r.path, values), path);
+        }
+    }
+
+    #[test]
+    fn cards_are_put_aside_and_brought_back_on_the_local_paths() {
+        for (name, path) in [
+            ("local_card_aside", "/v0/local/cards/aside"),
+            ("local_card_back", "/v0/local/cards/back"),
+        ] {
+            let r = api::routes::route(name).expect("a route");
+            assert_eq!(r.method, api::Method::Post);
+            assert_eq!(api::routes::fill(r.path, &[]), path);
+        }
+    }
 }

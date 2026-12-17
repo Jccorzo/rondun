@@ -17,6 +17,7 @@ async fn a_changed_project_is_said_on_the_socket() {
         Connection {
             api: Arc::new(MemoryLocal::new(api::MachineId::new("m1"))),
             server: None,
+            source: None,
             events,
             now: || testkit::NOW.into(),
             poke: None,

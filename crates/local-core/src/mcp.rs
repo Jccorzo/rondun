@@ -115,8 +115,7 @@ impl<A: LocalApi> Mcp<'_, A> {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "rondun", "version": api::THIS_VERSION},
-                    "instructions": "Coordinate with other agents and people on this repository. \
-                        Pass your session handle from the briefing to every tool.",
+                    "instructions": instructions::LOCAL,
                 }),
             ),
             "ping" => rpc_result(id, json!({})),

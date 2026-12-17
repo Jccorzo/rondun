@@ -23,12 +23,15 @@
 
 pub mod backoff;
 pub mod cloud_pair;
+pub mod cloud_wait;
 pub mod codex_trust;
 pub mod config;
 pub mod continue_work;
 pub mod daemon;
 pub mod fence;
 pub mod files;
+pub mod homes;
+pub mod join_all;
 pub mod ledger;
 pub mod local;
 pub mod local_routes;

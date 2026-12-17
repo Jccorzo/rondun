@@ -1,0 +1,17 @@
+{
+  "error": {
+    "code": "wrong_state",
+    "message": "Acme has this repository already. Use the team's copy; your past sessions stay in your workspace."
+  },
+  "team_copy": {
+    "repository": {
+      "home": "team",
+      "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+      "name": "shop",
+      "team": "7ea40000-0000-4000-8000-000000000001"
+    },
+    "root_key": "github:118842",
+    "team": "7ea40000-0000-4000-8000-000000000001",
+    "team_name": "Acme"
+  }
+}

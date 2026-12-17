@@ -129,6 +129,9 @@ pub enum HeadSeen {
     /// the local one aside ([`Store::move_aside`]), or take the team's id for it
     /// ([`Store::reissue_file`]), then see the change again.
     PathTaken(FileRow),
+    /// The team's file has a path `rules::project_file::check_path` refuses (a server with
+    /// older rules, or one that isn't ours): it is not recorded, and never written here.
+    BadPath,
 }
 
 /// One content in this machine's history of a file.
@@ -613,7 +616,25 @@ fn settle_write(
                 rename_file(tx, &r.id, view.id.as_str())?;
                 r = get(tx, view.id.as_str())?;
             }
-            let (version, deleted, sha) = head_of(view);
+            let (head, head_deleted, head_sha) = head_of(view);
+            // A write sent again is answered with the file as it is now. When that isn't what
+            // this write made (a teammate wrote or deleted it since), the base is what was
+            // sent, one version after the base it was sent on, and the head is still to fetch.
+            let made_this = if head_deleted {
+                r.write_sha256.is_none()
+            } else {
+                head_sha == r.write_sha256
+            };
+            let (version, deleted, sha) = if made_this {
+                (head, head_deleted, head_sha.clone())
+            } else {
+                let sent_on = r.write_base.unwrap_or(r.base_version);
+                (
+                    (sent_on + 1).min(head - 1),
+                    r.write_sha256.is_none(),
+                    r.write_sha256.clone(),
+                )
+            };
             tx.execute(
                 "UPDATE project_file_versions SET server_version = ?3
                  WHERE file_id = ?1 AND server_version IS NULL AND n = (
@@ -629,18 +650,35 @@ fn settle_write(
                 r.write_sha256.is_none()
             };
             let set = "base_version = ?2, base_sha256 = ?3, base_deleted = ?4,
-                 head_deleted = CASE WHEN ?2 >= head_version THEN ?4 ELSE head_deleted END,
-                 head_sha256 = CASE WHEN ?2 >= head_version THEN ?3 ELSE head_sha256 END,
-                 head_version = max(head_version, ?2),
+                 head_deleted = CASE WHEN ?6 >= head_version THEN ?7 ELSE head_deleted END,
+                 head_sha256 = CASE WHEN ?6 >= head_version THEN ?8 ELSE head_sha256 END,
+                 head_version = max(head_version, ?6),
                  write_id = NULL, write_sha256 = NULL, write_base = NULL,
                  write_executable = NULL, answer = NULL";
-            let args: [&dyn rusqlite::ToSql; 4] = [&version, &sha, &i64::from(deleted), &write_id];
+            let args: [&dyn rusqlite::ToSql; 7] = [
+                &version,
+                &sha,
+                &i64::from(deleted),
+                &write_id,
+                &head,
+                &i64::from(head_deleted),
+                &head_sha,
+            ];
             if r.sync == FileSync::HeldBack {
                 // Newer content was held back while this write was on its way: the team's facts
                 // are kept, and the file stays held.
                 tx.execute(
                     &format!("UPDATE project_files SET {set} WHERE id = ?1 AND write_id = ?5"),
-                    params![r.id, version, sha, i64::from(deleted), write_id],
+                    params![
+                        r.id,
+                        version,
+                        sha,
+                        i64::from(deleted),
+                        write_id,
+                        head,
+                        i64::from(head_deleted),
+                        head_sha
+                    ],
                 )?;
             } else {
                 move_sync(
@@ -779,7 +817,20 @@ fn record_head(tx: &Transaction<'_>, project: &str, v: &ProjectFileView) -> Resu
              WHERE id = ?1 AND head_version < ?2",
             params![r.id, version, i64::from(deleted), conflict_of, sha],
         )?;
+        // A copy kept as a file of its own ("keep both") gets no new version: only its link to
+        // the file it was meant for goes.
+        if conflict_of.is_none() {
+            tx.execute(
+                "UPDATE project_files SET conflict_of = NULL
+                 WHERE id = ?1 AND head_version <= ?2 AND conflict_of IS NOT NULL",
+                params![r.id, version],
+            )?;
+        }
         return Ok(todo_for(get(tx, &r.id)?));
+    }
+    // The path becomes a file name on this machine: only a path the rules allow.
+    if check_path(&v.path).is_err() {
+        return Ok(HeadSeen::BadPath);
     }
     if let Some(local) = at_path(tx, project, &v.path)?
         && local.on_disk
@@ -910,7 +961,8 @@ fn conflict_placed(
     let Some(sent) = r.write_sha256.clone() else {
         return Err(bad("A delete has no conflict copy."));
     };
-    // 1. The copy, with the bytes that were sent.
+    // 1. The copy, with the bytes that were sent. The server names its path.
+    check_path(&copy.path)?;
     if find(tx, copy.id.as_str())?.is_none() {
         let size = copy.size.unwrap_or_default();
         let executable = r.write_executable.unwrap_or(false);
@@ -1703,6 +1755,42 @@ mod tests {
         assert_eq!(versions.first().unwrap().server_version, None);
     }
 
+    /// A write whose answer was lost is sent again, and the server answers with the file as it
+    /// is now. When a teammate wrote or deleted it meanwhile, that is not the version this
+    /// write made: the base is what was sent, and the newer head is still to fetch.
+    #[test]
+    fn a_write_answered_again_with_a_newer_head_keeps_what_was_sent_as_its_base() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        for (path, newer) in [("a.md", Some("zz")), ("b.md", None)] {
+            let f = s
+                .record_change(&change(&p, path, None, Some("aa")), T0)
+                .unwrap();
+            let w1 = format!("w1-{path}");
+            s.claim_write(&f.id, &w1).unwrap().unwrap();
+            accepted(&mut s, &w1, &view(&f.id, path, 1, Some("aa"))).unwrap();
+            // An edit, sent as version 2. The answer is lost; a teammate makes version 3.
+            s.record_change(&change(&p, path, Some("aa"), Some("bb")), T0)
+                .unwrap();
+            let w2 = format!("w2-{path}");
+            let sent = s.claim_write(&f.id, &w2).unwrap().unwrap();
+            assert_eq!((sent.base_version, sent.sha256.as_deref()), (1, Some("bb")));
+            let after = accepted(&mut s, &w2, &view(&f.id, path, 3, newer)).unwrap();
+            assert_eq!(after.sync, FileSync::Synced, "{path}");
+            assert_eq!(after.base_version, 2, "{path}");
+            assert_eq!(after.base_sha256.as_deref(), Some("bb"), "{path}");
+            assert!(!after.base_deleted, "{path}");
+            assert_eq!(after.head_version, 3, "{path}");
+            assert_eq!(after.head_deleted, newer.is_none(), "{path}");
+            // The teammate's version is what the fetch does next.
+            let todo = s.record_head(&p, &view(&f.id, path, 3, newer)).unwrap();
+            match newer {
+                Some(_) => assert!(matches!(todo, HeadSeen::Fetch(_)), "{todo:?}"),
+                None => assert!(matches!(todo, HeadSeen::Remove(_)), "{todo:?}"),
+            }
+        }
+    }
+
     #[test]
     fn adopting_a_project_moves_its_files_and_keeps_their_history() {
         let mut s = store();
@@ -1864,6 +1952,30 @@ mod tests {
         assert!(matches!(seen, HeadSeen::Fetch(_)), "{seen:?}");
     }
 
+    /// The path of a team's file becomes a file name on this machine: one the rules refuse
+    /// (out of the folder, into `.git`, the marker) is never recorded.
+    #[test]
+    fn a_team_file_with_a_path_the_rules_refuse_is_not_recorded() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        for (n, path) in [
+            "../outside.md",
+            "/etc/passwd",
+            ".git/hooks/pre-commit",
+            ".Rondun-Project",
+            "a\\b.md",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let seen = s
+                .record_head(&p, &view(&format!("f-{n}"), path, 1, Some("aa")))
+                .unwrap();
+            assert!(matches!(seen, HeadSeen::BadPath), "{path}: {seen:?}");
+        }
+        assert!(s.files(&p).unwrap().is_empty());
+    }
+
     #[test]
     fn leaving_a_project_clears_its_removed_files_and_its_unsent_deletes() {
         use rules::project::ProjectHomeMove;
@@ -1907,6 +2019,7 @@ mod tests {
                     conflict_copy: None,
                 },
             ))),
+            team_copy: None,
         })
     }
 
@@ -2055,6 +2168,7 @@ mod tests {
                     conflict_copy: Some(copy.clone()),
                 },
             ))),
+            team_copy: None,
         };
         let r = s
             .settle_write("w-1", SyncMove::Stale, &WriteAnswer::Refused(body))
@@ -2073,6 +2187,45 @@ mod tests {
         assert_eq!(s.file("f-copy").unwrap().disk_sha256.as_deref(), Some("aa"));
         // Again: the same answer.
         assert_eq!(s.conflict_placed(&f.id, &copy, true).unwrap(), placed);
+    }
+
+    #[test]
+    fn a_copy_kept_as_a_file_of_its_own_loses_its_link_with_no_new_version() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        s.record_head(&p, &view("f-1", "a.md", 1, Some("aa")))
+            .unwrap();
+        let mut copy = view("f-copy", "a (conflict).md", 1, Some("bb"));
+        copy.conflict_of = Some(api::project::ConflictOf {
+            file: api::ProjectFileId::new("f-1"),
+            path: "a.md".into(),
+            base_version: 1,
+        });
+        s.record_head(&p, &copy).unwrap();
+        s.pulled("f-copy", 1, Some("bb"), Some(&stat("bb")), None, T0)
+            .unwrap();
+        assert_eq!(
+            s.file("f-copy").unwrap().conflict_of.as_deref(),
+            Some("f-1")
+        );
+        // An older view says nothing new.
+        let mut kept = copy.clone();
+        kept.conflict_of = None;
+        kept.version = 0;
+        s.record_head(&p, &kept).unwrap();
+        assert_eq!(
+            s.file("f-copy").unwrap().conflict_of.as_deref(),
+            Some("f-1")
+        );
+        // Kept: the same version, no link.
+        kept.version = 1;
+        let seen = s.record_head(&p, &kept).unwrap();
+        assert!(matches!(seen, HeadSeen::Current(_)), "{seen:?}");
+        let f = s.file("f-copy").unwrap();
+        assert_eq!(
+            (f.conflict_of, f.head_version, f.sync),
+            (None, 1, FileSync::Synced)
+        );
     }
 
     /// Item #42 of `repo`, and a session of this machine that holds it.

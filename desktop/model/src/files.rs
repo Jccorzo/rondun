@@ -14,8 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use api::project::{
-    LocalFileContent, LocalFileVersions, LocalFileView, LocalProjectFiles, LocalProjectView,
-    LocalProjects, TeamRef,
+    CopyAnswerView, LocalFileContent, LocalFileVersions, LocalFileView, LocalProjectFiles,
+    LocalProjectView, LocalProjects, TeamRef,
 };
 use api::views::ActionView;
 use api::{OpenWord, ProjectFileId, ProjectId, SessionId, TeamId};
@@ -24,7 +24,7 @@ use rules::ClosedList;
 use rules::Millis;
 use rules::actions::Action as Do;
 use rules::project::{FolderChoice, FolderState, Follow};
-use rules::project_file::{FileWord, Visibility};
+use rules::project_file::{CopyAnswer, FileWord, Visibility, copy_moved_line};
 use rules::repository::Home;
 
 use crate::clock::{Offset, when};
@@ -173,6 +173,8 @@ pub enum Button {
     Folder,
     Follow,
     Share,
+    /// An answer to the two versions of a file: one at a time in a project.
+    Resolve,
 }
 
 /// What a project's button asked the core for.
@@ -181,6 +183,12 @@ pub enum ProjectAsk {
     Folder(FolderChoice),
     Follow(Follow),
     Share(TeamId),
+    /// The copy, its original's path, and the answer.
+    Resolve {
+        copy: ProjectFileId,
+        path: String,
+        answer: CopyAnswer,
+    },
 }
 
 /// Active tab inside the right-hand File Inspector.
@@ -309,6 +317,27 @@ pub struct Need {
     pub reveal: Option<String>,
     /// The team the core offers to share the project with: [Share with <team>].
     pub share: Option<TeamRef>,
+    /// The file it is about, as a path in the project: the original of two versions.
+    pub path: Option<String>,
+    /// For two versions: the copy the answers act on, as the core sent it.
+    pub copy: Option<CopyNeed>,
+}
+
+/// The conflict copy of two versions, and the answers the core offers for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopyNeed {
+    pub id: ProjectFileId,
+    /// This machine made the copy: the answers say "mine" and "theirs".
+    pub made_here: bool,
+    pub answers: Vec<CopyAnswerView>,
+}
+
+/// Why the team refused the project's last share, in one line, while it is on this machine
+/// again: said where the share is offered.
+pub fn share_refused_line(v: &LocalProjectView) -> Option<String> {
+    v.share_refused
+        .as_ref()
+        .map(|e| rules::repository::refused_line(&e.message))
 }
 
 /// The tone of a file's word. Green only for what is true right now: the file is up to date.
@@ -488,6 +517,8 @@ impl Files {
                 names: Vec::new(),
                 reveal: None,
                 share: None,
+                path: None,
+                copy: None,
             };
             match v.folder_state.known() {
                 Some(FolderState::Missing) => out.push(need(
@@ -567,6 +598,16 @@ impl Files {
                     format!("{path}: two versions were kept."),
                 );
                 n.reveal = Some(full_path(&v.folder, &path));
+                // One card per file: with more than one copy, the answers act on the first.
+                n.copy = self.files(&v.project.id).iter().find_map(|f| {
+                    let c = f.copy.as_ref()?;
+                    (f.conflict_of.as_deref() == Some(path.as_str())).then(|| CopyNeed {
+                        id: f.id.clone(),
+                        made_here: c.made_here,
+                        answers: c.answers.clone(),
+                    })
+                });
+                n.path = Some(path);
                 out.push(n);
             }
             // The core says when there is an offer, and to which team.
@@ -605,6 +646,39 @@ impl Files {
         {
             Some(ProjectAsk::Follow(to)) => Some(*to),
             _ => v.follow.known(),
+        }
+    }
+
+    /// The project's Share button waits for the core.
+    pub fn share_busy(&self, id: &ProjectId) -> bool {
+        self.act(id, Button::Share).is_some_and(Act::busy)
+    }
+
+    /// What the last press of the project's Share ended with, when it didn't happen.
+    pub fn share_said(&self, id: &ProjectId) -> Option<String> {
+        self.act(id, Button::Share).and_then(Act::sentence)
+    }
+
+    /// The answer to the two versions of `copy`, while it waits for the core and for the
+    /// fresh list of files after it.
+    pub fn resolve_busy(&self, project: &ProjectId, copy: &ProjectFileId) -> bool {
+        self.act(project, Button::Resolve)
+            .and_then(Act::asked)
+            .is_some_and(|a| matches!(a, ProjectAsk::Resolve { copy: c, .. } if c == copy))
+    }
+
+    /// What the last answer to the two versions of `copy` ended with, when it didn't happen:
+    /// a 409 says the file or the copy changed meanwhile.
+    pub fn resolve_said(&self, project: &ProjectId, copy: &ProjectFileId) -> Option<String> {
+        match self.act(project, Button::Resolve)? {
+            Act::Said {
+                ask: ProjectAsk::Resolve { copy: c, path, .. },
+                outcome,
+            } if c == copy => match outcome {
+                Outcome::Moved(_) => Some(copy_moved_line(path)),
+                o => o.sentence(),
+            },
+            _ => None,
         }
     }
 
@@ -672,6 +746,12 @@ impl Files {
                         team_id: is_team.then(|| team_str.clone()).flatten(),
                         can_unlink: is_local_only,
                         cloud_keys_url,
+                        refused: r
+                            .refused
+                            .as_ref()
+                            .map(|e| rules::repository::refused_line(&e.message)),
+                        moving: None,
+                        cloud_ended: None,
                     }
                 })
                 .collect()
@@ -707,6 +787,9 @@ impl Files {
                         team_id: is_team.then(|| team_str.clone()).flatten(),
                         can_unlink: is_local_only,
                         cloud_keys_url,
+                        refused: None,
+                        moving: None,
+                        cloud_ended: None,
                     }
                 })
                 .collect()
@@ -999,7 +1082,11 @@ impl Files {
                         .map(|t| (t.id.as_str().to_owned(), format!("Share with {}", t.name))),
                     names: n.names,
                     busy: act.is_some_and(Act::busy),
-                    said: act.and_then(Act::sentence),
+                    said: act.and_then(Act::sentence).or_else(|| {
+                        (n.kind == NeedKind::ShareOffer)
+                            .then(|| v.and_then(share_refused_line))
+                            .flatten()
+                    }),
                     enabled,
                     text: n.text,
                 }
@@ -1105,6 +1192,8 @@ impl Files {
                 }
             }),
             look,
+            undo: None,
+            move_button: None,
         }
     }
 }
@@ -1166,6 +1255,12 @@ pub struct ProjectRepoProps {
     pub can_unlink: bool,
     /// Direct link to this repository's Cloud Keys & settings page in the web dashboard.
     pub cloud_keys_url: Option<String>,
+    /// Why the team refused its last join, in one line, under its [Share with <team>].
+    pub refused: Option<String>,
+    /// "Moving to Acme" while a move of it waits for the server.
+    pub moving: Option<String>,
+    /// Its team's cloud ended: it stops sending and stays readable.
+    pub cloud_ended: Option<String>,
 }
 
 /// One project of this machine.
@@ -1522,6 +1617,10 @@ pub struct FilesProps {
     pub open: Option<OpenProjectProps>,
     pub empty: Option<EmptyProps>,
     pub look: LookProps,
+    /// The line at the bottom after a share held for its undo: "Sharing shop with Acme · Undo".
+    pub undo: Option<crate::sessions::UndoLineProps>,
+    /// [Move to a team]: the one list, while signed in and a repository can move.
+    pub move_button: Option<String>,
 }
 
 #[cfg(test)]

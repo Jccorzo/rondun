@@ -44,6 +44,19 @@ closed_list! {
         NotMember = "not_member", "You are not in this team any more.",
         /// This machine must sign in again.
         SignedOut = "signed_out", "Sign in again.",
+        /// The cloud may not be used: the trial of the person (or of every owner of the team)
+        /// ended and nobody paid (`people::may_use_cloud`). Answered to a write that sends work
+        /// to the cloud (join, batch, a checkpoint, a project file, a move); reads still work.
+        /// The client keeps what it was sending, waiting, and stops sending to that team: it
+        /// never settles it as refused, and work on the machine goes on. The default sentence
+        /// is for the person's own workspace; for a team, `people::may_use_cloud` names it.
+        ///
+        /// An older client does not know this code: it reads any 4xx it doesn't know as a
+        /// refusal and would settle what it was sending as refused. So the server must not
+        /// answer `cloud_ended` to a client older than the first one that knows it; the simplest
+        /// way is to raise the server's minimum client version to that one before the cloud
+        /// check is turned on.
+        CloudEnded = "cloud_ended", "Your cloud trial ended. Your work stays on this machine.",
         /// Nothing has this id.
         NotFound = "not_found", "Not found.",
         /// The request is malformed or a value is out of range.
@@ -83,6 +96,7 @@ impl Code {
             | Code::QuotaFull => 409,
             Code::NotAllowed | Code::NotMember => 403,
             Code::SignedOut => 401,
+            Code::CloudEnded => 402,
             Code::NotFound => 404,
             Code::BadInput => 400,
             Code::UpdateRequired => 426,
@@ -180,6 +194,9 @@ mod tests {
         assert_eq!(Code::NoAnswer.exit_code(), 4);
         assert_eq!(Code::LocalStore.http_status(), 500);
         assert_eq!(Code::UpdateRequired.label(), "update rondun");
+        assert_eq!(Code::CloudEnded.http_status(), 402);
+        assert_eq!(Code::CloudEnded.exit_code(), 2);
+        assert!(!Code::CloudEnded.is_retryable());
     }
 
     #[test]

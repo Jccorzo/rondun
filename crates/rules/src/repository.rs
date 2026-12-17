@@ -2,7 +2,7 @@
 //! team repository's changes to the server (plan 01, 2 "Where the truth is" and 3.3).
 
 use crate::refusal::{Code, Refusal, refuse};
-use crate::{Millis, closed_list};
+use crate::{ClosedList, Millis, closed_list};
 
 closed_list! {
     /// Where a repository's truth lives. Moving to a team is a step with its own state.
@@ -31,6 +31,13 @@ pub enum HomeMove {
     Leave,
     /// Copies of other people's data are deleted; own records stay. `leaving → machine`.
     LeftCleared,
+    /// The repository moved to another team (`crate::moves`): the server accepted a move.
+    /// `team → team`, with another team. Only the answer of an accepted move takes it: the
+    /// store's write carries the old team in its `WHERE`
+    /// (`… SET team = <new> WHERE id = ? AND home = 'team' AND team = <old>`), so an answer
+    /// that comes twice, or after the person left, changes nothing. The server's write is the
+    /// same: `UPDATE repositories SET team_id = <to> WHERE id = ? AND team_id = <from>`.
+    Rehome,
 }
 
 /// The one function that moves a repository's home. Each move is guarded in the write by
@@ -51,7 +58,65 @@ pub fn home_step(from: Home, mv: HomeMove) -> Result<Home, Refusal> {
         (Home::Joining, HomeMove::CancelJoin) => Ok(Home::Machine),
         (Home::Team, HomeMove::Leave) => Ok(Home::Leaving),
         (Home::Leaving, HomeMove::LeftCleared) => Ok(Home::Machine),
+        (Home::Team, HomeMove::Rehome) => Ok(Home::Team),
         _ => refuse(Code::WrongState),
+    }
+}
+
+/// The guard for a person who makes a repository local only (`local_repository_leave`): refused
+/// while one of its moves is pending (a move row of the store in `UploadState::Pending`). A
+/// "not a member" answer of the server is not a person's choice: it moves the repository to
+/// `leaving` whatever is pending, and the pending move is settled as refused with that answer.
+pub fn may_leave(move_pending: bool) -> Result<(), Refusal> {
+    if move_pending {
+        return Err(Refusal::with_message(
+            Code::WrongState,
+            "Wait for the move to finish.",
+        ));
+    }
+    Ok(())
+}
+
+/// What a person's join of a repository to a team does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinAsk {
+    /// The repository is on this machine only: the join starts (`ConfirmJoin`).
+    Start,
+    /// It is in that team already, or joining it: nothing to start; the answer is the same as
+    /// the first time.
+    AlreadyThere,
+}
+
+/// Decides a person's join of a repository to `team`, from its home and the team it is in now.
+/// A repository in (or joining, or leaving) another team is refused `wrong_state`, in words
+/// that say what to do first.
+pub fn join_ask(home: Home, in_team: Option<&str>, team: &str) -> Result<JoinAsk, Refusal> {
+    match home {
+        Home::Machine => Ok(JoinAsk::Start),
+        Home::Joining | Home::Team if in_team == Some(team) => Ok(JoinAsk::AlreadyThere),
+        Home::Joining => Err(Refusal::with_message(
+            Code::WrongState,
+            "This repository is joining another team. Wait until it is in, or make it local only, then share it with this team.",
+        )),
+        Home::Team => Err(Refusal::with_message(
+            Code::WrongState,
+            "This repository is in another team. Make it local only first, then share it with this team.",
+        )),
+        Home::Leaving => Err(Refusal::with_message(
+            Code::WrongState,
+            "This repository is leaving its team. Share it again once it has left.",
+        )),
+    }
+}
+
+/// The line shown where a join or a share was offered, once the team refused it: the words of
+/// `ShareStatus::Refused`, then the team's reason.
+pub fn refused_line(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        format!("{}.", ShareStatus::Refused.label())
+    } else {
+        format!("{}. {reason}", ShareStatus::Refused.label())
     }
 }
 
@@ -169,7 +234,10 @@ pub fn save_settings(
 }
 
 closed_list! {
-    /// An outbox row's upload state.
+    /// An outbox row's upload state. A pending move of a repository to another team
+    /// (`crate::moves`) is a row of the store with this state too, moved by [`upload_step`]:
+    /// `pending` while it waits for the server, `accepted` once the server moved it (then
+    /// [`HomeMove::Rehome`]), `refused` with the server's answer.
     pub enum UploadState("upload_state") {
         Pending = "pending", "Waiting to send",
         Accepted = "accepted", "Accepted",
@@ -256,8 +324,44 @@ mod tests {
                 .code,
             Code::WrongState
         );
+        assert_eq!(home_step(Home::Team, HomeMove::Rehome), Ok(Home::Team));
+        for home in [Home::Machine, Home::Joining, Home::Leaving] {
+            assert_eq!(
+                home_step(home, HomeMove::Rehome).unwrap_err().code,
+                Code::WrongState
+            );
+        }
+        assert!(may_leave(false).is_ok());
+        let r = may_leave(true).unwrap_err();
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (Code::WrongState, "Wait for the move to finish.")
+        );
         assert!(!server_clock_decides(Home::Machine));
         assert!(server_clock_decides(Home::Team));
+    }
+
+    #[test]
+    fn a_join_to_another_team_is_refused_in_plain_words() {
+        assert_eq!(join_ask(Home::Machine, None, "t1"), Ok(JoinAsk::Start));
+        assert_eq!(
+            join_ask(Home::Team, Some("t1"), "t1"),
+            Ok(JoinAsk::AlreadyThere)
+        );
+        assert_eq!(
+            join_ask(Home::Joining, Some("t1"), "t1"),
+            Ok(JoinAsk::AlreadyThere)
+        );
+        for home in [Home::Team, Home::Joining, Home::Leaving] {
+            let r = join_ask(home, Some("t2"), "t1").unwrap_err();
+            assert_eq!(r.code, Code::WrongState);
+            assert!(r.message.starts_with("This repository is"), "{}", r.message);
+        }
+        assert_eq!(
+            refused_line("Another project of this team has that name."),
+            "Not shared: the team refused it. Another project of this team has that name."
+        );
+        assert_eq!(refused_line(" "), "Not shared: the team refused it.");
     }
 
     #[test]

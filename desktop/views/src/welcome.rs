@@ -213,6 +213,14 @@ fn step_sign_in(props: &WelcomeProps, pal: &Palette, on_action: &UiCallback<Acti
                             .into_any_element()
                         })),
                 )
+                .when_some(props.account.trial.clone(), |el, line| {
+                    el.child(crate::account::trial_line(
+                        "ob-trial",
+                        &line,
+                        props.account.trial_ended,
+                        pal,
+                    ))
+                })
                 .when_some(props.account.code.clone(), |el, code| {
                     el.child(
                         h_flex()
@@ -440,6 +448,21 @@ fn step_link_repo(
                     pal,
                 )),
         )
+        .when_some(props.new_repositories.clone(), |el, n| {
+            el.child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .flex_wrap()
+                    .child(parts::quiet(desktop_model::moves::NEW_REPOSITORIES_HEADING, pal))
+                    .child(crate::settings::new_repositories(
+                        "ob-new-repositories",
+                        &n,
+                        pal,
+                        on_action,
+                    )),
+            )
+        })
         .child(shell::add_repo_body(&props.add_repo, pal, slots, on_action))
         .child(
             h_flex()

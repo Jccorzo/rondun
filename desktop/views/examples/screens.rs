@@ -6,7 +6,8 @@
 //! cargo run -p desktop-views --features test-support,hot-ui --example screens -- docs/screens
 //! ```
 //!
-//! With no argument the pictures go to `target/screens`.
+//! With no argument the pictures go to `target/screens`. A second argument draws only the
+//! scenes whose name starts with it: `-- docs/screens plans`.
 
 #[path = "../tests/scenes/mod.rs"]
 mod scenes;
@@ -35,16 +36,18 @@ fn main() {
         gpui_kit::init(cx);
         brand::init(cx);
     });
+    let only = std::env::args().nth(2);
     for (name, scene) in scenes::all() {
+        if only.as_deref().is_some_and(|o| !name.starts_with(o)) {
+            continue;
+        }
         let (shell, screen) = scene.props();
+        let (w, h) = scene.size();
         let window: AnyWindowHandle = cx
-            .open_window(
-                size(px(brand::WINDOW_W), px(brand::WINDOW_H)),
-                move |window, cx| {
-                    let view = cx.new(|_| Root::new(shell, screen, UiCallback::<Action>::noop()));
-                    cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-                },
-            )
+            .open_window(size(px(w), px(h)), move |window, cx| {
+                let view = cx.new(|_| Root::new(shell, screen, UiCallback::<Action>::noop()));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            })
             .expect("the window opens headless")
             .into();
         for (mode, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {

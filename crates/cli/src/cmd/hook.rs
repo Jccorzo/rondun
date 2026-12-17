@@ -24,6 +24,7 @@ pub(crate) mod fence;
 pub(crate) mod files;
 mod git;
 mod input;
+mod nudge;
 pub(crate) mod record;
 pub(crate) mod repo;
 

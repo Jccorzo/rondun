@@ -122,6 +122,50 @@ fn bare(word: &str) -> (&str, &str, &str) {
     (start, trimmed, end)
 }
 
+/// `line` without its markup tags: `<name>`, `</name>`, `<name/>` and `<name key="value">`.
+/// A `<` that doesn't start such a tag stays, as in `a < b` or `Vec<String>`.
+fn without_tags(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        // An opening tag never sits right after a word: `Vec<String>` is code, not markup.
+        let after_word = out.chars().next_back().is_some_and(char::is_alphanumeric);
+        match tag_len(after).filter(|_| !after_word || after.starts_with('/')) {
+            Some(len) => {
+                out.push(' ');
+                rest = &after[len..];
+            }
+            None => {
+                out.push('<');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// How many bytes after a `<` belong to a tag, with its `>`; `None` when it isn't one. A tag is
+/// a name, then `>` at once or attributes (`key=…`) up to the `>`.
+fn tag_len(after: &str) -> Option<usize> {
+    let body = after.strip_prefix('/').unwrap_or(after);
+    let name = body
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ':'))
+        .unwrap_or(body.len());
+    if name == 0 || !body.as_bytes()[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let close = body.find('>')?;
+    let inside = body[name..close].trim_end_matches('/');
+    let is_tag = inside.is_empty()
+        || (inside.starts_with(char::is_whitespace)
+            && inside.contains('=')
+            && !inside.contains('<'));
+    is_tag.then_some(after.len() - body.len() + close + 1)
+}
+
 /// The longest title, in characters.
 pub const TITLE_MAX: usize = 80;
 
@@ -133,7 +177,12 @@ pub fn title<'a>(
     prompt: &str,
     vars: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Option<String> {
-    let line = prompt.lines().find(|l| !l.trim().is_empty())?;
+    // A prompt another agent or a tool wrote is often wrapped in tags (`<agent-message from="a1">`):
+    // the tags say nothing about the work, so the title is the first line with words besides them.
+    let line = prompt
+        .lines()
+        .map(without_tags)
+        .find(|l| l.chars().any(char::is_alphanumeric))?;
     let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
     let words = redacted(&words, vars).join(" ");
     if words.chars().count() <= TITLE_MAX {
@@ -364,5 +413,38 @@ mod tests {
         // Characters, not bytes.
         let t = title(&"ééé ".repeat(40), []).unwrap();
         assert!(t.chars().count() <= super::TITLE_MAX);
+    }
+
+    #[test]
+    fn a_title_is_never_a_tag_that_wraps_the_prompt() {
+        // A message another agent sent: the tag line has no words of the work.
+        assert_eq!(
+            title(
+                "<agent-message from=\"a442ec686dc578448\">\nFix the flaky cart test\n</agent-message>",
+                []
+            )
+            .as_deref(),
+            Some("Fix the flaky cart test")
+        );
+        // Tags and words on one line.
+        assert_eq!(
+            title("<task>Rename the price helpers</task>", []).as_deref(),
+            Some("Rename the price helpers")
+        );
+        assert_eq!(
+            title("<br/>Speed up <b>search</b>", []).as_deref(),
+            Some("Speed up search")
+        );
+        // Only tags: no title.
+        assert_eq!(title("<system-reminder>\n</system-reminder>", []), None);
+        // A `<` that isn't a tag stays.
+        assert_eq!(
+            title("Make Vec<String> work when a < b", []).as_deref(),
+            Some("Make Vec<String> work when a < b")
+        );
+        assert_eq!(
+            title("if a <b and c> d then stop", []).as_deref(),
+            Some("if a <b and c> d then stop")
+        );
     }
 }

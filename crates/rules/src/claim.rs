@@ -180,7 +180,7 @@ closed_list! {
 pub const PATH_MAX_BYTES: usize = 1024;
 
 /// The guard on a claimed path, at the `cli`, MCP and store boundaries alike: a repository path
-/// with `/`, 1 to 1024 bytes, not absolute, no `..`, no wildcard, no `\` and no drive letter
+/// with `/`, 1 to 1024 bytes, not absolute, no `..` part, no wildcard, no `\` and no drive letter
 /// (plan 01, 3.6 and 4.3). A path that ends in `/` is a folder.
 pub fn check_claim_path(path: &str) -> Result<(), Refusal> {
     let bad = |why: &str| {
@@ -195,7 +195,8 @@ pub fn check_claim_path(path: &str) -> Result<(), Refusal> {
     if path.starts_with('/') {
         return bad("use a path inside the repository, not an absolute one");
     }
-    if path.contains("..") {
+    // A part that is `..`, not two dots inside a name: `app/[...slug]/page.tsx` is a file.
+    if path.split('/').any(|part| part == "..") {
         return bad("`..` isn't allowed");
     }
     if path.contains('*') {
@@ -453,7 +454,17 @@ mod tests {
 
     #[test]
     fn claimed_paths_are_repository_paths() {
-        for ok in ["src/main.rs", "docs/", "a", "src/a.b.rs"] {
+        for ok in [
+            "src/main.rs",
+            "docs/",
+            "a",
+            "src/a.b.rs",
+            // Two dots inside a name aren't the folder above.
+            "app/[...slug]/page.tsx",
+            "app/[[...rest]]/",
+            "notes/v1..v2.md",
+            "..hidden",
+        ] {
             assert!(check_claim_path(ok).is_ok(), "{ok}");
         }
         for bad in [
@@ -461,6 +472,8 @@ mod tests {
             "/etc/passwd",
             "../x",
             "src/../x",
+            "..",
+            "src/..",
             "src/*.rs",
             "src\\main.rs",
             "C:/x",

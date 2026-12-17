@@ -330,9 +330,122 @@ impl Facts {
             f.missing
                 .push("prompts, answers and command output: this team stores code only".into());
         }
-        let text = serde_json::to_string(&f).expect("facts serialize");
-        let (clean, _) = redactor.redact(&text);
-        serde_json::from_str(&clean).unwrap_or(f)
+        f.redact(redactor);
+        f
+    }
+
+    /// Redacts every text of the facts, one at a time. Each struct is taken apart by name with
+    /// no `..`, so a new field doesn't compile until it is redacted or left as it is here.
+    /// Ids, hashes, numbers and the words of `rules` stay: they are what the code is found by.
+    fn redact(&mut self, redactor: &crate::redact::Redactor) {
+        let text = |s: &mut String| *s = redactor.redact(s).0;
+        let maybe = |s: &mut Option<String>| {
+            if let Some(s) = s {
+                *s = redactor.redact(s).0;
+            }
+        };
+        let each = |all: &mut Vec<String>| {
+            for s in all {
+                *s = redactor.redact(s).0;
+            }
+        };
+        let Facts {
+            format: _,
+            session: _,
+            seq: _,
+            agent: _,
+            item,
+            mode: _,
+            saved_at: _,
+            folder,
+            code,
+            code_same_as: _,
+            commands,
+            last_test,
+            user_messages,
+            last_agent_message,
+            last_action,
+            allowed_commands,
+            programs_ran,
+            transcript,
+            conversation_note,
+            missing,
+        } = self;
+        if let Some(ItemRef {
+            id: _,
+            number: _,
+            title,
+        }) = item
+        {
+            maybe(title);
+        }
+        text(folder);
+        let CodeFacts {
+            base: _,
+            branch,
+            tree: _,
+            commit: _,
+            prerequisites: _,
+            unpushed,
+            changed,
+            left_out,
+            bundle_bytes: _,
+            bundle_sha256: _,
+            over_limit: _,
+        } = code;
+        maybe(branch);
+        each(unpushed);
+        for crate::capture::Changed {
+            status: _,
+            path,
+            added: _,
+            removed: _,
+        } in changed
+        {
+            text(path);
+        }
+        for crate::capture::LeftOut { path, why } in left_out {
+            text(path);
+            text(why);
+        }
+        for CommandRun {
+            command,
+            exit: _,
+            tail,
+            at,
+        } in commands
+        {
+            text(command);
+            text(tail);
+            maybe(at);
+        }
+        if let Some(TestRun {
+            command,
+            verdict: _,
+            exit: _,
+            failing,
+            summary,
+            tail,
+            at,
+        }) = last_test
+        {
+            text(command);
+            each(failing);
+            each(summary);
+            text(tail);
+            maybe(at);
+        }
+        each(user_messages);
+        maybe(last_agent_message);
+        if let Some(LastAction { what, at }) = last_action {
+            text(what);
+            maybe(at);
+        }
+        each(allowed_commands);
+        each(programs_ran);
+        maybe(transcript);
+        maybe(conversation_note);
+        each(missing);
     }
 }
 
@@ -356,7 +469,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn facts() -> Facts {
+    pub(crate) fn facts() -> Facts {
         build(Inputs {
             session: "s1",
             seq: 1,
@@ -414,6 +527,51 @@ pub(crate) mod tests {
             &crate::redact::Redactor::new(),
         );
         assert_eq!(conv.user_messages.len(), 2);
+    }
+
+    /// The facts were redacted as JSON text and read back; when the text no longer read (a
+    /// `.env` value that is also a field's name), they were sent as they were.
+    #[test]
+    fn a_value_that_is_also_a_field_name_doesnt_send_the_facts_as_they_were() {
+        let mut f = facts();
+        let (_, token) = crate::redact::fake::secrets().remove(0);
+        f.user_messages.push(format!("Use {token} for the API."));
+        let mut r = crate::redact::Redactor::new();
+        r.add_value("commands", "value from .env");
+        r.add_value("passed", "value from .env");
+        let sent = serde_json::to_string(&f.for_team(CheckpointMode::Conversation, &r)).unwrap();
+        assert!(!sent.contains(&token), "{sent}");
+    }
+
+    /// In JSON text a line break is `\n`, a quote `\"` and a backslash `\\`: a secret after one
+    /// wasn't found. Each text is redacted as it is, before it is written as JSON.
+    #[test]
+    fn a_secret_beside_a_line_break_a_quote_or_a_backslash_is_replaced() {
+        let mut f = facts();
+        let (_, token) = crate::redact::fake::secrets().remove(0);
+        let value = crate::redact::fake::env_value();
+        f.user_messages.push(format!("The token is\n{token}"));
+        f.last_agent_message = Some(format!("I set password = \"{value}-pw\" in the file."));
+        f.commands.push(CommandRun {
+            command: r"type C:\Users\someone\notes.txt".into(),
+            exit: Some(0),
+            tail: format!("a \"quoted\" line\tthen\t{token}"),
+            at: None,
+        });
+        let mut r = crate::redact::Redactor::new();
+        r.set_home(r"C:\Users\someone");
+        r.add_value(&format!("{value}\"quoted\\"), "value from .env");
+        f.user_messages
+            .push(format!("And {value}\"quoted\\ is the other one."));
+        let team = f.for_team(CheckpointMode::Conversation, &r);
+        let sent = serde_json::to_string(&team).unwrap();
+        assert!(!sent.contains(&token), "{sent}");
+        assert!(!sent.contains(&value), "{sent}");
+        assert!(!sent.contains("someone"), "{sent}");
+        assert_eq!(team.commands.last().unwrap().command, r"type ~\notes.txt");
+        // What isn't a secret stays word for word.
+        assert_eq!(team.user_messages[0], f.user_messages[0]);
+        assert_eq!(team.code, f.code);
     }
 
     #[test]

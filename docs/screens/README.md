@@ -7,7 +7,64 @@ scenes `desktop-views/tests/screens.rs` checks. To draw every screen in light an
 cargo run -p desktop-views --features test-support,hot-ui --example screens -- target/screens
 ```
 
-The `real-*.png` pictures are the app against the real core: `rondun core` with a
+`plans-*.png` are the Plans screen (every plan from every provider, by status and by provider),
+`work-stop-hero-*.png` a session stopped at its usage limit, and `continue-picking-light.png` the
+choice of the provider that continues it. The marketing site's pictures are made from these.
+
+`now-*.png` are Sessions: the groups Needs you, Your turn, Working and Quiet, with a card for
+what asks for an answer and a row for the rest, the pill filters, and "Agents now" at the bottom
+of the left panel. `now-light.png` and `now-dark.png` are one person's sessions;
+`now-team-dark.png` the same in a team, with each person's badge and name; `now-person-dark.png`
+filtered to Ben's sessions from his name under "Agents now"; `now-pill-dark.png` the Working
+pill; `now-their-turn-dark.png` Their turn, a teammate's sessions that wait for their own person
+or that Ana may not take over; `now-cards-*.png` every kind of card (stopped, take over, plan to approve, two versions,
+share offer); and `now-wide-dark.png` a wide window, with the selected session beside the list.
+`now-aside-light.png` is Sessions after Clear on a your-turn card: the card left the list and
+the counts, "1 put aside · Show" ends the list and the line at the bottom offers Undo;
+`now-aside-shown-dark.png` the cards put aside shown again, with Bring back;
+`now-sharing-dark.png` "Share with Acme" held for its undo ("Sharing brand with Acme · Undo");
+and `now-keys-light.png` the card of a file kept in two versions selected with the arrow keys,
+its buttons showing their number keys: the copy was made on this computer, so the answers are
+Keep mine, Keep theirs and Keep both. `now-two-versions-plain-*.png` is the same card for a copy
+made on another computer (Use the copy, Keep the file, Keep both), and `now-keeping-*.png`
+Keep mine held for its undo ("Keeping your version of notes/rollout.md · Undo").
+`now-keys-down-*.png` is the selection moved with the arrow keys to a card that started below
+the window: the list scrolled it into view. `files-sharing-*.png` is "Share with Acme" pressed on
+Projects: held for its undo, with the same line as on Sessions. `files-share-refused-*.png` is the
+offer to share once the team refused the last share: the line "Not shared: the team refused it."
+with the team's words. `settings-share-refused-*.png` is Settings, Repositories for a person in
+five teams: each repository only on this computer offers every team, the buttons wrap, and the
+one whose join was refused says why under them. `now-ask-review-*.png` is the session that
+waits for its next message, selected in a wide window: its card and its pane offer "Ask
+Antigravity to review" with the same number key; `now-ask-review-refused-*.png` the same after
+the review could not start, with the reason in one line on both. `now-changed-*.png` is the selected
+session's files in a wide window: "+31 −4" beside each file the newest checkpoint counted, a
+binary file and a file only the checkpoint lists, and the line that says the counts are the
+lines not committed yet at that checkpoint. `now-changed-plain-*.png` is the same pane for a
+folder without git: the edited files, with no counts and no line about them. `now-limit-today-*.png`
+is the stopped card of a session whose usage limit resets later today: the line "The limit
+resets at 18:00." and the button "Wait until 18:00", which puts the card aside until then.
+`now-limit-tomorrow-*.png` is the same for a reset tomorrow, and `now-limit-reset-*.png` is the
+card once the time has passed: "The limit has reset." and its usual answers. The selected card shows its keys in the other `now-*` pictures too.
+`move-*.png` are repositories that go to the cloud and to a team. `move-team-has-it-*.png` is
+the card on Sessions for a repository a team has already: "Work on it in Acme?", with Work on it
+in Acme, Keep on this machine and Not now. `move-list-light.png` is "Move to a team" pressed on
+Projects: one list of every repository that can move, all ticked, one choice of what teammates
+see and one button; `move-sent-light.png` the same list once the move was sent, each repository
+with what happened to it, and the one Acme refused with its words and the button to work on
+Acme's copy. `move-moving-light.png` is Settings, Repositories with "Moving to Acme" on a
+repository whose move waits for the server, and `move-cloud-ended-light.png` the line on a
+team's repository once that team's cloud trial ended (no "Share with" that team is offered).
+`move-first-run-light.png` is the first run's step that links a repository, signed in, with
+where new repositories go and the Workspace that starts from it (the person's own workspace);
+`move-settings-choice-light.png` the same choice in Settings, General; and
+`move-trial-light.png` Settings, Account with the days left in the trial.
+`settings-share-refused-*.png` also shows "Move to a team" beside "+ Track folder…".
+The other pictures were drawn before the darker theme and "Agents now", and show the older
+colours until they are drawn again.
+
+The `real-*.png` pictures were drawn before the sidebar and the Plans screen, and show the older
+layout until `real_core.rs` is run again on a Mac. They are the app against the real core: `rondun core` with a
 temporary `RONDUN_HOME` and `HOME`, two recorded Claude Code sessions from testkit's hook
 samples, and the app's own link, model and wiring, drawn by `desktop/app/examples/real_core.rs`:
 

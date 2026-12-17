@@ -204,12 +204,12 @@ fn now() -> Millis {
 }
 
 /// The file at `path` in `folder`, as the system wants it.
-fn disk_path(folder: &Path, path: &str) -> PathBuf {
+pub(crate) fn disk_path(folder: &Path, path: &str) -> PathBuf {
     platform::long_path(&folder.join(path))
 }
 
 /// The SHA-256 of a plain file on disk, `None` when there is none.
-fn disk_sha(path: &Path) -> std::io::Result<Option<String>> {
+pub(crate) fn disk_sha(path: &Path) -> std::io::Result<Option<String>> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => Ok(Some(sha256_hex(&std::fs::read(path)?))),
         Ok(_) => Ok(None),
@@ -218,7 +218,11 @@ fn disk_sha(path: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
-fn stat_of(path: &Path, sha: Option<String>, executable: bool) -> std::io::Result<DiskStat> {
+pub(crate) fn stat_of(
+    path: &Path,
+    sha: Option<String>,
+    executable: bool,
+) -> std::io::Result<DiskStat> {
     let m = std::fs::symlink_metadata(path)?;
     Ok(DiskStat {
         sha256: sha,
@@ -226,6 +230,20 @@ fn stat_of(path: &Path, sha: Option<String>, executable: bool) -> std::io::Resul
         mtime_ns: scan::mtime_ns(&m),
         executable: platform::is_executable(&m).unwrap_or(executable),
     })
+}
+
+/// Whether an answer to a share will never be another on a retry: every refusal (the 4xx that
+/// are not "not now") and "not a member". A share that waits (no answer, a 5xx, 401 or 426)
+/// is asked again at the next pass, as is one refused because the team's cloud ended.
+fn share_refusal<T>(reply: Reply<T>) -> Option<Refusal> {
+    match reply {
+        // The team's cloud ended: the share waits until it is on again.
+        Reply::Refused { body, .. } if crate::cloud_wait::is_cloud_ended(&body) => None,
+        Reply::Refused { body, .. } | Reply::NotMember(body) => Some(refusal_of(&body)),
+        Reply::Done { .. } | Reply::SignedOut | Reply::UpdateRequired(_) | Reply::NoAnswer(_) => {
+            None
+        }
+    }
 }
 
 fn refusal_of(body: &ErrorBody) -> Refusal {
@@ -236,7 +254,7 @@ fn refusal_of(body: &ErrorBody) -> Refusal {
 fn wait_refusal(w: &Wait) -> Refusal {
     match w {
         Wait::SignedOut => Refusal::new(Code::SignedOut),
-        Wait::UpdateRequired(b) => refusal_of(b),
+        Wait::UpdateRequired(b) | Wait::CloudEnded(b) => refusal_of(b),
         Wait::NoAnswer(m) => Refusal::with_message(Code::NoAnswer, m.clone()),
     }
 }
@@ -375,7 +393,6 @@ impl Pass<'_> {
         else {
             return Ok(p);
         };
-        let refused = |code: Option<Code>| matches!(code, Some(Code::NameTaken | Code::NotAllowed));
         let repositories = self.store.project_repositories(&p.id)?;
         for repository in &repositories {
             let r = self.store.repository(repository, now())?;
@@ -400,15 +417,10 @@ impl Pass<'_> {
                 Reply::Done { answer, .. } => {
                     return Ok(self.store.project_joined(&p.id, &answer.view)?);
                 }
-                Reply::Refused { body, .. } if refused(body.error.code.known()) => {
-                    self.report.stopped = Some(refusal_of(&body));
-                    return Ok(self.store.project_home(
-                        &p.id,
-                        ProjectHomeMove::JoinRefused,
-                        None,
-                    )?);
-                }
-                _ => return Ok(p),
+                reply => match share_refusal(reply) {
+                    Some(why) => return self.share_refused(&p.id, why),
+                    None => return Ok(p),
+                },
             }
         }
         if !repositories.is_empty() {
@@ -429,14 +441,19 @@ impl Pass<'_> {
                 };
                 Ok(self.store.project_joined(&p.id, &joined)?)
             }
-            Reply::Refused { body, .. } if refused(body.error.code.known()) => {
-                self.report.stopped = Some(refusal_of(&body));
-                Ok(self
-                    .store
-                    .project_home(&p.id, ProjectHomeMove::JoinRefused, None)?)
-            }
-            _ => Ok(p),
+            reply => match share_refusal(reply) {
+                Some(why) => self.share_refused(&p.id, why),
+                None => Ok(p),
+            },
         }
+    }
+
+    /// The team refused the share: the project is this machine's again, and keeps why
+    /// (`ProjectRow::share_refused`), in one write.
+    fn share_refused(&mut self, project: &str, why: Refusal) -> Result<ProjectRow, FilesError> {
+        let p = self.store.project_share_refused(project, &why)?;
+        self.report.stopped = Some(why);
+        Ok(p)
     }
 
     /// The team no longer lists the project (it was deleted, or this person left): it moves to
@@ -1052,6 +1069,8 @@ impl Pass<'_> {
         else {
             return Ok(());
         };
+        // The server names the copy's path, and it becomes a file name here.
+        pf::check_path(&copy.path)?;
         // 1. The copy.
         {
             let _lock = lock_project(self.folders, &p.id)?;
@@ -1214,6 +1233,8 @@ impl Pass<'_> {
                 (f.head_version > f.base_version && (f.sync == FileSync::Synced || held_read_only))
                     || (self.options.read_only && held_read_only && f.head_version > 0)
             })
+            // A row recorded before the store refused such paths: never written.
+            .filter(|f| pf::check_path(&f.path).is_ok())
             .collect();
         for f in todo {
             if self.late() {
@@ -1422,7 +1443,7 @@ pub(crate) fn write_whole(at: &Path, bytes: &[u8], executable: bool) -> std::io:
 }
 
 /// Removes the folders above `file` that are empty now, up to the project folder.
-fn remove_empty_parents(folder: &Path, file: &Path) {
+pub(crate) fn remove_empty_parents(folder: &Path, file: &Path) {
     let mut dir = file.parent();
     while let Some(d) = dir {
         if d == folder || !d.starts_with(folder) || std::fs::remove_dir(d).is_err() {

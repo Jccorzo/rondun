@@ -327,4 +327,18 @@ fn answers_are_sorted_once() {
         sort::<serde_json::Value>(502, b"<html>"),
         Reply::NoAnswer(_)
     ));
+    // "Not now" is not a refusal: the request is sent again, with or without a body the
+    // client can read.
+    for status in [408, 425, 429] {
+        for body in [b"<html>".to_vec(), err("too_many")] {
+            assert!(
+                matches!(sort::<serde_json::Value>(status, &body), Reply::NoAnswer(_)),
+                "{status}"
+            );
+        }
+    }
+    assert!(matches!(
+        sort::<serde_json::Value>(418, b"<html>"),
+        Reply::Refused { status: 418, .. }
+    ));
 }

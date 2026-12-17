@@ -128,6 +128,12 @@ C7. **The copy is the whole board.** When the feed has events, the core reads `G
     and saves it whole, with the feed number. Reading only the changed things is left for later.
 C8. **Cancelling a join.** `joining → machine` needs "records already sent are withdrawn", and
     no route withdraws them, so cancelling isn't built. A join that can't finish stays `joining`.
+    *Changed 2026-12-16:* a join row the team refuses cancels the join in the same write
+    (`store` `outbox::settle`, `CancelJoin`, `WHERE home = 'joining'`): the repository is on
+    this machine again, every row of it that still waited is refused with the same answer (so
+    none goes out under this machine's ids), and the refusal is shown on the repository until
+    the next join (`LocalRepository::refused`). A person still cannot cancel a join that waits
+    for an answer; nothing had been accepted by then, so nothing needs withdrawing.
 C9. **Words the core answers with that `rules` doesn't list.** The socket answers `503` with
     code `no_answer` when the team server didn't answer, and `500` with `local_store` when the
     store failed (busy, a broken file). Both are `OpenWord::Unknown` today; `rules::Code` could
@@ -1131,3 +1137,426 @@ container only. Repeat on a host with user namespaces before enabling Linux laun
 
 F4. Windows has no tested fence. Refuse automatic starts until a separate guest passes
 the same checks.
+
+## Plans screen and Sessions by person (2026-12-16)
+
+PL1. **Which plans the Plans screen lists.** `local_plans` lists the Markdown files of this
+machine's projects that are under a `plans/` folder, or that a session saved as its plan, or
+that a session wrote. Claude Code and Codex plans arrive without asking, when the session saves
+its work. Antigravity and Grok Build keep their plans in their own stores, which are not read:
+their plans appear only when the agent writes them as a project file. Reading those stores
+would make "every plan from every tool" true without the agent's help.
+
+PL2. **Who wrote a plan.** The tools shown on a plan's row are the sessions this machine saw
+write it or continue it. A plan a teammate's agent wrote arrives as a file, with no tool, and
+shows as "Written by hand". The server would have to carry the writing session with a file's
+version for the row to name the teammate's tool.
+
+PL3. **A plan's stage** is worked out in the desktop model (`desktop/model/src/plans.rs`,
+`stage`) from the plan's steps and its session's group. It is a way to sort a list, not a
+state with moves, so it is not in `rules`. If the web app or a tool should show the same
+stages, move it to `rules::project_file`.
+
+PL4. **Plans in the menu bar.** The menu has rows for Sessions, History, Projects, Providers
+and Settings, and none for Plans.
+
+PL5. **By person** in Sessions is offered only when a teammate's session is in the list. A
+cloud session of the person's own sits under "You". The web team page has a separate "Cloud"
+group; the two could agree.
+
+PL6. **The `real-*.png` screens** in `docs/screens/` were drawn before the sidebar and the Plans
+screen. `desktop/app/examples/real_core.rs` needs a Mac to draw them again.
+
+PL7. **A title from a prompt** now skips the tags that wrap it (`<agent-message from="…">`).
+A prompt that is only machine text (a task notification, a system reminder) still gives a
+title from its first words. The adapters could tell such prompts apart and give no title.
+
+PL8. **The private server pins an older contract.** The changes to `rules` and `api` made here
+(the list of plans, `check_path` refusing `.git`, and the others whose messages say `Shared:`)
+reach the server at its next `cargo xtask contract-bump`.
+
+## Bugs found by review and left open (2026-12-16)
+
+A review of the code found these. The ones marked "seen" were checked against the code; the
+others are a reviewer's reading and were not checked. None is fixed.
+
+BG1. **Moving a team repository to another project is undone (seen).**
+`local-core/src/files/views.rs` `repository_project` changes only this machine's store. For a
+repository in a team the next refresh reads the server's project, moves the repository back and
+leaves the target project, which removes its files from this machine. Either the local route
+sends `repository_project_set` to the server (only an admin may, by the rules) or it refuses
+for a team repository. The store's message for a detached repository tells people to "move to
+another project", so refusing needs new words there. The owner decides which.
+
+BG2. **Which `.env` values are secrets (seen).** `checkpoint/src/redact.rs` takes every value of
+six characters or more in any `.env*` file as a secret, `.env.example` included. A changed file
+that holds `localhost` or `development` is then left out of the checkpoint. One narrow rule:
+don't read values from example, sample and template files, or from files git tracks.
+
+BG3. **A folder git can't read stops the checkpoint (seen).** `checkpoint/src/capture.rs` runs
+`git add -A`, which fails on one unreadable path. `--ignore-errors` still exits non-zero, and
+the skipped file would have to be listed as left out, or restore reads it as drift.
+
+BG4. **Checkpoint, not checked:** files between 2 MiB and 8 MiB are bundled without the secret
+scan (`capture.rs`, `SCAN_LIMIT` and `FILE_LIMIT`); commits not pushed are bundled without the
+scan; restore reports left-out files as drift; remote tips are passed as arguments, which can
+pass the Windows limit; a file name with a newline or bytes that aren't UTF-8 shifts the scan;
+an accepted takeover records the newest checkpoint's `from_seq`, not the one handed over
+(`cli/src/cmd/hook/record.rs`).
+
+BG5. **Store, not checked:** `project_joined` saves one repository's shortcuts under every
+repository of the project; `settle_write` for a stale or refused answer doesn't handle a
+held-back row; `conflict_placed` can hit the unique index on paths; a gone row that comes back
+beside a file that differs only by case fails the unique index; a repeated `before_edit` loses
+its verdict; two cloud projects can ask for one folder.
+
+BG6. **Local core, not checked:** a team Continue that fails leaves its offer open and blocks
+the next try for 15 minutes; one checkpoint that fails to upload marks the whole sync degraded;
+the running core keeps the server and token it read at start, so a sign-in is not seen and a
+sign-out keeps sending until restart; `read_line` inside `select!` in `socket.rs` can lose a
+partly read line; the fallback checkpoint of Continue has no transcript path; the scan and the
+hook key a repository differently (canonical path, worktrees); path parameters in `mcp.rs` are
+not percent-encoded.
+*Built 2026-12-16 (sign-in):* the running core reads the stored sign-in again every minute
+(`run::SIGN_IN_READ_EVERY`, on the core's clock) and after any 401 (a round, a pass over files,
+or a request the socket forwards). Another address or token replaces the server in use; a
+sign-out stops sending at the next read. A sign-out, or a sign-in with another token, empties
+the teams kept on this machine (`Local::forget_person`). Each socket connection now asks the
+core for the server at every request, so the app's open connection follows too. Kept per
+person and not emptied: the copies of team boards (`team_copies`) and the repositories' and
+projects' team ids, which belong to the repositories and are cleared when one leaves its team.
+A sign-in as another person who is not in that team gets 403 `not_member` at the next round
+and the repository leaves the team then. The other points of BG6 are still open.
+
+BG7. **Setup and install, not checked:** the cloud install script doesn't check the
+signature of what it downloads; `scripts/install.sh` can install an older version when the
+unsigned "latest" file names one; a checkout with CRLF line ends isn't recognised as connected;
+a hook line that differs only in form reads as edited; a retried refresh revokes a connector's
+grant (`rules/src/connector.rs`); a plan's item number is guessed from digits in its title.
+
+BG8. **Desktop, seen, not fixed:** a new plan whose path is taken, or whose title has no Latin
+letters, shows an error written for an agent (`model/src/work.rs` `name_from` keeps ASCII
+only); the "needs you" number in the sidebar and the tray counts every team while the list is
+filtered to one; the new-plan dialog loses its text on a click outside it; the sign-in button
+of the welcome screen does nothing while the account is still being read; Continue pressed
+twice quickly can start twice; moving a file and linking a repository have no busy guard.
+
+BG9. **After the reads were made to repeat on reconnect,** a request made within about 50 ms of
+the connection coming back can be sent twice. Reads are safe. The one write without a guard of
+its own is `takeover_cancel`.
+
+BG10. **Tests that fail now and then under `cargo test` with threads** and pass alone or under
+nextest: cli `files_alone` and `hook the_hook_fails_open`, checkpoint `shelf::tests::*`,
+local-core `transfer` (a file lock answers "Busy").
+
+BG11. **The private server needs the new `rules`.** Until its contract is bumped it still takes
+`.git/...` paths (this client now skips them), refuses a claimed path with two dots inside a
+name such as `app/[...slug]/page.tsx`, and puts the conflict copy of a deep personal file at
+the project's top. The store's schema is now version 15.
+
+## Where agents save plans and documents (2026-12-16)
+
+An agent did a long piece of work, wrote a plan, a proposal and many open questions, and saved
+all of them as files in git, none as project files. The MCP instructions said only how to read
+project files, the one sentence about writing was in a tool description its client never
+loaded, nothing named a project for its repository, and AGENTS.md pointed it at `docs/`. Done
+now: `api::mcp::instructions` (`LOCAL`, which `rondun mcp` sends, and `REMOTE`, for the team
+server's connector) say when, where and with which tool to save; the read tools, `sync_places`
+and `sync_projects` point at `sync_file_write`; the line a session is told at its start and the
+`AGENTS.md` section of `connect --cloud` (Codex, Antigravity) say the same; both AGENTS.md
+files have the rule. Left open:
+
+WS1. **A repository in no project, through the connector: decided and built here.** The
+    owner decided the agent attaches it. `api::connector` has the remote tool
+    `sync_project_attach` (a project of the team by id, or a new id with a name), and
+    `instructions::REMOTE` tells the agent to use it. It maps to the team server's
+    `repository_project_set` without `seen`, so `rules::project::set_repository_project`
+    attaches a repository that has no project and never moves one; an agent never deletes a
+    project (`check_project_delete`). Rules tests pin both. The connector calling the route is
+    the server's WS-S3.
+
+WS2. **One project per repository by default, or one per team.** Today a machine makes one
+    project per repository, named after it, and an admin can move a repository into another.
+    A team whose work spans several repositories ends with several small projects unless an
+    admin moves them. Should the default instead be the team's only project when there is one?
+
+WS3. **The session's own task list as its plan, without hooks.** On a machine whose hooks run,
+    the task list of Claude Code and Codex is already read at each checkpoint and saved as the
+    session's plan (`checkpoint::session_plan`). A chat or a cloud session that reaches rondun
+    only through the connector has no hook, so its task list stays in the client. Could the
+    connector, or a cloud hook, carry it, or should the instructions ask the agent to save its
+    list as `personal/plans/<name>.md` as it goes?
+
+WS4. **A nudge at the end of a turn: decided and built.** At a turn's end the hook looks at
+    the repository files the session changed since the last turn end it looked at (store
+    version 16, `sessions.save_nudge_at`). If it wrote no project file meanwhile, the
+    plan-like ones (`rules::project_file::plan_like`: Markdown whose path or first heading
+    says plan, proposal, notes, design, roadmap or todo, or that holds a checklist of two steps;
+    never README, CHANGELOG, LICENSE, CONTRIBUTING, AGENTS.md, CLAUDE.md and the like, nor
+    anything under a hidden folder, node_modules, vendor or third_party) are named in one
+    sentence (`save_nudge`). No tool's stop hook can give the agent text without making it go
+    on: Claude Code and Codex continue the turn on `decision: block`, Grok Build's desktop app
+    sends a follow-up prompt, Antigravity's must never say `continue`. So the turn ends as
+    before and the sentence waits for the session's next event that carries text (its next
+    prompt or tool call), the same way for every tool. If the owner wants it said before the
+    turn ends, Claude Code's `decision: block` once per turn (guarded by `stop_hook_active`)
+    is the only way, and it makes the agent go on. Files written by a shell command are not
+    seen: only the paths a tool's edit event names.
+
+WS5. **`rondun connect` on a laptop: decided and built.** In a git repository, connect
+    shows a section about project files in the same review as the tools' settings and writes
+    it on the same yes (`--yes` included): `AGENTS.md` for Codex, Antigravity and Grok Build,
+    `CLAUDE.md` for Claude Code (or `AGENTS.md` when `CLAUDE.md` has a line `@AGENTS.md`). It is
+    the same marked, versioned block as the cloud section (`settings_writer::block`), with its
+    own markers. `disconnect` without a tool and `uninstall` remove it byte for byte; doctor
+    says whether each file has it. It reaches only the repository connect runs in: connect
+    is per machine, so `uninstall` can't find the other repositories it was run in. Whether
+    Grok Build reads `AGENTS.md` was not checked against the tool.
+
+WS6. **The connector's own code is not in this checkout of the server,** so `REMOTE` is not sent
+    yet by anything built from here. The live connector also has a `sync_pair` tool and a
+    sentence about it, which `api::connector::REMOTE_TOOLS` doesn't list; whoever owns that code
+    should send `REMOTE` and add its `sync_pair` sentence, serve `sync_project_attach`, and
+    `sync_pair` should join `REMOTE_TOOLS` so its description lives in `api` like the others.
+
+## Sessions screen: groups, cards and Agents now (2026-12-16)
+
+SE1. **Approving a plan from rondun.** A plan whose heading says `(not approved)` shows a "Plan
+    to approve" card with only "Open the plan". There is no way yet to approve it or send it
+    back from rondun: the approval happens in the provider (Claude Code's plan mode). Should
+    rondun ever answer it, and through which hook? Also: `api::local::LocalPlanView::approved`
+    calls `Some(false)` "refused", while the heading parser reads it from `(not approved)` and
+    `rules::project_file::PlanApproval` says "Not approved yet". Which is it?
+
+SE2. **Two versions of a project file: built.** The card offers Keep mine, Keep theirs and Keep
+    both when this computer made the copy, otherwise Use the copy, Keep the file and Keep both
+    (`rules::project_file::CopyAnswer`, `copy_answers`), then "Show both in the folder" and
+    "Open the project", numbered for the keys. Each answer is held for the undo, then sent to
+    the core's route `local_project_file_resolve`, which asks the team server (resolve, or a
+    delete of the copy) and puts the folder in line. A 409 changes nothing and the card comes
+    back with a line. Decided on our own, open to change:
+    - How this computer knows it made a copy: the copy's content is a version of the file's
+      history here that didn't come from the team. Once that history is pruned it can't tell,
+      and the card uses the plain words.
+    - The version sent as `seen_original` is the one on disk here, not the newest the team
+      has: a teammate's save this computer hasn't fetched yet answers 409.
+    - No outbox: with the team server away (signed out, the team not in the sign-in, or no
+      answer) the answers are off with a line saying both stay. An answer sent while the
+      server stops answering comes back as a refusal and the card returns.
+    - One card per file: with more than one copy of the same file, the answers act on the
+      first, and the next card shows once that one is answered.
+    - The Projects screen lists two versions with only "Show both in the folder"; its answers
+      are on the Sessions card. Should the Projects screen offer them too?
+
+SE3. **"Not now" on a share offer: built.** A share offer, a teammate's session to take over, a
+    your-turn card and a plan to approve can be put aside ("Not now", "Leave it", "Clear", "Not
+    now"; `rules::attention::Card::aside_word`). The core keeps them (store version 18, table
+    `asides`; routes `local_card_aside` and `local_card_back`) with the mark of the card's
+    subject, and the card comes back when the subject changes or its `until` passes
+    (`rules::attention::still_aside`). "N put aside · Show" ends the list.
+
+SE4. **A session's last message.** The design shows the agent's last message on a "Your turn"
+    card. The core keeps no message text, so the card says how long ago the turn ended.
+
+SE5. **A teammate's waiting session: decided and built.** A teammate's session that waits for
+    its own person, or that stopped and the reader may not take over, sits in its own group,
+    Their turn (`rules::attention::SessionGroup::TheirTurn`), after Working and before Quiet,
+    as compact rows with the note "Stopped or waiting for its own person." It has a pill only
+    when it holds something, and counts in neither "need you" nor "your turn". A teammate's
+    waiting session reads "Waiting for its person" (`rules::attention::OthersWord::Waiting`,
+    through `word_label`) everywhere in the app, never "Your turn"; it keeps the blue dot of a
+    turn that ended. The web app has the same group; it can show the same word once it takes
+    the new `rules`.
+
+SE6. **Counts: decided and built.** The number beside Sessions in the left panel and beside the
+    menu bar icon is the screen's Needs you count with no pill or person filter: sessions to
+    continue or take over, plans to approve and project files. The menu's first line says what
+    it counts: "2 sessions need you", or "2 sessions and 1 project file need you". The core's
+    own `needs_you` count is no longer shown. The menu's Needs you section lists the stopped
+    sessions; a session with a plan to approve is counted in the first line but listed under
+    Working.
+
+SE7. **Number keys: built.** On Sessions, with no text field focused and no dialog open, 1 to 9
+    press the selected card's buttons (the quiet aside button is numbered after the answers),
+    up and down move the selection through the cards and rows, Enter opens, and Cmd+Z (Ctrl+Z
+    off macOS) undoes. Only the selected card draws its numbers. One undo, for about 6 seconds
+    (`desktop_model::undo::UNDO_FOR`): a card put aside comes back; "Share with <team>" is held
+    and sent only when the time is over, and dropped if the app quits first.
+
+SE10. **The selection scrolls into view: built.** The model says which card or row is selected;
+    the Sessions view keeps a scroll handle for its list (GPUI's keyed element state) and,
+    when the selection moves to another card or row, scrolls the least that shows it whole.
+    It doesn't scroll again until the selection moves, so the person's own scrolling stays.
+    The cards put aside are items of the same list and would scroll the same way, but the up
+    and down keys don't go into them today: they move through the groups only.
+
+SE11. **Every share is held for the undo: built.** "Share with <team>" on Sessions, on Projects,
+    and the team chosen in New project all go through one model path (`hold_share`): the offer
+    leaves at once, the line "Sharing shop with Acme · Undo" shows for about 6 seconds on
+    Sessions and on Projects, Cmd+Z (Ctrl+Z off macOS) undoes it on both, and the share is sent
+    when the time is over. Settings has no share button. Joining a repository to a team
+    (Settings, Repositories) still shares its project in the same request; that is a join, not
+    a share button, and isn't held.
+
+SE12. **Open: what an aside's mark follows.** A your-turn card or a teammate's card comes back
+    on any new event of its session (its word or last event time); a plan to approve comes back
+    when the plan file changes; a share offer when the offered team changes. A card put aside
+    with "Clear" therefore comes back after the next turn ends. Is that the wanted rhythm?
+
+SE13. **Open: which files the selected pane lists, and their counts.** The pane lists what the
+    session's hooks saw it edit, newest first, then every other file its newest checkpoint
+    holds as changed and not committed. Those others may be changes the person or another
+    session made in the same folder before or beside it. The counts are against the commit
+    the checkpoint started from, so a file the session committed has none. Should the pane
+    list only what the session edited? The times use the app's 24-hour clock, as elsewhere.
+
+SE14. **Open: the words a tool uses for a limit's reset are not confirmed.** rondun reads the
+    reset time from the words of the stop event (`rules::stop::reset_at`): a clock time ("resets
+    6pm (Europe/Madrid)", "try again at Dec 17th, 2026 6:00 PM") or a length ("Try again in 3
+    hours", "reset after 2h"). None of these was seen on a real limit for any tool: the Grok and
+    Antigravity samples were captured on other errors, and the Codex sample is made up. When a
+    tool next stops on a real usage limit, save its payload as a sample under
+    `crates/testkit/hooks/<tool>/` and check the time is read. Choices made meanwhile: a zone
+    name in brackets other than UTC or GMT is read as the person's own zone; a time more than 8
+    days ahead is ignored; only the time is stored, never the words.
+
+SE15. **Open: the limit's reset on the card.** The line and the button use the app's 24-hour
+    clock ("The limit resets at 18:00.", "Wait until 18:00"), with "tomorrow" or the day when
+    the reset is not today. The line is on the person's own stopped card only. The system
+    notification "<tool>: the limit has reset" is sent only when the app sees the time come
+    (within 5 minutes of it), so a reset that passed while the app was closed shows only on the
+    card. Should a teammate's stopped card say it too, and should the notification wait for the
+    card to be put aside first?
+
+SE16. **Decided: joining and sharing say why they were refused (2026-12-16).** A join to a
+    team refuses a repository that is in, joining or leaving another team
+    (`rules::repository::join_ask`, `wrong_state`, "This repository is in another team. Make it
+    local only first, then share it with this team."); the same team again answers as the first
+    time. A repository can be in one team only; moving it is leave, then join. A share of a
+    project is refused for every answer that will not change on a retry (each 4xx but 408, 425
+    and 429, and 403 `not_member`), not only `name_taken` and `not_allowed`; no answer, a 5xx,
+    401 and 426 wait. The refusal is kept (`projects.share_refused`, store version 20) and said
+    in one line where the share was offered: "Not shared: the team refused it. <the team's
+    words>" (`rules::repository::refused_line`), on the share offer of Projects and Sessions,
+    and on the repository's row in Projects and Settings. Every team the person is in is
+    offered there, not only the first two. Open: the line stays until the next share or join;
+    should it have its own dismiss?
+
+SE17. **Decided: another provider reviews a session's work (2026-12-16).** A your-turn card,
+    and the pane of your own session that waits for you or stopped, offer "Ask <provider> to
+    review" for each provider ready on this computer that is not the session's own
+    (`rules::attention::offers_review`, `reviewers`, `review_label`). It runs at once, with no
+    undo. The core (`local_review_start`) saves a checkpoint of the session, writes the summary
+    and the brief into `.rondun/review/` with `start.sh`, and starts no takeover: no claim
+    moves, no launch row is made, `.rondun/handoff/` is left alone. The brief's first line is
+    "Review: <title>", and a session's title is the first line of its first prompt, so the
+    reviewer's session should show as "Review: <title>"; this was checked only in tests, not
+    with each tool. The reviewer is asked to write `reviews/<date>-<title>.md` with
+    sync_file_write, the most serious finding first, each with its file and line. Decided
+    here: the review is offered in the baseline week of a pilot too (Continue is not);
+    `reviews/` is a team folder, not `personal/`, as asked. Open, not checked on this machine:
+    - each tool's read-only start: Claude Code `--permission-mode plan`, Codex
+      `--sandbox read-only`, Antigravity `agy --mode plan --prompt-interactive`; Grok Build
+      has no read-only mode known here, so its brief says it could not be started read-only.
+      Whether each one, so started, may still call rondun's sync_file_write (an MCP tool) to
+      write its findings is not known: plan mode may ask the person first or refuse it;
+    - the real start in a terminal on a Mac (`sh .rondun/review/start.sh` through the same
+      terminal opener as Continue);
+    - whether the first prompt of Codex and Antigravity reaches rondun's prompt hook, so the
+      title "Review: <title>" is taken.
+
+SE8. **Appearance.** The app follows the system's light or dark when its window opens, as
+    before. Settings still has System / Light / Dark, which changes the open window but is not
+    saved between runs (the core's settings have no field for it); that is as it was.
+
+SE9. **Not built: the permission card ("Allow once / Deny") and "Tell an agent".** rondun does not
+    see a provider's permission prompts, and has no way to send a message into a session.
+
+## The cloud, the workspace and moving repositories (contract, 2026-12-16)
+
+CW1. **Open: a join to a team "from now on" carries none of the past.** The contract lets a
+    join to a team with `history: from_now` carry open items only: no done item and no past
+    session (`rules::moves::join_carries`); the server refuses `bad_input` otherwise. The past
+    stays on the machine. The other reading, carrying it all and marking it private to its
+    person, would put work on the server that no teammate may see. A join to the person's own
+    workspace carries everything; a join with `all` carries everything to the team.
+CW2. **Open: several teams have the repository.** `POST /v0/me/team-copies` answers every team
+    that has an address, by team name. The Sessions card ("Work on it in <team>?") names the
+    first; the contract does not say whether the person should choose among them.
+CW3. **Open: turning the cloud check on breaks clients older than this contract.** An older
+    client reads the new 402 `cloud_ended` as an unknown refusal and settles its waiting
+    records as refused, so they are never sent. Before the server's switch is turned on, its
+    minimum client version should be raised to the first release with `Code::CloudEnded`.
+CW4. **Open: are items from GitHub ever private after a move?** `rules::moves::closed_at_move`
+    says no: an issue or pull request is visible on GitHub already, so a move "from now on"
+    leaves it visible to the team. Sessions, local items, messages and notes closed before the
+    move are private to their person.
+CW5. **Open: the words say "this machine", not "Mac".** The brief's words name a Mac ("Keep on
+    this Mac"). rules is used on every system, so its words say "this machine"
+    (`NewRepositories::Machine`, `TeamCopyAnswer::Machine`). A Mac-only screen may say "Mac"
+    from its own copy only if the owner wants that.
+CW6. **Open: a team with no owner who may use the cloud.** `rules::people::team_cloud` takes the
+    best of the owners' clouds; a team with no owner at all reads `ended`. Whether admins count
+    too is not decided.
+CW7. **Decided (client): repositories rondun knew before this version stay where they are.**
+    Only a repository the hook sees for the first time waits for the core to place it
+    (`repositories.placing`); every older row is placed already. A repository first seen while
+    signed out stays on the machine for good, also after sign-in, until the person moves it.
+CW8. **Decided (client): a move the server answers `cloud_ended` waits, it is not refused.**
+    Like outbox rows, uploads and file pushes of that team, the move goes when the team's cloud
+    is on again (`local_core::cloud_wait`). Every other refusal settles the move, and its words
+    stay on the repository until the next move.
+CW9. **Decided (client): "Work on it in <team>" for a repository in the workspace.** The store
+    leaves the workspace locally first, then joins the team's copy, unless a move is pending
+    (then Leave's words refuse it). Nothing in the workspace is deleted on the server.
+CW10. **Decided (client): join-all refuses at once what the cached teams already refuse.** A
+    team whose cached cloud says `ended`, a team not in the cache (refused as not a member) and
+    a repository of a real team are refused before anything is written; the server decides
+    everything else. `rondun join --all` and `rondun move` do not share projects (that is
+    `rondun files share`); the app may ask for it with `share_projects`.
+CW11. **Decided (client): `rondun move <team>` takes this repository and its project's other
+    repositories; `rondun join <team> --all` every repository on this machine that is at home
+    here or in the person's own workspace.** Repositories of real teams are left out of the
+    list. Any refusal makes the exit the refusal's; the others go on.
+CW12. **Built (contract and desktop): the words around moving repositories.** `rules` has
+    them now and the app takes them from there: `rules::moves::MOVE_TO_A_TEAM` ("Move to a
+    team", the button on Projects and Settings, Repositories, and the title of the one list),
+    `rules::moves::move_to_label(team)` ("Move to <team>", the list's button),
+    `rules::moves::HISTORY_QUESTION` ("Teammates see", before `MoveHistory`'s two labels) and
+    `rules::settings::NEW_REPOSITORIES_HEADING` ("New repositories", before `NewRepositories`'
+    two labels). The four are in `contract/schema.json` (`templates`) for the web. "Cancel" and
+    "Done" stay the app's own: `rules` has no generic button words, and the app uses "Cancel"
+    on many other screens too.
+CW13. **Built (desktop): a team whose cloud ended, and the first run's workspace.** The app
+    says so on the team's repositories (`may_use_cloud`); in the one list and on "Work on it in
+    <team>" that team can't be chosen, and the "Share with <team>" buttons of Settings,
+    Repositories and of a project's Repositories leave it out. The first
+    run's step that links a repository starts its Workspace choice from `new_repositories`:
+    `cloud` and signed in picks the person's own workspace; `machine` or signed out picks
+    "Local only". Until the person picks a workspace by hand, a change of `new_repositories`
+    moves it too; after that their pick stays.
+CW14. **Decided by the owner, 2026-12-17 (7 days stays): what a move "from now on" counts as past.** An open session with no event for 7
+    days at the move counts as past and stays private to its person
+    (`rules::moves::PAST_AFTER_QUIET`, `long_quiet`). Nothing is ever unstamped, so such a
+    session stays private even if it wakes up later. Rows that reach the server late, through
+    the old team's path, are stamped when they arrive closed
+    (`rules::moves::stamped_on_late_arrival`), including ones made offline after the move.
+CW15. **Decided (client): a join or a move into a team whose cloud ended is refused before it is
+    kept, and says so.** The command does what the app's one list does (CW10): `rondun move
+    <team>`, `rondun join <team> --all` and `rondun join <team>` from the own workspace refuse it
+    at once and keep nothing, so nothing is sent later. The words are
+    `rules::moves::NOT_MOVED_CLOUD_ENDED` ("The cloud trial ended for Acme. It was not moved; try
+    again when the cloud is on."), through `move_check_here` and `may_join_here`;
+    `people::CLOUD_ENDED_TEAM` ("Work is kept on this machine and sent when the cloud is on
+    again") stays for what is kept and waits: outbox rows, and a move the server answers
+    `cloud_ended` after it was kept (CW8). A join of a repository from this machine with
+    `rondun join <team>`, and "Work on it in <team>", are kept and wait like other rows.
+CW16. **Decided (client): `rondun join <team>` uses the team's copy; `rondun move` points to it.**
+    In a repository whose kept team copy (`repositories.team_copy`, from a move refused because
+    the team has it, or a new repository's card) is of that team, `rondun join <team>` takes the
+    same store write as the app's "Work on it in <team>" (`Store::answer_team_copy`) and prints
+    `rules::moves::using_team_copy_line`. `rondun move <team>` stays a move of the whole project
+    and is refused again; after any refusal that carries the team's copy, the command prints
+    `rules::moves::team_copy_command_line` ("To work on Acme's copy, run this in shop: rondun
+    join Acme"). `rondun leave` and the app's Leave both go through `Store::leave`, which
+    refuses while a move waits (`rules::repository::may_leave`).

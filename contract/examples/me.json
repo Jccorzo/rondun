@@ -1,4 +1,8 @@
 {
+  "cloud": {
+    "access": "trial",
+    "trial_ends": 1798286400000
+  },
   "person": {
     "id": "a0a00000-0000-4000-8000-000000000001",
     "name": "Ana"
@@ -6,6 +10,9 @@
   "server_time": 1797163200000,
   "teams": [
     {
+      "cloud": {
+        "access": "paid"
+      },
       "id": "7ea40000-0000-4000-8000-000000000001",
       "is_personal": false,
       "name": "Acme",
@@ -13,7 +20,26 @@
         {
           "home": "team",
           "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
-          "name": "shop"
+          "name": "shop",
+          "team": "7ea40000-0000-4000-8000-000000000001"
+        }
+      ],
+      "role": "owner"
+    },
+    {
+      "cloud": {
+        "access": "trial",
+        "trial_ends": 1798286400000
+      },
+      "id": "7ea40000-0000-4000-8000-0000000000a1",
+      "is_personal": true,
+      "name": "Ana",
+      "repositories": [
+        {
+          "home": "team",
+          "id": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a61",
+          "name": "notes",
+          "team": "7ea40000-0000-4000-8000-0000000000a1"
         }
       ],
       "role": "owner"

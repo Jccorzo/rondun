@@ -1,0 +1,36 @@
+{
+  "history": "all",
+  "items": [
+    {
+      "local_id": "17e40000-0000-4000-8000-000000000042",
+      "number": 42,
+      "title": "Fix the login page"
+    },
+    {
+      "done": true,
+      "local_id": "17e40000-0000-4000-8000-000000000043",
+      "number": null,
+      "title": "Move prices to one service"
+    }
+  ],
+  "machine": "3ac40000-0000-4000-8000-000000000001",
+  "name": "shop",
+  "repository": "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60",
+  "root_key": "github:118842",
+  "sessions": [
+    {
+      "agent": "codex",
+      "attended": true,
+      "ended_at": 1797145200000,
+      "external_id": "codex-7f3k",
+      "generation": 1,
+      "id": "5e55a1c0-0000-4000-8000-000000000002",
+      "last_event_at": 1797145200000,
+      "last_event_seq": 81,
+      "plan_path": "plans/prices.md",
+      "started_at": 1797127200000,
+      "state": "ended",
+      "title": "Move prices to one service"
+    }
+  ]
+}

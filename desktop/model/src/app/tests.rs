@@ -1,7 +1,11 @@
 use super::*;
 use crate::load::Look;
 
+mod cards;
 mod files;
+mod moves;
+mod resolve;
+mod sessions;
 
 const T0: Millis = Millis(1_797_163_200_000);
 
@@ -79,6 +83,11 @@ fn connected_with_ledger(words: &[(&str, &str)], ledger: serde_json::Value) -> A
     );
     answer(
         &mut m,
+        &ask_for(&out, "/local/plans"),
+        serde_json::json!({"server_time": T0.0, "plans": []}),
+    );
+    answer(
+        &mut m,
         &ask_for(&out, "/local/settings"),
         serde_json::json!({
             "version": 1,
@@ -107,8 +116,10 @@ fn connected_with_ledger(words: &[(&str, &str)], ledger: serde_json::Value) -> A
 fn connecting_reads_tools_repositories_then_each_board() {
     let m = connected(&[("working", "a"), ("stopped", "b")]);
     assert_eq!(m.rows().len(), 2);
-    assert_eq!(m.pending(), 0);
-    assert_eq!(m.needs_you(), 2, "the core's count, not ours");
+    // The first session of the list is selected and its plan and files are read.
+    assert_eq!(m.pending(), 2);
+    // The screen's Needs you: the stopped session (the core's count says 2).
+    assert_eq!(m.needs_you(), 1);
     assert!(!m.is_first_open());
 }
 
@@ -205,7 +216,7 @@ fn a_limit_stop_notification_has_a_continue_action() {
         after_settings.iter().any(|o| matches!(
             o,
             Out::Notify { title, body, tag, action }
-                if tag == "sess-a"
+                if tag == "session:sess-a"
                     && title.contains("Claude Code")
                     && body.contains("usage limit")
                     && body.contains("shop")
@@ -643,6 +654,10 @@ fn first_open_is_read_from_the_core() {
     );
     m.welcome_if_first_open();
     assert_eq!(m.screen, Screen::Welcome);
+    m.update(Msg::Show {
+        section: Section::Tools,
+        now: T0,
+    });
     let out = m.update(Msg::LookForTools { now: T0 });
     assert_eq!(m.screen, Screen::Section(Section::Tools));
     assert_eq!(asks(&out).len(), 1);
@@ -897,6 +912,47 @@ fn cancel_continue_closes_picking_and_back_remembers_history() {
     ));
     m.update(Msg::Back);
     assert_eq!(m.screen, Screen::Section(Section::History));
+}
+
+#[test]
+fn look_again_in_the_first_steps_reads_the_tools_and_stays_there() {
+    let mut m = AppModel::new(Offset(0));
+    m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    });
+    m.screen = Screen::Welcome;
+    let out = m.update(Msg::LookForTools { now: T0 });
+    assert_eq!(m.screen, Screen::Welcome);
+    ask_for(&out, "/local/tools");
+    // From any other screen it shows Providers.
+    m.screen = Screen::Section(Section::Now);
+    m.update(Msg::LookForTools { now: T0 });
+    assert_eq!(m.screen, Screen::Section(Section::Tools));
+}
+
+#[test]
+fn back_from_a_session_goes_to_the_list_it_was_opened_from() {
+    for (section, label) in [
+        (Section::Plans, "← Plans"),
+        (Section::Files, "← Projects"),
+        (Section::Now, "← Sessions"),
+    ] {
+        let mut m = connected(&[("stopped", "s1")]);
+        m.update(Msg::Show { section, now: T0 });
+        m.update(Msg::OpenWork {
+            session: SessionId::new("s1"),
+        });
+        let crate::props::ScreenProps::Work(p) = m.screen_props(T0) else {
+            panic!("the session's screen");
+        };
+        assert_eq!(p.back_label, label);
+        // The sidebar keeps the list's section lit while its session is open.
+        assert_eq!(m.shell_props().section, section);
+        m.update(Msg::Back);
+        assert_eq!(m.screen, Screen::Section(section));
+    }
 }
 
 #[test]
@@ -1387,6 +1443,26 @@ fn new_project_modal_creates_project_links_multiple_repos_and_shares() {
         "expected second repo to be attached: {:?}",
         asks(&out)
     );
+    // The share is held for its undo, as every share is, and sent when the time is over.
+    assert!(
+        asks(&out)
+            .iter()
+            .all(|a| !a.path.ends_with("/local/projects/p-billing/share")),
+        "{:?}",
+        asks(&out)
+    );
+    let line = m
+        .files_props(T0)
+        .undo
+        .expect("the line says the share waits");
+    assert!(
+        line.text.starts_with("Sharing billing-core with "),
+        "{}",
+        line.text
+    );
+    let out = m.update(Msg::Tick {
+        now: T0 + crate::undo::UNDO_FOR,
+    });
     assert!(
         asks(&out)
             .iter()
@@ -1430,13 +1506,37 @@ fn ledger_with(state: &str) -> serde_json::Value {
     })
 }
 
-fn row_of(m: &AppModel, id: &str) -> crate::props::RowProps {
-    m.now_props(T0)
-        .groups
-        .into_iter()
-        .flat_map(|g| g.rows)
-        .find(|r| r.id == id)
-        .expect("the row")
+/// What the Sessions screen shows of a session: its loop warning, and whether a card offers to
+/// continue it.
+struct Shown {
+    loop_warning: Option<crate::saved::LoopWarningProps>,
+    can_continue: bool,
+}
+
+fn row_of(m: &AppModel, id: &str) -> Shown {
+    let groups = m.now_props(T0).groups;
+    if let Some(c) = groups
+        .iter()
+        .flat_map(|g| &g.cards)
+        .find(|c| c.session.as_deref() == Some(id))
+    {
+        return Shown {
+            loop_warning: c.loop_warning.clone(),
+            can_continue: c
+                .answers
+                .iter()
+                .any(|a| matches!(a.action, crate::props::Action::QuickContinue { .. })),
+        };
+    }
+    let l = groups
+        .iter()
+        .flat_map(|g| &g.lines)
+        .find(|l| l.session == id)
+        .expect("the row");
+    Shown {
+        loop_warning: l.loop_warning.clone(),
+        can_continue: false,
+    }
 }
 
 #[test]
@@ -1601,7 +1701,7 @@ fn baseline_phase_hides_the_continue_action_but_counts_stops() {
     assert!(
         notified.iter().any(|o| matches!(
             o,
-            Out::Notify { tag, action: None, .. } if tag == "sess-a"
+            Out::Notify { tag, action: None, .. } if tag == "session:sess-a"
         )),
         "a notification without a Continue action, got {notified:?}"
     );
@@ -1684,4 +1784,362 @@ fn report_to_owner_opens_a_mail_with_no_session_content() {
     };
     assert!(url.starts_with("mailto:?subject="));
     assert!(!url.contains("sess-") && !url.contains("/work"));
+}
+
+/// A session's plan with one step, as the core answers `local_session_plan`.
+fn session_plan(session: &str, step: &str) -> serde_json::Value {
+    serde_json::json!({
+        "server_time": T0.0,
+        "session": session,
+        "steps": [{"text": "Ship it", "status": step}],
+    })
+}
+
+fn session_workspace(session: &str) -> serde_json::Value {
+    serde_json::json!({"server_time": T0.0, "session": session, "workspaces": [], "activity": []})
+}
+
+/// A connected model with the screen of session `s1` open, its plan and workspace shown.
+fn with_open_work() -> AppModel {
+    let mut m = connected(&[("working", "s1")]);
+    let out = m.update(Msg::OpenWork {
+        session: SessionId::new("s1"),
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/sessions/s1/plan"),
+        session_plan("s1", "pending"),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/sessions/s1/workspace"),
+        session_workspace("s1"),
+    );
+    m
+}
+
+fn open_step(m: &AppModel) -> Option<String> {
+    let Screen::Work(w) = &m.screen else {
+        return None;
+    };
+    w.plan
+        .data()
+        .and_then(|p| p.steps.first())
+        .map(|s| s.status.as_str().to_owned())
+}
+
+#[test]
+fn the_open_sessions_plan_is_read_again_on_its_events() {
+    let mut m = with_open_work();
+    assert_eq!(open_step(&m).as_deref(), Some("pending"));
+    let repo = m.boards.keys().next().unwrap().clone();
+    let out = m.update(Msg::Event {
+        repository: repo,
+        kind: FeedKind::Session.into(),
+        entity: "s1".into(),
+        now: T0,
+    });
+    ask_for(&out, "/sessions/s1/workspace");
+    let read = ask_for(&out, "/sessions/s1/plan");
+    // What was shown stays until the new answer.
+    assert_eq!(open_step(&m).as_deref(), Some("pending"));
+    answer(&mut m, &read, session_plan("s1", "done"));
+    assert_eq!(open_step(&m).as_deref(), Some("done"));
+    // Another repository's event is not about this session.
+    let other = m.update(Msg::Event {
+        repository: RepositoryId::new("another"),
+        kind: FeedKind::Session.into(),
+        entity: "x".into(),
+        now: T0,
+    });
+    assert!(
+        asks(&other)
+            .iter()
+            .all(|a| !a.path.contains("/sessions/s1/"))
+    );
+}
+
+#[test]
+fn the_open_sessions_plan_is_read_again_on_the_poll_and_never_twice_at_once() {
+    let mut m = with_open_work();
+    let later = T0 + Millis(POLL_EVERY_MS);
+    let out = m.update(Msg::Tick { now: later });
+    ask_for(&out, "/sessions/s1/plan");
+    ask_for(&out, "/sessions/s1/workspace");
+    // Still unanswered at the next poll: not asked again.
+    let next = m.update(Msg::Tick {
+        now: later + Millis(POLL_EVERY_MS),
+    });
+    assert!(
+        asks(&next)
+            .iter()
+            .all(|a| !a.path.contains("/sessions/s1/"))
+    );
+    // No session screen, no read.
+    let mut m = connected(&[("working", "s1")]);
+    let out = m.update(Msg::Tick { now: later });
+    assert!(asks(&out).iter().all(|a| !a.path.contains("/sessions/s1/")));
+}
+
+#[test]
+fn a_files_event_reads_the_plans_and_the_open_sessions_plan_again() {
+    let mut m = with_open_work();
+    let out = m.update(Msg::FilesChanged {
+        project: ProjectId::new("p1"),
+        now: T0,
+    });
+    ask_for(&out, "/local/plans");
+    let read = ask_for(&out, "/sessions/s1/plan");
+    answer(&mut m, &read, session_plan("s1", "in_progress"));
+    assert_eq!(open_step(&m).as_deref(), Some("in_progress"));
+}
+
+fn core_is_back(m: &mut AppModel) -> Vec<Out> {
+    m.update(Msg::Connected {
+        core_version: "0.1.0".into(),
+        compatible: true,
+        now: T0,
+    })
+}
+
+fn asks_ending(out: &[Out], path_end: &str) -> usize {
+    asks(out)
+        .iter()
+        .filter(|a| a.path.ends_with(path_end))
+        .count()
+}
+
+#[test]
+fn a_session_opened_while_the_core_was_away_is_read_when_it_is_back() {
+    let mut m = connected(&[("working", "s1")]);
+    m.update(Msg::Disconnected { now: T0 });
+    // The link can't send these: the core is away.
+    m.update(Msg::OpenWork {
+        session: SessionId::new("s1"),
+    });
+    let out = core_is_back(&mut m);
+    assert_eq!(asks_ending(&out, "/sessions/s1/plan"), 1);
+    assert_eq!(asks_ending(&out, "/sessions/s1/workspace"), 1);
+    answer(
+        &mut m,
+        &ask_for(&out, "/sessions/s1/plan"),
+        session_plan("s1", "done"),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/sessions/s1/workspace"),
+        session_workspace("s1"),
+    );
+    assert_eq!(open_step(&m).as_deref(), Some("done"));
+    let Screen::Work(w) = &m.screen else {
+        panic!("the session's screen")
+    };
+    assert!(w.workspace.data().is_some());
+    assert_eq!(m.pending(), asks(&out).len() - 2, "nothing waits unsent");
+}
+
+#[test]
+fn what_was_asked_while_the_core_was_away_is_sent_when_it_is_back() {
+    let mut m = connected(&[]);
+    m.update(Msg::Disconnected { now: T0 });
+    let away = m.update(Msg::OpenAddRepo { now: T0 });
+    let scan = ask_for(&away, "/repositories/scan");
+    m.update(Msg::Show {
+        section: Section::Plans,
+        now: T0,
+    });
+    assert!(m.add_repo.scanned.is_waiting() && m.plans.is_waiting());
+    let out = core_is_back(&mut m);
+    // The same request, under its generation: its answer lands where it was asked.
+    assert_eq!(ask_for(&out, "/repositories/scan"), scan);
+    assert_eq!(asks_ending(&out, "/local/plans"), 1);
+    answer(
+        &mut m,
+        &scan,
+        serde_json::json!({"server_time": T0.0, "folders": []}),
+    );
+    assert!(m.add_repo.scanned.data().is_some());
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/plans"),
+        serde_json::json!({"server_time": T0.0, "plans": []}),
+    );
+    assert!(!m.plans.is_waiting());
+    // A second return of the core sends nothing of it again.
+    m.update(Msg::Disconnected { now: T0 });
+    let again = core_is_back(&mut m);
+    assert_eq!(asks_ending(&again, "/repositories/scan"), 0);
+}
+
+#[test]
+fn what_was_asked_before_the_core_first_answered_is_sent_once() {
+    let mut m = AppModel::new(Offset(0));
+    m.update(Msg::Show {
+        section: Section::Tools,
+        now: T0,
+    });
+    m.update(Msg::Show {
+        section: Section::Plans,
+        now: T0,
+    });
+    let out = core_is_back(&mut m);
+    // Connecting reads the tools itself: the older request is dropped, not sent beside it.
+    assert_eq!(asks_ending(&out, "/local/tools"), 1);
+    assert_eq!(asks_ending(&out, "/local/plans"), 1);
+    assert_eq!(m.pending(), asks(&out).len());
+}
+
+/// Reads the account with `read` as the command's answer.
+fn account_read(m: &mut AppModel, read: api::local::AccountAnswer) {
+    let mut out = Vec::new();
+    m.read_account(&mut out);
+    let [Out::ReadAccount { generation }] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    m.update(Msg::AccountRead {
+        generation: *generation,
+        read: Ok(read),
+        failed: None,
+    });
+}
+
+#[test]
+fn the_team_filter_ends_with_the_sign_in() {
+    let me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    let team = me.teams[0].id.clone();
+    let signed_in = || api::local::AccountAnswer::SignedIn {
+        server: "https://sync.example.com".into(),
+        me: me.clone(),
+    };
+    let mut m = connected(&[("working", "a")]);
+    account_read(&mut m, signed_in());
+    m.update(Msg::SelectTeam(Some(team.clone())));
+    assert_eq!(m.shell_props().active_team_name, "Acme");
+
+    // The server didn't answer: nothing is known, the filter stays.
+    account_read(
+        &mut m,
+        api::local::AccountAnswer::NoAnswer {
+            server: "https://sync.example.com".into(),
+            why: "timed out".into(),
+        },
+    );
+    assert_eq!(m.workspace_filter, WorkspaceFilter::Team(team.clone()));
+
+    // Signed out: the header names no team, so the list isn't cut to one either.
+    account_read(&mut m, api::local::AccountAnswer::SignedOut);
+    assert_eq!(m.workspace_filter, WorkspaceFilter::All);
+    assert_eq!(m.shell_props().active_team_name, "Local workspace");
+    assert_eq!(m.filtered_rows().len(), m.rows().len());
+
+    // Signed in again but no longer in the team that was picked: the same.
+    account_read(&mut m, signed_in());
+    m.update(Msg::SelectTeam(Some(team.clone())));
+    let mut without = me.clone();
+    without.teams.clear();
+    account_read(
+        &mut m,
+        api::local::AccountAnswer::SignedIn {
+            server: "https://sync.example.com".into(),
+            me: without,
+        },
+    );
+    assert_eq!(m.workspace_filter, WorkspaceFilter::All);
+
+    // "Local only" is no team's filter: it stays through a sign-out.
+    m.update(Msg::SelectLocalWorkspace);
+    account_read(&mut m, api::local::AccountAnswer::SignedOut);
+    assert_eq!(m.workspace_filter, WorkspaceFilter::LocalOnly);
+}
+
+#[test]
+fn a_board_that_never_answered_doesnt_hide_the_other_boards_rows() {
+    let mut m = connected(&[("working", "a")]);
+    // A second repository whose board fails every time (a team the server no longer has).
+    let broken = RepositoryId::new("broken");
+    let failed = Failure {
+        message: "The server didn't answer.".into(),
+        code: None,
+        status: 502,
+    };
+    m.boards.insert(
+        broken.clone(),
+        Load::Idle.request(900, T0).answer(900, Err(failed), T0),
+    );
+    let look = m.now_props(T0).look;
+    assert!(!look.loading);
+    assert!(look.failed.is_some());
+    // The poll asks for it again. The rows of the board that answered stay, and the list
+    // still says what failed.
+    let later = T0 + Millis(POLL_EVERY_MS);
+    let out = m.update(Msg::Tick { now: later });
+    ask_for(&out, "/repositories/broken/board");
+    assert!(m.boards[&broken].is_waiting());
+    let now = m.now_props(later);
+    assert!(!now.look.loading, "one board that never answered: {now:?}");
+    assert!(now.look.failed.is_some());
+    assert_eq!(
+        now.groups
+            .iter()
+            .map(|g| g.cards.len() + g.lines.len())
+            .sum::<usize>(),
+        1
+    );
+
+    // A board read for the first time, beside one that answered: no grey shapes either.
+    let fresh = RepositoryId::new("fresh");
+    m.boards.insert(fresh, Load::Idle.request(901, later));
+    m.boards.remove(&broken);
+    assert_eq!(m.now_props(later).look, crate::props::LookProps::default());
+    // With no board answered yet, the list is loading.
+    let first = m.boards.keys().next().unwrap().clone();
+    m.boards.insert(first, Load::Idle.request(902, later));
+    assert!(m.now_props(later).look.loading);
+}
+
+#[test]
+fn a_rows_short_time_has_hours_and_days_and_an_ended_row_its_date() {
+    let m = connected(&[("working", "live"), ("ended", "done")]);
+    let last = m
+        .rows()
+        .into_iter()
+        .find(|r| r.session.as_str() == "live")
+        .unwrap()
+        .last_event_at;
+    let short = |after: Millis| {
+        m.now_props(last + after)
+            .groups
+            .into_iter()
+            .flat_map(|g| g.lines)
+            .find(|r| r.session == "live")
+            .expect("the live row")
+            .short_time
+    };
+    assert_eq!(short(Millis(40_000)), "40s");
+    assert_eq!(short(Millis::minutes(12)), "12m");
+    assert_eq!(short(Millis::hours(2) + Millis::minutes(5)), "2h 5m");
+    assert_eq!(short(Millis::hours(50)), "2d 2h");
+    // The example ended at 11:59 on 2026-12-13.
+    let ended = |now: Millis| m.history_props(now).rows[0].short_time.clone();
+    assert_eq!(ended(T0), "11:59");
+    assert_eq!(ended(T0 + Millis::hours(24)), "2026-12-13 11:59");
+}
+
+#[test]
+fn a_typed_project_name_is_kept_when_the_folder_is_typed() {
+    let mut m = connected(&[]);
+    m.update(Msg::OpenAddRepo { now: T0 });
+    // Until a name is typed, it follows the folder.
+    m.update(Msg::SetAddRepoFolder("/Users/ana/sh".into()));
+    assert_eq!(m.add_repo.project_name, "sh");
+    m.update(Msg::SetAddRepoFolder("/Users/ana/shop".into()));
+    assert_eq!(m.add_repo.project_name, "shop");
+    m.update(Msg::SetAddRepoFolder(String::new()));
+    assert_eq!(m.add_repo.project_name, "");
+    m.update(Msg::SetAddRepoFolder("/Users/ana/shop".into()));
+    assert_eq!(m.add_repo.project_name, "shop");
+    // The person's own name stays.
+    m.update(Msg::SetAddRepoProjectName("storefront".into()));
+    m.update(Msg::SetAddRepoFolder("/Users/ana/shop-web".into()));
+    assert_eq!(m.add_repo.project_name, "storefront");
 }

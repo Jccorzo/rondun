@@ -128,6 +128,29 @@ pub fn hook_move(event: HookEvent, reason: Option<PauseReason>) -> Option<Sessio
     }
 }
 
+/// When a session's usage limit resets, as kept with the session after a move: the event that
+/// pauses it at a usage limit sets it (`sent`: the time the hook read from the tool's words, if
+/// any), another pause clears it, an event that leaves it paused keeps it (`kept`: the value
+/// before), and every other state clears it.
+///
+/// `to`: the state after the move; `mv`: the move the event made (`hook_move`), `None` for an
+/// event that moves nothing. The machine's store and the server both call this one function for
+/// every session event they apply, with the value they keep now, and write its answer in the
+/// same `UPDATE` that moves the state.
+pub fn limit_resets_at(
+    to: SessionState,
+    mv: Option<SessionMove>,
+    sent: Option<Millis>,
+    kept: Option<Millis>,
+) -> Option<Millis> {
+    match (to, mv) {
+        (SessionState::Paused, Some(SessionMove::Pause(PauseReason::RateLimit))) => sent,
+        (SessionState::Paused, Some(SessionMove::Pause(_))) => None,
+        (SessionState::Paused, _) => kept,
+        _ => None,
+    }
+}
+
 /// When a start hook arrives for a conversation whose latest row is closed, it gets a new row
 /// with `generation + 1` and an empty hand.
 pub fn start_needs_new_generation(latest: Option<SessionState>) -> bool {
@@ -313,11 +336,11 @@ closed_list! {
         /// A turn runs, and the last event is recent.
         Working = "working", "Working",
         /// The turn ended normally; the person's turn now.
-        Waiting = "waiting", "Waiting for you",
+        Waiting = "waiting", "Your turn",
         /// The tool said why it stopped: limit, billing or error.
         Stopped = "stopped", "Stopped",
         /// Still open, but no event for longer than its lease.
-        Quiet = "quiet", "No news",
+        Quiet = "quiet", "Quiet",
         /// Closed: another session continues the work.
         TakenOver = "taken_over", "Continued elsewhere",
         /// Closed.
@@ -412,6 +435,34 @@ mod handle_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_limit_reset_is_set_by_its_pause_kept_while_paused_and_cleared_otherwise() {
+        use super::*;
+        let (sent, kept) = (Some(Millis(5)), Some(Millis(3)));
+        let limit = Some(SessionMove::Pause(PauseReason::RateLimit));
+        let p = SessionState::Paused;
+        assert_eq!(limit_resets_at(p, limit, sent, kept), sent);
+        assert_eq!(limit_resets_at(p, limit, None, kept), None);
+        let billing = Some(SessionMove::Pause(PauseReason::Billing));
+        assert_eq!(limit_resets_at(p, billing, sent, kept), None);
+        // An event that leaves it paused (a start, an ask before an edit) keeps it.
+        assert_eq!(limit_resets_at(p, None, None, kept), kept);
+        assert_eq!(
+            limit_resets_at(p, Some(SessionMove::Start), None, kept),
+            kept
+        );
+        for to in [
+            SessionState::Working,
+            SessionState::Idle,
+            SessionState::Ended,
+        ] {
+            assert_eq!(
+                limit_resets_at(to, Some(SessionMove::Activity), sent, kept),
+                None
+            );
+        }
+    }
+
     #[test]
     fn limits_billing_and_personal_pauses_outlive_the_tool() {
         for reason in [

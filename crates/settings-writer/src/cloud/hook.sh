@@ -13,10 +13,27 @@
 # The team server's address, for the project files: RONDUN_SERVER when the sandbox sets it,
 # else the one `connect --cloud` was given.
 SERVER_URL='@SERVER_URL@'
+
+# Ends with nothing to say, so the tool goes on. Grok Build's desktop app blocks a `preToolUse`
+# whose output isn't JSON, so its events (`hook <event> --agent cursor`) get the answers
+# `rondun hook` gives when it has nothing to say; every other call prints nothing.
+quiet() {
+  if [ "${1:-}" = hook ] && [ "${4:-}" = cursor ]; then
+    case ${2:-} in
+    preToolUse) printf '%s' '{"permission":"allow"}' ;;
+    beforeSubmitPrompt) printf '%s' '{"continue":true}' ;;
+    sessionStart | sessionEnd | postToolUse | afterShellExecution | afterFileEdit | stop)
+      printf '%s' '{}'
+      ;;
+    esac
+  fi
+  exit 0
+}
+
 home="${RONDUN_HOME:-$HOME/.rondun}"
 if [ ! -f "$home/cloud/installed" ] && [ "${CLAUDE_CODE_REMOTE:-}" != true ] &&
   [ -z "${RONDUN_CLOUD:-}" ]; then
-  exit 0
+  quiet "$@"
 fi
 case $SERVER_URL in @*) SERVER_URL="" ;; esac
 if [ -z "${RONDUN_SERVER:-}" ] && [ -n "$SERVER_URL" ]; then
@@ -26,7 +43,7 @@ fi
 bin="$home/bin/rondun"
 if [ ! -f "$home/cloud/installed" ] || [ ! -x "$bin" ]; then
   # Not on stdin, which holds the tool's event, and not on stdout, which the tool reads.
-  sh "$(dirname "$0")/install.sh" </dev/null >&2 || exit 0
+  sh "$(dirname "$0")/install.sh" </dev/null >&2 || quiet "$@"
 fi
-[ -x "$bin" ] || exit 0
+[ -x "$bin" ] || quiet "$@"
 exec "$bin" "$@"

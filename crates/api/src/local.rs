@@ -7,12 +7,14 @@
 //! `400 bad_input`; in both nothing is written.
 
 use crate::common::*;
+use crate::error::ErrorDetail;
 use crate::project::ProjectRef;
 use crate::views::RepositoryRef;
 use crate::word::{OpenWord, Word};
-use rules::project_file::PlanStep;
+use rules::attention::Card;
+use rules::project_file::{PlanStep, Visibility};
 use rules::session::Agent;
-use rules::settings::{ContinueWith, PilotPhase, ShareCounts, TeamFeatures};
+use rules::settings::{ContinueWith, NewRepositories, PilotPhase, ShareCounts, TeamFeatures};
 use rules::setup::{DiffSide, SetupChange};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,6 +47,19 @@ pub struct LocalRepository {
     /// Cloud sandbox providers configured under `.rondun/cloud/` in a local checkout.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloud_agents: Vec<String>,
+    /// Why the team refused this repository's last join, or its project's last share, while it
+    /// is on this machine only again. Kept until the next join or share. Also why its last
+    /// move was refused, while it is still in the workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<ErrorDetail>,
+    /// While a move of it to another team waits for the server (its move row is `pending`):
+    /// that team. Screens show `rules::moves::moving_line`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving_to: Option<TeamId>,
+    /// One of the person's teams has this repository, and the person has not answered the card
+    /// `rules::attention::Card::TeamHasIt` yet: that team's copy (the first by team name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_copy: Option<crate::views::TeamCopy>,
 }
 
 /// `GET /v0/local/repositories`.
@@ -82,6 +97,63 @@ pub struct LocalRepositoryAdd {
     /// Name of a new project to create when `project` is `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
+}
+
+/// `POST /v0/local/repositories/join-all`: send many repositories of this machine to one
+/// place at once, the one list the person ticked. Each repository on this machine joins the
+/// place; each in the person's own workspace moves to it (when the place is a team). The answer
+/// says at once what was started for each ([`LocalJoinResult`]); the joins and moves go on in
+/// the background.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocalJoinAll {
+    /// The place: the person's own workspace or a team, by its id (`MeAnswer::teams`).
+    pub team: TeamId,
+    pub repositories: Vec<RepositoryId>,
+    /// Share each repository's project with it (as `LocalRepositoryJoin::share_project`). A
+    /// project shared with a team takes all its repositories along: every one of them must be
+    /// in the list.
+    #[serde(default)]
+    pub share_projects: bool,
+    /// For a team: what teammates see of the past. Ignored for the person's own workspace,
+    /// which always takes everything (`rules::moves::join_carries`).
+    #[serde(default)]
+    pub history: Option<Word<rules::moves::MoveHistory>>,
+}
+
+/// What was started for each repository, in the order asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalJoinAllAnswer {
+    pub server_time: Time,
+    pub results: Vec<LocalJoinResult>,
+}
+
+/// One repository of [`LocalJoinAll`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalJoinResult {
+    pub repository: RepositoryId,
+    pub outcome: OpenWord<rules::moves::JoinAllOutcome>,
+    /// For `refused`: the code and its words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<ErrorDetail>,
+    /// For `refused` because the team has it already: the team's own repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_copy: Option<crate::views::TeamCopy>,
+}
+
+/// `POST /v0/local/repositories/{repository}/team-copy`: the person's answer to the card
+/// `rules::attention::Card::TeamHasIt`. `team` joins the team's copy (`team` names the team,
+/// one of the teams that have it; the repository joins it as a join from this machine would,
+/// with the history choice of `history`); `machine` keeps it on this machine only. Either way
+/// the card is not asked again for this repository. The answer is the repository now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocalTeamCopyAnswer {
+    pub answer: Word<rules::attention::TeamCopyAnswer>,
+    #[serde(default)]
+    pub team: Option<TeamId>,
+    #[serde(default)]
+    pub history: Option<Word<rules::moves::MoveHistory>>,
 }
 
 /// `POST /v0/local/repositories/{repository}/join`.
@@ -165,6 +237,25 @@ pub struct SessionFileTouch {
     pub at: Time,
 }
 
+/// One repository file a session changed: one its hooks saw it edit, or one its newest
+/// checkpoint holds as changed and not committed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionChangedFile {
+    /// A repository path with `/`.
+    pub path: String,
+    /// When the session last edited it; `None` when only the checkpoint lists it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Time>,
+    /// Lines added, against the commit the newest checkpoint started from. `None` when that
+    /// checkpoint doesn't list the file, for a binary file, and with no checkpoint (no git, or
+    /// not a repository).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    /// Lines removed; `None` as for `added`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+}
+
 /// `GET /v0/local/sessions/{session}/workspace`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocalSessionWorkspace {
@@ -173,6 +264,13 @@ pub struct LocalSessionWorkspace {
     pub workspaces: Vec<SessionWorkspaceAccess>,
     #[serde(default)]
     pub activity: Vec<SessionFileTouch>,
+    /// The repository files the session changed: the ones it edited, newest first, then the
+    /// others its newest checkpoint holds, by path. Missing from older cores: read as none.
+    #[serde(default)]
+    pub changed: Vec<SessionChangedFile>,
+    /// When the checkpoint the line counts come from was saved; `None` without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted_at: Option<Time>,
 }
 
 /// Compact per-session plan and live project usage for the Sessions list.
@@ -192,6 +290,80 @@ pub struct SessionActivitySummary {
 pub struct LocalSessionsSummary {
     pub server_time: Time,
     pub sessions: Vec<SessionActivitySummary>,
+    /// The cards of the Sessions screen put aside on this machine. Whether each is still aside
+    /// is `rules::attention::still_aside`, decided by the reader from the card's subject now.
+    #[serde(default)]
+    pub asides: Vec<CardAside>,
+}
+
+/// A card of the Sessions screen put aside: which card, what it is about, the mark of its
+/// subject when it was put aside (`rules::attention::AsideSubject::mark`), and until when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardAside {
+    pub card: OpenWord<Card>,
+    /// The session's id, or the project's for a project's card.
+    pub subject: String,
+    pub mark: String,
+    /// `None`: until its subject changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Time>,
+    pub at: Time,
+}
+
+/// `POST /v0/local/cards/aside`: puts a card aside, or puts it aside again with a new mark.
+/// Only a card with `rules::attention::Card::aside_word` may be put aside.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalCardAside {
+    pub card: Word<Card>,
+    pub subject: String,
+    pub mark: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Time>,
+}
+
+/// `POST /v0/local/cards/back`: brings a card put aside back into the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalCardBack {
+    pub card: Word<Card>,
+    pub subject: String,
+}
+
+/// The answer of `local_card_aside` and `local_card_back`: every card put aside, as stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalAsides {
+    pub server_time: Time,
+    pub asides: Vec<CardAside>,
+}
+
+/// One plan this machine has: a Markdown project file under a `plans/` folder, or the file a
+/// session's plan was saved to. The desktop app's Plans screen lists them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalPlanView {
+    pub project: ProjectRef,
+    pub file: ProjectFileId,
+    pub path: String,
+    /// What the list shows: `rules::project_file::plan_title`.
+    pub title: String,
+    pub visibility: OpenWord<Visibility>,
+    /// `Some(true)`: the person approved it in its tool. `Some(false)`: refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<bool>,
+    /// The steps' counts; all zero for a plan with no list of steps.
+    pub summary: PlanSummary,
+    /// The session that works on it now, or did last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// Every tool whose session wrote or carried the plan, the first one first.
+    #[serde(default)]
+    pub agents: Vec<OpenWord<Agent>>,
+    pub changed_at: Time,
+}
+
+/// `GET /v0/local/plans`, the plan changed last first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalPlans {
+    pub server_time: Time,
+    pub plans: Vec<LocalPlanView>,
 }
 
 /// `POST /v0/local/tools/{tool}/preview`: what connecting or disconnecting would write.
@@ -331,6 +503,10 @@ pub struct MachineSettings {
     pub team_features: OpenWord<TeamFeatures>,
     pub share_counts: OpenWord<ShareCounts>,
     pub pilot_phase: OpenWord<PilotPhase>,
+    /// Where new repositories go once signed in (`rules::moves::new_repository_step`). `None`
+    /// from a core that doesn't keep it yet: read it as the default, `cloud`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_repositories: Option<OpenWord<NewRepositories>>,
 }
 
 /// The pilot phase comes from the server.
@@ -341,6 +517,9 @@ pub struct MachineSettingsChange {
     pub continue_with: Word<ContinueWith>,
     pub team_features: Word<TeamFeatures>,
     pub share_counts: Word<ShareCounts>,
+    /// Left out: unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_repositories: Option<Word<NewRepositories>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -361,6 +540,29 @@ pub struct ContinueStarted {
     pub launch: LaunchId,
     pub script: String,
     pub folder: String,
+}
+
+/// Ask another provider to review a session's work (`local_review_start`). The core saves a
+/// checkpoint of the session, writes the brief and a start script under `.rondun/review/`, and
+/// starts no takeover: the session keeps its claim.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocalReviewStart {
+    pub session: SessionId,
+    /// The provider that reviews; `rules::attention::reviewers` says which may.
+    pub with: Word<Agent>,
+}
+
+/// The review is ready to start: run `command` in `folder`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalReviewStarted {
+    /// The start script, `<folder>/.rondun/review/start.sh`.
+    pub script: String,
+    pub folder: String,
+    /// The command a terminal runs: `sh <script>`.
+    pub command: String,
+    /// The project file the reviewer is asked to write, `reviews/<date>-<name>.md`.
+    pub file: String,
 }
 
 /// A private socket identifies the launch. Its caller never chooses a repository,

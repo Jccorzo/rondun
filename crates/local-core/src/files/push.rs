@@ -103,6 +103,8 @@ pub enum Sent {
 pub enum Wait {
     SignedOut,
     UpdateRequired(ErrorBody),
+    /// 402 `cloud_ended`: the team's cloud ended; the write waits until it is on again.
+    CloudEnded(ErrorBody),
     NoAnswer(String),
 }
 
@@ -126,6 +128,7 @@ fn refused(status: u16, body: ErrorBody) -> Sent {
         Some(Code::NotMember) => Sent::NotMember(body),
         Some(Code::SignedOut) => Sent::Wait(Wait::SignedOut),
         Some(Code::UpdateRequired) => Sent::Wait(Wait::UpdateRequired(body)),
+        Some(Code::CloudEnded) => Sent::Wait(Wait::CloudEnded(body)),
         Some(code) if !pf::push_refusal_settles(code) => {
             Sent::Wait(Wait::NoAnswer(body.error.message))
         }

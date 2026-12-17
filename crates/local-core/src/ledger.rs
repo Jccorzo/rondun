@@ -264,6 +264,7 @@ mod tests {
             transcript_path: None,
             prompt: None,
             folder: Some("/work/shop".into()),
+            limit_resets_at: None,
         }
     }
 

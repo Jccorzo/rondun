@@ -5,8 +5,9 @@
 use super::blobs::Blobs;
 use super::{FilesError, folder_of, lock_project, make_folder, put_back};
 use api::local::{
-    LocalFileCreate, LocalFileMove, LocalSessionPlan, LocalSessionWorkspace, LocalSessionsSummary,
-    PlanStepView, PlanSummary, SessionActivitySummary, SessionFileTouch, SessionWorkspaceAccess,
+    LocalFileCreate, LocalFileMove, LocalPlanView, LocalPlans, LocalSessionPlan,
+    LocalSessionWorkspace, LocalSessionsSummary, PlanStepView, PlanSummary, SessionActivitySummary,
+    SessionChangedFile, SessionFileTouch, SessionWorkspaceAccess,
 };
 use api::project::{
     FileCounts, FolderDecision, FollowSet, LocalFileContent, LocalFileRestore, LocalFileVersion,
@@ -56,6 +57,7 @@ pub fn file_view(store: &mut Store, blobs: &Blobs, f: &FileRow) -> LocalFileView
         .as_deref()
         .and_then(|id| store.file(id).ok())
         .map(|o| o.path);
+    let copy = super::resolve::copy_view(store, f);
     LocalFileView {
         id: api::ProjectFileId::new(&f.id),
         path: f.path.clone(),
@@ -69,6 +71,7 @@ pub fn file_view(store: &mut Store, blobs: &Blobs, f: &FileRow) -> LocalFileView
         seen: f.disk_sha256.clone(),
         plan_of: f.plan_of_session.as_deref().map(api::SessionId::new),
         secret,
+        copy,
     }
 }
 
@@ -152,6 +155,9 @@ pub fn project_view(
                 name,
             });
         }
+        let refused = store
+            .join_refusal(&r.id, Millis::ZERO)?
+            .map(|a| crate::local_routes::detail_of_answer(&a));
         repository_details.push(api::project::ProjectRepositoryDetail {
             id: api::RepositoryId::new(&r.id),
             name: r.name.clone(),
@@ -160,11 +166,13 @@ pub fn project_view(
             remote,
             checkouts,
             cloud_agents,
+            refused,
         });
         repositories.push(RepositoryRef {
             id: api::RepositoryId::new(r.id),
             name: r.name,
             home: r.home.into(),
+            team: r.team_id.map(api::TeamId::new),
         });
     }
     let stopped = p.stopped.as_ref().and_then(|v| {
@@ -196,6 +204,13 @@ pub fn project_view(
         last_sync_at: p.last_sync_at.map(|m| Time(m.0)),
         stopped,
         share_to,
+        share_refused: if p.home == rules::repository::Home::Machine {
+            p.share_refused
+                .as_ref()
+                .and_then(crate::local_routes::detail_of_kept)
+        } else {
+            None
+        },
         actions: action_views(local_project_actions(
             p.follow,
             p.home,
@@ -1187,10 +1202,157 @@ pub fn session_workspace(
             at: Time(row.at.0),
         })
         .collect();
+    let touched = store.touched(&session.id, now)?;
+    let saved = checkpoint::Shelf::new(folders.checkpoints()).newest(&session.id, now);
+    let counted_at = saved.as_ref().map(|s| s.facts.saved_at);
+    let changed = changed_files(
+        touched,
+        saved.as_ref().map_or(&[][..], |s| &s.facts.code.changed),
+    );
     Ok(LocalSessionWorkspace {
         session: api::SessionId::new(&session.id),
         workspaces,
         activity,
+        changed,
+        counted_at,
+    })
+}
+
+/// The repository files a session changed: the ones it edited, newest first, then the others
+/// its newest checkpoint holds, in its order (by path). Each has the checkpoint's line counts
+/// when the checkpoint lists it. With no checkpoint (no git, or not a repository) the edited
+/// files come without counts.
+fn changed_files(
+    touched: Vec<(String, Millis)>,
+    saved: &[checkpoint::capture::Changed],
+) -> Vec<SessionChangedFile> {
+    let counts = |path: &str| {
+        saved
+            .iter()
+            .find(|c| c.path == path)
+            .map_or((None, None), |c| (c.added, c.removed))
+    };
+    let mut out: Vec<SessionChangedFile> = touched
+        .into_iter()
+        .map(|(path, at)| {
+            let (added, removed) = counts(&path);
+            SessionChangedFile {
+                path,
+                at: Some(at.into()),
+                added,
+                removed,
+            }
+        })
+        .collect();
+    for c in saved {
+        if !out.iter().any(|f| f.path == c.path) {
+            out.push(SessionChangedFile {
+                path: c.path.clone(),
+                at: None,
+                added: c.added,
+                removed: c.removed,
+            });
+        }
+    }
+    out
+}
+
+/// `local_plans`: every plan this machine has, the one changed last first. A plan is a Markdown
+/// file under a `plans/` folder of a project, or the file a session's plan was saved to or that
+/// a session works from ([`find_plan_for_session`]). Each names the tools whose sessions wrote
+/// or carried it, so the app can list the plans of every tool in one place.
+pub fn plans(
+    store: &mut Store,
+    folders: &platform::Folders,
+    now: Millis,
+) -> Result<LocalPlans, FilesError> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut session_ids = BTreeSet::new();
+    for repo in store.repositories(now)? {
+        for s in store.open_sessions(&repo.id, now)? {
+            session_ids.insert(s.id);
+        }
+    }
+    for row in store.all_session_access(now)? {
+        session_ids.insert(row.session_id);
+    }
+    let projects = store.projects()?;
+    let mut files_of = Vec::with_capacity(projects.len());
+    for p in &projects {
+        let files = store.files(&p.id)?;
+        for f in &files {
+            if let Some(sid) = &f.plan_of_session {
+                session_ids.insert(sid.clone());
+            }
+        }
+        files_of.push(files);
+    }
+    // Each file's sessions: the one the plan was saved from, and the ones that continued it.
+    let mut sessions_of: BTreeMap<String, Vec<store::SessionRow>> = BTreeMap::new();
+    for sid in session_ids {
+        let Ok(s) = store.session(&sid, now) else {
+            continue;
+        };
+        if let Some((_, file)) = find_plan_for_session(store, folders, &s, now)? {
+            sessions_of.entry(file.id).or_default().push(s);
+        }
+    }
+
+    let mut plans = Vec::new();
+    for (p, files) in projects.iter().zip(files_of) {
+        for f in files {
+            let mut sessions = sessions_of.remove(&f.id).unwrap_or_default();
+            let is_plan =
+                is_plan_path(&f.path) || f.plan_of_session.is_some() || !sessions.is_empty();
+            if !is_plan || !f.on_disk || f.conflict_of.is_some() {
+                continue;
+            }
+            let text = read_plan_markdown(folders, p, &f);
+            let parsed = text
+                .as_deref()
+                .map(pf::parse_plan_steps)
+                .unwrap_or_default();
+            sessions.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+            let mut agents: Vec<api::OpenWord<rules::session::Agent>> = Vec::new();
+            for s in &sessions {
+                let agent = s.agent.into();
+                if !agents.contains(&agent) {
+                    agents.push(agent);
+                }
+            }
+            // The session to open: one still open before an ended one, then the newest event.
+            let session = sessions
+                .iter()
+                .max_by_key(|s| (s.ended_at.is_none(), s.last_event_at, s.id.as_str()))
+                .map(|s| api::SessionId::new(&s.id));
+            plans.push(LocalPlanView {
+                project: ProjectRef {
+                    id: api::ProjectId::new(&p.id),
+                    name: p.name.clone(),
+                },
+                file: api::ProjectFileId::new(&f.id),
+                title: pf::plan_title(&f.path, text.as_deref()),
+                visibility: pf::visibility(&f.path).into(),
+                approved: parsed.approved,
+                summary: plan_summary_of(&parsed),
+                session,
+                agents,
+                changed_at: Time(f.changed_at.0),
+                path: f.path,
+            });
+        }
+    }
+    plans.sort_by(|a, b| {
+        (std::cmp::Reverse(a.changed_at), &a.project.name, &a.path).cmp(&(
+            std::cmp::Reverse(b.changed_at),
+            &b.project.name,
+            &b.path,
+        ))
+    });
+    Ok(LocalPlans {
+        server_time: Time(now.0),
+        plans,
     })
 }
 
@@ -1259,5 +1421,25 @@ pub fn sessions_summary(
     Ok(LocalSessionsSummary {
         server_time: Time(now.0),
         sessions,
+        asides: card_asides(store, now)?,
     })
+}
+
+/// Every card put aside, as the store keeps it (`local_card_aside`, `local_card_back` and the
+/// sessions summary). Whether each is still aside is for the reader to decide.
+pub fn card_asides(
+    store: &mut Store,
+    now: Millis,
+) -> Result<Vec<api::local::CardAside>, store::StoreError> {
+    Ok(store
+        .asides(now)?
+        .into_iter()
+        .map(|a| api::local::CardAside {
+            card: a.card.into(),
+            subject: a.subject,
+            mark: a.mark,
+            until: a.until.map(Into::into),
+            at: a.at.into(),
+        })
+        .collect())
 }

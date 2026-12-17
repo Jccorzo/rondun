@@ -13,6 +13,7 @@ pub mod files;
 pub mod first_steps;
 pub mod history;
 pub mod now;
+pub mod plans;
 pub mod review;
 pub mod settings;
 pub mod shell;

@@ -19,11 +19,13 @@
 //! - [`Writer::settle`], at each start, settles a `planned` change a crash left behind by
 //!   looking in the file.
 
+pub mod block;
 pub mod cloud;
 pub mod diff;
 pub mod disk;
 pub mod edit;
 pub mod git_hook;
+pub mod instructions;
 pub mod journal;
 pub mod jsonc;
 pub mod plan;

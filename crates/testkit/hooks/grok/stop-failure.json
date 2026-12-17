@@ -34,6 +34,7 @@
     "session": "01a271fa-2d46-7600-b918-6c3ac816a372",
     "root": "/Users/someone/work/shop",
     "event": "turn_failed",
-    "pause": "rate_limit"
+    "pause": "rate_limit",
+    "limit_phrase": "Try again in 3 hours"
   }
 }

@@ -15,6 +15,26 @@ pub struct TeamCacheRow {
     pub role: Role,
     pub is_personal: bool,
     pub updated_at: Millis,
+    /// The team's cloud as the server said it (`TeamView::cloud`); `None` from an older server.
+    pub cloud: Option<api::views::CloudView>,
+}
+
+impl TeamCacheRow {
+    /// The row for a team as `GET /v0/me` (or a team's creation) shows it.
+    pub fn of_view(team: &api::views::TeamView, now: Millis) -> TeamCacheRow {
+        TeamCacheRow {
+            id: team.id.as_str().to_owned(),
+            name: team.name.clone(),
+            role: team.role.known().unwrap_or(Role::Member),
+            is_personal: team.is_personal,
+            updated_at: now,
+            cloud: team.cloud.clone(),
+        }
+    }
+}
+
+fn cloud_json(cloud: &Option<api::views::CloudView>) -> Result<Option<String>> {
+    Ok(cloud.as_ref().map(serde_json::to_string).transpose()?)
 }
 
 /// One project file read or written by a session.
@@ -36,8 +56,8 @@ impl Store {
         self.write(now, |tx| {
             tx.execute("DELETE FROM teams", [])?;
             let mut stmt = tx.prepare_cached(
-                "INSERT INTO teams (id, name, role, is_personal, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO teams (id, name, role, is_personal, updated_at, cloud)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             for t in teams {
                 stmt.execute(params![
@@ -45,7 +65,8 @@ impl Store {
                     t.name,
                     t.role.as_str(),
                     i64::from(t.is_personal),
-                    t.updated_at.0
+                    t.updated_at.0,
+                    cloud_json(&t.cloud)?
                 ])?;
             }
             Ok(())
@@ -56,19 +77,21 @@ impl Store {
     pub fn upsert_team(&mut self, team: &TeamCacheRow, now: Millis) -> Result<()> {
         self.write(now, |tx| {
             tx.execute(
-                "INSERT INTO teams (id, name, role, is_personal, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO teams (id, name, role, is_personal, updated_at, cloud)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (id) DO UPDATE
                    SET name = excluded.name,
                        role = excluded.role,
                        is_personal = excluded.is_personal,
-                       updated_at = excluded.updated_at",
+                       updated_at = excluded.updated_at,
+                       cloud = coalesce(excluded.cloud, teams.cloud)",
                 params![
                     team.id,
                     team.name,
                     team.role.as_str(),
                     i64::from(team.is_personal),
-                    team.updated_at.0
+                    team.updated_at.0,
+                    cloud_json(&team.cloud)?
                 ],
             )?;
             Ok(())
@@ -79,7 +102,7 @@ impl Store {
     pub fn cached_teams(&mut self, now: Millis) -> Result<Vec<TeamCacheRow>> {
         self.read(now, |tx| {
             let mut stmt = tx.prepare_cached(
-                "SELECT id, name, role, is_personal, updated_at FROM teams
+                "SELECT id, name, role, is_personal, updated_at, cloud FROM teams
                  ORDER BY is_personal DESC, name, id",
             )?;
             let mut rows = stmt.query([])?;
@@ -91,6 +114,10 @@ impl Store {
                     role: word(&r.get::<_, String>(2)?)?,
                     is_personal: r.get::<_, i64>(3)? == 1,
                     updated_at: Millis(r.get(4)?),
+                    cloud: r
+                        .get::<_, Option<String>>(5)?
+                        .map(|c| serde_json::from_str(&c))
+                        .transpose()?,
                 });
             }
             Ok(out)
@@ -218,6 +245,7 @@ mod tests {
                         role: Role::Owner,
                         is_personal: false,
                         updated_at: t0,
+                        cloud: None,
                     },
                     TeamCacheRow {
                         id: "t-personal".into(),
@@ -225,6 +253,10 @@ mod tests {
                         role: Role::Owner,
                         is_personal: true,
                         updated_at: t0,
+                        cloud: Some(api::views::CloudView {
+                            access: rules::people::CloudAccess::Trial.into(),
+                            trial_ends: Some(Millis(9_000).into()),
+                        }),
                     },
                 ],
                 t0,
@@ -234,6 +266,15 @@ mod tests {
         let list = store.cached_teams(t0).unwrap();
         assert_eq!(list.len(), 2);
         assert!(list[0].is_personal);
+        assert_eq!(
+            list[0]
+                .cloud
+                .as_ref()
+                .and_then(|c| c.known())
+                .map(|c| c.access),
+            Some(rules::people::CloudAccess::Trial)
+        );
+        assert_eq!(list[1].cloud, None);
 
         let repo = store
             .ensure_repository(
@@ -277,6 +318,7 @@ mod tests {
                     transcript_path: None,
                     prompt: None,
                     folder: Some("/Users/camilo/notes".into()),
+                    limit_resets_at: None,
                 },
                 t0,
             )

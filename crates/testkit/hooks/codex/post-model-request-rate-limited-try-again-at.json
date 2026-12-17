@@ -1,0 +1,31 @@
+{
+  "source": "derived",
+  "note": "The recorded codex-cli 0.177.4 sample (post-model-request-rate-limited.json) with its error text changed by hand to say a time, in the shape reported for Codex's usage limit. Made up: not seen on a real limit",
+  "agent_flag": "codex",
+  "event_arg": "PostModelRequest",
+  "env": {},
+  "input": {
+    "kind": "sampling",
+    "request_id": "9de3dad4-2d1e-4954-98fe-ea959380f993",
+    "attempt_number": 1,
+    "session_id": "01a271f2-8572-7aa1-a8cc-3e5e9ed3d641",
+    "thread_id": "01a271f2-8572-7aa1-a8cc-3e5e9ed3d641",
+    "turn_id": "01a271f2-85a4-7c63-a58b-8e5049be8370",
+    "cwd": "/Users/someone/work/shop",
+    "transcript_path": "/Users/someone/.codex/sessions/2026/12/13/rollout-2026-12-13T19-27-29-01a271f2-8572-7aa1-a8cc-3e5e9ed3d641.jsonl",
+    "model": "gpt-5.5",
+    "hook_event_name": "PostModelRequest",
+    "status": "failed",
+    "error": "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 17th, 2026 6:00 PM.",
+    "token_usage": null,
+    "response_id": null
+  },
+  "expect": {
+    "agent": "codex",
+    "session": "01a271f2-8572-7aa1-a8cc-3e5e9ed3d641",
+    "root": "/Users/someone/work/shop",
+    "event": "turn_failed",
+    "pause": "rate_limit",
+    "limit_phrase": "try again at Dec 17th, 2026 6:00 PM"
+  }
+}

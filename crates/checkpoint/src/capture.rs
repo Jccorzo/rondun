@@ -47,6 +47,13 @@ pub struct Changed {
     /// Git's letter: `A` added, `M` modified, `D` deleted, `T` type changed.
     pub status: String,
     pub path: String,
+    /// Lines added, as `git diff --numstat` counts them. `None` for a binary file, and in facts
+    /// saved before the counts were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    /// Lines removed; `None` as for [`Changed::added`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
 }
 
 /// A path that was left out of the code, and why.
@@ -341,28 +348,41 @@ pub fn capture(
     })
 }
 
-/// The changes from `from` to the scratch index, renames shown as delete and add.
+/// The changes from `from` to the scratch index, renames shown as delete and add, each with its
+/// lines added and removed when git counts them.
 fn diff(repo: &Repo, env: &Env, from: &str) -> Result<Vec<Changed>, GitError> {
-    let out = repo.git(
-        env,
-        &[
-            "diff",
-            "--cached",
-            "--name-status",
-            "--no-renames",
-            "-z",
-            from,
-        ],
-    )?;
+    let args = |what: &'static str| ["diff", "--cached", what, "--no-renames", "-z", from];
+    let out = repo.git(env, &args("--name-status"))?;
+    // The counts are a help, not the checkpoint: when git can't give them, the files are kept
+    // without counts.
+    let counted = repo.git(env, &args("--numstat")).unwrap_or_default();
+    let counts = numstat(&counted);
     let mut parts = out.split(|b| *b == 0).filter(|p| !p.is_empty());
     let mut changed = Vec::new();
     while let (Some(status), Some(path)) = (parts.next(), parts.next()) {
+        let (added, removed) = counts.get(path).copied().unwrap_or((None, None));
         changed.push(Changed {
             status: String::from_utf8_lossy(status).into_owned(),
             path: String::from_utf8_lossy(path).into_owned(),
+            added,
+            removed,
         });
     }
     Ok(changed)
+}
+
+/// Reads `git diff --numstat --no-renames -z`: `added<TAB>removed<TAB>path<NUL>` per file, by
+/// the path's own bytes, so a name that is not UTF-8 still finds its counts. A binary file has
+/// `-` for both and gets none.
+fn numstat(out: &[u8]) -> std::collections::HashMap<&[u8], (Option<u32>, Option<u32>)> {
+    let number = |b: &[u8]| std::str::from_utf8(b).ok()?.parse::<u32>().ok();
+    out.split(|b| *b == 0)
+        .filter_map(|entry| {
+            let mut fields = entry.splitn(3, |b| *b == b'\t');
+            let (added, removed, path) = (fields.next()?, fields.next()?, fields.next()?);
+            (!path.is_empty()).then(|| (path, (number(added), number(removed))))
+        })
+        .collect()
 }
 
 /// The build folder a path is in, if any.
@@ -696,6 +716,83 @@ mod tests {
         assert_eq!(got.facts().base, None);
         assert_eq!(got.facts().changed.len(), 1);
         assert!(got.facts().prerequisites.is_empty());
+    }
+
+    #[test]
+    fn each_changed_file_has_its_lines_added_and_removed() {
+        let t = TempDir::new("counts");
+        let work = clone_with_work(t.path());
+        // src/lib.rs had one line: now three, the first one changed.
+        write(
+            &work,
+            "src/lib.rs",
+            "pub fn a() { 1 }\npub fn b() {}\npub fn c() {}\n",
+        );
+        write(&work, "docs/a note.md", "one\ntwo\n");
+        std::fs::remove_file(work.join("README.md")).unwrap();
+        std::fs::write(work.join("logo.png"), [0u8, 159, 146, 150, 0, 1, 2]).unwrap();
+        let got = capture(
+            &work,
+            &t.path().join("s"),
+            &t.path().join("b"),
+            &Redactor::new(),
+            None,
+        )
+        .unwrap();
+        let counts: Vec<(&str, &str, Option<u32>, Option<u32>)> = got
+            .facts()
+            .changed
+            .iter()
+            .map(|c| (c.status.as_str(), c.path.as_str(), c.added, c.removed))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                ("D", "README.md", Some(0), Some(1)),
+                ("A", "docs/a note.md", Some(2), Some(0)),
+                ("A", "logo.png", None, None),
+                ("M", "src/lib.rs", Some(3), Some(1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn counts_are_found_by_the_paths_own_bytes() {
+        // A name that is not UTF-8 (possible on Linux) and a name with a tab keep their counts;
+        // a binary file has none.
+        let out = b"3\t1\tsrc/caf\xe9.rs\x002\t0\ta\tb.txt\x00-\t-\tlogo.png\x00";
+        let n = numstat(out);
+        assert_eq!(n.get(&b"src/caf\xe9.rs"[..]), Some(&(Some(3), Some(1))));
+        assert_eq!(n.get(&b"a\tb.txt"[..]), Some(&(Some(2), Some(0))));
+        assert_eq!(n.get(&b"logo.png"[..]), Some(&(None, None)));
+        assert!(numstat(b"").is_empty());
+        assert!(numstat(b"nonsense").is_empty());
+    }
+
+    #[test]
+    fn facts_saved_before_the_counts_still_read() {
+        let old = r#"{"status":"M","path":"src/lib.rs"}"#;
+        let c: Changed = serde_json::from_str(old).unwrap();
+        assert_eq!((c.added, c.removed), (None, None));
+        // And a file without counts is written as before.
+        assert_eq!(serde_json::to_string(&c).unwrap(), old);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_repository_has_no_checkpoint() {
+        let t = TempDir::new("plain");
+        let folder = t.path().join("plain");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+        let got = capture(
+            &folder,
+            &t.path().join("s"),
+            &t.path().join("b"),
+            &Redactor::new(),
+            None,
+        );
+        assert!(matches!(got, Err(CaptureError::Git(_))), "{got:?}");
+        assert!(!t.path().join("b").exists());
     }
 
     #[test]

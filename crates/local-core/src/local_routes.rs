@@ -26,7 +26,6 @@ use api::views::{RepositoryRef, TeamView, ToolView};
 use api::{Current, ErrorBody, RepositoryId};
 use rules::actions::Surface;
 use rules::item::ItemStatus;
-use rules::people::Role;
 use rules::repository::Home;
 use rules::session::Agent;
 use rules::setup::{ConnectionWord, DiffSide, SetupChange};
@@ -73,6 +72,21 @@ pub trait MachineFacts: Send + Sync {
 
     /// Move a local repository back to this machine only.
     fn leave_repository(&self, _repository: &str, _surface: Surface) -> Option<ApiAnswer> {
+        None
+    }
+
+    /// Send many repositories to one place at once (`crate::join_all`).
+    fn join_all(&self, _req: &api::local::LocalJoinAll, _surface: Surface) -> Option<ApiAnswer> {
+        None
+    }
+
+    /// The person's answer to the card "Work on it in <team>?".
+    fn answer_team_copy(
+        &self,
+        _repository: &str,
+        _req: &api::local::LocalTeamCopyAnswer,
+        _surface: Surface,
+    ) -> Option<ApiAnswer> {
         None
     }
 
@@ -157,6 +171,7 @@ fn local_repo_view(
     let project = s.project_of(&r.id)?.map(|p| api::ProjectId::new(p.id));
     let is_git = !r.root_key.starts_with("folder:");
     let remote = remote_of(&r.root_key);
+    let refused = refusal_of_repository(s, &r, now)?;
     let cloud_agents = if is_git {
         cloud_agents_in(&checkouts)
     } else {
@@ -165,16 +180,61 @@ fn local_repo_view(
     Ok(LocalRepository {
         folder,
         is_git,
-        team: r.team_id.map(api::TeamId::new),
+        team: r.team_id.clone().map(api::TeamId::new),
         project,
         checkouts,
         remote,
         cloud_agents,
+        refused,
+        moving_to: s.moving_to(&r.id, now)?.map(api::TeamId::new),
+        team_copy: r.team_copy.clone().filter(|_| r.team_copy_answer.is_none()),
         repository: RepositoryRef {
             id: RepositoryId::new(r.id),
             name: r.name,
             home: r.home.into(),
+            team: r.team_id.map(api::TeamId::new),
         },
+    })
+}
+
+/// Why the team refused the repository's last join, or its project's last share, while both
+/// are on this machine only again, or its last move, while it is still in the workspace
+/// (`LocalRepository::refused`).
+pub(crate) fn refusal_of_repository(
+    s: &mut store::Store,
+    r: &store::RepositoryRow,
+    now: Millis,
+) -> Result<Option<api::ErrorDetail>, store::StoreError> {
+    if let Some(answer) = s.join_refusal(&r.id, now)? {
+        return Ok(Some(detail_of_answer(&answer)));
+    }
+    if let Some(body) = s.move_refusal(&r.id, now)? {
+        return Ok(Some(body.error));
+    }
+    Ok(match s.project_of(&r.id)? {
+        Some(p) if p.home == Home::Machine => p.share_refused.as_ref().and_then(detail_of_kept),
+        _ => None,
+    })
+}
+
+/// An outbox row's kept answer (an `ErrorBody`'s JSON) as its detail; text that isn't one is
+/// the message itself.
+pub(crate) fn detail_of_answer(answer: &str) -> api::ErrorDetail {
+    serde_json::from_str::<ErrorBody>(answer)
+        .map(|b| b.error)
+        .unwrap_or_else(|_| api::ErrorDetail {
+            code: Code::WrongState.into(),
+            message: answer.to_owned(),
+        })
+}
+
+/// A refusal the store kept as `{"code","message"}`.
+pub(crate) fn detail_of_kept(v: &serde_json::Value) -> Option<api::ErrorDetail> {
+    Some(api::ErrorDetail {
+        code: Code::parse(v.get("code")?.as_str()?)
+            .map(Into::into)
+            .unwrap_or_else(|| api::OpenWord::Unknown(v["code"].as_str().unwrap_or("").into())),
+        message: v.get("message")?.as_str()?.to_owned(),
     })
 }
 
@@ -359,7 +419,18 @@ impl MachineFacts for StoreLocal {
                 }
                 Err(e) => return broken(&e.to_string()),
             };
-            if repo.home == Home::Machine {
+            let ask = match rules::repository::join_ask(
+                repo.home,
+                repo.team_id.as_deref(),
+                req.team.as_str(),
+            ) {
+                Ok(ask) => ask,
+                Err(r) => {
+                    let body = ErrorBody::from_refusal(&r, None);
+                    return json(body.http_status(), &body);
+                }
+            };
+            if ask == rules::repository::JoinAsk::Start {
                 let ids: Vec<String> = s
                     .items(&repo.id, now)
                     .unwrap_or_default()
@@ -382,7 +453,9 @@ impl MachineFacts for StoreLocal {
                 && let Ok(Some(proj)) = s.project_of(&repo.id)
                 && proj.home == Home::Machine
             {
-                let _ = crate::files::views::share(
+                // The repository joined either way; a share refused at once is kept on the
+                // project, so the view below and the project's say why.
+                if let Err(e) = crate::files::views::share(
                     s,
                     folders,
                     &proj.id,
@@ -390,7 +463,9 @@ impl MachineFacts for StoreLocal {
                         team: req.team.clone(),
                     },
                     surface,
-                );
+                ) {
+                    let _ = s.keep_share_refusal(&proj.id, &e.refusal());
+                }
             }
             match s
                 .repository(&repo.id, now)
@@ -413,28 +488,70 @@ impl MachineFacts for StoreLocal {
                 None,
             ));
         }
+        // The store's write decides: refused while a move of it waits
+        // (`rules::repository::may_leave`), as `rondun leave` is.
         Some(self.with(|s, now| {
-            let repo = match s.repository(repository, now) {
-                Ok(r) => r,
-                Err(store::StoreError::Refused(r)) => {
-                    let body = ErrorBody::from_refusal(&r, None);
-                    return json(body.http_status(), &body);
-                }
-                Err(e) => return broken(&e.to_string()),
-            };
-            if repo.home != Home::Machine
-                && let Err(e) = s.not_a_member(&repo.id, now)
-            {
-                return broken(&e.to_string());
-            }
             match s
-                .repository(&repo.id, now)
+                .leave(repository, now)
                 .and_then(|r| local_repo_view(s, r, now))
             {
                 Ok(view) => ok(&One {
                     server_time: now.into(),
                     view,
                 }),
+                Err(store::StoreError::Refused(r)) => {
+                    let body = ErrorBody::from_refusal(&r, None);
+                    json(body.http_status(), &body)
+                }
+                Err(e) => broken(&e.to_string()),
+            }
+        }))
+    }
+
+    fn join_all(&self, req: &api::local::LocalJoinAll, surface: Surface) -> Option<ApiAnswer> {
+        let folders = self.files_folders().cloned();
+        Some(self.with(|s, now| {
+            let results = crate::join_all::join_all(s, folders.as_ref(), req, surface, now);
+            ok(&api::local::LocalJoinAllAnswer {
+                server_time: now.into(),
+                results,
+            })
+        }))
+    }
+
+    fn answer_team_copy(
+        &self,
+        repository: &str,
+        req: &api::local::LocalTeamCopyAnswer,
+        surface: Surface,
+    ) -> Option<ApiAnswer> {
+        if !surface.is_person() {
+            return Some(refuse(
+                Code::NotAllowed,
+                "Only a person answers where a repository goes.",
+                None,
+            ));
+        }
+        let history = req.history.as_ref().map(|h| h.0).unwrap_or_default();
+        Some(self.with(|s, now| {
+            match s
+                .answer_team_copy(
+                    repository,
+                    req.answer.0,
+                    req.team.as_ref().map(api::TeamId::as_str),
+                    history,
+                    now,
+                )
+                .and_then(|r| local_repo_view(s, r, now))
+            {
+                Ok(view) => ok(&One {
+                    server_time: now.into(),
+                    view,
+                }),
+                Err(store::StoreError::Refused(r)) => {
+                    let body = ErrorBody::from_refusal(&r, None);
+                    json(body.http_status(), &body)
+                }
                 Err(e) => broken(&e.to_string()),
             }
         }))
@@ -577,6 +694,53 @@ impl MachineFacts for StoreLocal {
                     }
                 }
             }
+            "local_card_aside" | "local_card_back" => {
+                if !call.surface.is_person() {
+                    return Some(refuse(
+                        Code::NotAllowed,
+                        "Only a person puts a card aside or brings it back.",
+                        None,
+                    ));
+                }
+                let moved = if matched.route.name == "local_card_aside" {
+                    let Some(req) = body::<api::local::LocalCardAside>(call) else {
+                        return Some(refuse(Code::BadInput, "Not a card to put aside.", None));
+                    };
+                    self.with(|s, now| {
+                        s.put_aside(
+                            req.card.0,
+                            &req.subject,
+                            &req.mark,
+                            req.until.map(|t| Millis(t.0)),
+                            now,
+                        )
+                        .map(|_| ())
+                    })
+                } else {
+                    let Some(req) = body::<api::local::LocalCardBack>(call) else {
+                        return Some(refuse(Code::BadInput, "Not a card to bring back.", None));
+                    };
+                    self.with(|s, now| s.bring_back(req.card.0, &req.subject, now).map(|_| ()))
+                };
+                let listed = moved.and_then(|()| {
+                    self.with(|s, now| {
+                        crate::files::views::card_asides(s, now).map(|asides| {
+                            api::local::LocalAsides {
+                                server_time: now.into(),
+                                asides,
+                            }
+                        })
+                    })
+                });
+                match listed {
+                    Ok(v) => ok(&v),
+                    Err(store::StoreError::Refused(r)) => {
+                        let body = ErrorBody::from_refusal(&r, None);
+                        json(body.http_status(), &body)
+                    }
+                    Err(e) => broken(&e.to_string()),
+                }
+            }
             "local_settings" => self.with(|s, now| match s.settings(now) {
                 Ok(v) => ok(&v),
                 Err(e) => broken(&e.to_string()),
@@ -629,19 +793,75 @@ impl MachineFacts for StoreLocal {
                     }
                 }
             }
+            "local_review_start" => {
+                if !call.surface.is_person() {
+                    return Some(refuse(
+                        Code::NotAllowed,
+                        "Only a person asks for a review.",
+                        None,
+                    ));
+                }
+                let Some(req) = body::<api::local::LocalReviewStart>(call) else {
+                    return Some(refuse(Code::BadInput, "Not a review request.", None));
+                };
+                let Some(folders) = self.files_folders().cloned() else {
+                    return Some(refuse(
+                        Code::Unavailable,
+                        "This core keeps no local folders.",
+                        None,
+                    ));
+                };
+                let now = self.with(|_, t| t);
+                match crate::continue_work::start_review(self, &folders, &req, now) {
+                    Ok(started) => ok(&started),
+                    Err(r) => {
+                        let body = ErrorBody::from_refusal(&r, None);
+                        json(body.http_status(), &body)
+                    }
+                }
+            }
+            "local_project_file_resolve" => {
+                let Some(req) = body::<api::project::LocalFileResolve>(call) else {
+                    return Some(refuse(
+                        Code::BadInput,
+                        "Not an answer to two versions.",
+                        None,
+                    ));
+                };
+                let Some(folders) = self.files_folders().cloned() else {
+                    return Some(refuse(
+                        Code::Unavailable,
+                        "This core keeps no project files.",
+                        None,
+                    ));
+                };
+                let (project, copy) = (param("project"), param("file"));
+                match crate::files::resolve::resolve(
+                    self,
+                    &folders,
+                    server,
+                    &project,
+                    &copy,
+                    &req,
+                    call.surface,
+                ) {
+                    crate::files::resolve::Answered::File(view) => {
+                        let now = self.with(|_, t| t);
+                        ok(&One {
+                            server_time: now.into(),
+                            view,
+                        })
+                    }
+                    crate::files::resolve::Answered::Refused(status, body) => json(status, &body),
+                }
+            }
             _ => return None,
         })
     }
 
     fn cache_team(&self, team: &TeamView) {
         self.with(|s, now| {
-            let row = store::TeamCacheRow {
-                id: team.id.as_str().to_owned(),
-                name: team.name.clone(),
-                role: team.role.known().unwrap_or(Role::Member),
-                is_personal: team.is_personal,
-                updated_at: now,
-            };
+            let row = store::TeamCacheRow::of_view(team, now);
             let _ = s.upsert_team(&row, now);
         });
     }
@@ -650,13 +870,7 @@ impl MachineFacts for StoreLocal {
         self.with(|s, now| {
             let rows: Vec<store::TeamCacheRow> = teams
                 .iter()
-                .map(|t| store::TeamCacheRow {
-                    id: t.id.as_str().to_owned(),
-                    name: t.name.clone(),
-                    role: t.role.known().unwrap_or(Role::Member),
-                    is_personal: t.is_personal,
-                    updated_at: now,
-                })
+                .map(|t| store::TeamCacheRow::of_view(t, now))
                 .collect();
             let _ = s.save_teams(&rows, now);
         });
@@ -677,6 +891,9 @@ fn session_answer(
     let result = match matched.route.name {
         "local_sessions_summary" => views::sessions_summary(s, folders, now)
             .map(|v| serde_json::to_value(v).unwrap_or_default()),
+        "local_plans" => {
+            views::plans(s, folders, now).map(|v| serde_json::to_value(v).unwrap_or_default())
+        }
         "local_session_plan" => views::session_plan(s, folders, &param("session"), now).map(|v| {
             serde_json::to_value(One {
                 server_time: now.into(),
@@ -990,11 +1207,35 @@ impl LocalRoutes {
                     .leave_repository(repo_id, call.surface)
                     .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None))
             }
-            "local_sessions_summary" | "local_session_plan" | "local_session_workspace" => {
-                self.facts.session_route(call).unwrap_or_else(|| {
-                    refuse(Code::Unavailable, "This core keeps no project files.", None)
-                })
+            "local_repositories_join_all" => {
+                let Some(r) = body::<api::local::LocalJoinAll>(call) else {
+                    return Some(refuse(
+                        Code::BadInput,
+                        "Not a list of repositories to move.",
+                        None,
+                    ));
+                };
+                self.facts
+                    .join_all(&r, call.surface)
+                    .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None))
             }
+            "local_repository_team_copy" => {
+                let Some(repo_id) = matched.param("repository") else {
+                    return Some(refuse(Code::NotFound, "No such repository.", None));
+                };
+                let Some(r) = body::<api::local::LocalTeamCopyAnswer>(call) else {
+                    return Some(refuse(Code::BadInput, "Not an answer to the card.", None));
+                };
+                self.facts
+                    .answer_team_copy(repo_id, &r, call.surface)
+                    .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None))
+            }
+            "local_sessions_summary"
+            | "local_plans"
+            | "local_session_plan"
+            | "local_session_workspace" => self.facts.session_route(call).unwrap_or_else(|| {
+                refuse(Code::Unavailable, "This core keeps no project files.", None)
+            }),
             "local_stops"
             | "local_stop_notified"
             | "local_stop_drop"
@@ -1003,8 +1244,12 @@ impl LocalRoutes {
             | "local_loop_dismiss"
             | "local_session_pause_and_save"
             | "local_settings"
+            | "local_card_aside"
+            | "local_card_back"
             | "local_settings_change"
-            | "local_continue_start" => self
+            | "local_continue_start"
+            | "local_review_start"
+            | "local_project_file_resolve" => self
                 .facts
                 .continue_route(call)
                 .unwrap_or_else(|| refuse(Code::Unavailable, "This core keeps no store.", None)),
@@ -1347,6 +1592,7 @@ fn broken(why: &str) -> ApiAnswer {
                 message: why.to_owned(),
             },
             current: None,
+            team_copy: None,
         },
     )
 }

@@ -137,6 +137,7 @@ impl MemoryLocal {
                         local_id: id.clone(),
                         number: i.number,
                         title: i.title.clone(),
+                        done: false,
                     }
                 })
                 .collect();
@@ -157,6 +158,8 @@ impl MemoryLocal {
                             root_key: root_key.clone(),
                             name: name.clone(),
                             items: chunk,
+                            history: None,
+                            sessions: Vec::new(),
                         }),
                         upload: UploadState::Pending,
                         answer: None,
@@ -503,6 +506,7 @@ impl MemoryLocal {
                 event: api::Word(rules::session::HookEvent::Start),
                 reason: None,
                 title: None,
+                limit_resets_at: None,
             },
             at,
         );

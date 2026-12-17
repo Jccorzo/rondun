@@ -4,10 +4,12 @@
 //! full focus.
 
 use desktop_model::app::Section;
+use desktop_model::moves::{ChoiceProps, MoveListProps, MoveRepoProps};
 use desktop_model::props::{
     Action, AddRepoModalProps, CreateTeamModalProps, NewFileModalProps, NewPlanModalProps,
     NewProjectModalProps, ShellProps,
 };
+use desktop_model::sessions::AgentsNowProps;
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
@@ -1445,6 +1447,301 @@ fn new_project_modal(
         .into_any_element()
 }
 
+/// A row of a few choices: the selected one stands out.
+pub(crate) fn choices(
+    id: &str,
+    list: &[ChoiceProps],
+    enabled: bool,
+    action: fn(String) -> Action,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    h_flex()
+        .gap_1()
+        .flex_wrap()
+        .children(list.iter().map(|ch| {
+            let cb = on_action.clone();
+            let word = ch.word.clone();
+            Button::new(SharedString::from(format!("{id}-{}", ch.word)))
+                .xsmall()
+                .label(ch.label.clone())
+                .when(ch.selected, |b| b.primary())
+                .disabled(!enabled)
+                .on_click(move |_, window, cx| cb.emit(action(word.clone()), window, cx))
+        }))
+        .into_any_element()
+}
+
+/// One repository of the one list: ticked or not, and once sent what happened with it.
+fn move_repo_row(
+    r: &MoveRepoProps,
+    locked: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let ok = pal.signal(Tone::Ok);
+    let cb = on_action.clone();
+    let rid = r.id.clone();
+    let tone = pal.signal(r.tone);
+    v_flex()
+        .id(SharedString::from(format!("move-repo-{}", r.id)))
+        .test_support()
+        .role(Role::Group)
+        .aria_label(SharedString::from(match &r.outcome {
+            Some(o) => format!("{}: {o}", r.name),
+            None => r.name.clone(),
+        }))
+        .px_3()
+        .py_2()
+        .gap_1()
+        .rounded(brand::RADIUS_ROW)
+        .border_1()
+        .border_color(c(pal.line))
+        .bg(c(if r.ticked && !locked {
+            pal.surface_2
+        } else {
+            pal.surface
+        }))
+        .when(!locked, |row| {
+            row.cursor_pointer().on_click(move |_, window, cx| {
+                cb.emit(Action::ToggleMoveRepo(rid.clone()), window, cx)
+            })
+        })
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .when(r.outcome.is_none(), |row| {
+                    row.child(
+                        div()
+                            .size(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(c(if r.ticked { ok.mark } else { pal.line_strong }))
+                            .when(r.ticked, |b| {
+                                b.bg(c(ok.wash)).child(UiIcon::new("check", 11.))
+                            }),
+                    )
+                })
+                .child(UiIcon::muted("repo", 13.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(pal.ink))
+                        .child(r.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(brand::TEXT_12)
+                        .text_color(c(pal.ink_3))
+                        .child(r.from.clone()),
+                )
+                .when_some(r.outcome.clone(), |row, o| {
+                    row.child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(div().size(px(7.)).rounded_full().bg(c(tone.mark)))
+                            .child(
+                                div()
+                                    .text_size(brand::TEXT_12)
+                                    .text_color(c(tone.text))
+                                    .child(o),
+                            ),
+                    )
+                }),
+        )
+        .when_some(r.refused.clone(), |el, why| {
+            el.child(parts::quiet(why, pal).text_color(c(tone.text)))
+        })
+        .when_some(r.switch.clone(), |el, a| {
+            el.child(
+                h_flex().child(
+                    parts::plain(
+                        SharedString::from(format!("answer-{}", a.id)),
+                        a.label.clone(),
+                        a.action.clone(),
+                        on_action,
+                    )
+                    .disabled(!a.enabled),
+                ),
+            )
+        })
+        .into_any_element()
+}
+
+/// The one list: where to, the repositories that can move (all ticked), what teammates see,
+/// and one button. Sent, each repository says what happened.
+fn move_list_modal(m: &MoveListProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let close_cb = on_action.clone();
+    let x_cb = on_action.clone();
+    let send_cb = on_action.clone();
+    let locked = m.answered || m.busy || m.undo.is_some();
+    div()
+        .id("move-list-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(brand::backdrop(pal.dark))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(move |_, window, cx| close_cb.emit(Action::CloseMoveList, window, cx))
+        .child(
+            v_flex()
+                .id("move-list")
+                .test_support()
+                .role(Role::Dialog)
+                .aria_label(desktop_model::moves::MOVE_TO_A_TEAM)
+                .w(px(520.))
+                .rounded(brand::RADIUS_OVERLAY)
+                .bg(brand::floating_bg(pal.dark))
+                .border_1()
+                .border_color(brand::floating_rim(pal.dark))
+                .shadow_lg()
+                .overflow_hidden()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .px_5()
+                        .py_3()
+                        .items_center()
+                        .justify_between()
+                        .border_b_1()
+                        .border_color(c(pal.line))
+                        .child(parts::title(desktop_model::moves::MOVE_TO_A_TEAM, pal))
+                        .child(
+                            div()
+                                .id("close-move-list")
+                                .w(px(26.))
+                                .h(px(26.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .cursor_pointer()
+                                .hover(|st| st.bg(c(pal.surface_2)))
+                                .on_click(move |_, window, cx| {
+                                    x_cb.emit(Action::CloseMoveList, window, cx)
+                                })
+                                .child(UiIcon::muted("close", 13.)),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .px_5()
+                        .py_4()
+                        .gap_4()
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(h_flex().gap_1().flex_wrap().children(m.teams.iter().map(
+                                    |t| {
+                                        let cb = on_action.clone();
+                                        let tid = t.id.clone();
+                                        Button::new(SharedString::from(format!(
+                                            "move-team-{}",
+                                            t.id
+                                        )))
+                                        .xsmall()
+                                        .label(t.name.clone())
+                                        .when(t.selected, |b| b.primary())
+                                        .disabled(locked || !t.enabled)
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                cb.emit(
+                                                    Action::SetMoveTeam(tid.clone()),
+                                                    window,
+                                                    cx,
+                                                )
+                                            },
+                                        )
+                                    },
+                                )))
+                                .children(m.teams.iter().filter_map(|t| {
+                                    t.reason.clone().map(|r| parts::quiet(r, pal))
+                                })),
+                        )
+                        .child(
+                            v_flex()
+                                .id("move-list-repos")
+                                .max_h(px(260.))
+                                .overflow_y_scroll()
+                                .gap_1()
+                                .children(
+                                    m.repos
+                                        .iter()
+                                        .map(|r| move_repo_row(r, locked, pal, on_action)),
+                                ),
+                        )
+                        .when_some(m.history.as_ref(), |el, h| {
+                            el.child(
+                                h_flex()
+                                    .gap_3()
+                                    .items_center()
+                                    .child(parts::quiet(
+                                        desktop_model::moves::HISTORY_QUESTION,
+                                        pal,
+                                    ))
+                                    .child(choices(
+                                        "move-history",
+                                        h,
+                                        !locked,
+                                        Action::SetMoveHistory,
+                                        on_action,
+                                    )),
+                            )
+                        })
+                        .when_some(m.failed.clone(), |el, err| {
+                            el.child(parts::banner("move-list-failed", &err, Tone::Stop, pal))
+                        }),
+                )
+                .child(match &m.undo {
+                    Some(u) => div()
+                        .pt_1()
+                        .child(crate::now::undo_line(u, pal, on_action))
+                        .into_any_element(),
+                    None => h_flex()
+                        .px_5()
+                        .py_3()
+                        .gap_2()
+                        .justify_end()
+                        .bg(c(pal.surface))
+                        .rounded_b(brand::RADIUS_OVERLAY)
+                        .border_t_1()
+                        .border_color(c(pal.line))
+                        .child(parts::ghost(
+                            "cancel-move-list",
+                            if m.answered { "Done" } else { "Cancel" },
+                            Action::CloseMoveList,
+                            on_action,
+                        ))
+                        .when(!m.answered, |el| {
+                            el.child(
+                                Button::new("send-move-list")
+                                    .primary()
+                                    .small()
+                                    .label(m.button.clone())
+                                    .loading(m.busy)
+                                    .disabled(!m.can_send)
+                                    .on_click(move |_, window, cx| {
+                                        send_cb.emit(Action::HoldMove, window, cx)
+                                    }),
+                            )
+                        })
+                        .into_any_element(),
+                }),
+        )
+        .into_any_element()
+}
+
 fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let close_cb = on_action.clone();
     let all_cb = on_action.clone();
@@ -1726,6 +2023,13 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
             props.needs_you,
         ),
         (
+            "Plans",
+            "plans",
+            props.section == Section::Plans,
+            Action::ShowPlans,
+            0,
+        ),
+        (
             "Projects",
             "projects",
             props.section == Section::Files,
@@ -1809,7 +2113,7 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                 )
                 .child(UiIcon::muted("chevrons-up-down", 13.)),
         )
-        // Primary 4-item navigation
+        // Primary navigation
         .child(
             v_flex()
                 .px(px(10.))
@@ -1963,6 +2267,223 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                                 })
                         })),
                 ),
+        )
+        .child(agents_now(&props.agents, pal, on_action))
+        .into_any_element()
+}
+
+/// A dot in a status colour.
+fn dot(tone: Tone, size: f32, pal: &Palette) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded_full()
+        .bg(c(pal.signal(tone).mark))
+}
+
+/// A person's round badge with their initial.
+pub fn person_badge(
+    initial: &str,
+    name: &str,
+    mine: bool,
+    size: f32,
+    pal: &Palette,
+) -> gpui_kit::Div {
+    let (bg, fg) = brand::person_badge_colors(name, mine, pal);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded_full()
+        .bg(c(bg))
+        .text_color(c(fg))
+        .text_size(px((size * 0.6).round()))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(initial.to_owned())
+}
+
+/// "Agents now", pinned at the bottom of the left panel: every live session with its dot, by
+/// person in a team; a person's name filters Sessions to them.
+fn agents_now(a: &AgentsNowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let total: u32 = a.people.iter().map(|p| p.count).sum();
+    v_flex()
+        .id("agents-now")
+        .test_support()
+        .role(Role::Group)
+        .aria_label(SharedString::from(format!("Agents now, {total}")))
+        .flex_none()
+        .max_h(px(300.))
+        .border_t_1()
+        .border_color(c(pal.line))
+        .child(
+            h_flex()
+                .px(px(18.))
+                .pt_3()
+                .pb_1()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(pal.ink_3))
+                        .child("AGENTS NOW"),
+                )
+                .when(!a.by_person && total > 0, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(c(pal.ink_3))
+                            .child(total.to_string()),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .id("agents-now-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(10.))
+                .child(
+                    v_flex()
+                        .gap(px(1.))
+                        .when(total == 0, |el| {
+                            el.child(
+                                div()
+                                    .px(px(9.))
+                                    .py_1()
+                                    .text_size(brand::TEXT_12)
+                                    .text_color(c(pal.ink_3))
+                                    .child("No agent is working"),
+                            )
+                        })
+                        .children(a.people.iter().map(|p| {
+                            let toggle = if p.on {
+                                Action::FilterPerson(None)
+                            } else {
+                                Action::FilterPerson(Some(p.whose.clone()))
+                            };
+                            let cb = on_action.clone();
+                            v_flex()
+                                .when(a.by_person, |el| {
+                                    el.child(
+                                        h_flex()
+                                            .id(SharedString::from(format!(
+                                                "agents-person-{}",
+                                                p.name
+                                            )))
+                                            .test_support()
+                                            .role(Role::Button)
+                                            .aria_label(SharedString::from(format!(
+                                                "{}, {} sessions{}",
+                                                p.name,
+                                                p.count,
+                                                if p.on { ", shown alone" } else { "" }
+                                            )))
+                                            .h(px(26.))
+                                            .mt(px(4.))
+                                            .px(px(9.))
+                                            .gap(px(8.))
+                                            .items_center()
+                                            .rounded(brand::RADIUS_ROW)
+                                            .cursor_pointer()
+                                            .when(p.on, |el| el.bg(c(pal.surface_2)))
+                                            .hover(|s| s.bg(c(pal.surface_2)))
+                                            .on_click(move |_, window, cx| {
+                                                cb.emit(toggle.clone(), window, cx)
+                                            })
+                                            .child(person_badge(
+                                                &p.initial, &p.name, p.mine, 16., pal,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(brand::TEXT_12)
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(c(pal.ink))
+                                                    .child(p.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(c(pal.ink_3))
+                                                    .child(p.count.to_string()),
+                                            ),
+                                    )
+                                })
+                                .children(p.lines.iter().map(|l| {
+                                    let cb = on_action.clone();
+                                    let id = l.session.clone();
+                                    h_flex()
+                                        .id(SharedString::from(format!(
+                                            "agents-line-{}",
+                                            l.session
+                                        )))
+                                        .test_support()
+                                        .role(Role::Button)
+                                        .aria_label(SharedString::from(format!(
+                                            "{}, {}",
+                                            l.title, l.meta
+                                        )))
+                                        .px(px(9.))
+                                        .py(px(3.))
+                                        .gap(px(8.))
+                                        .items_start()
+                                        .rounded(brand::RADIUS_ROW)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(c(pal.surface_2)))
+                                        .on_click(move |_, window, cx| {
+                                            cb.emit(Action::OpenWork(id.clone()), window, cx)
+                                        })
+                                        .child(div().pt(px(5.)).child(dot(l.tone, 6., pal)))
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(brand::TEXT_12)
+                                                        .text_color(c(pal.ink))
+                                                        .child(l.title.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(px(11.))
+                                                        .text_color(c(pal.ink_3))
+                                                        .child(l.meta.clone()),
+                                                ),
+                                        )
+                                }))
+                        })),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .px(px(18.))
+                .pt_2()
+                .pb_3()
+                .gap_x(px(10.))
+                .gap_y(px(3.))
+                .children(a.legend.iter().map(|(word, tone)| {
+                    h_flex()
+                        .gap(px(4.))
+                        .items_center()
+                        .child(dot(*tone, 6., pal))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(c(pal.ink_3))
+                                .child(word.clone()),
+                        )
+                })),
         )
         .into_any_element()
 }
@@ -2156,6 +2677,9 @@ pub fn render_shell(
         })
         .when_some(props.new_project.as_ref(), |el, m| {
             el.child(new_project_modal(m, pal, slots, &on_action))
+        })
+        .when_some(props.move_list.as_ref(), |el, m| {
+            el.child(move_list_modal(m, pal, &on_action))
         })
         .into_any_element()
 }

@@ -125,6 +125,17 @@ async fn the_tools_are_listed_with_their_schemas() {
         init["result"]["protocolVersion"],
         api::mcp::PROTOCOL_VERSION
     );
+    // The first text an agent reads says when and where to save a project file.
+    assert_eq!(
+        init["result"]["instructions"],
+        api::mcp::instructions::LOCAL
+    );
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .is_some_and(|t| t.contains("sync_file_write before you say you are done")),
+        "{init}"
+    );
     assert!(
         mcp.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .is_none()
@@ -212,6 +223,7 @@ async fn a_question_follows_the_item_after_a_takeover() {
             event: Word(HookEvent::TurnFailed),
             reason: Some(Word(PauseReason::RateLimit)),
             title: None,
+            limit_resets_at: None,
         },
         testkit::NOW.into(),
     );
@@ -314,6 +326,7 @@ async fn the_socket_answers_from_the_store_and_asks_the_server_for_the_rest() {
         Connection {
             api,
             server,
+            source: None,
             events,
             now: || testkit::NOW.into(),
             poke: None,
@@ -422,6 +435,7 @@ async fn a_client_too_old_for_the_core_is_told_and_closed() {
         Connection {
             api: local,
             server: None,
+            source: None,
             events,
             now: || Millis(5),
             poke: None,
@@ -458,6 +472,7 @@ async fn a_local_route_the_core_doesnt_answer_is_not_found_not_signed_out() {
         Connection {
             api: local,
             server: None,
+            source: None,
             events,
             now: || Millis(5),
             poke: None,

@@ -249,6 +249,7 @@ fn repository() -> RepositoryRef {
         id: RepositoryId::new(REPO),
         name: "shop".into(),
         home: Home::Machine.into(),
+        team: None,
     }
 }
 
@@ -277,6 +278,9 @@ impl FakeCore {
                     checkouts: vec!["/Users/ana/code/shop".into()],
                     remote: None,
                     cloud_agents: Vec::new(),
+                    refused: None,
+                    moving_to: None,
+                    team_copy: None,
                 }],
                 boards,
                 takeovers: BTreeMap::new(),
@@ -292,6 +296,7 @@ impl FakeCore {
                     team_features: rules::settings::TeamFeatures::Off.into(),
                     share_counts: rules::settings::ShareCounts::Off.into(),
                     pilot_phase: rules::settings::PilotPhase::None.into(),
+                    new_repositories: Some(rules::settings::NewRepositories::Cloud.into()),
                 },
                 hold: false,
                 held: Vec::new(),
@@ -876,6 +881,7 @@ fn refuse(code: rules::Code, message: &str, current: Option<Current>) -> (u16, s
             message: message.into(),
         },
         current,
+        team_copy: None,
     };
     (
         body.http_status(),

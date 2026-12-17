@@ -76,6 +76,29 @@ impl Account {
         }
     }
 
+    /// Whether the last read says for sure that `team` isn't one of this sign-in's teams: signed
+    /// out, the token refused, or signed in without it. Not known while a read or a change is
+    /// in flight, or when the server didn't answer.
+    pub fn lacks_team(&self, team: &api::TeamId) -> bool {
+        if self.wait != Wait::None {
+            return false;
+        }
+        match &self.last {
+            Last::Read(AccountAnswer::SignedIn { me, .. }) => {
+                !me.teams.iter().any(|t| &t.id == team)
+            }
+            Last::Read(AccountAnswer::SignedOut | AccountAnswer::Refused { .. }) => true,
+            Last::Unknown | Last::Unreadable(_) | Last::Read(AccountAnswer::NoAnswer { .. }) => {
+                false
+            }
+        }
+    }
+
+    /// Whether the last read of the sign-in found the team server not answering.
+    pub fn no_answer(&self) -> bool {
+        matches!(self.last, Last::Read(AccountAnswer::NoAnswer { .. }))
+    }
+
     /// Read again, unless a change is in flight (its end reads anyway). Returns whether to ask.
     pub fn read(&mut self, generation: u64) -> bool {
         if self.changing() {
@@ -334,6 +357,11 @@ pub struct AccountProps {
     pub cancel: bool,
     /// Why the last sign-in or sign-out didn't happen.
     pub failed: Option<String>,
+    /// "12 days left in the trial", "Last day of the trial", "The cloud trial ended." for the
+    /// person's own workspace (`rules::people::trial_line`).
+    pub trial: Option<String>,
+    /// The trial ended: the line is a warning.
+    pub trial_ended: bool,
 }
 
 #[cfg(test)]

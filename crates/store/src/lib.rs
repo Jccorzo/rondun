@@ -10,6 +10,7 @@
 //! this machine, the server's for a team one. Every move is decided by `rules`; the store reads
 //! the facts and runs the statements, with the old state in each `WHERE`.
 
+mod asides;
 mod board;
 mod claims;
 mod cloud_projects;
@@ -19,12 +20,14 @@ mod items;
 mod launches;
 pub mod loops;
 mod machine;
+mod moves;
 mod outbox;
 pub mod pilot;
 pub mod probes;
 mod project_files;
 mod projects;
 mod repositories;
+mod save_nudge;
 pub mod schema;
 mod sessions;
 mod settings;
@@ -38,6 +41,7 @@ mod team_cache;
 mod tool_events;
 mod tool_process;
 
+pub use asides::AsideRow;
 pub use claims::{ClaimRow, Taken};
 pub use cloud_projects::CloudProjects;
 pub use error::StoreError;
@@ -45,12 +49,14 @@ pub use items::ItemRow;
 pub use launches::Launch;
 pub use loops::ToolDigest;
 pub use machine::MachineCheck;
+pub use moves::MoveRow;
 pub use outbox::{OutboxKind, OutboxRow};
 pub use project_files::{
     DiskChange, DiskStat, FileRow, HeadSeen, PendingWrite, VersionRow, WriteAnswer,
 };
 pub use projects::{ProjectRow, ShortcutRow};
 pub use repositories::{RepositoryRow, RepositorySpec};
+pub use save_nudge::SaveNudgeFacts;
 pub use sessions::{Event, EventAnswer, EventOutcome, SessionRow};
 pub use setup::SetupChangeRow;
 pub use takeovers::{PendingOldStop, Restated, TakeoverRow};

@@ -4,6 +4,49 @@
 //! so the person is asked once. A stop shows in Now and in the menu bar badge whatever the
 //! answer is.
 
+use api::SessionId;
+use rules::session::Agent;
+use rules::{ClosedList as _, Millis};
+
+use crate::app::Msg;
+
+/// The tag of "No terminal opened". It names no session.
+pub const TERMINAL_TAG: &str = "terminal";
+/// The tag of "Plan ready for …". It names no session.
+pub const START_PLAN_TAG: &str = "start-plan";
+
+const SESSION_TAG: &str = "session:";
+
+/// The tag of a notification about a session.
+pub fn session_tag(session: &SessionId) -> String {
+    format!("{SESSION_TAG}{}", session.as_str())
+}
+
+/// The session a notification's tag names, if it names one.
+pub fn session_of_tag(tag: &str) -> Option<SessionId> {
+    tag.strip_prefix(SESSION_TAG)
+        .filter(|id| !id.is_empty())
+        .map(SessionId::new)
+}
+
+/// What a click on a notification, or on its button `action`, opens. `None` when the
+/// notification is about no session: the window is shown and nothing else changes.
+pub fn response(tag: &str, action: Option<&str>, now: Millis) -> Option<Msg> {
+    let session = session_of_tag(tag)?;
+    Some(match action {
+        Some("continue:ask") => Msg::OpenWorkHandover { session },
+        Some(id) => match id.strip_prefix("continue:").and_then(Agent::parse) {
+            Some(tool) => Msg::QuickContinue {
+                session,
+                tool: Some(tool),
+                now,
+            },
+            None => Msg::OpenWork { session },
+        },
+        None => Msg::OpenWork { session },
+    })
+}
+
 /// What the system said when the app asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationAnswer {
@@ -83,5 +126,33 @@ mod tests {
         assert_eq!(a, NotificationAccess::Answered(NotificationAnswer::Denied));
         assert!(!a.ask());
         assert!(a.off());
+    }
+
+    #[test]
+    fn only_a_notification_about_a_session_opens_one() {
+        let now = Millis(1_000);
+        let s = SessionId::new("sess-a");
+        let tag = session_tag(&s);
+        assert_eq!(
+            response(&tag, None, now),
+            Some(Msg::OpenWork { session: s.clone() })
+        );
+        assert_eq!(
+            response(&tag, Some("continue:ask"), now),
+            Some(Msg::OpenWorkHandover { session: s.clone() })
+        );
+        assert_eq!(
+            response(&tag, Some("continue:codex"), now),
+            Some(Msg::QuickContinue {
+                session: s.clone(),
+                tool: Some(Agent::Codex),
+                now
+            })
+        );
+        // "No terminal opened" and "Plan ready" are about no session: nothing opens.
+        assert_eq!(response(TERMINAL_TAG, None, now), None);
+        assert_eq!(response(START_PLAN_TAG, None, now), None);
+        assert_eq!(response("", None, now), None);
+        assert_eq!(response(SESSION_TAG, None, now), None);
     }
 }

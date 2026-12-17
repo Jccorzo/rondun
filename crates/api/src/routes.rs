@@ -113,6 +113,8 @@ routes! {
     "connector_grant_revoke" Post "/v0/connector/grants/{grant}/revoke" - => "ConnectorGrantViewAnswer" Browser,
     "cloud_session_events" Post "/v0/cloud/sessions/{session}/events" "CloudEventsRequest" => "CloudEventsAnswer" Machine,
     "team_create"        Put  "/v0/teams/{team}" "TeamCreate" => "TeamViewAnswer" Both,
+    "move"               Put  "/v0/teams/{team}/moves/{move}" "MoveRequest" => "MoveAnswer" Both,
+    "team_copies"        Post "/v0/me/team-copies" "TeamCopiesRequest" => "TeamCopiesAnswer" Machine,
     "members"            Get  "/v0/teams/{team}/members" - => "MembersAnswer" Browser,
     "member_change"      Put  "/v0/teams/{team}/members/{user}" "MemberChange" => "MemberViewAnswer" Browser,
     "member_remove"      Post "/v0/teams/{team}/members/{user}/remove" - => "MemberViewAnswer" Browser,
@@ -128,6 +130,8 @@ routes! {
     "local_repository_add" Post "/v0/local/repositories/add" "LocalRepositoryAdd" => "LocalRepositoryAnswer" Local,
     "local_repository_join" Post "/v0/local/repositories/{repository}/join" "LocalRepositoryJoin" => "LocalRepositoryAnswer" Local,
     "local_repository_leave" Post "/v0/local/repositories/{repository}/leave" - => "LocalRepositoryAnswer" Local,
+    "local_repositories_join_all" Post "/v0/local/repositories/join-all" "LocalJoinAll" => "LocalJoinAllAnswer" Local,
+    "local_repository_team_copy" Post "/v0/local/repositories/{repository}/team-copy" "LocalTeamCopyAnswer" => "LocalRepositoryAnswer" Local,
     "local_team_create"  Post "/v0/local/teams" "TeamCreate" => "TeamViewAnswer" Local,
     "fence_hook_event" Post "/v0/local/fence/hook" "FenceHook" => "FenceReply" Local,
     "fence_checkpoint_save" Post "/v0/local/fence/checkpoint" - => "FenceReply" Local,
@@ -144,7 +148,11 @@ routes! {
     "local_settings" Get "/v0/local/settings" - => "MachineSettings" Local,
     "local_settings_change" Put "/v0/local/settings" "MachineSettingsChange" => "MachineSettings" Local,
     "local_continue_start" Post "/v0/local/continue/start" "ContinueStart" => "ContinueStarted" Local,
+    "local_review_start" Post "/v0/local/review/start" "LocalReviewStart" => "LocalReviewStarted" Local,
     "local_sessions_summary" Get "/v0/local/sessions/summary" - => "LocalSessionsSummary" Local,
+    "local_card_aside" Post "/v0/local/cards/aside" "LocalCardAside" => "LocalAsides" Local,
+    "local_card_back" Post "/v0/local/cards/back" "LocalCardBack" => "LocalAsides" Local,
+    "local_plans" Get "/v0/local/plans" - => "LocalPlans" Local,
     "local_session_plan" Get "/v0/local/sessions/{session}/plan" - => "LocalSessionPlanAnswer" Local,
     "local_session_workspace" Get "/v0/local/sessions/{session}/workspace" - => "LocalSessionWorkspaceAnswer" Local,
     "local_tool_preview" Post "/v0/local/tools/{tool}/preview" "SetupPreviewRequest" => "SetupPreviewViewAnswer" Local,
@@ -174,6 +182,7 @@ routes! {
     "local_project_file_content" Get "/v0/local/projects/{project}/files/{file}/content" - => "LocalFileContentAnswer" Local,
     "local_project_file_versions" Get "/v0/local/projects/{project}/files/{file}/versions" - => "LocalFileVersionsAnswer" Local,
     "local_project_file_restore" Post "/v0/local/projects/{project}/files/{file}/restore" "LocalFileRestore" => "LocalFileViewAnswer" Local,
+    "local_project_file_resolve" Post "/v0/local/projects/{project}/files/{file}/resolve" "LocalFileResolve" => "LocalFileViewAnswer" Local,
     "local_project_delete" Post "/v0/local/projects/{project}/delete" - => "LocalProjectViewAnswer" Local,
     "local_project_folder" Post "/v0/local/projects/{project}/folder" "FolderDecision" => "LocalProjectViewAnswer" Local,
     "local_project_follow" Post "/v0/local/projects/{project}/follow" "FollowSet" => "LocalProjectViewAnswer" Local,
@@ -184,6 +193,11 @@ routes! {
     "local_shortcut"     Put  "/v0/local/repositories/{repository}/shortcuts/{shortcut}" "ShortcutPut" => "ShortcutViewAnswer" Local,
     "local_shortcut_remove" Post "/v0/local/repositories/{repository}/shortcuts/{shortcut}/remove" - => "ShortcutViewAnswer" Local,
 }
+
+/// Routes only a person calls: the server refuses them `not_allowed` to an agent (a machine
+/// token with the surface `agent`), a cloud key and a connector token, whatever their
+/// `caller` says. `move` checks it in `rules::moves::move_check` (`by_person`).
+pub const PERSON_ROUTES: &[&str] = &["move"];
 
 /// The routes of project files that a cloud key may call with its team's id (plan 07, 4.3):
 /// the handler then checks `rules::project::agent_reach` for the key's repository.
@@ -201,6 +215,7 @@ pub const LOCAL_PROJECT_ROUTES: &[&str] = &[
     "local_project_files",
     "local_project_file_versions",
     "local_project_file_restore",
+    "local_project_file_resolve",
     "local_project_folder",
     "local_project_follow",
     "local_project_share",
@@ -376,6 +391,10 @@ mod tests {
         }
         for name in CLOUD_KEY_PROJECT_ROUTES {
             assert!(PROJECT_ROUTES.contains(name), "{name}");
+        }
+        for name in PERSON_ROUTES {
+            assert!(route(name).is_some(), "{name}");
+            assert!(!CLOUD_KEY_PROJECT_ROUTES.contains(name), "{name}");
         }
         for name in LOCAL_PROJECT_ROUTES {
             assert_eq!(route(name).unwrap().caller, Caller::Local, "{name}");

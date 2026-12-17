@@ -11,9 +11,10 @@ use api::error::{Current, ErrorBody};
 use api::feed::{FeedKind, POLL_EVERY_MS};
 use api::local::{
     ContinueStart, ContinueStarted, LocalFileCreate, LocalFileMove, LocalLedger, LocalRepository,
-    LocalRepositoryAdd, LocalRepositoryJoin, LocalSessionPlan, LocalSessionWorkspace,
-    LocalSessionsSummary, LocalStops, MachineSettings, MachineSettingsChange, RepositoriesAnswer,
-    ScanRepositoriesAnswer, SetupApply, SetupPreviewRequest, SetupPreviewView,
+    LocalRepositoryAdd, LocalRepositoryJoin, LocalReviewStart, LocalReviewStarted,
+    LocalSessionPlan, LocalSessionWorkspace, LocalSessionsSummary, LocalStops, MachineSettings,
+    MachineSettingsChange, RepositoriesAnswer, ScanRepositoriesAnswer, SetupApply,
+    SetupPreviewRequest, SetupPreviewView,
 };
 use api::project::{
     FolderDecision, FollowSet, LocalFileContent, LocalFileRestore, LocalFileVersions,
@@ -46,7 +47,7 @@ use crate::files::{
 };
 use crate::load::{Failure, Load};
 use crate::login::StartAtLogin;
-use crate::now::{Order, ProjectNames, Row, rows};
+use crate::now::{Filter, Order, ProjectNames, Row, Whose, rows_for};
 use crate::review::{Folder, Refused, Review, ReviewMove};
 use crate::tray::Tray;
 use crate::updates::{AppUpdate, Reach, UpdateOut};
@@ -61,6 +62,8 @@ pub enum Section {
     #[default]
     Now,
     History,
+    /// Every plan of the workspace, from every provider.
+    Plans,
     /// Projects and project files on this computer.
     Files,
     /// Coding providers connected to rondun.
@@ -162,6 +165,7 @@ pub enum Target {
     Restore(ProjectFileId),
     /// Per-session plan progress and live project usage.
     SessionsSummary,
+    Plans,
     /// Full saved plan of an opened session.
     SessionPlan(SessionId),
     /// Live project workspace access and file touches of an opened session.
@@ -215,6 +219,14 @@ pub enum Target {
     MachineSettingsChange,
     /// One-click fenced handover (`POST /v0/local/continue/start`).
     ContinueStart,
+    /// Another provider asked to review a session (`POST /v0/local/review/start`).
+    ReviewStart(SessionId),
+    /// A card put aside or brought back (`local_card_aside`, `local_card_back`).
+    CardAside,
+    /// The answer to a team's copy of a repository (`local_repository_team_copy`).
+    TeamCopy(RepositoryId),
+    /// The one list's move (`local_repositories_join_all`).
+    JoinAll,
 }
 
 /// A request for the link to send.
@@ -236,7 +248,8 @@ pub enum Out {
         folder: String,
         command: String,
     },
-    /// A system notification; `tag` is the session it is about, and `action` is an optional
+    /// A system notification; `tag` names what it is about
+    /// ([`crate::notifications::session_tag`] for a session), and `action` is an optional
     /// `(action_id, label)` button (for example `("continue:codex", "Continue in Codex")`).
     Notify {
         title: String,
@@ -364,6 +377,13 @@ pub enum Msg {
         tool: Option<Agent>,
         now: Millis,
     },
+    /// "Ask <provider> to review" on a your-turn card or in a session's pane. It starts at once,
+    /// with no undo: nothing of the session moves.
+    AskReview {
+        session: SessionId,
+        tool: Agent,
+        now: Millis,
+    },
     /// The app opened (or attempted to open) Terminal for the current handover.
     TerminalOpened,
     /// Save the machine's default handover provider (`PUT /v0/local/settings`).
@@ -405,6 +425,84 @@ pub enum Msg {
     },
     Copy(String),
     SetOrder(Order),
+    /// A pill filter of Sessions.
+    SetSessionsFilter(Filter),
+    /// Sessions shows only this person's sessions; `None`: everyone's.
+    FilterPerson(Option<Whose>),
+    /// A session chosen on Sessions: it shows beside the list.
+    SelectSession(SessionId),
+    /// A card chosen on Sessions, by its id: a session's card selects the session, a project
+    /// file's card is selected itself.
+    SelectCard(String),
+    /// The quiet button of a card: it leaves the list at once, and Undo brings it back.
+    PutAside {
+        card: rules::attention::Card,
+        subject: String,
+        mark: String,
+        /// The card's title, for the line that says it was put aside.
+        title: String,
+        /// Until when; `None`: until its subject changes.
+        until: Option<Millis>,
+        now: Millis,
+    },
+    /// [Bring back] on a card put aside.
+    BringBack {
+        card: rules::attention::Card,
+        subject: String,
+        now: Millis,
+    },
+    /// "N put aside · Show": the cards put aside, shown (`true`) or not.
+    ShowAside(bool),
+    /// [Share with <team>], on a card of Sessions or on Projects: held, and sent when the time
+    /// to undo it is over.
+    HoldShare {
+        project: ProjectId,
+        team: TeamId,
+        now: Millis,
+    },
+    /// [Keep mine], [Keep theirs] or [Keep both] on the card of two versions: held, and sent
+    /// when the time to undo it is over.
+    HoldResolve {
+        project: ProjectId,
+        copy: ProjectFileId,
+        answer: rules::project_file::CopyAnswer,
+        now: Millis,
+    },
+    /// [Work on it in <team>] or [Keep on this machine] on the card of a repository a team
+    /// already has, or the switch to the team's copy after a refused move: held, and sent when
+    /// the time to undo it is over.
+    HoldTeamCopy {
+        repository: RepositoryId,
+        answer: rules::attention::TeamCopyAnswer,
+        team: Option<TeamId>,
+        now: Millis,
+    },
+    /// Where new repositories go, once signed in (`PUT /v0/local/settings`).
+    SetNewRepositories {
+        choice: rules::settings::NewRepositories,
+        now: Millis,
+    },
+    /// "Move to a team": the one list of the repositories that can move.
+    OpenMoveList,
+    CloseMoveList,
+    SetMoveTeam(TeamId),
+    ToggleMoveRepo(RepositoryId),
+    SetMoveHistory(rules::moves::MoveHistory),
+    /// [Move to <team>]: held, and sent as one move when the time to undo it is over.
+    HoldMove {
+        now: Millis,
+    },
+    /// [Undo] on the line at the bottom of Sessions.
+    Undo {
+        now: Millis,
+    },
+    /// A key pressed on the Sessions screen. `typing`: a text field has the focus, and the
+    /// key is its own.
+    SessionsKey {
+        key: crate::sessions::SessionsKey,
+        typing: bool,
+        now: Millis,
+    },
     TrayChanged(Tray),
     ReduceMotion(bool),
     /// The system's answer to [`Out::AskNotifications`].
@@ -428,6 +526,12 @@ pub enum Msg {
     },
     /// Opens a file in the right-hand inspector (content + local history).
     OpenFileHistory {
+        project: ProjectId,
+        file: ProjectFileId,
+        now: Millis,
+    },
+    /// Opens a plan's file from the list of plans: its project in Projects, with the file open.
+    OpenPlanFile {
         project: ProjectId,
         file: ProjectFileId,
         now: Millis,
@@ -459,12 +563,6 @@ pub enum Msg {
     SetFollow {
         project: ProjectId,
         follow: Follow,
-        now: Millis,
-    },
-    /// [Share with <team>]: the team the person saw offered.
-    ShareProject {
-        project: ProjectId,
-        team: api::TeamId,
         now: Millis,
     },
     RestoreVersion {
@@ -539,6 +637,7 @@ pub enum Msg {
     SetWorkTab(WorkTab),
     /// Switch Option C Project sub-tab (`Docs` | `Sessions` | `Repositories`).
     SetProjectTab(crate::files::ProjectTab),
+    SetPlansOrder(crate::plans::PlansOrder),
     /// Project file tree & search & file creation.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
@@ -691,6 +790,8 @@ pub struct AddRepoState {
     pub scanned: Load<ScanRepositoriesAnswer>,
     pub folder: String,
     pub team: Option<TeamId>,
+    /// The person chose the workspace: the first run no longer follows where new repositories go.
+    pub team_picked: bool,
     pub project: Option<ProjectId>,
     pub locked_project: bool,
     pub project_name: String,
@@ -758,7 +859,36 @@ pub struct AppModel {
     pub repositories: Load<RepositoriesAnswer>,
     pub boards: BTreeMap<RepositoryId, Load<Board>>,
     pub sessions_summary: Load<LocalSessionsSummary>,
+    /// Every plan on this machine, as the core listed them.
+    pub plans: Load<api::local::LocalPlans>,
+    /// How the Plans screen groups them.
+    pub plans_order: crate::plans::PlansOrder,
     pub order: Order,
+    /// The pill filter of Sessions.
+    pub sessions_filter: Filter,
+    /// Sessions shows only this person's sessions.
+    pub person_filter: Option<Whose>,
+    /// The session selected on Sessions, shown beside the list in a wide window, with its plan
+    /// and files as read for it.
+    pub selected: Option<WorkScreen>,
+    /// The project file's card selected on Sessions, by its card id. Only one thing is
+    /// selected: while this is set, [`Self::selected`] is `None` and no session shows beside
+    /// the list.
+    pub selected_file: Option<String>,
+    /// The cards put aside, as the core last listed them, and the generation of that list.
+    pub asides: (u64, Vec<api::local::CardAside>),
+    /// Asides and bring-backs sent and not answered yet, by generation: they count at once.
+    pub aside_sent: BTreeMap<u64, crate::cards::AsideSent>,
+    /// The cards put aside are shown at the end of the list.
+    pub show_aside: bool,
+    /// The one undo of the Sessions screen.
+    pub undo: crate::undo::Undo,
+    /// Answers about a team's copy sent and not answered yet.
+    pub team_copy_busy: BTreeSet<RepositoryId>,
+    /// Why the last answer about a repository's team copy didn't happen.
+    pub team_copy_said: BTreeMap<RepositoryId, String>,
+    /// The one list that moves repositories to a team.
+    pub move_list: crate::moves::MoveList,
     pub tray: Tray,
     pub reduce_motion: bool,
     /// Whether the system lets the app notify; asked once per run ([`AppModel::ask_notifications`]).
@@ -810,6 +940,10 @@ pub struct AppModel {
     /// asked after the answer. Busy until that read shows the move.
     pub loop_busy: BTreeMap<SessionId, Option<u64>>,
     pub loop_error: Option<(SessionId, String)>,
+    /// A review asked for (`local_review_start`), until the core answers. One at a time.
+    pub review_busy: Option<SessionId>,
+    /// Why the last review asked for did not start, by session.
+    pub review_error: Option<(SessionId, String)>,
     /// A grade sent: `None` until the core answers, then the ledger read asked after it.
     pub grade_busy: Option<(api::TakeoverId, Option<u64>)>,
     pub grade_error: Option<String>,
@@ -819,7 +953,12 @@ pub struct AppModel {
     pub settings_save_error: Option<String>,
     /// Stops currently being acknowledged with `local_stop_notified` so polls don't double-notify.
     notifying_stops: BTreeSet<StopId>,
+    /// The usage limits whose reset was notified, by session and time, so each is said once.
+    pub(crate) limit_notified: BTreeSet<(SessionId, i64)>,
     pending: BTreeMap<u64, Target>,
+    /// Requests made while the core was away. The link couldn't send them, so they are sent
+    /// when it is back ([`Msg::Connected`]).
+    unsent: Vec<Ask>,
     next_generation: u64,
     /// The newest app clock reading.
     pub now: Millis,
@@ -837,7 +976,20 @@ impl AppModel {
             repositories: Load::Idle,
             boards: BTreeMap::new(),
             sessions_summary: Load::Idle,
+            plans: Load::Idle,
+            plans_order: crate::plans::PlansOrder::default(),
             order: Order::default(),
+            sessions_filter: Filter::default(),
+            person_filter: None,
+            selected: None,
+            selected_file: None,
+            asides: (0, Vec::new()),
+            aside_sent: BTreeMap::new(),
+            show_aside: false,
+            undo: crate::undo::Undo::Nothing,
+            team_copy_busy: BTreeSet::new(),
+            team_copy_said: BTreeMap::new(),
+            move_list: crate::moves::MoveList::default(),
             tray: Tray::default(),
             reduce_motion: false,
             notification_access: Default::default(),
@@ -872,13 +1024,17 @@ impl AppModel {
             ledger: Load::Idle,
             loop_busy: BTreeMap::new(),
             loop_error: None,
+            review_busy: None,
+            review_error: None,
             grade_busy: None,
             grade_error: None,
             machine_settings: Load::Idle,
             settings_save_busy: false,
             settings_save_error: None,
             notifying_stops: BTreeSet::new(),
+            limit_notified: BTreeSet::new(),
             pending: BTreeMap::new(),
+            unsent: Vec::new(),
             next_generation: 1,
             now: Millis::ZERO,
             last_poll: Millis::ZERO,
@@ -887,10 +1043,11 @@ impl AppModel {
 
     /// Every row of every board that has data.
     pub fn rows(&self) -> Vec<Row> {
-        rows(
+        rows_for(
             self.boards.values().filter_map(Load::data),
             self.offset,
             &self.project_names(),
+            self.account.signed_in().map(|me| me.person.name.as_str()),
         )
     }
 
@@ -988,9 +1145,37 @@ impl AppModel {
             .map(|v| v.project.id.clone())
     }
 
-    /// The core's count of what needs the person, summed over the boards.
+    /// Where Back goes from a session opened now: the list it was opened from. A session opened
+    /// from a project or from Plans goes back there, not to Sessions.
+    fn work_return(&self) -> Section {
+        match &self.screen {
+            Screen::Section(s @ (Section::History | Section::Plans | Section::Files)) => *s,
+            Screen::Work(w) => w.return_to,
+            _ => Section::Now,
+        }
+    }
+
+    /// What needs the person: the count of Sessions' Needs you group with no pill or person
+    /// filter (sessions, plans to approve and project files). The number beside Sessions in
+    /// the left panel and beside the menu bar icon.
     pub fn needs_you(&self) -> u32 {
-        crate::now::needs_you(self.boards.values().filter_map(Load::data))
+        let (sessions, files) = self.needs_you_parts();
+        sessions + files
+    }
+
+    /// [`Self::needs_you`] split into sessions (with plans to approve) and project files.
+    pub fn needs_you_parts(&self) -> (u32, u32) {
+        let rows = self.filtered_rows();
+        self.session_entries(&rows)
+            .iter()
+            .filter(|e| e.group == crate::now::Group::NeedsYou)
+            .fold((0, 0), |(s, f), e| {
+                if e.row.is_some() {
+                    (s + 1, f)
+                } else {
+                    (s, f + 1)
+                }
+            })
     }
 
     /// The tool views, as the core sent them.
@@ -1015,7 +1200,7 @@ impl AppModel {
         self.pending.len()
     }
 
-    fn ask(
+    pub(crate) fn ask(
         &mut self,
         out: &mut Vec<Out>,
         target: Target,
@@ -1027,13 +1212,33 @@ impl AppModel {
         self.next_generation += 1;
         let r = routes::route(route).expect("a route of the contract");
         self.pending.insert(id, target);
-        out.push(Out::Ask(Ask {
+        let ask = Ask {
             id,
             method: r.method,
             path: routes::fill(r.path, values),
             body,
-        }));
+        };
+        if !self.connection.may_write() {
+            self.unsent.push(ask.clone());
+        }
+        out.push(Out::Ask(ask));
         id
+    }
+
+    /// Sends what was asked while the core was away, under the same generation, so nothing
+    /// waits forever for an answer to a request that never left. A request that a newer one
+    /// for the same thing replaced is dropped.
+    fn send_unsent(&mut self, out: &mut Vec<Out>) {
+        for ask in std::mem::take(&mut self.unsent) {
+            let Some(target) = self.pending.get(&ask.id) else {
+                continue;
+            };
+            if self.pending.range(ask.id + 1..).any(|(_, t)| t == target) {
+                self.pending.remove(&ask.id);
+            } else {
+                out.push(Out::Ask(ask));
+            }
+        }
     }
 
     /// A generation from the one counter, for an ask that isn't a socket request.
@@ -1056,19 +1261,19 @@ impl AppModel {
         self.tools = std::mem::take(&mut self.tools).request(g, now);
     }
 
-    fn read_repositories(&mut self, out: &mut Vec<Out>, now: Millis) {
+    pub(crate) fn read_repositories(&mut self, out: &mut Vec<Out>, now: Millis) {
         let g = self.ask(out, Target::Repositories, "local_repositories", &[], None);
         self.repositories = std::mem::take(&mut self.repositories).request(g, now);
     }
 
-    fn read_projects(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
+    pub(crate) fn read_projects(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
         let g = self.ask(out, Target::Projects, "local_projects", &[], None);
         self.files.changed_since_read = false;
         self.files.projects = std::mem::take(&mut self.files.projects).request(g, now);
         g
     }
 
-    fn read_files(&mut self, out: &mut Vec<Out>, project: ProjectId, now: Millis) {
+    fn read_files(&mut self, out: &mut Vec<Out>, project: ProjectId, now: Millis) -> u64 {
         let g = self.ask(
             out,
             Target::ProjectFiles(project.clone()),
@@ -1078,6 +1283,7 @@ impl AppModel {
         );
         let load = self.files.lists.remove(&project).unwrap_or_default();
         self.files.lists.insert(project, load.request(g, now));
+        g
     }
 
     fn read_versions(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
@@ -1244,6 +1450,11 @@ impl AppModel {
         self.sessions_summary = std::mem::take(&mut self.sessions_summary).request(g, now);
     }
 
+    fn read_plans(&mut self, out: &mut Vec<Out>, now: Millis) {
+        let g = self.ask(out, Target::Plans, "local_plans", &[], None);
+        self.plans = std::mem::take(&mut self.plans).request(g, now);
+    }
+
     fn read_stops(&mut self, out: &mut Vec<Out>, now: Millis) {
         let g = self.ask(out, Target::Stops, "local_stops", &[], None);
         self.stops = std::mem::take(&mut self.stops).request(g, now);
@@ -1264,6 +1475,7 @@ impl AppModel {
         out: &mut Vec<Out>,
         choice: ContinueWith,
         share: Option<ShareCounts>,
+        new_repositories: Option<rules::settings::NewRepositories>,
     ) {
         if self.connection.may_write() && !self.settings_save_busy {
             let (seen_version, team_features, share_counts) = match self.machine_settings.data() {
@@ -1282,6 +1494,7 @@ impl AppModel {
                 continue_with: choice.into(),
                 team_features: team_features.into(),
                 share_counts: share_counts.into(),
+                new_repositories: new_repositories.map(Into::into),
             };
             self.ask(
                 out,
@@ -1382,7 +1595,27 @@ impl AppModel {
         ready.into_iter().next()
     }
 
-    fn read_session_plan(&mut self, out: &mut Vec<Out>, session: &SessionId, now: Millis) {
+    /// Calls `f` with each open session view of `session`: the session screen's, and the one
+    /// selected on Sessions.
+    fn each_work(&mut self, session: &SessionId, mut f: impl FnMut(&mut WorkScreen)) {
+        if let Screen::Work(w) = &mut self.screen
+            && &w.session == session
+        {
+            f(w);
+        }
+        if let Some(w) = &mut self.selected
+            && &w.session == session
+        {
+            f(w);
+        }
+    }
+
+    pub(crate) fn read_session_plan(
+        &mut self,
+        out: &mut Vec<Out>,
+        session: &SessionId,
+        now: Millis,
+    ) {
         let g = self.ask(
             out,
             Target::SessionPlan(session.clone()),
@@ -1390,14 +1623,17 @@ impl AppModel {
             &[session.as_str()],
             None,
         );
-        if let Screen::Work(w) = &mut self.screen
-            && &w.session == session
-        {
+        self.each_work(session, |w| {
             w.plan = std::mem::take(&mut w.plan).request(g, now);
-        }
+        });
     }
 
-    fn read_session_workspace(&mut self, out: &mut Vec<Out>, session: &SessionId, now: Millis) {
+    pub(crate) fn read_session_workspace(
+        &mut self,
+        out: &mut Vec<Out>,
+        session: &SessionId,
+        now: Millis,
+    ) {
         let g = self.ask(
             out,
             Target::SessionWorkspace(session.clone()),
@@ -1405,10 +1641,39 @@ impl AppModel {
             &[session.as_str()],
             None,
         );
-        if let Screen::Work(w) = &mut self.screen
-            && &w.session == session
-        {
+        self.each_work(session, |w| {
             w.workspace = std::mem::take(&mut w.workspace).request(g, now);
+        });
+    }
+
+    /// Reads the open session's plan and workspace again: both change while the session works.
+    /// A read that is on its way isn't asked twice.
+    fn read_open_work(&mut self, out: &mut Vec<Out>, now: Millis) {
+        let mut open: Vec<(SessionId, bool, bool)> = Vec::new();
+        if let Screen::Work(w) = &self.screen {
+            open.push((
+                w.session.clone(),
+                !w.plan.is_waiting(),
+                !w.workspace.is_waiting(),
+            ));
+        }
+        if self.screen == Screen::Section(Section::Now)
+            && let Some(w) = &self.selected
+        {
+            open.push((
+                w.session.clone(),
+                !w.plan.is_waiting(),
+                !w.workspace.is_waiting(),
+            ));
+        }
+        open.dedup_by(|a, b| a.0 == b.0);
+        for (session, plan, workspace) in open {
+            if plan {
+                self.read_session_plan(out, &session, now);
+            }
+            if workspace {
+                self.read_session_workspace(out, &session, now);
+            }
         }
     }
 
@@ -1718,7 +1983,7 @@ impl AppModel {
                         "Start prompt copied for {rel_path}. Paste it into {} to begin.",
                         provider.label()
                     ),
-                    tag: "start-plan".into(),
+                    tag: crate::notifications::START_PLAN_TAG.into(),
                     action: None,
                 });
             }
@@ -1743,8 +2008,26 @@ impl AppModel {
         out
     }
 
+    /// Asks the core for something by its route; for the model's other files.
+    pub(crate) fn ask_route(
+        &mut self,
+        out: &mut Vec<Out>,
+        target: Target,
+        route: &str,
+        body: Option<serde_json::Value>,
+    ) -> u64 {
+        self.ask(out, target, route, &[], body)
+    }
+
     /// The one update function.
     pub fn update(&mut self, msg: Msg) -> Vec<Out> {
+        let mut out = self.update_one(msg);
+        self.keep_selection(&mut out);
+        self.follow_new_repositories();
+        out
+    }
+
+    pub(crate) fn update_one(&mut self, msg: Msg) -> Vec<Out> {
         let mut out = Vec::new();
         match msg {
             Msg::Connected {
@@ -1769,6 +2052,9 @@ impl AppModel {
                 self.read_repositories(&mut out, now);
                 self.read_projects(&mut out, now);
                 self.read_sessions_summary(&mut out, now);
+                if !self.plans.is_waiting() {
+                    self.read_plans(&mut out, now);
+                }
                 self.read_machine_settings(&mut out, now);
                 self.read_stops(&mut out, now);
                 // A list or history asked while the core was away was never answered.
@@ -1778,11 +2064,14 @@ impl AppModel {
                 }
                 if self.files.history.is_some() {
                     self.read_versions(&mut out, now);
+                    self.read_content(&mut out, now);
                 }
                 let repos: Vec<RepositoryId> = self.boards.keys().cloned().collect();
                 for r in repos {
                     self.read_board(&mut out, r, now);
                 }
+                self.read_open_work(&mut out, now);
+                self.send_unsent(&mut out);
                 self.last_poll = now;
             }
             Msg::Disconnected { now } => {
@@ -1796,6 +2085,7 @@ impl AppModel {
                 for (id, target) in pending {
                     self.settle(&mut out, id, target, Err((Failure::lost(), None)), now);
                 }
+                self.unsent.clear();
             }
             Msg::Answer {
                 id,
@@ -1830,17 +2120,35 @@ impl AppModel {
                 if kind.known() == Some(FeedKind::Settings) {
                     self.read_tools(&mut out, now);
                 }
+                // An event of the open session's repository may have moved its plan.
+                let of_open_work = match (&self.screen, &self.selected) {
+                    (Screen::Work(w), _) => {
+                        self.repo_of(&w.session).is_none_or(|r| r == repository)
+                    }
+                    (Screen::Section(Section::Now), Some(w)) => {
+                        self.repo_of(&w.session).is_none_or(|r| r == repository)
+                    }
+                    _ => false,
+                };
                 self.read_board(&mut out, repository, now);
                 if !self.sessions_summary.is_waiting() {
                     self.read_sessions_summary(&mut out, now);
+                    if !self.plans.is_waiting() {
+                        self.read_plans(&mut out, now);
+                    }
                 }
                 if !self.stops.is_waiting() {
                     self.read_stops(&mut out, now);
+                }
+                if of_open_work {
+                    self.read_open_work(&mut out, now);
                 }
             }
             Msg::Tick { now } => {
                 self.now = now;
                 self.update_out(&mut out, |u| u.tick(now));
+                self.step_undo(&mut out, crate::undo::UndoEvent::Tick, now);
+                self.notify_limit_resets(&mut out, now);
                 if self.connection.may_write()
                     && !(self.last_poll + Millis(POLL_EVERY_MS)).is_after(now)
                 {
@@ -1865,10 +2173,14 @@ impl AppModel {
                     }
                     if !self.sessions_summary.is_waiting() {
                         self.read_sessions_summary(&mut out, now);
+                        if !self.plans.is_waiting() {
+                            self.read_plans(&mut out, now);
+                        }
                     }
                     if !self.stops.is_waiting() {
                         self.read_stops(&mut out, now);
                     }
+                    self.read_open_work(&mut out, now);
                     if let Screen::Work(w) = &self.screen
                         && let Continue::Waiting { takeover, .. } = &w.cont
                     {
@@ -1880,8 +2192,12 @@ impl AppModel {
                 }
             }
             Msg::LookForTools { now } => {
-                self.onboarding_return = false;
-                self.screen = Screen::Section(Section::Tools);
+                // "Look again" in the first steps reads the tools and stays there; anywhere
+                // else it shows Providers.
+                if self.screen != Screen::Welcome {
+                    self.onboarding_return = false;
+                    self.screen = Screen::Section(Section::Tools);
+                }
                 self.read_tools(&mut out, now);
             }
             Msg::Show { section, now } => {
@@ -1890,6 +2206,9 @@ impl AppModel {
                 self.screen = Screen::Section(section);
                 if section == Section::Tools && !self.tools.is_waiting() {
                     self.read_tools(&mut out, now);
+                }
+                if section == Section::Plans && !self.plans.is_waiting() {
+                    self.read_plans(&mut out, now);
                 }
                 if matches!(section, Section::Tools | Section::Settings) {
                     // A sign-in made with the command shows when Providers or Settings opens.
@@ -1962,11 +2281,7 @@ impl AppModel {
                 }
             }
             Msg::OpenWork { session } => {
-                let return_to = if self.screen == Screen::Section(Section::History) {
-                    Section::History
-                } else {
-                    Section::Now
-                };
+                let return_to = self.work_return();
                 let sid = session.clone();
                 self.screen = Screen::Work(WorkScreen {
                     session,
@@ -1982,11 +2297,7 @@ impl AppModel {
                 self.read_session_workspace(&mut out, &sid, now);
             }
             Msg::OpenWorkHandover { session } => {
-                let return_to = if self.screen == Screen::Section(Section::History) {
-                    Section::History
-                } else {
-                    Section::Now
-                };
+                let return_to = self.work_return();
                 let current = self
                     .rows()
                     .into_iter()
@@ -2077,11 +2388,7 @@ impl AppModel {
                 self.now = now;
                 let already_open = matches!(&self.screen, Screen::Work(w) if w.session == session);
                 if !already_open {
-                    let return_to = match &self.screen {
-                        Screen::Section(Section::History) => Section::History,
-                        Screen::Work(w) => w.return_to,
-                        _ => Section::Now,
-                    };
+                    let return_to = self.work_return();
                     let current = self
                         .rows()
                         .into_iter()
@@ -2110,6 +2417,24 @@ impl AppModel {
                     self.start_local_continue(&mut out, Some(t), now);
                 }
             }
+            Msg::AskReview { session, tool, now } => {
+                self.now = now;
+                if self.connection.may_write() && self.review_busy.is_none() {
+                    self.review_error = None;
+                    self.review_busy = Some(session.clone());
+                    let body = LocalReviewStart {
+                        session: session.clone(),
+                        with: tool.into(),
+                    };
+                    self.ask(
+                        &mut out,
+                        Target::ReviewStart(session),
+                        "local_review_start",
+                        &[],
+                        Some(serde_json::to_value(body).expect("JSON")),
+                    );
+                }
+            }
             Msg::TerminalOpened => {
                 self.move_continue(ContinueMove::TerminalOpened);
             }
@@ -2124,11 +2449,11 @@ impl AppModel {
                 } else {
                     ShareCounts::Off
                 };
-                self.save_settings(&mut out, choice, Some(share));
+                self.save_settings(&mut out, choice, Some(share), None);
             }
             Msg::SetContinueWith { choice, now } => {
                 self.now = now;
-                self.save_settings(&mut out, choice, None);
+                self.save_settings(&mut out, choice, None, None);
             }
             Msg::DismissStop { stop, now } => {
                 self.now = now;
@@ -2222,6 +2547,82 @@ impl AppModel {
             }
             Msg::Copy(text) => out.push(Out::Copy(text)),
             Msg::SetOrder(order) => self.order = order,
+            Msg::SetSessionsFilter(f) => self.sessions_filter = f,
+            Msg::FilterPerson(p) => {
+                self.person_filter = p;
+                self.screen = Screen::Section(Section::Now);
+            }
+            Msg::SelectSession(session) => self.select_session(&mut out, session),
+            Msg::SelectCard(id) => self.select_card(&mut out, id),
+            Msg::PutAside {
+                card,
+                subject,
+                mark,
+                title,
+                until,
+                now,
+            } => {
+                self.now = now;
+                self.put_aside(&mut out, (card, subject, mark), title, until, now);
+            }
+            Msg::BringBack { card, subject, now } => {
+                self.now = now;
+                self.bring_back(&mut out, card, subject);
+            }
+            Msg::ShowAside(on) => self.show_aside = on,
+            Msg::HoldShare { project, team, now } => {
+                self.now = now;
+                self.hold_share(&mut out, project, team, now);
+            }
+            Msg::HoldResolve {
+                project,
+                copy,
+                answer,
+                now,
+            } => {
+                self.now = now;
+                self.hold_resolve(&mut out, project, copy, answer, now);
+            }
+            Msg::HoldTeamCopy {
+                repository,
+                answer,
+                team,
+                now,
+            } => {
+                self.now = now;
+                self.hold_team_copy(&mut out, repository, answer, team, now);
+            }
+            Msg::SetNewRepositories { choice, now } => {
+                self.now = now;
+                if self.account.signed_in().is_some() && self.machine_settings.data().is_some() {
+                    let current = self.continue_with_setting();
+                    self.save_settings(&mut out, current, None, Some(choice));
+                }
+            }
+            Msg::OpenMoveList => {
+                self.team_menu_open = false;
+                self.open_move_list();
+            }
+            Msg::CloseMoveList => self.move_list.open = false,
+            Msg::SetMoveTeam(team) => self.set_move_team(team),
+            Msg::ToggleMoveRepo(repository) => self.toggle_move_repo(repository),
+            Msg::SetMoveHistory(history) => {
+                if self.move_list.sent.is_none() {
+                    self.move_list.history = history;
+                }
+            }
+            Msg::HoldMove { now } => {
+                self.now = now;
+                self.hold_move(&mut out, now);
+            }
+            Msg::Undo { now } => {
+                self.now = now;
+                self.step_undo(&mut out, crate::undo::UndoEvent::Undo, now);
+            }
+            Msg::SessionsKey { key, typing, now } => {
+                self.now = now;
+                self.sessions_key(&mut out, key, typing, now);
+            }
             Msg::TrayChanged(tray) => self.tray = tray,
             Msg::ReduceMotion(on) => self.reduce_motion = on,
             Msg::NotificationAccess(answer) => self.notification_access.answer(answer),
@@ -2270,8 +2671,16 @@ impl AppModel {
                     .as_ref()
                     .is_some_and(|h| h.project == project)
                 {
+                    // The open file's text changes with its history: read both.
                     self.read_versions(&mut out, now);
+                    self.read_content(&mut out, now);
                 }
+                // A plan is a project file: the list of plans and the open session's plan
+                // may have changed with it.
+                if !self.plans.is_waiting() {
+                    self.read_plans(&mut out, now);
+                }
+                self.read_open_work(&mut out, now);
             }
             Msg::OpenProject { project, now } => {
                 self.screen = Screen::Section(Section::Files);
@@ -2302,6 +2711,26 @@ impl AppModel {
                     self.read_versions(&mut out, now);
                     self.read_content(&mut out, now);
                 }
+            }
+            Msg::OpenPlanFile { project, file, now } => {
+                self.screen = Screen::Section(Section::Files);
+                self.files.open = Some(project.clone());
+                self.file_move_error = None;
+                self.confirm_delete_project = None;
+                self.delete_project_error = None;
+                self.read_files(&mut out, project.clone(), now);
+                self.files.history = Some(FileHistory {
+                    project,
+                    file,
+                    versions: Load::Idle,
+                    content: Load::Idle,
+                    tab: InspectorTab::Content,
+                    format: ContentFormat::Rendered,
+                    full_screen: false,
+                    restore: Act::Idle,
+                });
+                self.read_versions(&mut out, now);
+                self.read_content(&mut out, now);
             }
             Msg::OpenFileFullScreen { project, file, now } => {
                 if let Some(h) = self
@@ -2379,23 +2808,6 @@ impl AppModel {
                         Button::Folder,
                         ProjectAsk::Folder(choice),
                         "local_project_folder",
-                        serde_json::to_value(body).expect("JSON"),
-                    );
-                }
-            }
-            Msg::ShareProject {
-                project,
-                team,
-                now: _,
-            } => {
-                if self.files.project(&project).is_some() {
-                    let body = ProjectShare { team: team.clone() };
-                    self.press(
-                        &mut out,
-                        project,
-                        Button::Share,
-                        ProjectAsk::Share(team),
-                        "local_project_share",
                         serde_json::to_value(body).expect("JSON"),
                     );
                 }
@@ -2491,6 +2903,14 @@ impl AppModel {
             } => {
                 let was_signed_in = self.account.signed_in().is_some();
                 self.account.answered(generation, read, failed);
+                // The filter names a team of the sign-in. After a sign-out, or once the person
+                // is no longer in that team, it would hide every row under a header that names
+                // no team: show everything again.
+                if let WorkspaceFilter::Team(team) = &self.workspace_filter
+                    && self.account.lacks_team(team)
+                {
+                    self.workspace_filter = WorkspaceFilter::All;
+                }
                 if self.account.signed_in().is_some() {
                     if self.connection.may_write() {
                         let now = self.now;
@@ -2534,6 +2954,7 @@ impl AppModel {
             Msg::SetDemoPhase(phase) => self.ob_demo_phase = phase,
             Msg::ToggleOnboardingCli => self.ob_show_cli = !self.ob_show_cli,
             Msg::SetProjectTab(tab) => self.files.tab = tab,
+            Msg::SetPlansOrder(order) => self.plans_order = order,
             Msg::SetFilesViewMode(mode) => self.files.view_mode = mode,
             Msg::ToggleDir(dir) => {
                 if !self.files.collapsed_dirs.remove(&dir) {
@@ -2904,6 +3325,7 @@ impl AppModel {
                     scanned: Load::Idle,
                     folder: String::new(),
                     team,
+                    team_picked: true,
                     project: None,
                     locked_project: false,
                     project_name: name,
@@ -3002,19 +3424,34 @@ impl AppModel {
             }
             Msg::FolderPicked(None) => {}
             Msg::SetAddRepoFolder(folder) => {
-                let base = folder
-                    .trim_end_matches(['/', '\\'])
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or("")
-                    .to_owned();
+                let base = |f: &str| {
+                    f.trim_end_matches(['/', '\\'])
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                // The name follows the folder as it is typed, until the person types a name
+                // of their own: that one is kept.
+                let old = base(&self.add_repo.folder);
+                let follows = self.add_repo.project_name.is_empty()
+                    || (!old.is_empty()
+                        && self.add_repo.project_name == rules::project::name_from(&old));
+                let new = base(&folder);
                 self.add_repo.folder = folder;
-                if self.add_repo.project.is_none() && !base.is_empty() {
-                    self.add_repo.project_name = rules::project::name_from(&base);
+                if self.add_repo.project.is_none() && follows {
+                    self.add_repo.project_name = if new.is_empty() {
+                        String::new()
+                    } else {
+                        rules::project::name_from(&new)
+                    };
                 }
                 self.add_repo.error = None;
             }
-            Msg::SetAddRepoTeam(team) => self.add_repo.team = team,
+            Msg::SetAddRepoTeam(team) => {
+                self.add_repo.team = team;
+                self.add_repo.team_picked = true;
+            }
             Msg::SetAddRepoProject(project) => {
                 if let Some(ref pid) = project {
                     self.add_repo.team = self.files.project(pid).and_then(|v| v.team.clone());
@@ -3095,6 +3532,50 @@ impl AppModel {
     }
 
     /// A project's button was pressed: send it unless that button is busy or writes are off.
+    /// Sends [Share with <team>] once its time to undo it is over. Only the undo calls it, so
+    /// every share is held first.
+    pub(crate) fn share_project(&mut self, out: &mut Vec<Out>, project: ProjectId, team: TeamId) {
+        let body = ProjectShare { team: team.clone() };
+        self.press(
+            out,
+            project,
+            Button::Share,
+            ProjectAsk::Share(team),
+            "local_project_share",
+            serde_json::to_value(body).expect("JSON"),
+        );
+    }
+
+    /// Sends a held answer to the two versions of a file, if the copy is still there.
+    pub(crate) fn resolve_copy(
+        &mut self,
+        out: &mut Vec<Out>,
+        project: ProjectId,
+        copy: ProjectFileId,
+        path: String,
+        answer: rules::project_file::CopyAnswer,
+    ) {
+        if self.files.project(&project).is_none() {
+            return;
+        }
+        let body = api::project::LocalFileResolve {
+            answer: api::Word(answer),
+        };
+        self.press_at(
+            out,
+            project.clone(),
+            Button::Resolve,
+            ProjectAsk::Resolve {
+                copy: copy.clone(),
+                path,
+                answer,
+            },
+            "local_project_file_resolve",
+            &[project.as_str(), copy.as_str()],
+            serde_json::to_value(body).expect("JSON"),
+        );
+    }
+
     fn press(
         &mut self,
         out: &mut Vec<Out>,
@@ -3102,6 +3583,23 @@ impl AppModel {
         button: Button,
         ask: ProjectAsk,
         route: &str,
+        body: serde_json::Value,
+    ) {
+        let values = [project.as_str().to_owned()];
+        let values: Vec<&str> = values.iter().map(String::as_str).collect();
+        self.press_at(out, project.clone(), button, ask, route, &values, body);
+    }
+
+    /// [`Self::press`] on a route with more in its path than the project.
+    #[allow(clippy::too_many_arguments)]
+    fn press_at(
+        &mut self,
+        out: &mut Vec<Out>,
+        project: ProjectId,
+        button: Button,
+        ask: ProjectAsk,
+        route: &str,
+        values: &[&str],
         body: serde_json::Value,
     ) {
         let key = (project.clone(), button);
@@ -3112,7 +3610,7 @@ impl AppModel {
             out,
             Target::ProjectAct(project.clone(), button),
             route,
-            &[project.as_str()],
+            values,
             Some(body),
         );
         let act = self.files.acts.remove(&key).unwrap_or_default();
@@ -3416,7 +3914,18 @@ impl AppModel {
                     .map(|o| o.view)
                     .map_err(|(f, _)| f);
                 if let Some(load) = self.files.lists.remove(&project) {
-                    self.files.lists.insert(project, load.answer(id, r, now));
+                    let load = load.answer(id, r, now);
+                    // The read an answer to two versions waits for.
+                    if load.generation() == id
+                        && let Some(act) =
+                            self.files.acts.remove(&(project.clone(), Button::Resolve))
+                    {
+                        self.files.acts.insert(
+                            (project.clone(), Button::Resolve),
+                            act.step(ActMove::Read { generation: id }),
+                        );
+                    }
+                    self.files.lists.insert(project, load);
                 }
             }
             Target::FileVersions(file) => {
@@ -3458,12 +3967,17 @@ impl AppModel {
             Target::ProjectAct(project, button) => {
                 let r = result.map(|_| ()).map_err(|(f, _)| f);
                 // The core's new state is read again; the button stays busy until it is shown.
+                // An answer to two versions waits for the project's files: the card is made
+                // from them.
                 let read = if self.connection.may_write() {
                     let g = self.read_projects(out, now);
-                    if self.files.lists.contains_key(&project) {
-                        self.read_files(out, project.clone(), now);
+                    let listed = self.files.lists.contains_key(&project);
+                    if listed || button == Button::Resolve {
+                        let f = self.read_files(out, project.clone(), now);
+                        if button == Button::Resolve { f } else { g }
+                    } else {
+                        g
                     }
-                    g
                 } else {
                     0
                 };
@@ -3511,8 +4025,15 @@ impl AppModel {
                     };
                 }
             }
+            Target::Plans => {
+                let r = parse::<api::local::LocalPlans>(result).map_err(|(f, _)| f);
+                self.plans = std::mem::take(&mut self.plans).answer(id, r, now);
+            }
             Target::SessionsSummary => {
                 let r = parse::<LocalSessionsSummary>(result).map_err(|(f, _)| f);
+                if let Ok(summary) = &r {
+                    self.listed_asides(id, &summary.asides);
+                }
                 self.sessions_summary =
                     std::mem::take(&mut self.sessions_summary).answer(id, r, now);
             }
@@ -3520,21 +4041,17 @@ impl AppModel {
                 let r = parse::<One<LocalSessionPlan>>(result)
                     .map(|o| o.view)
                     .map_err(|(f, _)| f);
-                if let Screen::Work(w) = &mut self.screen
-                    && w.session == session
-                {
-                    w.plan = std::mem::take(&mut w.plan).answer(id, r, now);
-                }
+                self.each_work(&session, |w| {
+                    w.plan = std::mem::take(&mut w.plan).answer(id, r.clone(), now);
+                });
             }
             Target::SessionWorkspace(session) => {
                 let r = parse::<One<LocalSessionWorkspace>>(result)
                     .map(|o| o.view)
                     .map_err(|(f, _)| f);
-                if let Screen::Work(w) = &mut self.screen
-                    && w.session == session
-                {
-                    w.workspace = std::mem::take(&mut w.workspace).answer(id, r, now);
-                }
+                self.each_work(&session, |w| {
+                    w.workspace = std::mem::take(&mut w.workspace).answer(id, r.clone(), now);
+                });
             }
             Target::RepositoriesScan => {
                 let r = parse::<ScanRepositoriesAnswer>(result).map_err(|(f, _)| f);
@@ -3683,7 +4200,7 @@ impl AppModel {
             } => {
                 self.new_project.busy = false;
                 match parse::<serde_json::Value>(result) {
-                    Ok(_) => {
+                    Ok(made) => {
                         for (repo, seen) in remaining_repos {
                             let body = RepositoryProjectSet {
                                 project: project.clone(),
@@ -3698,15 +4215,12 @@ impl AppModel {
                                 Some(serde_json::to_value(body).expect("JSON")),
                             );
                         }
+                        // Shared like every other share: held for the undo, then sent.
                         if let Some(team) = share_team {
-                            let body = ProjectShare { team };
-                            self.ask(
-                                out,
-                                Target::RepoManage,
-                                "local_project_share",
-                                &[project.as_str()],
-                                Some(serde_json::to_value(body).expect("JSON")),
-                            );
+                            let name = made["project"]["name"]
+                                .as_str()
+                                .map_or_else(|| self.new_project.name.clone(), str::to_owned);
+                            self.hold_share_named(out, project.clone(), &name, team, now);
                         }
                         self.new_project.open = false;
                         self.new_project.name.clear();
@@ -3738,6 +4252,9 @@ impl AppModel {
                         self.read_projects(out, now);
                         self.read_repositories(out, now);
                         self.read_sessions_summary(out, now);
+                        if !self.plans.is_waiting() {
+                            self.read_plans(out, now);
+                        }
                     }
                     Err((f, _)) => {
                         self.delete_project_error = Some(f.message);
@@ -3757,6 +4274,9 @@ impl AppModel {
                     self.read_repositories(out, now);
                     self.read_projects(out, now);
                     self.read_sessions_summary(out, now);
+                    if !self.plans.is_waiting() {
+                        self.read_plans(out, now);
+                    }
                 }
                 Err((f, _)) => {
                     self.repo_manage_error = Some(f.message);
@@ -3847,6 +4367,20 @@ impl AppModel {
                     }
                 }
             },
+            Target::CardAside => {
+                self.aside_sent.remove(&id);
+                if let Ok(list) = parse::<api::local::LocalAsides>(result) {
+                    self.listed_asides(id, &list.asides);
+                }
+            }
+            Target::TeamCopy(repository) => {
+                let r = result.map_err(|(f, _)| f);
+                self.team_copy_answered(out, repository, r, now);
+            }
+            Target::JoinAll => {
+                let r = parse::<api::local::LocalJoinAllAnswer>(result).map_err(|(f, _)| f);
+                self.move_answered(out, id, r, now);
+            }
             Target::StopDrop(_) => {
                 if result.is_ok() && self.connection.may_write() {
                     self.read_stops(out, now);
@@ -3881,6 +4415,16 @@ impl AppModel {
                         }
                         self.settings_save_error = Some(f.message);
                     }
+                }
+            }
+            Target::ReviewStart(session) => {
+                self.review_busy = None;
+                match parse::<LocalReviewStarted>(result) {
+                    Ok(started) => out.push(Out::OpenTerminal {
+                        folder: started.folder,
+                        command: started.command,
+                    }),
+                    Err((f, _)) => self.review_error = Some((session, f.message)),
                 }
             }
             Target::ContinueStart => match parse::<ContinueStarted>(result) {
@@ -3986,7 +4530,7 @@ impl AppModel {
             out.push(Out::Notify {
                 title,
                 body,
-                tag: stop.session.0.clone(),
+                tag: crate::notifications::session_tag(&stop.session),
                 action,
             });
             if self.connection.may_write() {

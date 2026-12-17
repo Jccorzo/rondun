@@ -4,6 +4,11 @@ The `rondun` command, its background process, the desktop app, and the contract 
 the private server: `crates/rules` (every state, move and word) and `crates/api` (every JSON
 shape). Open questions are in `docs/open-questions.md`; add yours there instead of asking.
 
+Plans, proposals, notes and other documents you write for the owner are not open questions:
+save them as rondun project files with `sync_file_write`, in the project that holds this
+repository (plans as `personal/plans/<name>.md`), before you say you are done. Not as files in
+`docs/`.
+
 Write plain, simple English in docs, comments and messages. No marketing words.
 
 ## State

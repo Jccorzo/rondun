@@ -200,6 +200,10 @@ pub enum ProjectHomeMove {
     Leave,
     /// Clean copies of the team's files are removed from this machine. `leaving → machine`.
     LeftCleared,
+    /// The project moved to another team with its repositories (`crate::moves`), once the
+    /// server accepted the move. `team → team`, with another team; the store's write carries
+    /// the old team in its `WHERE`, as `repository::HomeMove::Rehome`'s does.
+    Rehome,
 }
 
 /// The one function that moves a project's home on a machine. The store puts `from` in its
@@ -212,6 +216,7 @@ pub fn project_home_step(from: Home, mv: ProjectHomeMove) -> Result<Home, Refusa
         (Home::Joining, M::JoinRefused) => Ok(Home::Machine),
         (Home::Team | Home::Leaving, M::Leave) => Ok(Home::Leaving),
         (Home::Leaving, M::LeftCleared) => Ok(Home::Machine),
+        (Home::Team, M::Rehome) => Ok(Home::Team),
         _ => refuse(Code::WrongState),
     }
 }
@@ -608,7 +613,7 @@ pub fn briefing_line(
         how.push_str("; they are sent to the team when each turn ends");
     }
     how.push_str(
-        ". Files under personal/ are only your person's; the rest is shared with the team. Save your plan there as personal/plans/<name>.md, not in the repository. ",
+        ". Files under personal/ are only your person's; the rest is shared with the team. Save your plan there as personal/plans/<name>.md, and any proposal, notes or other document for a person, before you say you are done; not in the repository. ",
     );
     how.push_str(if cloud {
         "Never `git add` anything under .rondun/."
@@ -843,6 +848,44 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_attaches_a_repository_with_no_project_but_never_moves_or_deletes() {
+        for role in [Role::Member, Role::Admin, Role::Owner] {
+            let agent = actor(Surface::Agent, Some(role));
+            // To a new project, or to one the team has.
+            let mut new = facts(None, None, agent);
+            new.wanted_exists = false;
+            assert_eq!(set_repository_project(&new, "p1"), Ok(SetOutcome::Attached));
+            let existing = facts(None, None, agent);
+            assert_eq!(
+                set_repository_project(&existing, "p1"),
+                Ok(SetOutcome::Attached)
+            );
+            // Asked again once it is in: the project it has, whatever it names.
+            let attached = facts(Some("p1"), None, agent);
+            assert_eq!(
+                set_repository_project(&attached, "p1"),
+                Ok(SetOutcome::Same)
+            );
+            assert_eq!(
+                set_repository_project(&attached, "p2"),
+                Ok(SetOutcome::Same)
+            );
+            // A move, even by an agent of the owner: refused.
+            let mv = facts(Some("p1"), Some("p1"), agent);
+            assert_eq!(
+                set_repository_project(&mv, "p2").unwrap_err().code,
+                Code::NotAllowed
+            );
+            assert!(!repository_project_actions(&agent)[0].allowed);
+            // And never a delete.
+            assert_eq!(
+                check_project_delete(&agent).unwrap_err().code,
+                Code::NotAllowed
+            );
+        }
+    }
+
+    #[test]
     fn only_an_admin_moves_a_repository_and_only_from_the_project_they_saw() {
         let admin = actor(Surface::Browser, Some(Role::Admin));
         assert_eq!(
@@ -959,6 +1002,8 @@ mod tests {
         assert!(project_home_step(Home::Machine, M::Joined).is_err());
         assert!(project_home_step(Home::Team, M::Share).is_err());
         assert!(project_home_step(Home::Machine, M::Leave).is_err());
+        assert_eq!(project_home_step(Home::Team, M::Rehome), Ok(Home::Team));
+        assert!(project_home_step(Home::Joining, M::Rehome).is_err());
     }
 
     #[test]
@@ -1032,6 +1077,9 @@ mod tests {
         assert!(line.starts_with("Project files (not in git): /Users/ana/rondun/projects/shop/\n"));
         assert!(line.contains("or use the sync_file_* tools"));
         assert!(line.contains("Never copy these files into a commit."));
+        assert!(line.contains(
+            "any proposal, notes or other document for a person, before you say you are done"
+        ));
         let alone = briefing_line(folder, "shop", &[], true, false);
         assert_eq!(alone.lines().count(), 2);
         let cloud = briefing_line(

@@ -95,6 +95,7 @@ impl Machine {
             transcript_path: None,
             prompt: None,
             folder: None,
+            limit_resets_at: None,
         };
         self.local
             .with(|s, now| s.apply_event(&event, now))
@@ -388,6 +389,7 @@ fn sync_confirm_confirms_the_takeover_the_session_accepted() {
         transcript_path: None,
         prompt: None,
         folder: None,
+        limit_resets_at: None,
     };
     let old = store
         .apply_event(&event("old", HookEvent::Start, 1, vec![]), now())
@@ -495,4 +497,79 @@ async fn sync_confirm_in_a_team_confirms_here_and_waits_for_the_server() {
     let t = m.local.with(|s, now| s.takeover("t-1", now)).unwrap();
     assert_eq!(t.state, rules::takeover::TakeoverState::Confirmed);
     assert!(!rules::takeover::edits_wait_for_confirm(Some(t.state)));
+}
+
+/// A change the server answers with "not now" (503, 429) was not refused: it stays in the outbox
+/// and is sent again.
+#[tokio::test]
+async fn a_change_the_server_cannot_take_now_is_sent_again() {
+    for status in [503, 429] {
+        let fake = FakeServer::start().await;
+        CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+        let ana_person = fake.add_person("Ana");
+        let team = fake.add_team(&ana_person);
+        let ana = Machine::new(&fake, &ana_person, &team, "ana-mac");
+        ana.core().round().await.unwrap();
+        let session = ana.event("conv-ana", HookEvent::Start, 1).session.unwrap();
+        let waiting = ana.pending();
+        assert!(waiting > 0);
+
+        fake.answer_changes_once(status);
+        assert!(
+            matches!(ana.core().round().await, Err(Stop::NoAnswer(_))),
+            "{status}"
+        );
+        assert_eq!(ana.pending(), waiting, "{status}: nothing was settled");
+        assert_eq!(
+            fake.session_state(&api::SessionId::new(&session.id)),
+            None,
+            "{status}"
+        );
+
+        ana.core().round().await.unwrap();
+        assert_eq!(ana.pending(), 0, "{status}");
+        assert!(
+            fake.session_state(&api::SessionId::new(&session.id))
+                .is_some(),
+            "{status}: the team has the session"
+        );
+    }
+}
+
+/// The team refuses the join: the repository is on this machine again after the round, what an
+/// agent recorded while it was joining never goes out under this machine's ids, and the
+/// repository's view says why. Before, it stayed "joining" for good and later rows went out.
+#[tokio::test]
+async fn a_join_the_team_refuses_goes_back_to_this_machine_and_says_why() {
+    let fake = FakeServer::start().await;
+    CLOCK.store(fake.clock.now().0, Ordering::SeqCst);
+    let ana_person = fake.add_person("Ana");
+    let team = fake.add_team(&ana_person);
+    let ana = Machine::new(&fake, &ana_person, &team, "ana-mac");
+    ana.event("conv-ana", HookEvent::Start, 1);
+    assert!(ana.pending() >= 2, "the join and the session's start wait");
+    fake.refuse_once(
+        "join",
+        rules::Refusal::with_message(
+            rules::Code::NotAllowed,
+            "Only an owner adds a repository to this team.",
+        ),
+    );
+    ana.core().round().await.unwrap();
+    let repo = ana
+        .local
+        .with(|s, now| s.repository(ana.repo.as_str(), now))
+        .unwrap();
+    assert_eq!(repo.home, Home::Machine);
+    assert_eq!(ana.pending(), 0);
+    assert_eq!(fake.count("batch"), 0, "nothing went out after the join");
+    let views = local_core::local_routes::MachineFacts::repositories(ana.local.as_ref()).unwrap();
+    let refused = views[0].refused.as_ref().expect("the refusal is kept");
+    assert_eq!(
+        refused.message,
+        "Only an owner adds a repository to this team."
+    );
+    // The next round sends nothing for it.
+    ana.core().round().await.unwrap();
+    assert_eq!(fake.count("join"), 1);
 }

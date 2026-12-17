@@ -1,4 +1,29 @@
 {
+  "calendar_words": {
+    "months": [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec"
+    ],
+    "weekdays": [
+      "Mon",
+      "Tue",
+      "Wed",
+      "Thu",
+      "Fri",
+      "Sat",
+      "Sun"
+    ]
+  },
   "contract": "rondun",
   "definitions": {
     "AccountAnswer": {
@@ -446,6 +471,42 @@
       ],
       "type": "object"
     },
+    "CardAside": {
+      "description": "A card of the Sessions screen put aside: which card, what it is about, the mark of its\nsubject when it was put aside (`rules::attention::AsideSubject::mark`), and until when.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "card": {
+          "$ref": "#/$defs/SessionCardOrUnknown"
+        },
+        "mark": {
+          "type": "string"
+        },
+        "subject": {
+          "description": "The session's id, or the project's for a project's card.",
+          "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None`: until its subject changes."
+        }
+      },
+      "required": [
+        "card",
+        "subject",
+        "mark",
+        "at"
+      ],
+      "type": "object"
+    },
     "Change": {
       "description": "One outbox change: its id, the machine's number (newer events win), and what changed.",
       "oneOf": [
@@ -471,6 +532,17 @@
             "kind": {
               "const": "session_event",
               "type": "string"
+            },
+            "limit_resets_at": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "On a `turn_failed` for a usage limit: when the limit resets, when the tool said.\nOnly the time is sent, never the tool's words. Older servers ignore it."
             },
             "reason": {
               "anyOf": [
@@ -1198,6 +1270,32 @@
       ],
       "type": "object"
     },
+    "CloudAccess": {
+      "enum": [
+        "paid",
+        "trial",
+        "free",
+        "ended"
+      ],
+      "type": "string",
+      "x-labels": {
+        "ended": "Trial ended",
+        "free": "Free for now",
+        "paid": "Paid",
+        "trial": "Trial"
+      }
+    },
+    "CloudAccessOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CloudAccess"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "CloudEventsAnswer": {
       "description": "One answer per change: 202 when it is held until the session pairs.",
       "properties": {
@@ -1507,6 +1605,29 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "CloudView": {
+      "description": "Whether a person, or a team, may use the cloud, and until when the trial runs\n(`rules::people::cloud`, `rules::people::team_cloud`), read when the answer is made.\nScreens show `rules::people::trial_line` of it, with the answer's `server_time` as now.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/CloudAccessOrUnknown"
+        },
+        "trial_ends": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the trial ends: set for `trial` and `ended`, `None` for `paid` and `free`."
+        }
+      },
+      "required": [
+        "access"
+      ],
+      "type": "object"
+    },
     "ConfirmInput": {
       "description": "`sync_confirm`.",
       "properties": {
@@ -1546,6 +1667,30 @@
         "test_result"
       ],
       "type": "object"
+    },
+    "ConflictCopyAnswer": {
+      "enum": [
+        "use_copy",
+        "keep_file",
+        "keep_both"
+      ],
+      "type": "string",
+      "x-labels": {
+        "keep_both": "Keep both",
+        "keep_file": "Keep the file",
+        "use_copy": "Use the copy"
+      }
+    },
+    "ConflictCopyAnswerOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConflictCopyAnswer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "ConflictOf": {
       "description": "The file a conflict copy was meant for.",
@@ -1960,6 +2105,29 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "CopyAnswerView": {
+      "description": "One answer to the two versions of a file, and whether it may be given now.",
+      "properties": {
+        "allowed": {
+          "type": "boolean"
+        },
+        "answer": {
+          "$ref": "#/$defs/ConflictCopyAnswerOrUnknown"
+        },
+        "reason": {
+          "description": "Why not, in plain words.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "answer",
+        "allowed"
+      ],
+      "type": "object"
+    },
     "Counts": {
       "description": "The counts a screen shows. Clients never count a list they have only part of (plan 02,\n2.2 rule 3).",
       "properties": {
@@ -2293,6 +2461,17 @@
         },
         "error": {
           "$ref": "#/$defs/ErrorDetail"
+        },
+        "team_copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamCopy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a move refused because the target team has the repository already (`wrong_state`,\n`rules::moves::move_check`): the team's own repository, so the person can switch to it.\nA field of its own, not a `current`, because a client that doesn't know a `current`\ncan't read the body at all; one that doesn't know this field skips it."
         }
       },
       "required": [
@@ -4421,6 +4600,32 @@
       ],
       "type": "object"
     },
+    "JoinAllOutcome": {
+      "enum": [
+        "joining",
+        "moving",
+        "already_there",
+        "refused"
+      ],
+      "type": "string",
+      "x-labels": {
+        "already_there": "Already there",
+        "joining": "Joining",
+        "moving": "Moving",
+        "refused": "Not moved"
+      }
+    },
+    "JoinAllOutcomeOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/JoinAllOutcome"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "JoinAnswer": {
       "description": "The shared ids. A repeated upload gets the same answer.",
       "properties": {
@@ -4435,6 +4640,13 @@
         },
         "server_time": {
           "$ref": "#/$defs/Time"
+        },
+        "skipped": {
+          "description": "The sessions of the request the server did not take (see [`JoinSession`]); their\ncheckpoints are not sent. Older servers leave it out and take none.",
+          "items": {
+            "$ref": "#/$defs/SessionId"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -4447,6 +4659,10 @@
     "JoinItem": {
       "description": "One item the person ticked.",
       "properties": {
+        "done": {
+          "description": "The item is done (closed or gone) on this machine. The server makes a new item of work\nwithout a ticket as `closed`; an issue keeps what its tracker says. Older clients leave\nit out: open.",
+          "type": "boolean"
+        },
         "local_id": {
           "$ref": "#/$defs/ItemId"
         },
@@ -4485,8 +4701,19 @@
       "type": "object"
     },
     "JoinRequest": {
-      "description": "`POST /join`: the records the person chose, each with the id the machine made.",
+      "description": "`POST /join`: the records the person chose, each with the id the machine made.\n\nWhat it carries besides the open items is `rules::moves::join_carries` of the place and\n`history`: into the person's own workspace, everything (done items and past sessions); into\na team, the past only with `all`. The server refuses `bad_input` a join that carries what\nthat rule excludes, and `cloud_ended` when the team may not use the cloud.",
       "properties": {
+        "history": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveHistory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What teammates see of the past. Left out (older clients): `from_now`, and older clients\nsend no done item and no session."
+        },
         "items": {
           "items": {
             "$ref": "#/$defs/JoinItem"
@@ -4505,6 +4732,13 @@
         "root_key": {
           "description": "`github:<number>` or the cleaned remote address.",
           "type": "string"
+        },
+        "sessions": {
+          "description": "The heads of past sessions: closed ones, the newest first, at most\n`rules::moves::JOIN_MAX_SESSIONS`, each one `rules::moves::join_takes_session`. Their\nnewest checkpoint may upload afterwards (`rules::checkpoint::BeginSession::Closed` with\n`carried`).",
+          "items": {
+            "$ref": "#/$defs/JoinSession"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -4513,6 +4747,73 @@
         "root_key",
         "name",
         "items"
+      ],
+      "type": "object"
+    },
+    "JoinSession": {
+      "description": "The head of a past session, as a join carries it: enough for the server to know the session\n(its row in `sessions`, closed) so its newest checkpoint can upload, and so it shows in the\nhistory. Never its prompts or its conversation.\n\nThe server makes the session's row with this id (the machine's, as the batch uses it), the\njoining machine and the caller as its person, and marks the row as carried by a join. A\nsession this machine's join carried already into this repository counts as taken again, so\na retry gets the same answer. Any other session it knows already with this id, or one\n`join_takes_session` refuses by the server's clock, is not taken and is listed in\n`JoinAnswer::skipped`.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/Agent"
+        },
+        "attended": {
+          "type": "boolean"
+        },
+        "ended_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "external_id": {
+          "description": "The tool's own id of the conversation.",
+          "type": "string"
+        },
+        "generation": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "last_event_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "last_event_seq": {
+          "description": "The machine's number of its last event: later events with a lower number are ignored.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "plan_path": {
+          "description": "The project file its plan was saved to, as a path in the repository's project. The\nserver ties it to the session (`session_plans`) when the file is there; otherwise it is\nignored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState",
+          "description": "A closed state: `ended`, `taken_over` or `revoked`. An open one is refused `bad_input`."
+        },
+        "title": {
+          "description": "The title it showed (the first prompt's, cut by `rules::item::check_title`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "agent",
+        "external_id",
+        "generation",
+        "attended",
+        "state",
+        "started_at",
+        "last_event_at",
+        "last_event_seq",
+        "ended_at"
       ],
       "type": "object"
     },
@@ -4612,6 +4913,97 @@
       ],
       "type": "object"
     },
+    "LocalAsides": {
+      "description": "The answer of `local_card_aside` and `local_card_back`: every card put aside, as stored.",
+      "properties": {
+        "asides": {
+          "items": {
+            "$ref": "#/$defs/CardAside"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "asides"
+      ],
+      "type": "object"
+    },
+    "LocalCardAside": {
+      "description": "`POST /v0/local/cards/aside`: puts a card aside, or puts it aside again with a new mark.\nOnly a card with `rules::attention::Card::aside_word` may be put aside.",
+      "properties": {
+        "card": {
+          "$ref": "#/$defs/SessionCard"
+        },
+        "mark": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "card",
+        "subject",
+        "mark"
+      ],
+      "type": "object"
+    },
+    "LocalCardBack": {
+      "description": "`POST /v0/local/cards/back`: brings a card put aside back into the list.",
+      "properties": {
+        "card": {
+          "$ref": "#/$defs/SessionCard"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "card",
+        "subject"
+      ],
+      "type": "object"
+    },
+    "LocalCopyView": {
+      "description": "An open conflict copy, as this machine sees it: the file it was meant for, whether this\nmachine made it, and the answers to the two versions (`rules::project_file::copy_answers`).",
+      "properties": {
+        "answers": {
+          "description": "Every answer, in the order drawn, each allowed or not.",
+          "items": {
+            "$ref": "#/$defs/CopyAnswerView"
+          },
+          "type": "array"
+        },
+        "made_here": {
+          "description": "This machine made the copy: its save came second, and the copy holds what it wrote.\n`false` when another machine made it, or when this machine can't tell.",
+          "type": "boolean"
+        },
+        "original": {
+          "$ref": "#/$defs/ProjectFileId",
+          "description": "The file the copy was meant for."
+        }
+      },
+      "required": [
+        "original",
+        "made_here",
+        "answers"
+      ],
+      "type": "object"
+    },
     "LocalFileContentAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
@@ -4676,6 +5068,18 @@
       },
       "required": [
         "target_project"
+      ],
+      "type": "object"
+    },
+    "LocalFileResolve": {
+      "description": "`POST …/files/{copy}/resolve` on the socket: a person's answer to the two versions of a file,\non its conflict copy. The core asks the team server, with the version of the file it has on\ndisk, and puts the answer in the folder; the answer is the file that stays (for keep both,\nthe copy, now a file of its own). A `stale` or `wrong_state` refusal changes nothing here.",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/ConflictCopyAnswer"
+        }
+      },
+      "required": [
+        "answer"
       ],
       "type": "object"
     },
@@ -4779,6 +5183,17 @@
             "null"
           ]
         },
+        "copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalCopyView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an open conflict copy: its file, who made it, and the answers a person may give."
+        },
         "held": {
           "anyOf": [
             {
@@ -4868,6 +5283,17 @@
             "null"
           ]
         },
+        "copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalCopyView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For an open conflict copy: its file, who made it, and the answers a person may give."
+        },
         "held": {
           "anyOf": [
             {
@@ -4948,6 +5374,101 @@
       ],
       "type": "object"
     },
+    "LocalJoinAll": {
+      "additionalProperties": false,
+      "description": "`POST /v0/local/repositories/join-all`: send many repositories of this machine to one\nplace at once, the one list the person ticked. Each repository on this machine joins the\nplace; each in the person's own workspace moves to it (when the place is a team). The answer\nsays at once what was started for each ([`LocalJoinResult`]); the joins and moves go on in\nthe background.",
+      "properties": {
+        "history": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveHistory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For a team: what teammates see of the past. Ignored for the person's own workspace,\nwhich always takes everything (`rules::moves::join_carries`)."
+        },
+        "repositories": {
+          "items": {
+            "$ref": "#/$defs/RepositoryId"
+          },
+          "type": "array"
+        },
+        "share_projects": {
+          "default": false,
+          "description": "Share each repository's project with it (as `LocalRepositoryJoin::share_project`). A\nproject shared with a team takes all its repositories along: every one of them must be\nin the list.",
+          "type": "boolean"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId",
+          "description": "The place: the person's own workspace or a team, by its id (`MeAnswer::teams`)."
+        }
+      },
+      "required": [
+        "team",
+        "repositories"
+      ],
+      "type": "object"
+    },
+    "LocalJoinAllAnswer": {
+      "description": "What was started for each repository, in the order asked.",
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/LocalJoinResult"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "results"
+      ],
+      "type": "object"
+    },
+    "LocalJoinResult": {
+      "description": "One repository of [`LocalJoinAll`].",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/JoinAllOutcomeOrUnknown"
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For `refused`: the code and its words."
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "team_copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamCopy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For `refused` because the team has it already: the team's own repository."
+        }
+      },
+      "required": [
+        "repository",
+        "outcome"
+      ],
+      "type": "object"
+    },
     "LocalLedger": {
       "properties": {
         "loops": {
@@ -4978,6 +5499,89 @@
         "server_time",
         "weeks",
         "loops"
+      ],
+      "type": "object"
+    },
+    "LocalPlanView": {
+      "description": "One plan this machine has: a Markdown project file under a `plans/` folder, or the file a\nsession's plan was saved to. The desktop app's Plans screen lists them.",
+      "properties": {
+        "agents": {
+          "default": [],
+          "description": "Every tool whose session wrote or carried the plan, the first one first.",
+          "items": {
+            "$ref": "#/$defs/AgentOrUnknown"
+          },
+          "type": "array"
+        },
+        "approved": {
+          "description": "`Some(true)`: the person approved it in its tool. `Some(false)`: refused.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "changed_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectRef"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session that works on it now, or did last."
+        },
+        "summary": {
+          "$ref": "#/$defs/PlanSummary",
+          "description": "The steps' counts; all zero for a plan with no list of steps."
+        },
+        "title": {
+          "description": "What the list shows: `rules::project_file::plan_title`.",
+          "type": "string"
+        },
+        "visibility": {
+          "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
+        }
+      },
+      "required": [
+        "project",
+        "file",
+        "path",
+        "title",
+        "visibility",
+        "summary",
+        "changed_at"
+      ],
+      "type": "object"
+    },
+    "LocalPlans": {
+      "description": "`GET /v0/local/plans`, the plan changed last first.",
+      "properties": {
+        "plans": {
+          "items": {
+            "$ref": "#/$defs/LocalPlanView"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "plans"
       ],
       "type": "object"
     },
@@ -5068,6 +5672,17 @@
             "$ref": "#/$defs/ProjectRepositoryDetail"
           },
           "type": "array"
+        },
+        "share_refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the team refused the project's last share, while it is on this machine only again.\nKept until the next share."
         },
         "share_to": {
           "anyOf": [
@@ -5192,6 +5807,17 @@
         "server_time": {
           "$ref": "#/$defs/Time"
         },
+        "share_refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the team refused the project's last share, while it is on this machine only again.\nKept until the next share."
+        },
         "share_to": {
           "anyOf": [
             {
@@ -5297,6 +5923,17 @@
           "description": "True when the folder has `.git`; false when it is a plain non-git folder.",
           "type": "boolean"
         },
+        "moving_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "While a move of it to another team waits for the server (its move row is `pending`):\nthat team. Screens show `rules::moves::moving_line`."
+        },
         "project": {
           "anyOf": [
             {
@@ -5307,6 +5944,17 @@
             }
           ],
           "description": "The project paired with this folder, if any."
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the team refused this repository's last join, or its project's last share, while it\nis on this machine only again. Kept until the next join or share. Also why its last\nmove was refused, while it is still in the workspace."
         },
         "remote": {
           "description": "Cleaned git remote or GitHub slug (`None` for plain folders or local-only git repos).",
@@ -5328,6 +5976,17 @@
             }
           ],
           "description": "The team it belongs to, when its home is `team` or `joining`."
+        },
+        "team_copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamCopy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "One of the person's teams has this repository, and the person has not answered the card\n`rules::attention::Card::TeamHasIt` yet: that team's copy (the first by team name)."
         }
       },
       "required": [
@@ -5401,6 +6060,17 @@
           "description": "True when the folder has `.git`; false when it is a plain non-git folder.",
           "type": "boolean"
         },
+        "moving_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "While a move of it to another team waits for the server (its move row is `pending`):\nthat team. Screens show `rules::moves::moving_line`."
+        },
         "project": {
           "anyOf": [
             {
@@ -5411,6 +6081,17 @@
             }
           ],
           "description": "The project paired with this folder, if any."
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the team refused this repository's last join, or its project's last share, while it\nis on this machine only again. Kept until the next join or share. Also why its last\nmove was refused, while it is still in the workspace."
         },
         "remote": {
           "description": "Cleaned git remote or GitHub slug (`None` for plain folders or local-only git repos).",
@@ -5435,6 +6116,17 @@
             }
           ],
           "description": "The team it belongs to, when its home is `team` or `joining`."
+        },
+        "team_copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamCopy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "One of the person's teams has this repository, and the person has not answered the card\n`rules::attention::Card::TeamHasIt` yet: that team's copy (the first by team name)."
         }
       },
       "required": [
@@ -5457,6 +6149,51 @@
       },
       "required": [
         "team"
+      ],
+      "type": "object"
+    },
+    "LocalReviewStart": {
+      "additionalProperties": false,
+      "description": "Ask another provider to review a session's work (`local_review_start`). The core saves a\ncheckpoint of the session, writes the brief and a start script under `.rondun/review/`, and\nstarts no takeover: the session keeps its claim.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "with": {
+          "$ref": "#/$defs/Agent",
+          "description": "The provider that reviews; `rules::attention::reviewers` says which may."
+        }
+      },
+      "required": [
+        "session",
+        "with"
+      ],
+      "type": "object"
+    },
+    "LocalReviewStarted": {
+      "description": "The review is ready to start: run `command` in `folder`.",
+      "properties": {
+        "command": {
+          "description": "The command a terminal runs: `sh <script>`.",
+          "type": "string"
+        },
+        "file": {
+          "description": "The project file the reviewer is asked to write, `reviews/<date>-<name>.md`.",
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "script": {
+          "description": "The start script, `<folder>/.rondun/review/start.sh`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "script",
+        "folder",
+        "command",
+        "file"
       ],
       "type": "object"
     },
@@ -5531,6 +6268,25 @@
           },
           "type": "array"
         },
+        "changed": {
+          "default": [],
+          "description": "The repository files the session changed: the ones it edited, newest first, then the\nothers its newest checkpoint holds, by path. Missing from older cores: read as none.",
+          "items": {
+            "$ref": "#/$defs/SessionChangedFile"
+          },
+          "type": "array"
+        },
+        "counted_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the checkpoint the line counts come from was saved; `None` without one."
+        },
         "server_time": {
           "$ref": "#/$defs/Time"
         },
@@ -5554,6 +6310,14 @@
     "LocalSessionsSummary": {
       "description": "`GET /v0/local/sessions/summary`.",
       "properties": {
+        "asides": {
+          "default": [],
+          "description": "The cards of the Sessions screen put aside on this machine. Whether each is still aside\nis `rules::attention::still_aside`, decided by the reader from the card's subject now.",
+          "items": {
+            "$ref": "#/$defs/CardAside"
+          },
+          "type": "array"
+        },
         "server_time": {
           "$ref": "#/$defs/Time"
         },
@@ -5585,6 +6349,41 @@
       "required": [
         "server_time",
         "stops"
+      ],
+      "type": "object"
+    },
+    "LocalTeamCopyAnswer": {
+      "additionalProperties": false,
+      "description": "`POST /v0/local/repositories/{repository}/team-copy`: the person's answer to the card\n`rules::attention::Card::TeamHasIt`. `team` joins the team's copy (`team` names the team,\none of the teams that have it; the repository joins it as a join from this machine would,\nwith the history choice of `history`); `machine` keeps it on this machine only. Either way\nthe card is not asked again for this repository. The answer is the repository now.",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/TeamCopyAnswer"
+        },
+        "history": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveHistory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "answer"
       ],
       "type": "object"
     },
@@ -5779,6 +6578,17 @@
         "continue_with": {
           "$ref": "#/$defs/ContinueWithOrUnknown"
         },
+        "new_repositories": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NewRepositoriesOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where new repositories go once signed in (`rules::moves::new_repository_step`). `None`\nfrom a core that doesn't keep it yet: read it as the default, `cloud`."
+        },
         "pilot_phase": {
           "$ref": "#/$defs/PilotPhaseOrUnknown"
         },
@@ -5808,6 +6618,17 @@
       "properties": {
         "continue_with": {
           "$ref": "#/$defs/ContinueWith"
+        },
+        "new_repositories": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NewRepositories"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Left out: unchanged."
         },
         "seen_version": {
           "format": "int64",
@@ -5943,6 +6764,17 @@
     "MeAnswer": {
       "description": "`GET /v0/me`: who is signed in and their teams, for the web app's cookie or a machine token\n(`join` by team name reads it). 401 when signed out.",
       "properties": {
+        "cloud": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person's own cloud (`rules::people::cloud`). `None` from an older server."
+        },
         "person": {
           "$ref": "#/$defs/PersonRef"
         },
@@ -6535,6 +7367,103 @@
       ],
       "type": "object"
     },
+    "MoveAnswer": {
+      "description": "The repositories and projects in their new team. Their ids do not change.",
+      "properties": {
+        "projects": {
+          "description": "The projects that moved with them, with the names they have now.",
+          "items": {
+            "$ref": "#/$defs/ProjectRef"
+          },
+          "type": "array"
+        },
+        "repositories": {
+          "description": "Each moved repository, with `team` set to the new team.",
+          "items": {
+            "$ref": "#/$defs/RepositoryRef"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId",
+          "description": "The team they are in now."
+        }
+      },
+      "required": [
+        "server_time",
+        "team",
+        "repositories",
+        "projects"
+      ],
+      "type": "object"
+    },
+    "MoveHistory": {
+      "enum": [
+        "from_now",
+        "all"
+      ],
+      "type": "string",
+      "x-labels": {
+        "all": "Past sessions too",
+        "from_now": "Only from now on"
+      }
+    },
+    "MoveRequest": {
+      "description": "`PUT /v0/teams/{team}/moves/{move}`: move repositories, with their projects, from the\nperson's own workspace (the path's `{team}`) to a team they are in. `{move}` is the\ncaller's id: the same id again gets the same answer, even after the move (the server keeps\nthe move's row and answers from it before any check); the same id with another body is\n`id_reused`.\n\nThe server checks `rules::moves::move_check` under the locks of both teams, in one\ntransaction: it moves each repository (`UPDATE repositories SET team_id = <to> WHERE id = ?\nAND team_id = <from>`), each project of them with its files, stamps what was closed when\n`history` is `from_now` (`rules::moves::stamped_at_move`), and appends to both feeds. Every\nrepository of every project of the move must be listed. Nothing moves unless all do.",
+      "properties": {
+        "history": {
+          "$ref": "#/$defs/MoveHistory"
+        },
+        "project_names": {
+          "description": "New names for projects whose name the target has already (else `name_taken`).",
+          "items": {
+            "$ref": "#/$defs/ProjectName"
+          },
+          "type": "array"
+        },
+        "repositories": {
+          "description": "The repositories, by their ids in the workspace.",
+          "items": {
+            "$ref": "#/$defs/RepositoryId"
+          },
+          "type": "array"
+        },
+        "to_team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "to_team",
+        "repositories",
+        "history"
+      ],
+      "type": "object"
+    },
+    "NewRepositories": {
+      "enum": [
+        "cloud",
+        "machine"
+      ],
+      "type": "string",
+      "x-labels": {
+        "cloud": "My workspace in the cloud",
+        "machine": "This machine only"
+      }
+    },
+    "NewRepositoriesOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NewRepositories"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "NoteCounts": {
       "description": "The counts of the notes screen.",
       "properties": {
@@ -7088,6 +8017,59 @@
     "PlacesInput": {
       "additionalProperties": false,
       "description": "`sync_places`: no input.",
+      "type": "object"
+    },
+    "PlanApproval": {
+      "enum": [
+        "approved",
+        "not_approved"
+      ],
+      "type": "string",
+      "x-labels": {
+        "approved": "Approved",
+        "not_approved": "Not approved yet"
+      }
+    },
+    "PlanApprovalOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PlanApproval"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "PlanProgress": {
+      "description": "A session's plan in short: its steps done and all of them (dropped ones aside), and whether\nthe person approved it in its tool.",
+      "properties": {
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanApprovalOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None` when the plan says neither (`rules::project_file::plan_approval`)."
+        },
+        "done": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "total"
+      ],
       "type": "object"
     },
     "PlanStepView": {
@@ -7993,6 +8975,22 @@
       "description": "A project's id (a UUID, made by whoever proposes the project).",
       "type": "string"
     },
+    "ProjectName": {
+      "description": "A project of a move and the name it takes in the target team.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "project",
+        "name"
+      ],
+      "type": "object"
+    },
     "ProjectPut": {
       "description": "`PUT …/projects/{project}`: make a project with the id the caller made.",
       "properties": {
@@ -8047,6 +9045,17 @@
         },
         "name": {
           "type": "string"
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the team refused this repository's last join, while it is on this machine only\nagain."
         },
         "remote": {
           "type": [
@@ -8319,6 +9328,7 @@
         "not_allowed",
         "not_member",
         "signed_out",
+        "cloud_ended",
         "not_found",
         "bad_input",
         "update_required",
@@ -8331,6 +9341,7 @@
       "x-labels": {
         "already_answered": "This question was already answered.",
         "bad_input": "This request isn't valid.",
+        "cloud_ended": "Your cloud trial ended. Your work stays on this machine.",
         "expired": "This ran out.",
         "id_reused": "This id was used before with other content.",
         "internal": "Something failed on the server. Try again.",
@@ -8616,6 +9627,35 @@
       ],
       "type": "object"
     },
+    "RemoteProjectAttachInput": {
+      "additionalProperties": false,
+      "description": "`sync_project_attach`: the team server's `repository_project_set` with no `seen`, so it\nattaches a repository that has no project and never moves one\n(`rules::project::set_repository_project`).",
+      "properties": {
+        "name": {
+          "description": "The new project's name. Leave out for a project the team has.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId",
+          "description": "A project of the team from sync_projects, or a new id (a UUID) for a new project."
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "team",
+        "repository",
+        "project"
+      ],
+      "type": "object"
+    },
     "ReportRow": {
       "properties": {
         "counts": {
@@ -8733,6 +9773,17 @@
         },
         "name": {
           "type": "string"
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team it is in now, on the server's answers (the board, the settings, the notes, the\nteams of `me`). A machine that reads another team here than the one it keeps for the\nrepository learns that the repository moved (by a move from another of the person's\nmachines, or the browser): it settles its own pending move as accepted, or takes\n`repository::HomeMove::Rehome` to that team. `None` from an older server, and for a\nrepository on this machine only."
         }
       },
       "required": [
@@ -8859,6 +9910,80 @@
       },
       "required": [
         "session"
+      ],
+      "type": "object"
+    },
+    "SessionCard": {
+      "enum": [
+        "stopped",
+        "take_over",
+        "plan_to_approve",
+        "two_versions",
+        "share_offer",
+        "your_turn",
+        "team_has_it"
+      ],
+      "type": "string",
+      "x-labels": {
+        "plan_to_approve": "Plan to approve",
+        "share_offer": "Share with the team?",
+        "stopped": "Stopped",
+        "take_over": "Can be taken over",
+        "team_has_it": "One of your teams has this repository",
+        "two_versions": "Two versions",
+        "your_turn": "Your turn"
+      }
+    },
+    "SessionCardOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionCard"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "SessionChangedFile": {
+      "description": "One repository file a session changed: one its hooks saw it edit, or one its newest\ncheckpoint holds as changed and not committed.",
+      "properties": {
+        "added": {
+          "description": "Lines added, against the commit the newest checkpoint started from. `None` when that\ncheckpoint doesn't list the file, for a binary file, and with no checkpoint (no git, or\nnot a repository).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the session last edited it; `None` when only the checkpoint lists it."
+        },
+        "path": {
+          "description": "A repository path with `/`.",
+          "type": "string"
+        },
+        "removed": {
+          "description": "Lines removed; `None` as for `added`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
       ],
       "type": "object"
     },
@@ -8997,6 +10122,17 @@
         "last_event_at": {
           "$ref": "#/$defs/Time"
         },
+        "limit_resets_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a session stopped at a usage limit: when the limit resets, when the tool said\n(`rules::stop::reset_at`). Cleared when the session works again. Missing from older\nservers and cores: read as not known."
+        },
         "machine": {
           "$ref": "#/$defs/MachineRef"
         },
@@ -9021,6 +10157,17 @@
             }
           ],
           "description": "`None` for an unattended session (release 3)."
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's plan in short, when it has one. Missing from older servers and cores:\nread as none."
         },
         "share": {
           "$ref": "#/$defs/ShareStatusOrUnknown"
@@ -9098,6 +10245,17 @@
         "last_event_at": {
           "$ref": "#/$defs/Time"
         },
+        "limit_resets_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a session stopped at a usage limit: when the limit resets, when the tool said\n(`rules::stop::reset_at`). Cleared when the session works again. Missing from older\nservers and cores: read as not known."
+        },
         "machine": {
           "$ref": "#/$defs/MachineRef"
         },
@@ -9122,6 +10280,17 @@
             }
           ],
           "description": "`None` for an unattended session (release 3)."
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's plan in short, when it has one. Missing from older servers and cores:\nread as none."
         },
         "server_time": {
           "$ref": "#/$defs/Time"
@@ -9173,10 +10342,10 @@
       "type": "string",
       "x-labels": {
         "ended": "Ended",
-        "quiet": "No news",
+        "quiet": "Quiet",
         "stopped": "Stopped",
         "taken_over": "Continued elsewhere",
-        "waiting": "Waiting for you",
+        "waiting": "Your turn",
         "working": "Working"
       }
     },
@@ -10606,6 +11775,78 @@
       ],
       "type": "object"
     },
+    "TeamCopiesAnswer": {
+      "description": "Every team of the caller (never a personal workspace, the caller's own or another's) that\nhas a repository with one of the keys, by team name, then key. Nothing for a key no team\nhas. Only teams the caller is a member of now are looked at.",
+      "properties": {
+        "copies": {
+          "items": {
+            "$ref": "#/$defs/TeamCopy"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "copies"
+      ],
+      "type": "object"
+    },
+    "TeamCopiesRequest": {
+      "description": "`POST /v0/me/team-copies`: which teams of the caller already have repositories with these\naddresses. A read, sent as a POST because addresses are text that a query string would have\nto escape, and a machine asks for all its new repositories at once. At most 100 keys.",
+      "properties": {
+        "root_keys": {
+          "description": "Root keys, as a join sends them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "root_keys"
+      ],
+      "type": "object"
+    },
+    "TeamCopy": {
+      "description": "A team of the person that already has a repository with a given address (root key): the\nteam's own repository. Answered by `team_copies`, carried by a move refused because the\ntarget has the repository, and shown by the card `rules::attention::Card::TeamHasIt`.",
+      "properties": {
+        "repository": {
+          "$ref": "#/$defs/RepositoryRef",
+          "description": "The team's repository: its id there, its name, `home: team` and `team`."
+        },
+        "root_key": {
+          "description": "The address it was found by (`github:<number>` or the cleaned remote address).",
+          "type": "string"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        },
+        "team_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "team",
+        "team_name",
+        "repository",
+        "root_key"
+      ],
+      "type": "object"
+    },
+    "TeamCopyAnswer": {
+      "enum": [
+        "team",
+        "machine"
+      ],
+      "type": "string",
+      "x-labels": {
+        "machine": "Keep on this machine",
+        "team": "Work on it in the team"
+      }
+    },
     "TeamCreate": {
       "description": "`PUT /v0/teams/{team}`, in the browser: make a team, with its id made by the browser. The\nperson becomes its owner. The same id and name again answer the same.",
       "properties": {
@@ -10681,6 +11922,17 @@
     "TeamView": {
       "description": "A team the reader belongs to, with the reader's role and the team's repositories.",
       "properties": {
+        "cloud": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team's cloud: the best of its owners' (`rules::people::team_cloud`). Clients use it\nto say why nothing is sent, and to turn off a move to a team that may not use the cloud.\n`None` from an older server."
+        },
         "id": {
           "$ref": "#/$defs/TeamId"
         },
@@ -10713,6 +11965,17 @@
     "TeamViewAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
+        "cloud": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team's cloud: the best of its owners' (`rules::people::team_cloud`). Clients use it\nto say why nothing is sent, and to turn off a move to a team that may not use the cloud.\n`None` from an older server."
+        },
         "id": {
           "$ref": "#/$defs/TeamId"
         },
@@ -11083,6 +12346,28 @@
         {
           "label": "Its maker left the team",
           "word": "lapsed"
+        }
+      ]
+    },
+    {
+      "list": "cloud_access",
+      "type": "CloudAccess",
+      "words": [
+        {
+          "label": "Paid",
+          "word": "paid"
+        },
+        {
+          "label": "Trial",
+          "word": "trial"
+        },
+        {
+          "label": "Free for now",
+          "word": "free"
+        },
+        {
+          "label": "Trial ended",
+          "word": "ended"
         }
       ]
     },
@@ -11537,7 +12822,7 @@
           "word": "working"
         },
         {
-          "label": "Waiting for you",
+          "label": "Your turn",
           "word": "waiting"
         },
         {
@@ -11545,7 +12830,7 @@
           "word": "stopped"
         },
         {
-          "label": "No news",
+          "label": "Quiet",
           "word": "quiet"
         },
         {
@@ -11555,6 +12840,158 @@
         {
           "label": "Ended",
           "word": "ended"
+        }
+      ]
+    },
+    {
+      "list": "session_group",
+      "type": "SessionGroup",
+      "words": [
+        {
+          "label": "Needs you",
+          "word": "needs_you"
+        },
+        {
+          "label": "Your turn",
+          "word": "your_turn"
+        },
+        {
+          "label": "Working",
+          "word": "working"
+        },
+        {
+          "label": "Their turn",
+          "word": "their_turn"
+        },
+        {
+          "label": "Quiet",
+          "word": "quiet"
+        }
+      ]
+    },
+    {
+      "list": "session_card",
+      "type": "SessionCard",
+      "words": [
+        {
+          "label": "Stopped",
+          "word": "stopped"
+        },
+        {
+          "label": "Can be taken over",
+          "word": "take_over"
+        },
+        {
+          "label": "Plan to approve",
+          "word": "plan_to_approve"
+        },
+        {
+          "label": "Two versions",
+          "word": "two_versions"
+        },
+        {
+          "label": "Share with the team?",
+          "word": "share_offer"
+        },
+        {
+          "label": "Your turn",
+          "word": "your_turn"
+        },
+        {
+          "label": "One of your teams has this repository",
+          "word": "team_has_it"
+        }
+      ]
+    },
+    {
+      "list": "session_dot",
+      "type": "SessionDot",
+      "words": [
+        {
+          "label": "Stopped",
+          "word": "stopped"
+        },
+        {
+          "label": "Needs an answer",
+          "word": "needs_answer"
+        },
+        {
+          "label": "Your turn",
+          "word": "your_turn"
+        },
+        {
+          "label": "Working",
+          "word": "working"
+        },
+        {
+          "label": "Quiet",
+          "word": "quiet"
+        }
+      ]
+    },
+    {
+      "list": "others_session_word",
+      "type": "OthersSessionWord",
+      "words": [
+        {
+          "label": "Waiting for its person",
+          "word": "waiting"
+        },
+        {
+          "label": "Stopped: paused by its person",
+          "word": "paused_by_person"
+        }
+      ]
+    },
+    {
+      "list": "aside_word",
+      "type": "AsideWord",
+      "words": [
+        {
+          "label": "Not now",
+          "word": "not_now"
+        },
+        {
+          "label": "Leave it",
+          "word": "leave_it"
+        },
+        {
+          "label": "Clear",
+          "word": "clear"
+        },
+        {
+          "label": "Wait until",
+          "word": "wait_until"
+        },
+        {
+          "label": "Show",
+          "word": "show"
+        },
+        {
+          "label": "Hide",
+          "word": "hide"
+        },
+        {
+          "label": "Bring back",
+          "word": "bring_back"
+        },
+        {
+          "label": "Undo",
+          "word": "undo"
+        }
+      ]
+    },
+    {
+      "list": "team_copy_answer",
+      "type": "TeamCopyAnswer",
+      "words": [
+        {
+          "label": "Work on it in the team",
+          "word": "team"
+        },
+        {
+          "label": "Keep on this machine",
+          "word": "machine"
         }
       ]
     },
@@ -11711,6 +13148,78 @@
         {
           "label": "Continue",
           "word": "continue"
+        }
+      ]
+    },
+    {
+      "list": "new_repositories",
+      "type": "NewRepositories",
+      "words": [
+        {
+          "label": "My workspace in the cloud",
+          "word": "cloud"
+        },
+        {
+          "label": "This machine only",
+          "word": "machine"
+        }
+      ]
+    },
+    {
+      "list": "move_history",
+      "type": "MoveHistory",
+      "words": [
+        {
+          "label": "Only from now on",
+          "word": "from_now"
+        },
+        {
+          "label": "Past sessions too",
+          "word": "all"
+        }
+      ]
+    },
+    {
+      "list": "past_kind",
+      "type": "PastKind",
+      "words": [
+        {
+          "label": "Session",
+          "word": "session"
+        },
+        {
+          "label": "Work item",
+          "word": "local_item"
+        },
+        {
+          "label": "Message",
+          "word": "message"
+        },
+        {
+          "label": "Note",
+          "word": "note"
+        }
+      ]
+    },
+    {
+      "list": "join_all_outcome",
+      "type": "JoinAllOutcome",
+      "words": [
+        {
+          "label": "Joining",
+          "word": "joining"
+        },
+        {
+          "label": "Moving",
+          "word": "moving"
+        },
+        {
+          "label": "Already there",
+          "word": "already_there"
+        },
+        {
+          "label": "Not moved",
+          "word": "refused"
         }
       ]
     },
@@ -12641,6 +14150,10 @@
           "word": "signed_out"
         },
         {
+          "label": "Your cloud trial ended. Your work stays on this machine.",
+          "word": "cloud_ended"
+        },
+        {
           "label": "Not found.",
           "word": "not_found"
         },
@@ -12971,6 +14484,24 @@
       ]
     },
     {
+      "list": "conflict_copy_answer",
+      "type": "ConflictCopyAnswer",
+      "words": [
+        {
+          "label": "Use the copy",
+          "word": "use_copy"
+        },
+        {
+          "label": "Keep the file",
+          "word": "keep_file"
+        },
+        {
+          "label": "Keep both",
+          "word": "keep_both"
+        }
+      ]
+    },
+    {
       "list": "session_plan_step",
       "type": "SessionPlanStep",
       "words": [
@@ -12989,6 +14520,20 @@
         {
           "label": "Dropped",
           "word": "dropped"
+        }
+      ]
+    },
+    {
+      "list": "plan_approval",
+      "type": "PlanApproval",
+      "words": [
+        {
+          "label": "Approved",
+          "word": "approved"
+        },
+        {
+          "label": "Not approved yet",
+          "word": "not_approved"
         }
       ]
     },
@@ -13064,7 +14609,7 @@
   "remote_tools": [
     {
       "answer": "MeAnswer",
-      "description": "Your teams and their repositories: the team and repository ids the other tools take.",
+      "description": "Your teams and their repositories: the team and repository ids the other tools take. Then sync_projects shows which project holds each repository's plans and documents.",
       "input": "PlacesInput",
       "name": "sync_places"
     },
@@ -13094,13 +14639,19 @@
     },
     {
       "answer": "ProjectsAnswer",
-      "description": "The team's projects: plans, documents and scripts kept outside git, and the repositories in each.",
+      "description": "The team's projects: plans, documents and scripts kept outside git, and the repositories in each. Save a plan or document with sync_file_write in the project that lists the repository you work in; if none does, put it in one with sync_project_attach.",
       "input": "ProjectsInput",
       "name": "sync_projects"
     },
     {
+      "answer": "RepositoryProjectAnswer",
+      "description": "Put the repository you work in into a project, when sync_projects shows no project that lists it: one the team has, by its id, or a new one, with an id you make (a UUID) and a name. Send the same id again to retry. A repository that already has a project keeps it, and the answer is that project: only a person moves a repository to another project.",
+      "input": "RemoteProjectAttachInput",
+      "name": "sync_project_attach"
+    },
+    {
       "answer": "ProjectFilesAnswer",
-      "description": "List one project's files. Paths under personal/ are only yours.",
+      "description": "List one project's files. Paths under personal/ are only yours. Save a plan or document with sync_file_write.",
       "input": "RemoteFilesListInput",
       "name": "sync_files_list"
     },
@@ -13112,7 +14663,7 @@
     },
     {
       "answer": "ProjectFileWrittenAnswer",
-      "description": "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Save plans as personal/plans/<name>.md.",
+      "description": "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.",
       "input": "RemoteFileWriteInput",
       "name": "sync_file_write"
     },
@@ -13515,6 +15066,22 @@
       "request": "TeamCreate"
     },
     {
+      "answer": "MoveAnswer",
+      "caller": "both",
+      "method": "PUT",
+      "name": "move",
+      "path": "/v0/teams/{team}/moves/{move}",
+      "request": "MoveRequest"
+    },
+    {
+      "answer": "TeamCopiesAnswer",
+      "caller": "machine",
+      "method": "POST",
+      "name": "team_copies",
+      "path": "/v0/me/team-copies",
+      "request": "TeamCopiesRequest"
+    },
+    {
       "answer": "MembersAnswer",
       "caller": "browser",
       "method": "GET",
@@ -13633,6 +15200,22 @@
       "name": "local_repository_leave",
       "path": "/v0/local/repositories/{repository}/leave",
       "request": null
+    },
+    {
+      "answer": "LocalJoinAllAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_repositories_join_all",
+      "path": "/v0/local/repositories/join-all",
+      "request": "LocalJoinAll"
+    },
+    {
+      "answer": "LocalRepositoryAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_repository_team_copy",
+      "path": "/v0/local/repositories/{repository}/team-copy",
+      "request": "LocalTeamCopyAnswer"
     },
     {
       "answer": "TeamViewAnswer",
@@ -13763,11 +15346,43 @@
       "request": "ContinueStart"
     },
     {
+      "answer": "LocalReviewStarted",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_review_start",
+      "path": "/v0/local/review/start",
+      "request": "LocalReviewStart"
+    },
+    {
       "answer": "LocalSessionsSummary",
       "caller": "local",
       "method": "GET",
       "name": "local_sessions_summary",
       "path": "/v0/local/sessions/summary",
+      "request": null
+    },
+    {
+      "answer": "LocalAsides",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_card_aside",
+      "path": "/v0/local/cards/aside",
+      "request": "LocalCardAside"
+    },
+    {
+      "answer": "LocalAsides",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_card_back",
+      "path": "/v0/local/cards/back",
+      "request": "LocalCardBack"
+    },
+    {
+      "answer": "LocalPlans",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_plans",
+      "path": "/v0/local/plans",
       "request": null
     },
     {
@@ -14003,6 +15618,14 @@
       "request": "LocalFileRestore"
     },
     {
+      "answer": "LocalFileViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_file_resolve",
+      "path": "/v0/local/projects/{project}/files/{file}/resolve",
+      "request": "LocalFileResolve"
+    },
+    {
       "answer": "LocalProjectViewAnswer",
       "caller": "local",
       "method": "POST",
@@ -14077,6 +15700,14 @@
   ],
   "screen_lists": [
     "session_word",
+    "session_group",
+    "session_card",
+    "session_dot",
+    "others_session_word",
+    "aside_word",
+    "team_copy_answer",
+    "plan_approval",
+    "conflict_copy_answer",
     "fence_support",
     "fence_refusal",
     "stop_kind",
@@ -14085,6 +15716,10 @@
     "team_features",
     "share_counts",
     "pilot_phase",
+    "new_repositories",
+    "move_history",
+    "join_all_outcome",
+    "cloud_access",
     "item_status",
     "claim_status",
     "share_status",
@@ -14098,6 +15733,103 @@
     "project_file_held",
     "shortcut_status",
     "project_folder"
+  ],
+  "templates": [
+    {
+      "doc": "stop::limit_reset_line, once the reset time has passed",
+      "name": "limit_has_reset",
+      "text": "The limit has reset."
+    },
+    {
+      "doc": "stop::limit_reset_line, later today; {time} is HH:MM on the reader's clock",
+      "name": "limit_resets_today",
+      "text": "The limit resets at {time}."
+    },
+    {
+      "doc": "stop::limit_reset_line, tomorrow on the reader's clock",
+      "name": "limit_resets_tomorrow",
+      "text": "The limit resets tomorrow at {time}."
+    },
+    {
+      "doc": "stop::limit_reset_line, a later day; {day} is reset_day",
+      "name": "limit_resets_on",
+      "text": "The limit resets on {day} at {time}."
+    },
+    {
+      "doc": "stop::wait_until_label, later today",
+      "name": "wait_until_today",
+      "text": "Wait until {time}"
+    },
+    {
+      "doc": "stop::wait_until_label, tomorrow",
+      "name": "wait_until_tomorrow",
+      "text": "Wait until tomorrow {time}"
+    },
+    {
+      "doc": "stop::wait_until_label, a later day; {day} is reset_day",
+      "name": "wait_until_on",
+      "text": "Wait until {day} {time}"
+    },
+    {
+      "doc": "a later day: {weekday} from calendar_words.weekdays (Monday first), {date} the day of the month without a leading zero, {month} from calendar_words.months",
+      "name": "reset_day",
+      "text": "{weekday} {date} {month}"
+    },
+    {
+      "doc": "people::trial_line, two days or more left; {days} is whole days, rounded up",
+      "name": "trial_days_left",
+      "text": "{days} days left in the trial"
+    },
+    {
+      "doc": "people::trial_line, one day or less left",
+      "name": "trial_last_day",
+      "text": "Last day of the trial"
+    },
+    {
+      "doc": "people::trial_line, once the trial ended",
+      "name": "trial_ended",
+      "text": "The cloud trial ended."
+    },
+    {
+      "doc": "people::may_use_cloud for a team; {team} is its name",
+      "name": "cloud_ended_team",
+      "text": "The cloud trial ended for {team}. Work is kept on this machine and sent when the cloud is on again."
+    },
+    {
+      "doc": "moves::moving_line, while a move waits for the server",
+      "name": "moving_to",
+      "text": "Moving to {team}"
+    },
+    {
+      "doc": "moves::MOVE_TO_A_TEAM, the button that opens the list of repositories that can move to a team, and the list's title",
+      "name": "move_to_a_team",
+      "text": "Move to a team"
+    },
+    {
+      "doc": "moves::move_to_label, the list's button once a team is chosen; {team} is its name",
+      "name": "move_to",
+      "text": "Move to {team}"
+    },
+    {
+      "doc": "moves::HISTORY_QUESTION, before the labels of move_history",
+      "name": "history_question",
+      "text": "Teammates see"
+    },
+    {
+      "doc": "settings::NEW_REPOSITORIES_HEADING, before the labels of new_repositories",
+      "name": "new_repositories_heading",
+      "text": "New repositories"
+    },
+    {
+      "doc": "attention::team_copy_question, the question of the card team_has_it",
+      "name": "team_copy_question",
+      "text": "Work on it in {team}?"
+    },
+    {
+      "doc": "attention::work_in_team_label, the button of the answer team",
+      "name": "work_in_team",
+      "text": "Work on it in {team}"
+    }
   ],
   "tools": [
     {
@@ -14156,7 +15888,7 @@
     },
     {
       "answer": "FilesList",
-      "description": "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects.",
+      "description": "List the project files: plans, documents and scripts kept outside git for this repository's project. Also lists read-only files from other projects. Save a plan or document with sync_file_write.",
       "input": "FilesListInput",
       "name": "sync_files_list"
     },
@@ -14168,7 +15900,7 @@
     },
     {
       "answer": "FileWritten",
-      "description": "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Save plans as personal/plans/<name>.md.",
+      "description": "Create or replace one project file with text. To replace a file, pass the `seen` value from your last read of it. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.",
       "input": "FileWriteInput",
       "name": "sync_file_write"
     },

@@ -11,19 +11,24 @@
 
 pub mod account;
 pub mod app;
+pub mod cards;
 pub mod clock;
 pub mod connection;
 pub mod files;
 pub mod load;
 pub mod login;
 pub mod menu;
+pub mod moves;
 pub mod notifications;
 pub mod now;
+pub mod plans;
 pub mod props;
 pub mod review;
 pub mod saved;
+pub mod sessions;
 pub mod style;
 pub mod tray;
+pub mod undo;
 pub mod updates;
 pub mod work;
 

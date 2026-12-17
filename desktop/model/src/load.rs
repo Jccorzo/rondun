@@ -51,6 +51,9 @@ pub enum Load<T> {
         generation: u64,
         since: Millis,
         last: Option<Shown<T>>,
+        /// Why the request before this one failed, when it did. A request that is asked again
+        /// after a failure is not a first load.
+        retry_of: Option<Failure>,
     },
     Shown(Shown<T>),
     Failed {
@@ -76,11 +79,17 @@ pub enum Look {
 impl<T> Load<T> {
     /// A new request with `generation` (larger than every earlier one) was sent at `now`.
     pub fn request(self, generation: u64, now: Millis) -> Load<T> {
-        let last = self.into_last();
+        let (last, retry_of) = match self {
+            Load::Idle => (None, None),
+            Load::Waiting { last, retry_of, .. } => (last, retry_of),
+            Load::Failed { last, failure, .. } => (last, Some(failure)),
+            Load::Shown(s) => (Some(s), None),
+        };
         Load::Waiting {
             generation,
             since: now,
             last,
+            retry_of,
         }
     }
 
@@ -156,9 +165,25 @@ impl<T> Load<T> {
         }
     }
 
+    /// While a request waits: why the one before it failed, if it did.
+    pub fn retry_of(&self) -> Option<&Failure> {
+        match self {
+            Load::Waiting { retry_of, .. } => retry_of.as_ref(),
+            _ => None,
+        }
+    }
+
     /// What the screen shows about this data at `now`.
     pub fn look(&self, now: Millis) -> Look {
         match (self, self.last()) {
+            // Asked again after a failure, with nothing to show: still failed until it
+            // answers, so a list that is polled doesn't go back to grey shapes each time.
+            (
+                Load::Waiting {
+                    retry_of: Some(_), ..
+                },
+                None,
+            ) => Look::Failed,
             (Load::Waiting { since, .. }, None) => Look::Loading {
                 slow: !(*since + SLOW_AFTER).is_after(now),
             },
@@ -213,6 +238,23 @@ mod tests {
         let l = l.answer(2, Err(Failure::lost()), T0);
         assert_eq!(l.data(), Some(&"a"));
         assert!(l.failure().is_some());
+    }
+
+    #[test]
+    fn a_retry_of_a_failure_never_shown_stays_failed_until_it_answers() {
+        let f: Load<&str> = Load::Idle
+            .request(1, T0)
+            .answer(1, Err(Failure::lost()), T0);
+        let again = f.request(2, T0);
+        assert!(again.is_waiting());
+        assert_eq!(again.look(T0), Look::Failed);
+        assert_eq!(again.retry_of(), Some(&Failure::lost()));
+        // Asked once more while it waits: the same.
+        let again = again.request(3, T0);
+        assert_eq!(again.look(T0), Look::Failed);
+        let shown = again.answer(3, Ok("a"), T0);
+        assert_eq!(shown.look(T0), Look::Fresh);
+        assert_eq!(shown.request(4, T0).retry_of(), None);
     }
 
     #[test]

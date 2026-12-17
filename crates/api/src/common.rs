@@ -73,6 +73,9 @@ ids! {
     ConnectorGrantId,
     /// A shortcut's id (a UUID, made by the person's browser, app or command).
     ShortcutId,
+    /// A move's id (a UUID, made by the person's machine or browser that asks for it): a retry
+    /// sends the same id and gets the same answer.
+    MoveId,
 }
 
 /// The team segment of local paths: the local core answers for repositories whose home is this

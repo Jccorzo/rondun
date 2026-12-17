@@ -94,6 +94,10 @@ pub struct Event {
     pub prompt: Option<String>,
     /// For a failed turn: why, as far as the tool says. Unknown reasons are `error`.
     pub pause: Option<PauseReason>,
+    /// For a turn that failed on a usage limit: only the words of the tool's message that say
+    /// when the limit resets (`rules::stop::reset_phrase`), such as "resets at 6pm". The time
+    /// is read from them where the event is recorded; the rest of the message is not kept.
+    pub limit_phrase: Option<String>,
     /// A shell command ran: files may have changed without an edit event.
     pub ran_shell: bool,
     /// Whether a person is there to answer. `None` when the tool doesn't say.
@@ -126,8 +130,16 @@ impl Event {
     /// What makes two deliveries of one event the same: Grok Build's terminal may run our hook
     /// from two files for one event. `None` when the event has no id to tell repeats by; those
     /// events are safe to apply twice (a start returns the same session, an end ends it once).
+    ///
+    /// The turn's id tells only prompts apart. A turn can stop more than once (a stop hook sends
+    /// the agent back to work), fail and then end, and edit many files: with the turn's id as
+    /// their key, every one after the first would be dropped as a repeat.
     pub fn repeat_key(&self) -> Option<String> {
-        let id = self.tool_call.as_deref().or(self.turn.as_deref())?;
+        let turn = self
+            .turn
+            .as_deref()
+            .filter(|_| self.event == HookEvent::Prompt);
+        let id = self.tool_call.as_deref().or(turn)?;
         Some(format!(
             "{}:{}:{}:{}",
             self.agent.as_str(),

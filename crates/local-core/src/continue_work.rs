@@ -438,7 +438,9 @@ fn fallback_checkpoint(
 }
 
 mod prepare;
+mod review;
 pub use prepare::{Prepared, Request, Source, held_item, of_this_repository, prepare};
+pub(crate) use review::start_review;
 
 pub fn start_local(
     local: Arc<StoreLocal>,
@@ -637,6 +639,7 @@ mod tests {
             transcript_path: None,
             prompt: None,
             folder: Some(root.to_string_lossy().into_owned()),
+            limit_resets_at: None,
         };
         let ans = db.apply_event(&ev, now).unwrap();
         assert!(
@@ -697,6 +700,7 @@ mod tests {
             continue_with: ContinueWith::Antigravity.into(),
             team_features: TeamFeatures::On.into(),
             share_counts: ShareCounts::Off.into(),
+            new_repositories: None,
         })
         .unwrap();
         let put_s = routes
@@ -762,6 +766,7 @@ mod tests {
             transcript_path: None,
             prompt: None,
             folder: Some(root.to_string_lossy().into_owned()),
+            limit_resets_at: None,
         };
         let old = db.apply_event(&ev, now).unwrap();
         let old_sid = old.session.unwrap().id;

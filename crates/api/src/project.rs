@@ -12,8 +12,8 @@ use crate::word::{OpenWord, Word};
 use rules::actions::Surface;
 use rules::project::{FolderChoice, FolderState, Follow, ProjectState, ShortcutStatus};
 use rules::project_file::{
-    FileStatus, FileWord, HeldBack, ResolveAction, VersionKind, VersionSource, VersionStatus,
-    Visibility,
+    CopyAnswer, CopyVerdict, FileStatus, FileWord, HeldBack, ResolveAction, VersionKind,
+    VersionSource, VersionStatus, Visibility,
 };
 use rules::repository::Home;
 use schemars::JsonSchema;
@@ -327,6 +327,10 @@ pub struct ProjectRepositoryDetail {
     pub checkouts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloud_agents: Vec<String>,
+    /// Why the team refused this repository's last join, while it is on this machine only
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<ErrorDetail>,
 }
 
 /// A project as this machine keeps it.
@@ -356,6 +360,10 @@ pub struct LocalProjectView {
     /// would go to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_to: Option<TeamRef>,
+    /// Why the team refused the project's last share, while it is on this machine only again.
+    /// Kept until the next share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_refused: Option<ErrorDetail>,
     pub actions: Vec<ActionView>,
 }
 
@@ -388,6 +396,42 @@ pub struct LocalFileView {
     /// The session whose saved plan this file is.
     #[serde(default)]
     pub plan_of: Option<SessionId>,
+    /// For an open conflict copy: its file, who made it, and the answers a person may give.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<LocalCopyView>,
+}
+
+/// An open conflict copy, as this machine sees it: the file it was meant for, whether this
+/// machine made it, and the answers to the two versions (`rules::project_file::copy_answers`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalCopyView {
+    /// The file the copy was meant for.
+    pub original: ProjectFileId,
+    /// This machine made the copy: its save came second, and the copy holds what it wrote.
+    /// `false` when another machine made it, or when this machine can't tell.
+    pub made_here: bool,
+    /// Every answer, in the order drawn, each allowed or not.
+    pub answers: Vec<CopyAnswerView>,
+}
+
+/// One answer to the two versions of a file, and whether it may be given now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CopyAnswerView {
+    pub answer: OpenWord<CopyAnswer>,
+    pub allowed: bool,
+    /// Why not, in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl From<CopyVerdict> for CopyAnswerView {
+    fn from(v: CopyVerdict) -> CopyAnswerView {
+        CopyAnswerView {
+            answer: v.answer.into(),
+            allowed: v.allowed,
+            reason: v.reason.map(str::to_owned),
+        }
+    }
 }
 
 /// One content in this machine's history of a file.
@@ -446,6 +490,15 @@ pub struct LocalFileRestore {
     pub n: i64,
     /// The content on disk the person saw; `None`: no file.
     pub seen: Option<String>,
+}
+
+/// `POST …/files/{copy}/resolve` on the socket: a person's answer to the two versions of a file,
+/// on its conflict copy. The core asks the team server, with the version of the file it has on
+/// disk, and puts the answer in the folder; the answer is the file that stays (for keep both,
+/// the copy, now a file of its own). A `stale` or `wrong_state` refusal changes nothing here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFileResolve {
+    pub answer: Word<CopyAnswer>,
 }
 
 /// `POST /v0/local/projects/{project}/folder`: the person's decision on a missing folder.

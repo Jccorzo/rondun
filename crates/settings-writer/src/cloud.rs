@@ -311,11 +311,17 @@ enum Section {
     Checkpoints,
     /// Checkpoints, and the project files.
     WithFiles,
+    /// Checkpoints, the project files, and that documents for a person are saved there too.
+    WithDocuments,
 }
 
 impl Section {
-    const NEWEST: Section = Section::WithFiles;
-    const ALL: [Section; 2] = [Section::Checkpoints, Section::WithFiles];
+    const NEWEST: Section = Section::WithDocuments;
+    const ALL: [Section; 3] = [
+        Section::Checkpoints,
+        Section::WithFiles,
+        Section::WithDocuments,
+    ];
 }
 
 /// The section a cloud without hooks gets in `AGENTS.md`, without its marker lines and with
@@ -335,6 +341,17 @@ fn agents_md_section(agent: Agent, version: Section) -> String {
              Before you finish run:         `{push}`\n\
              Project files (plans, documents, scripts; not in git) are then in .rondun/files/.\n\
              Save your plan there as personal/plans/<name>.md. Never `git add` anything under .rondun/.\n\
+             \n",
+            pull = files_command("pull"),
+            push = files_command("push"),
+        ),
+        Section::WithDocuments => format!(
+            "At the start of your work run: `{pull}`\n\
+             Before you finish run:         `{push}`\n\
+             Project files (plans, documents, scripts; not in git) are then in .rondun/files/.\n\
+             Save your plan there as personal/plans/<name>.md. Never `git add` anything under .rondun/.\n\
+             Save any proposal, notes or other document for a person there too, before you say\n\
+             you are done, not as a file in the repository.\n\
              \n",
             pull = files_command("pull"),
             push = files_command("push"),
@@ -371,9 +388,20 @@ fn agents_md_block(agent: Agent, nl: &str) -> String {
 
 /// The block of one version of the section.
 fn agents_md_block_of(agent: Agent, nl: &str, version: Section) -> String {
-    let body = agents_md_section(agent, version);
-    let body = body.trim_end_matches('\n');
-    format!("{}\n{body}\n{}\n", marker_begin(agent), marker_end(agent)).replace('\n', nl)
+    let i = Section::ALL.iter().position(|v| *v == version).unwrap_or(0);
+    marked(agent).block_of(i, nl)
+}
+
+/// `agent`'s section, every version, as [`crate::block`] adds and removes it.
+fn marked(agent: Agent) -> crate::block::Marked {
+    crate::block::Marked {
+        begin: marker_begin(agent),
+        end: marker_end(agent),
+        versions: Section::ALL
+            .iter()
+            .map(|&v| agents_md_section(agent, v))
+            .collect(),
+    }
 }
 
 /// What one file gets.
@@ -470,62 +498,19 @@ impl Step {
     }
 }
 
-/// The line ending a text uses: `\r\n` if it has any, else `\n`.
-fn line_ending(text: &str) -> &'static str {
-    if text.contains("\r\n") { "\r\n" } else { "\n" }
-}
+use crate::block::line_ending;
 
 /// `text` with our `AGENTS.md` block for `agent` added, or an older version's block replaced
 /// by the newest. `None` if the newest is already there, or a block of ours was edited (the
 /// person's edit stays).
 fn with_block(text: &str, agent: Agent) -> Option<String> {
-    let nl = line_ending(text);
-    let block = agents_md_block(agent, nl);
-    if text.contains(&marker_begin(agent)) {
-        if text.contains(&block) {
-            return None;
-        }
-        return Section::ALL.iter().find_map(|&v| {
-            let old = agents_md_block_of(agent, nl, v);
-            (text.matches(&old).count() == 1).then(|| text.replacen(&old, &block, 1))
-        });
-    }
-    Some(if text.is_empty() {
-        block
-    } else if text.ends_with('\n') {
-        format!("{text}{nl}{block}")
-    } else {
-        format!("{block}{nl}{text}")
-    })
+    marked(agent).with(text)
 }
 
 /// `text` without our block for `agent` (of any version), exactly as it was before; `None` if
 /// no version's block is there once, unchanged.
 fn without_block(text: &str, agent: Agent) -> Option<String> {
-    let nl = line_ending(text);
-    Section::ALL
-        .iter()
-        .rev()
-        .find_map(|&v| without_block_of(text, &agents_md_block_of(agent, nl, v), nl))
-}
-
-fn without_block_of(text: &str, block: &str, nl: &str) -> Option<String> {
-    // A file we created. (An empty file that was there before can't be told apart from none,
-    // so it goes too.)
-    if text == block {
-        return Some(String::new());
-    }
-    let first = format!("{block}{nl}");
-    if let Some(rest) = text.strip_prefix(&first)
-        && !rest.contains(block)
-    {
-        return Some(rest.to_owned());
-    }
-    let appended = format!("{nl}{block}");
-    if text.matches(&appended).count() == 1 {
-        return Some(text.replacen(&appended, "", 1));
-    }
-    None
+    marked(agent).without(text)
 }
 
 fn connect_step(need: &Need, current: Option<&str>) -> Step {
@@ -921,23 +906,22 @@ mod tests {
 
     #[test]
     fn a_section_an_older_version_wrote_is_brought_up_to_date_and_removed_exactly() {
-        for agent in [Agent::Codex, Agent::Antigravity] {
-            for nl in ["\n", "\r\n"] {
-                let before = format!("# Agents{nl}{nl}Run the tests.{nl}");
-                let old = format!(
-                    "{before}{nl}{}",
-                    agents_md_block_of(agent, nl, Section::Checkpoints)
-                );
-                let repo = Repo::with(&[("AGENTS.md", &old)]);
-                connect_all(&repo, agent);
-                let text = repo.read()("AGENTS.md").unwrap();
-                assert!(text.contains(&files_command("pull")), "{agent:?}: {text}");
-                assert_eq!(text.matches(&marker_begin(agent)).count(), 1, "{text}");
-                assert_eq!(text, format!("{before}{nl}{}", agents_md_block(agent, nl)));
-                // And an old block is removed by disconnect too, byte for byte.
-                let repo = Repo::with(&[("AGENTS.md", &old)]);
-                repo.apply(&disconnect(agent, &repo.read()));
-                assert_eq!(repo.read()("AGENTS.md").unwrap(), before, "{agent:?}");
+        for version in [Section::Checkpoints, Section::WithFiles] {
+            for agent in [Agent::Codex, Agent::Antigravity] {
+                for nl in ["\n", "\r\n"] {
+                    let before = format!("# Agents{nl}{nl}Run the tests.{nl}");
+                    let old = format!("{before}{nl}{}", agents_md_block_of(agent, nl, version));
+                    let repo = Repo::with(&[("AGENTS.md", &old)]);
+                    connect_all(&repo, agent);
+                    let text = repo.read()("AGENTS.md").unwrap();
+                    assert!(text.contains(&files_command("pull")), "{agent:?}: {text}");
+                    assert_eq!(text.matches(&marker_begin(agent)).count(), 1, "{text}");
+                    assert_eq!(text, format!("{before}{nl}{}", agents_md_block(agent, nl)));
+                    // And an old block is removed by disconnect too, byte for byte.
+                    let repo = Repo::with(&[("AGENTS.md", &old)]);
+                    repo.apply(&disconnect(agent, &repo.read()));
+                    assert_eq!(repo.read()("AGENTS.md").unwrap(), before, "{agent:?}");
+                }
             }
         }
     }
@@ -955,6 +939,10 @@ mod tests {
                 "{text}"
             );
             assert!(text.contains("personal/plans/<name>.md"), "{text}");
+            assert!(
+                text.contains("Save any proposal, notes or other document for a person there too"),
+                "{text}"
+            );
             assert!(
                 text.contains("Never `git add` anything under .rondun/."),
                 "{text}"
@@ -1033,6 +1021,87 @@ mod tests {
         let out = out?;
         assert!(out.status.success(), "{out:?}");
         Some(String::from_utf8(out.stdout).unwrap())
+    }
+
+    /// Runs the hook script where it has nothing to run: on a laptop (`installed` false: no
+    /// install step ran and no cloud variable is set), or in a sandbox whose install left no
+    /// program. `None` where no `sh` runs.
+    fn run_hook_sh_with_no_program(installed: bool, args: &[&str]) -> Option<String> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("as-hook-quiet-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("cloud")).unwrap();
+        let hook = dir.join("hook.sh");
+        std::fs::write(&hook, hook_script(&opts())).unwrap();
+        // An install step that leaves no program.
+        std::fs::write(dir.join("install.sh"), "exit 0\n").unwrap();
+        if installed {
+            std::fs::write(home.join("cloud/installed"), "").unwrap();
+        }
+        let out = std::process::Command::new("sh")
+            .arg(&hook)
+            .args(args)
+            .env("RONDUN_HOME", &home)
+            .env_remove("CLAUDE_CODE_REMOTE")
+            .env_remove("RONDUN_CLOUD")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = out?;
+        assert!(out.status.success(), "{out:?}");
+        Some(String::from_utf8(out.stdout).unwrap())
+    }
+
+    /// Grok Build's desktop app blocks a `preToolUse` whose output isn't JSON. The script ended
+    /// with no output on a laptop and after a failed install, so every tool call was blocked
+    /// there. It answers as `rondun hook` does when it has nothing to say
+    /// (`adapters::answer::quiet`), and prints nothing for the other tools.
+    #[test]
+    fn hook_sh_with_nothing_to_run_still_answers_grok_build() {
+        if run_hook_sh_with_no_program(false, &["hook", "stop", "--agent", "cursor"]).is_none() {
+            return; // No `sh` on this machine.
+        }
+        for installed in [false, true] {
+            for (args, want) in [
+                (
+                    ["hook", "preToolUse", "--agent", "cursor"],
+                    r#"{"permission":"allow"}"#,
+                ),
+                (
+                    ["hook", "beforeSubmitPrompt", "--agent", "cursor"],
+                    r#"{"continue":true}"#,
+                ),
+                (["hook", "postToolUse", "--agent", "cursor"], "{}"),
+                (["hook", "afterShellExecution", "--agent", "cursor"], "{}"),
+                (["hook", "stop", "--agent", "cursor"], "{}"),
+                (["hook", "PreToolUse", "--agent", "claude-code"], ""),
+                (["hook", "Stop", "--agent", "claude-code"], ""),
+            ] {
+                assert_eq!(
+                    run_hook_sh_with_no_program(installed, &args).unwrap(),
+                    want,
+                    "{args:?} installed: {installed}"
+                );
+            }
+            assert_eq!(
+                run_hook_sh_with_no_program(installed, &["files", "pull"]).unwrap(),
+                ""
+            );
+        }
+        // Every event the committed hooks file runs has an answer.
+        for ch in CURSOR_HOOKS {
+            let args = ["hook", ch.event, "--agent", "cursor"];
+            assert!(
+                run_hook_sh_with_no_program(false, &args)
+                    .unwrap()
+                    .starts_with('{'),
+                "{}",
+                ch.event
+            );
+        }
     }
 
     #[test]

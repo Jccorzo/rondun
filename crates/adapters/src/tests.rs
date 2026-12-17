@@ -57,6 +57,7 @@ fn every_sample_parses_as_it_expects() {
             ev.turn.as_deref().filter(|_| want.get("turn").is_some()),
         );
         opt("pause", ev.pause.map(|p| p.as_str()));
+        opt("limit_phrase", ev.limit_phrase.as_deref());
         if let Some(a) = want.get("attended") {
             assert_eq!(
                 ev.attended.map(Value::from).unwrap_or(Value::Null),
@@ -181,6 +182,39 @@ fn grok_runs_one_edit_three_ways_and_they_are_one_event() {
     assert_ne!(post.repeat_key(), keys[0]);
 }
 
+/// A turn can end more than once (a stop hook sends the agent back to work) and can edit many
+/// files: only the prompt is told apart by the turn's id. With the turn's id as every event's
+/// key, the second stop of a turn was dropped as a repeat and the session stayed "working".
+#[test]
+fn only_a_prompt_is_one_event_per_turn() {
+    for n in [
+        "claude-code/stop",
+        "claude-code/session-end",
+        "codex/stop",
+        "codex/post-model-request-rate-limited",
+        "cursor/after-file-edit",
+        "cursor/stop-completed",
+        "cursor/stop-error",
+        "cursor/session-end",
+    ] {
+        let Parsed::Event(ev) = parse_sample(&sample(n)) else {
+            panic!("{n}")
+        };
+        assert!(ev.turn.is_some(), "{n} names its turn");
+        assert_eq!(ev.repeat_key(), None, "{n}");
+    }
+    for n in [
+        "claude-code/user-prompt-submit",
+        "codex/user-prompt-submit",
+        "cursor/before-submit-prompt",
+    ] {
+        let Parsed::Event(ev) = parse_sample(&sample(n)) else {
+            panic!("{n}")
+        };
+        assert!(ev.repeat_key().is_some(), "{n}");
+    }
+}
+
 /// `CLAUDECODE` leaks from a Claude Code session into every program it starts: an agy started
 /// from one is still agy.
 #[test]
@@ -258,6 +292,16 @@ fn codex_patches_name_every_file_they_touch() {
 fn limits_and_billing_are_told_apart_from_other_errors() {
     use rules::session::PauseReason as P;
     assert_eq!(parse::classify("429 Too Many Requests"), P::RateLimit);
+    assert_eq!(parse::classify("HTTP 429"), P::RateLimit);
+    assert_eq!(parse::classify("status=429, retry later"), P::RateLimit);
+    assert_eq!(parse::classify("unexpected status (429)"), P::RateLimit);
+    // The digits inside a longer number or an id are not the status.
+    assert_eq!(parse::classify("timed out after 4290 ms"), P::Error);
+    assert_eq!(
+        parse::classify("stream closed (request req_0a429f1c)"),
+        P::Error
+    );
+    assert_eq!(parse::classify("read 14291 bytes, then EOF"), P::Error);
     assert_eq!(parse::classify("RESOURCE_EXHAUSTED: quota"), P::RateLimit);
     assert_eq!(parse::classify("Credit balance is too low"), P::Billing);
     assert_eq!(parse::classify("insufficient_quota"), P::Billing);
@@ -535,4 +579,66 @@ fn tool_actions_ignore_heartbeats_and_normalize_commands_and_json() {
     };
     assert_eq!(e1.tool_actions, e2.tool_actions);
     assert_ne!(e1.tool_actions, e3.tool_actions);
+}
+
+/// A turn that failed on a usage limit keeps only the words that say when it resets, from
+/// whichever text says it; a turn that failed for another reason keeps none. The texts here are
+/// the shapes reported for each tool, not seen on a real limit.
+#[test]
+fn a_limit_keeps_only_the_words_about_its_reset() {
+    let claude = |details: &str, last: &str| {
+        let input = json!({
+            "session_id": "s1",
+            "cwd": "/Users/someone/work/shop",
+            "hook_event_name": "StopFailure",
+            "error": "rate_limit",
+            "error_details": details,
+            "last_assistant_message": last,
+        });
+        let Parsed::Event(ev) = parse(
+            Agent::ClaudeCode,
+            "StopFailure",
+            input.to_string().as_bytes(),
+            Env(&[]),
+        ) else {
+            panic!("an event")
+        };
+        ev.limit_phrase
+    };
+    assert_eq!(
+        claude(
+            "429 Too Many Requests",
+            "Claude usage limit reached. Your limit resets at 6pm (Europe/Madrid)."
+        )
+        .as_deref(),
+        Some("resets at 6pm (Europe/Madrid)")
+    );
+    assert_eq!(
+        claude("You've hit your limit · resets 6pm", "").as_deref(),
+        Some("resets 6pm")
+    );
+    assert_eq!(claude("429 Too Many Requests", "API Error"), None);
+
+    // Billing and other errors keep nothing, even with words that look like a time.
+    let input = json!({
+        "session_id": "s1",
+        "cwd": "/Users/someone/work/shop",
+        "hook_event_name": "StopFailure",
+        "error": "billing_error",
+        "error_details": "Your credit balance is too low. It resets at 6pm.",
+    });
+    let Parsed::Event(ev) = parse(
+        Agent::ClaudeCode,
+        "StopFailure",
+        input.to_string().as_bytes(),
+        Env(&[]),
+    ) else {
+        panic!("an event")
+    };
+    assert_eq!(ev.pause, Some(PauseReason::Billing));
+    assert_eq!(ev.limit_phrase, None);
+
+    // A very long message is searched only at its start.
+    let long = format!("{} resets 6pm", "x".repeat(20_000));
+    assert_eq!(claude(&long, ""), None);
 }

@@ -69,6 +69,9 @@ pub fn account_part(p: &AccountProps, pal: &Palette, on_action: &UiCallback<Acti
                         .child(buttons),
                 )
                 .children(p.lines.iter().map(|l| parts::quiet(l.clone(), pal)))
+                .when_some(p.trial.clone(), |el, line| {
+                    el.child(trial_line("account-trial", &line, p.trial_ended, pal))
+                })
                 .when_some(p.code.clone(), |el, code| {
                     el.child(
                         h_flex()
@@ -111,5 +114,21 @@ pub fn account_part(p: &AccountProps, pal: &Palette, on_action: &UiCallback<Acti
         .when_some(p.failed.clone(), |el, why| {
             el.child(parts::banner("account-failed", &why, Tone::Stop, pal))
         })
+        .into_any_element()
+}
+
+/// The line of the trial: quiet while days are left, a warning once it ended.
+pub(crate) fn trial_line(id: &str, line: &str, ended: bool, pal: &Palette) -> AnyElement {
+    if ended {
+        return parts::banner(id, line, Tone::Warn, pal);
+    }
+    div()
+        .id(SharedString::from(id.to_owned()))
+        .test_support()
+        .role(Role::Status)
+        .aria_label(SharedString::from(line.to_owned()))
+        .text_size(brand::TEXT_12)
+        .text_color(c(pal.ink_2))
+        .child(line.to_owned())
         .into_any_element()
 }

@@ -43,18 +43,36 @@ pub fn day(at: Millis, offset: Offset) -> i64 {
     (at.0 + i64::from(offset.0) * 60_000).div_euclid(86_400_000)
 }
 
-/// `40 s`, `12 min`, `2 h 5 min`: how long, in short words.
+/// `40 s`, `12 min`, `2 h 5 min`, `3 d 4 h`: how long, in short words.
 pub fn length(of: Millis) -> String {
-    let s = of.0.max(0) / 1000;
-    if s < 60 {
-        format!("{s} s")
-    } else if s < 3600 {
-        format!("{} min", s / 60)
-    } else if s % 3600 / 60 == 0 {
-        format!("{} h", s / 3600)
-    } else {
-        format!("{} h {} min", s / 3600, s % 3600 / 60)
+    let (d, h, m, s) = parts(of);
+    match (d, h, m) {
+        (0, 0, 0) => format!("{s} s"),
+        (0, 0, m) => format!("{m} min"),
+        (0, h, 0) => format!("{h} h"),
+        (0, h, m) => format!("{h} h {m} min"),
+        (d, 0, _) => format!("{d} d"),
+        (d, h, _) => format!("{d} d {h} h"),
     }
+}
+
+/// `40s`, `12m`, `2h 5m`, `3d 4h`: [`length`] in the fewest letters, for a narrow column.
+pub fn short_length(of: Millis) -> String {
+    let (d, h, m, s) = parts(of);
+    match (d, h, m) {
+        (0, 0, 0) => format!("{s}s"),
+        (0, 0, m) => format!("{m}m"),
+        (0, h, 0) => format!("{h}h"),
+        (0, h, m) => format!("{h}h {m}m"),
+        (d, 0, _) => format!("{d}d"),
+        (d, h, _) => format!("{d}d {h}h"),
+    }
+}
+
+/// Whole days, hours, minutes and seconds of a length; a negative one is zero.
+fn parts(of: Millis) -> (i64, i64, i64, i64) {
+    let s = of.0.max(0) / 1000;
+    (s / 86_400, s % 86_400 / 3600, s % 3600 / 60, s % 60)
 }
 
 #[cfg(test)]
@@ -92,5 +110,14 @@ mod tests {
         assert_eq!(length(Millis::minutes(12)), "12 min");
         assert_eq!(length(Millis::hours(2) + Millis::minutes(5)), "2 h 5 min");
         assert_eq!(length(Millis::hours(3)), "3 h");
+        assert_eq!(length(Millis::hours(50) + Millis::minutes(3)), "2 d 2 h");
+        assert_eq!(length(Millis::hours(72)), "3 d");
+        assert_eq!(length(Millis(-5)), "0 s");
+        assert_eq!(short_length(Millis(40_000)), "40s");
+        assert_eq!(short_length(Millis::minutes(12)), "12m");
+        assert_eq!(short_length(Millis::hours(2) + Millis::minutes(5)), "2h 5m");
+        assert_eq!(short_length(Millis::hours(3)), "3h");
+        assert_eq!(short_length(Millis::hours(50)), "2d 2h");
+        assert_eq!(short_length(Millis::hours(48)), "2d");
     }
 }

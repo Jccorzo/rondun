@@ -36,6 +36,8 @@ pub fn drift(folder: &Path, scratch: &Path, bundle: &Path) -> Result<Vec<Changed
         changed.push(Changed {
             status: String::from_utf8_lossy(status).into_owned(),
             path: String::from_utf8_lossy(path).into_owned(),
+            added: None,
+            removed: None,
         });
     }
     Ok(changed)
@@ -123,7 +125,9 @@ mod tests {
             d,
             [Changed {
                 status: "M".into(),
-                path: "src/lib.rs".into()
+                path: "src/lib.rs".into(),
+                added: None,
+                removed: None,
             }]
         );
         assert_eq!(fingerprint(&work), before, "drift writes nothing");

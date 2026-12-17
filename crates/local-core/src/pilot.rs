@@ -129,6 +129,7 @@ mod tests {
             transcript_path: None,
             prompt: None,
             folder: Some("/work/shop".into()),
+            limit_resets_at: None,
         };
         db.apply_event(&e, T).unwrap();
     }
@@ -142,6 +143,7 @@ mod tests {
                     continue_with: ContinueWith::Ask.into(),
                     team_features: TeamFeatures::Off.into(),
                     share_counts: on.into(),
+                    new_repositories: None,
                 },
                 t,
             )
