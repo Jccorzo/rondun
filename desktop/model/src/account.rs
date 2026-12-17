@@ -265,8 +265,11 @@ impl Account {
             } => {
                 p.line = "Waiting for you to approve this computer".into();
                 p.lines = vec![
-                    format!("Enter this code on GitHub's page, {}:", code.url),
-                    "The code works for 10 minutes.".into(),
+                    rules::words::fill(
+                        rules::people::SIGN_IN_APPROVE_ON_PAGE,
+                        &[("url", &code.url)],
+                    ),
+                    rules::people::SIGN_IN_CODE_WORKS.into(),
                 ];
                 p.code = Some(code.code.clone());
                 p.url = Some(code.url.clone());
@@ -286,9 +289,7 @@ impl Account {
             }
             Last::Read(AccountAnswer::SignedOut) => {
                 p.line = "Not signed in".into();
-                p.lines = vec![
-                    "Sign in to share work with your team. It shows a code to approve on GitHub's page; your first sign-in makes your account.".into(),
-                ];
+                p.lines = vec![rules::people::SIGNED_OUT_HINT.into()];
             }
             Last::Read(AccountAnswer::SignedIn { server, me }) => {
                 p.line = format!("Signed in as {}", me.person.name);
@@ -447,15 +448,15 @@ mod tests {
         let p = a.props();
         assert!(p.cancel && !p.sign_in);
         let code = Code {
-            code: "3F01-3536".into(),
-            url: "https://github.com/login/device".into(),
+            code: "WDJB-MJHT".into(),
+            url: "https://app.rondun.com/device?code=WDJB-MJHT".into(),
         };
         assert_eq!(
             a.code(2, code.clone()).as_deref(),
-            Some("https://github.com/login/device")
+            Some("https://app.rondun.com/device?code=WDJB-MJHT")
         );
         assert_eq!(a.code(2, code), None, "the page opens once");
-        assert_eq!(a.props().code.as_deref(), Some("3F01-3536"));
+        assert_eq!(a.props().code.as_deref(), Some("WDJB-MJHT"));
         a.answered(2, signed_in("Ana", &["shop"]), None);
         let p = a.props();
         assert_eq!(p.line, "Signed in as Ana");

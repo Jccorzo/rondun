@@ -1223,7 +1223,7 @@ fn tools_signed_out() {
         "tools-signed-out",
         scenes::tools_signed_out(),
         &["Account: Not signed in"],
-        &["Code 3F01-3536"],
+        &["Code WDJB-MJHT"],
     );
 }
 
@@ -1233,7 +1233,7 @@ fn tools_sign_in_waiting() {
         scenes::tools_sign_in_waiting(),
         &[
             "Account: Waiting for you to approve this computer",
-            "Code 3F01-3536",
+            "Code WDJB-MJHT",
         ],
     );
 }

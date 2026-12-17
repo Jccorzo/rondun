@@ -274,8 +274,11 @@ fn sign_in_command(
             Shown::Code(code) => {
                 let _ = writeln!(
                     out,
-                    "Open {} and enter the code {}",
-                    code.approve_url, code.code
+                    "{}",
+                    rules::words::fill(
+                        rules::people::SIGN_IN_OPEN_PAGE,
+                        &[("url", &code.approve_url), ("code", &code.code)],
+                    )
                 );
             }
             Shown::NewMachine { .. } if json => line(out, &SignInLine::NewMachine),

@@ -753,13 +753,15 @@ fn account_sign_in_runs_the_command_and_the_footer_follows_what_is_read() {
     let code = |m: &mut AppModel| {
         m.update(Msg::SignInCode {
             attempt,
-            code: "3F01-3536".into(),
-            url: "https://github.com/login/device".into(),
+            code: "WDJB-MJHT".into(),
+            url: "https://app.rondun.com/device?code=WDJB-MJHT".into(),
         })
     };
     assert_eq!(
         code(&mut m),
-        vec![Out::OpenUrl("https://github.com/login/device".into())]
+        vec![Out::OpenUrl(
+            "https://app.rondun.com/device?code=WDJB-MJHT".into()
+        )]
     );
     assert!(code(&mut m).is_empty(), "the page opens once");
     let mut me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();

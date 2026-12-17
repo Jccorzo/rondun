@@ -214,7 +214,7 @@ d='{dir}'
 case "$1 $2" in
   "account --json") cat "$d/state" ;;
   "sign-in --json")
-    echo '{{"kind":"code","code":"3F01-3536","approve_url":"https://github.com/login/device","expires_at":1}}'
+    echo '{{"kind":"code","code":"WDJB-MJHT","approve_url":"https://app.rondun.com/device?code=WDJB-MJHT","expires_at":1}}'
     while [ ! -e "$d/go" ]; do sleep 0.05; done
     echo '{{"state":"refused","server":"https://sync.example.com"}}' > "$d/state"
     echo '{{"kind":"account","state":"refused","server":"https://sync.example.com"}}' ;;
@@ -268,7 +268,7 @@ esac
         };
         assert_eq!(
             (code.as_str(), url.as_str()),
-            ("3F01-3536", "https://github.com/login/device")
+            ("WDJB-MJHT", "https://app.rondun.com/device?code=WDJB-MJHT")
         );
         std::fs::write(dir.join("go"), "").unwrap();
         assert_eq!(

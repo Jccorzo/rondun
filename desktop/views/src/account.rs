@@ -1,6 +1,6 @@
 //! The Account part of Tools: whether this computer is signed in to the team server, as whom
 //! and in which teams, and Sign in, Cancel or Sign out. While a sign-in waits it shows the code
-//! and a button that opens GitHub's page again.
+//! and a button that opens the approval page again.
 
 use desktop_model::account::AccountProps;
 use desktop_model::props::Action;

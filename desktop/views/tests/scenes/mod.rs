@@ -1716,8 +1716,8 @@ pub fn tools_sign_in_waiting() -> Scene {
     };
     s.send(Msg::SignInCode {
         attempt: *attempt,
-        code: "3F01-3536".into(),
-        url: "https://github.com/login/device".into(),
+        code: "WDJB-MJHT".into(),
+        url: "https://app.rondun.com/device?code=WDJB-MJHT".into(),
     });
     s
 }
