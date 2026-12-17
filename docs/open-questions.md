@@ -1560,3 +1560,25 @@ CW16. **Decided (client): `rondun join <team>` uses the team's copy; `rondun mov
     `rules::moves::team_copy_command_line` ("To work on Acme's copy, run this in shop: rondun
     join Acme"). `rondun leave` and the app's Leave both go through `Store::leave`, which
     refuses while a move waits (`rules::repository::may_leave`).
+
+## A repository's two ids: this machine's and the team's (2026-12-17)
+
+A repository that joined a team has two ids: the one this machine made and the one the team
+uses (`repositories.team_repository_id`). They differ for every repository joined since the
+server makes its own id on a join, and for every second machine of a repository.
+
+ID1. **Fixed (store, local-core): the app is spoken to by this machine's id.** The board the
+    core answers from the team's copy named the repository by the team's id, so in the desktop
+    a team repository's sessions fell out of its project's list and the sidebar's dots, showed
+    the repository's name instead of the project's, lost their folder, and were marked
+    "Cloud". `Store::board` now puts this machine's id in the copy it returns, and the core
+    puts the team's id in a path before it asks the server (`LocalApi::server_repository`,
+    `socket::server_path`), so a request works by either id. Not seen on a real Mac.
+ID2. **Open (desktop): the link to a repository on the web carries this machine's id.** The
+    link to a repository's cloud keys (`/t/<team>/r/<repository>/settings`, in
+    `desktop/model/src/files.rs`) is built from the id in the core's project view, which is
+    this machine's (`local-core/src/files/views.rs`). When it differs from the team's, the web
+    answers not found. The view would need to carry the team's id (`api::local`), which is a
+    contract change. Not checked: whether the link to a project
+    (`/t/<team>/projects/<project>`) has the same problem for a project the team knows by
+    another id.
