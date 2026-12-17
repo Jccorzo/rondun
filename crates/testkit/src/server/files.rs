@@ -962,13 +962,18 @@ pub(super) fn route(
         }
         "project_files" => {
             let prefix = m.query_value("prefix").unwrap_or("").to_owned();
+            let state = if m.query_value("deleted") == Some("true") {
+                FileState::Deleted
+            } else {
+                FileState::Live
+            };
             let ids: Vec<ProjectFileId> = w
                 .files
                 .files
                 .iter()
                 .filter(|(_, f)| {
                     f.project == project
-                        && f.state == FileState::Live
+                        && f.state == state
                         && f.path.starts_with(&prefix)
                         && w.reaches(caller, f)
                 })
@@ -1056,6 +1061,78 @@ pub(super) fn route(
                 &file,
                 &req,
                 surface,
+                now,
+            )
+        }
+        "project_file_purge" | "project_file_purge_versions" => {
+            let whole = name == "project_file_purge";
+            // `ProjectFilePurgeVersions` has the same one field.
+            let req: ProjectFilePurge = parse!();
+            let seen = req.seen_version;
+            if !visible(w, &file) {
+                return Some(refusal(Refusal::new(Code::NotFound)));
+            }
+            let f = w.files.files.get_mut(&file).expect("file");
+            let wanted = if whole {
+                FileState::Deleted
+            } else {
+                FileState::Live
+            };
+            if f.state != wanted {
+                return Some(refusal(Refusal::new(Code::WrongState)));
+            }
+            let head = f.head().version;
+            if seen != head {
+                return Some(refusal(Refusal::new(Code::Stale)));
+            }
+            let mut freed = 0;
+            for v in f.versions.iter_mut().filter(|v| whole || v.version != head) {
+                freed += v.content.take().map_or(0, |c| c.len() as i64);
+            }
+            if whole {
+                f.state = FileState::Purged;
+            }
+            one(
+                200,
+                ProjectFilePurged {
+                    file: w.file_view(&file, now),
+                    freed_bytes: freed,
+                },
+                now,
+            )
+        }
+        "project_empty_deleted" => {
+            let req: ProjectEmptyDeleted = parse!();
+            if !w.role(team, &caller.user).is_some_and(|r| r.is_admin()) {
+                return Some(refusal(Refusal::new(Code::NotAllowed)));
+            }
+            let ids: Vec<ProjectFileId> = w
+                .files
+                .files
+                .iter()
+                .filter(|(_, f)| {
+                    f.project == project
+                        && f.state == FileState::Deleted
+                        && f.seq <= req.seen_seq
+                        && w.reaches(caller, f)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut freed = 0;
+            for id in &ids {
+                let f = w.files.files.get_mut(id).expect("file");
+                for v in &mut f.versions {
+                    freed += v.content.take().map_or(0, |c| c.len() as i64);
+                }
+                f.state = FileState::Purged;
+            }
+            one(
+                200,
+                ProjectEmptied {
+                    project: w.project_view(&project),
+                    files: ids.len() as i64,
+                    freed_bytes: freed,
+                },
                 now,
             )
         }
