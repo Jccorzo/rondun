@@ -46,6 +46,19 @@ is the stopped card of a session whose usage limit resets later today: the line 
 resets at 18:00." and the button "Wait until 18:00", which puts the card aside until then.
 `now-limit-tomorrow-*.png` is the same for a reset tomorrow, and `now-limit-reset-*.png` is the
 card once the time has passed: "The limit has reset." and its usual answers. The selected card shows its keys in the other `now-*` pictures too.
+`move-*.png` are repositories that go to the cloud and to a team. `move-team-has-it-*.png` is
+the card on Sessions for a repository a team has already: "Work on it in Acme?", with Work on it
+in Acme, Keep on this machine and Not now. `move-list-light.png` is "Move to a team" pressed on
+Projects: one list of every repository that can move, all ticked, one choice of what teammates
+see and one button; `move-sent-light.png` the same list once the move was sent, each repository
+with what happened to it, and the one Acme refused with its words and the button to work on
+Acme's copy. `move-moving-light.png` is Settings, Repositories with "Moving to Acme" on a
+repository whose move waits for the server, and `move-cloud-ended-light.png` the line on a
+team's repository once that team's cloud trial ended. `move-first-run-light.png` is the first
+run's step that links a repository, signed in, with where new repositories go;
+`move-settings-choice-light.png` the same choice in Settings, General; and
+`move-trial-light.png` Settings, Account with the days left in the trial.
+`settings-share-refused-*.png` also shows "Move to a team" beside "+ Track folder…".
 The other pictures were drawn before the darker theme and "Agents now", and show the older
 colours until they are drawn again.
 
