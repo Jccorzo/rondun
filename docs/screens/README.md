@@ -60,6 +60,12 @@ where new repositories go and the Workspace that starts from it (the person's ow
 `move-settings-choice-light.png` the same choice in Settings, General; and
 `move-trial-light.png` Settings, Account with the days left in the trial.
 `settings-share-refused-*.png` also shows "Move to a team" beside "+ Track folder…".
+`people-*.png` are a team's People screen, reached from "Invite people…" in the team menu and
+from "People" beside each team in Settings, Account: `people-list-light.png` a team Ana owns,
+with invite by email, the invitation link, each open invitation's email state (Sending, Sent,
+Couldn't send) and Send again held for its 10 minutes with the countdown; `people-member-dark.png`
+the same team read by a member, every write off with the server's reason said once; and
+`people-link-made-light.png` a link invitation just made, shown in full once with Copy link.
 The other pictures were drawn before the darker theme and "Agents now", and show the older
 colours until they are drawn again.
 

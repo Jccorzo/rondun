@@ -22,6 +22,7 @@ pub mod menu;
 pub mod moves;
 pub mod notifications;
 pub mod now;
+pub mod people;
 pub mod plans;
 pub mod props;
 pub mod review;

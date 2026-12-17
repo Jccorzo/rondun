@@ -283,6 +283,16 @@ pub enum Action {
     SetSettingsTab(SettingsTab),
     SelectSettingsRepo(String),
     SetTheme(ThemeChoice),
+    /// The People screen of a team (its id): from the team menu and Settings.
+    OpenPeople(String),
+    SetPeopleEmail(String),
+    /// `member` or `admin`.
+    SetPeopleRole(String),
+    InviteByEmail,
+    CreateInvitationLink,
+    /// An invitation's id.
+    ResendInvitation(String),
+    RevokeInvitation(String),
 }
 
 impl Action {
@@ -624,6 +634,30 @@ impl Action {
                 now,
             },
             Action::SetTheme(choice) => Msg::SetTheme(choice),
+            Action::OpenPeople(team) => Msg::OpenPeople {
+                team: api::TeamId::new(team),
+                now,
+            },
+            Action::SetPeopleEmail(email) => Msg::SetPeopleEmail(email),
+            Action::SetPeopleRole(role) => {
+                Msg::SetPeopleRole(rules::people::InvitedRole::parse(&role)?)
+            }
+            Action::InviteByEmail => Msg::InviteByEmail {
+                id: api::InvitationId::new(new_id()),
+                now,
+            },
+            Action::CreateInvitationLink => Msg::CreateInvitationLink {
+                id: api::InvitationId::new(new_id()),
+                now,
+            },
+            Action::ResendInvitation(i) => Msg::ResendInvitation {
+                invitation: api::InvitationId::new(i),
+                now,
+            },
+            Action::RevokeInvitation(i) => Msg::RevokeInvitation {
+                invitation: api::InvitationId::new(i),
+                now,
+            },
         })
     }
 }
@@ -836,6 +870,9 @@ pub struct ShellProps {
     pub active_team_sub: String,
     pub team_menu_open: bool,
     pub teams: Vec<TeamItemProps>,
+    /// "Invite people…" in the team menu opens this team's People screen: the team chosen, or
+    /// else the first shared team. The server says on that screen what may be done.
+    pub invite_team: Option<String>,
     pub signed_in: bool,
     pub person_name: Option<String>,
     /// Projects listed in the left sidebar (clean, no repo count badges).
@@ -1515,6 +1552,7 @@ pub enum ScreenProps {
     Work(WorkProps),
     Files(crate::files::FilesProps),
     Settings(SettingsProps),
+    People(crate::people::PeopleProps),
 }
 
 fn duration_label(ms: i64) -> String {
@@ -1637,6 +1675,7 @@ impl AppModel {
             Screen::Review(_) | Screen::FirstSteps { .. } => Section::Tools,
             Screen::Welcome => Section::Now,
             Screen::Work(w) => w.return_to,
+            Screen::People(back) => *back,
         };
         let account = self.account.props();
         let active_team_id = self.active_team_id();
@@ -1778,6 +1817,18 @@ impl AppModel {
             active_team_name,
             active_team_sub,
             team_menu_open: self.team_menu_open,
+            invite_team: (self.account.signed_in().is_some() && !local_only_active)
+                .then(|| {
+                    active_team_id.map(|t| t.as_str().to_owned()).or_else(|| {
+                        account
+                            .teams
+                            .iter()
+                            .find(|t| !t.is_personal)
+                            .or(account.teams.first())
+                            .map(|t| t.id.clone())
+                    })
+                })
+                .flatten(),
             teams: account.teams,
             signed_in: self.account.signed_in().is_some(),
             person_name: account.person_name,
@@ -1983,6 +2034,7 @@ impl AppModel {
             Screen::Review(r) => ScreenProps::Review(self.review_props(r)),
             Screen::FirstSteps { tool } => ScreenProps::FirstSteps(self.first_steps_props(*tool)),
             Screen::Work(w) => ScreenProps::Work(self.work_props(w, now)),
+            Screen::People(_) => ScreenProps::People(self.people_props(now)),
         }
     }
 

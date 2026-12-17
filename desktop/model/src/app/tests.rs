@@ -4,6 +4,7 @@ use crate::load::Look;
 mod cards;
 mod files;
 mod moves;
+mod people;
 mod resolve;
 mod sessions;
 

@@ -136,6 +136,8 @@ pub enum Screen {
         tool: Agent,
     },
     Work(WorkScreen),
+    /// A team's People screen; Back goes to the section it was opened from.
+    People(Section),
 }
 
 /// What a request was for.
@@ -233,6 +235,10 @@ pub enum Target {
     TeamCopy(RepositoryId),
     /// The one list's move (`local_repositories_join_all`).
     JoinAll,
+    /// A team's people and invitations (`members`).
+    Members(TeamId),
+    /// A write of the People screen.
+    PeopleWrite(TeamId),
 }
 
 /// A request for the link to send.
@@ -745,6 +751,31 @@ pub enum Msg {
         project: ProjectId,
         now: Millis,
     },
+    /// The People screen of a team.
+    OpenPeople {
+        team: TeamId,
+        now: Millis,
+    },
+    SetPeopleEmail(String),
+    SetPeopleRole(rules::people::InvitedRole),
+    /// "Invite by email"; `id` is a fresh one, used unless this repeats a write that got no
+    /// answer.
+    InviteByEmail {
+        id: api::InvitationId,
+        now: Millis,
+    },
+    CreateInvitationLink {
+        id: api::InvitationId,
+        now: Millis,
+    },
+    ResendInvitation {
+        invitation: api::InvitationId,
+        now: Millis,
+    },
+    RevokeInvitation {
+        invitation: api::InvitationId,
+        now: Millis,
+    },
     OpenCreateTeam,
     CloseCreateTeam,
     SetCreateTeamName(String),
@@ -953,6 +984,8 @@ pub struct AppModel {
     /// Modals.
     pub add_repo: AddRepoState,
     pub create_team: CreateTeamState,
+    /// The People screen of a team, while it is open.
+    pub people: Option<crate::people::People>,
     pub new_file: NewFileState,
     pub new_plan: NewPlanState,
     pub new_project: NewProjectState,
@@ -1046,6 +1079,7 @@ impl AppModel {
             theme_choice: ThemeChoice::System,
             add_repo: AddRepoState::default(),
             create_team: CreateTeamState::default(),
+            people: None,
             new_file: NewFileState::default(),
             new_plan: NewPlanState::default(),
             new_project: NewProjectState::default(),
@@ -1183,6 +1217,7 @@ impl AppModel {
         match &self.screen {
             Screen::Section(s @ (Section::History | Section::Plans | Section::Files)) => *s,
             Screen::Work(w) => w.return_to,
+            Screen::People(back) => *back,
             _ => Section::Now,
         }
     }
@@ -2250,6 +2285,9 @@ impl AppModel {
                     self.read_board(&mut out, r, now);
                 }
                 self.read_open_work(&mut out, now);
+                if matches!(self.screen, Screen::People(_)) {
+                    self.read_members(&mut out, now);
+                }
                 self.send_unsent(&mut out);
                 self.last_poll = now;
             }
@@ -2274,12 +2312,30 @@ impl AppModel {
             } => {
                 self.now = now;
                 if let Some(target) = self.pending.remove(&id) {
+                    // A write of the People screen keeps how long a `rate_limited` answer says
+                    // to wait: the core passes the server's body on, never its headers.
+                    let retry_after = (status == 429)
+                        .then(|| {
+                            body.get("retry_after_ms")
+                                .and_then(serde_json::Value::as_i64)
+                        })
+                        .flatten()
+                        .map(Millis);
                     let result = if (200..300).contains(&status) {
                         Ok(body)
                     } else {
                         Err(failure(status, body))
                     };
-                    self.settle(&mut out, id, target, result, now);
+                    match (target, result) {
+                        (Target::PeopleWrite(team), Err((failure, _))) => {
+                            let answer = crate::people::Answer::Refused {
+                                failure,
+                                retry_after,
+                            };
+                            self.people_answered(&mut out, id, &team, answer, now);
+                        }
+                        (target, result) => self.settle(&mut out, id, target, result, now),
+                    }
                 }
             }
             Msg::Event {
@@ -2328,6 +2384,7 @@ impl AppModel {
                 self.update_out(&mut out, |u| u.tick(now));
                 self.step_undo(&mut out, crate::undo::UndoEvent::Tick, now);
                 self.notify_limit_resets(&mut out, now);
+                self.people_tick(&mut out, now);
                 // The account doesn't go through the core, so this doesn't wait for it.
                 if self.account.has_token()
                     && !(self.last_account_read + Millis(ACCOUNT_READ_EVERY_MS)).is_after(now)
@@ -2539,6 +2596,11 @@ impl AppModel {
                 self.screen = Screen::Section(match &self.screen {
                     Screen::Review(_) | Screen::FirstSteps { .. } => Section::Tools,
                     Screen::Work(w) => w.return_to,
+                    Screen::People(back) => {
+                        let back = *back;
+                        self.people = None;
+                        back
+                    }
                     _ => Section::Now,
                 });
             }
@@ -3545,6 +3607,42 @@ impl AppModel {
                         None,
                     );
                 }
+            }
+            Msg::OpenPeople { team, now } => self.open_people(&mut out, team, now),
+            Msg::SetPeopleEmail(email) => {
+                if let Some(p) = self.people.as_mut() {
+                    p.set_email(email);
+                }
+            }
+            Msg::SetPeopleRole(role) => {
+                if let Some(p) = self.people.as_mut() {
+                    p.set_role(role);
+                }
+            }
+            Msg::InviteByEmail { id, now } => {
+                let w = self
+                    .people
+                    .as_mut()
+                    .and_then(|p| p.invite_by_email(id, now));
+                self.send_people(&mut out, w);
+            }
+            Msg::CreateInvitationLink { id, now } => {
+                let w = self.people.as_mut().and_then(|p| p.create_link(id, now));
+                self.send_people(&mut out, w);
+            }
+            Msg::ResendInvitation { invitation, now } => {
+                let w = self
+                    .people
+                    .as_mut()
+                    .and_then(|p| p.resend(&invitation, now));
+                self.send_people(&mut out, w);
+            }
+            Msg::RevokeInvitation { invitation, now } => {
+                let w = self
+                    .people
+                    .as_mut()
+                    .and_then(|p| p.revoke(&invitation, now));
+                self.send_people(&mut out, w);
             }
             Msg::OpenCreateTeam => {
                 self.team_menu_open = false;
@@ -4768,6 +4866,20 @@ impl AppModel {
                 let r = parse::<api::local::LocalJoinAllAnswer>(result).map_err(|(f, _)| f);
                 self.move_answered(out, id, r, now);
             }
+            Target::Members(team) => {
+                let r = parse::<api::requests::MembersAnswer>(result).map_err(|(f, _)| f);
+                self.members_answered(id, &team, r, now);
+            }
+            Target::PeopleWrite(team) => {
+                let answer = match result {
+                    Ok(body) => crate::people::Answer::Done(body),
+                    Err((failure, _)) => crate::people::Answer::Refused {
+                        failure,
+                        retry_after: None,
+                    },
+                };
+                self.people_answered(out, id, &team, answer, now);
+            }
             Target::StopDrop(_) => {
                 if result.is_ok() && self.connection.may_write() {
                     self.read_stops(out, now);
@@ -5045,6 +5157,8 @@ pub fn server_time(body: &serde_json::Value) -> Option<Time> {
         .and_then(serde_json::Value::as_i64)
         .map(Time)
 }
+
+mod people;
 
 #[cfg(test)]
 mod tests;

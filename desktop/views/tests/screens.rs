@@ -1248,6 +1248,17 @@ fn tools_signed_in() {
 }
 
 const TESTS: &[(&str, fn())] = &[
+    ("people_loading", people_loading),
+    ("people_list", people_list),
+    ("people_empty", people_empty),
+    ("people_member", people_member),
+    ("people_personal", people_personal),
+    ("people_old_server", people_old_server),
+    ("people_failed", people_failed),
+    ("people_link_made", people_link_made),
+    ("people_rate_limited", people_rate_limited),
+    ("people_revoke_conflict", people_revoke_conflict),
+    ("team_menu_invite", team_menu_invite),
     ("welcome", welcome),
     ("tools_found", tools_found),
     ("tools_connected", tools_connected),
@@ -1451,6 +1462,132 @@ fn move_cloud_ended() {
         .unwrap_err()
         .message;
     check("move-cloud-ended", scene, &[&line]);
+}
+
+fn people(scene: &scenes::Scene) -> desktop_model::people::PeopleProps {
+    match scene.model.screen_props(scene.now) {
+        desktop_model::props::ScreenProps::People(p) => p,
+        other => panic!("not People: {other:?}"),
+    }
+}
+
+/// People, before the team server answered: grey rows, and the web app already offered.
+fn people_loading() {
+    let scene = scenes::people_loading();
+    let p = people(&scene);
+    assert!(p.loading);
+    check("people-loading", scene, &["Manage on the web ↗"]);
+}
+
+/// People of a team Ana owns: every button on, Send again held for its 10 minutes.
+fn people_list() {
+    let scene = scenes::people_list();
+    let p = people(&scene);
+    assert!(p.by_email.is_some() && p.link.enabled);
+    assert_eq!(p.members.len(), 4);
+    assert_eq!(p.invitations.len(), 5);
+    let wait = p.invitations[2].resend.clone().unwrap();
+    assert!(!wait.enabled);
+    check(
+        "people-list",
+        scene,
+        &[
+            "Invite by email",
+            "Create an invitation link",
+            "Manage on the web ↗",
+            "It was sent a moment ago. You can send it again in 8 minutes.",
+        ],
+    );
+}
+
+/// No open invitation.
+fn people_empty() {
+    let scene = scenes::people_empty();
+    assert!(people(&scene).invitations.is_empty());
+    check("people-empty", scene, &["No open invitations."]);
+}
+
+/// A member: every write is off, each with the server's reason.
+fn people_member() {
+    let scene = scenes::people_member();
+    let p = people(&scene);
+    assert!(!p.link.enabled);
+    check(
+        "people-member",
+        scene,
+        &[
+            "Only an admin invites people.",
+            "Only an admin revokes invitations.",
+        ],
+    );
+}
+
+/// Ana's own workspace: nobody else can be in it.
+fn people_personal() {
+    let scene = scenes::people_personal();
+    let reason = people(&scene).link.reason.unwrap();
+    check("people-personal", scene, &[&reason]);
+}
+
+/// An older server: no invite by email, only a link.
+fn people_old_server() {
+    let scene = scenes::people_old_server();
+    assert!(people(&scene).by_email.is_none());
+    check_without(
+        "people-old-server",
+        scene,
+        &["Create an invitation link"],
+        &["Invite by email"],
+    );
+}
+
+/// The read failed.
+fn people_failed() {
+    let scene = scenes::people_failed();
+    check(
+        "people-failed",
+        scene,
+        &["The team server didn't answer: connection refused"],
+    );
+}
+
+/// A link just made, shown once with Copy.
+fn people_link_made() {
+    let scene = scenes::people_link_made();
+    let p = people(&scene);
+    let url = p.new_link.clone().expect("the link");
+    assert!(url.ends_with("#pXk2vQ9mWc4tLr7sYb1nHd8fGj3aZe6u"), "{url}");
+    assert!(!p.busy);
+    let said = p.said.unwrap().1;
+    check("people-link-made", scene, &[&said]);
+}
+
+/// Invite by email refused for the day.
+fn people_rate_limited() {
+    let scene = scenes::people_rate_limited();
+    let p = people(&scene);
+    let form = p.by_email.clone().unwrap();
+    assert_eq!(form.email, "hana@example.com");
+    assert!(!form.send.enabled);
+    let said = p.said.unwrap().1;
+    check("people-rate-limited", scene, &[&said]);
+}
+
+/// Revoke refused: the list read again shows it gone.
+fn people_revoke_conflict() {
+    let scene = scenes::people_revoke_conflict();
+    let p = people(&scene);
+    assert_eq!(p.invitations.len(), 4);
+    assert!(p.invitations.iter().all(|r| r.who != "erin@example.com"));
+    let said = p.said.unwrap().1;
+    check("people-revoke-conflict", scene, &[&said]);
+}
+
+/// The team menu offers "Invite people…".
+fn team_menu_invite() {
+    let scene = scenes::team_menu_invite();
+    assert!(scene.model.shell_props().invite_team.is_some());
+    check("team-menu-invite", scene, &[]);
 }
 
 /// Why the screens can't be drawn here, if they can't: GPUI found no renderer. On Linux it

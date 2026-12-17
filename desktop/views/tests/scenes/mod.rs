@@ -59,6 +59,12 @@ pub struct FakeFiles {
     pub new_repositories: Option<&'static str>,
     /// What `POST /v0/local/repositories/join-all` answers.
     pub join_all: Option<Value>,
+    /// What the team server answers `GET /v0/teams/{team}/members` with, through the core.
+    pub members: Option<Value>,
+    /// What it answers an invitation write with, `(status, body)`; the list after it is
+    /// `members_after` when set.
+    pub invitation_write: Option<(u16, Value)>,
+    pub members_after: Option<Value>,
 }
 
 /// The project folder's path in the scenes.
@@ -174,6 +180,24 @@ impl FakeFiles {
         body: Option<&Value>,
     ) -> Option<(u16, Value)> {
         let now = api::examples::NOW.0;
+        // A team's people, and the writes of the People screen.
+        if let Some(rest) = path.strip_prefix("/v0/teams/")
+            && rest.ends_with("/members")
+            && let Some(m) = &self.members
+        {
+            return Some((200, m.clone()));
+        }
+        if method == api::Method::Post
+            && (path.ends_with("/invitations")
+                || path.ends_with("/resend")
+                || path.ends_with("/revoke"))
+            && let Some(answer) = self.invitation_write.clone()
+        {
+            if let Some(after) = self.members_after.take() {
+                self.members = Some(after);
+            }
+            return Some(answer);
+        }
         if method == api::Method::Get
             && path == "/v0/local/repositories"
             && let Some(repos) = &self.repositories
@@ -1597,6 +1621,9 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("move-settings-choice", move_settings_choice()),
         ("move-trial", move_trial()),
         ("move-cloud-ended", move_cloud_ended()),
+        ("people-list", people_list()),
+        ("people-member", people_member()),
+        ("people-link-made", people_link_made()),
     ]
 }
 
@@ -2266,4 +2293,357 @@ pub fn move_cloud_ended() -> Scene {
         repos,
         Section::Settings,
     )
+}
+
+// ---- People ----
+
+fn person(n: u8, name: &str) -> api::PersonRef {
+    api::PersonRef {
+        id: api::UserId::new(format!("a0a00000-0000-4000-8000-0000000000{n:02}")),
+        name: name.into(),
+    }
+}
+
+fn reader(role: rules::people::Role) -> rules::actions::Actor {
+    rules::actions::Actor {
+        surface: rules::actions::Surface::App,
+        role: Some(role),
+        is_holders_person: false,
+        is_sender: false,
+    }
+}
+
+/// An open invitation: by email to `email` when given, sent `sent_ago` before now, its mail in
+/// `mail`; or a link.
+pub fn invitation_view(
+    n: u8,
+    email: Option<&str>,
+    sent_ago: Millis,
+    mail: rules::email::MailState,
+    role: rules::people::Role,
+    read_by: rules::people::Role,
+) -> api::views::InvitationView {
+    let now = Millis(api::examples::NOW.0);
+    let sent_at = email.map(|_| now - sent_ago);
+    let facts = rules::actions::InvitationFacts {
+        status: rules::people::InvitationStatus::Open,
+        is_email: email.is_some(),
+        sent_count: i32::from(email.is_some()),
+        last_sent_at: sent_at,
+        expires_at: now + rules::people::INVITATION_LIFETIME - sent_ago,
+        now,
+        email: rules::email::EmailService::On,
+    };
+    api::views::InvitationView {
+        id: api::InvitationId::new(format!("1a710000-0000-4000-8000-0000000000{n:02}")),
+        role: role.into(),
+        status: rules::people::InvitationStatus::Open.into(),
+        expires_at: facts.expires_at.into(),
+        secret: None,
+        email_display: email.map(str::to_owned),
+        sent_at: sent_at.map(Into::into),
+        sent_count: facts.sent_count,
+        resend_after: rules::people::invitation_resend_after(sent_at).map(Into::into),
+        mail: email.map(|_| mail.into()),
+        invited_by: Some(person(1, "Ana")),
+        actions: api::views::action_views(rules::actions::invitation_actions(
+            &facts,
+            &reader(read_by),
+        )),
+    }
+}
+
+/// Acme's people as the server answers the desktop app, read by Ana as `role`.
+pub fn members_answer(
+    role: rules::people::Role,
+    personal: bool,
+    invitations: Vec<api::views::InvitationView>,
+) -> Value {
+    use rules::people::Role;
+    let member = |p: api::PersonRef, r: Role| api::views::MemberView {
+        person: p,
+        role: r.into(),
+        actions: api::views::action_views(rules::actions::member_actions(
+            rules::people::MembershipFacts {
+                actor_role: Some(role),
+                actor_is_target: false,
+                target_role: r,
+                owners: 1,
+            },
+            rules::actions::Surface::App,
+        )),
+    };
+    let members = if personal {
+        vec![member(person(1, "Ana"), Role::Owner)]
+    } else {
+        vec![
+            member(person(1, "Ana"), role),
+            member(person(2, "Ben"), Role::Admin),
+            member(person(3, "Chloe"), Role::Member),
+            member(
+                person(4, "Dmitri Alexandrovich Volkonsky-Brandt"),
+                Role::Member,
+            ),
+        ]
+    };
+    serde_json::to_value(api::requests::MembersAnswer {
+        server_time: api::examples::NOW,
+        members,
+        machines: Vec::new(),
+        invitations,
+        actions: api::views::action_views(rules::actions::team_actions(
+            &reader(role),
+            rules::actions::TeamFacts {
+                is_personal: personal,
+                email: rules::email::EmailService::On,
+            },
+        )),
+    })
+    .unwrap()
+}
+
+/// Ana, signed in, an owner of Acme.
+fn ana_owner() -> api::local::AccountAnswer {
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana_signed_in() else {
+        unreachable!("signed in")
+    };
+    me.person = person(1, "Ana");
+    me.teams[1].role = rules::people::Role::Owner.into();
+    api::local::AccountAnswer::SignedIn { server, me }
+}
+
+/// Acme's People screen, opened from Settings, the server answering `members`.
+fn people_with(members: Option<Value>) -> Scene {
+    people_of(ACME_TEAM, members)
+}
+
+/// A team's People screen, opened from Settings.
+fn people_of(team: &str, members: Option<Value>) -> Scene {
+    let mut s = now();
+    s.account = ana_owner();
+    s.files.lock().unwrap().members = members;
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s.send(Msg::SetSettingsTab {
+        tab: desktop_model::app::SettingsTab::Account,
+        now,
+    });
+    s.send(Msg::OpenPeople {
+        team: api::TeamId::new(team),
+        now,
+    });
+    s
+}
+
+/// The invitations of a team: one being sent, a sent one, one sent two minutes ago (Send again
+/// waits), one whose email couldn't be sent, and a link.
+fn acme_invitations(read_by: rules::people::Role) -> Vec<api::views::InvitationView> {
+    use rules::email::MailState;
+    use rules::people::Role;
+    vec![
+        invitation_view(
+            5,
+            Some("hana@example.com"),
+            Millis(0),
+            MailState::Pending,
+            Role::Member,
+            read_by,
+        ),
+        invitation_view(
+            1,
+            Some("erin@example.com"),
+            Millis::minutes(30),
+            MailState::Sent,
+            Role::Member,
+            read_by,
+        ),
+        invitation_view(
+            2,
+            Some("farid.al-hashimi@contractors.example.com"),
+            Millis::minutes(2),
+            MailState::Sent,
+            Role::Admin,
+            read_by,
+        ),
+        invitation_view(
+            3,
+            Some("gus@example.org"),
+            Millis::minutes(90),
+            MailState::Failed,
+            Role::Member,
+            read_by,
+        ),
+        invitation_view(
+            4,
+            None,
+            Millis::minutes(60 * 24),
+            MailState::Sent,
+            Role::Member,
+            read_by,
+        ),
+    ]
+}
+
+/// People, waiting for the team server's first answer.
+pub fn people_loading() -> Scene {
+    let mut s = people_with(None);
+    let now = s.now;
+    s.send(Msg::Back);
+    // Opened, and its read not answered yet.
+    let _ = s.model.update(Msg::OpenPeople {
+        team: api::TeamId::new(ACME_TEAM),
+        now,
+    });
+    s
+}
+
+/// People of a team Ana owns: members, open invitations, invite by email and by link.
+pub fn people_list() -> Scene {
+    people_with(Some(members_answer(
+        rules::people::Role::Owner,
+        false,
+        acme_invitations(rules::people::Role::Owner),
+    )))
+}
+
+/// People of a team with no open invitation.
+pub fn people_empty() -> Scene {
+    people_with(Some(members_answer(
+        rules::people::Role::Owner,
+        false,
+        vec![],
+    )))
+}
+
+/// People of a team Ana is a member of: every write is refused, with the server's reasons.
+pub fn people_member() -> Scene {
+    people_with(Some(members_answer(
+        rules::people::Role::Member,
+        false,
+        acme_invitations(rules::people::Role::Member),
+    )))
+}
+
+/// People of Ana's own workspace: nobody else can be in it.
+pub fn people_personal() -> Scene {
+    let api::local::AccountAnswer::SignedIn { me, .. } = ana_owner() else {
+        unreachable!("signed in")
+    };
+    let own = me.teams[0].id.as_str().to_owned();
+    people_of(
+        &own,
+        Some(members_answer(rules::people::Role::Owner, true, vec![])),
+    )
+}
+
+/// An older team server: it lists no `invite_by_email`, so only a link is offered.
+pub fn people_old_server() -> Scene {
+    let mut m = members_answer(rules::people::Role::Owner, false, vec![]);
+    m["actions"] = json!([{"action": "invite", "allowed": true}]);
+    people_with(Some(m))
+}
+
+/// The members read failed: why, and the web app.
+pub fn people_failed() -> Scene {
+    let mut s = people_loading();
+    let read = s.model.people.as_ref().unwrap().list.generation();
+    let now = s.now;
+    let body = serde_json::to_value(api::ErrorBody::from_refusal(
+        &rules::Refusal::with_message(
+            rules::Code::NoAnswer,
+            "The team server didn't answer: connection refused",
+        ),
+        None,
+    ))
+    .unwrap();
+    s.send(Msg::Answer {
+        id: read,
+        status: 503,
+        body,
+        now,
+    });
+    s
+}
+
+/// A link invitation just made: shown once, with Copy.
+pub fn people_link_made() -> Scene {
+    let mut made = invitation_view(
+        7,
+        None,
+        Millis(0),
+        rules::email::MailState::Sent,
+        rules::people::Role::Member,
+        rules::people::Role::Owner,
+    );
+    let mut answer = serde_json::to_value(&made).unwrap();
+    answer["secret"] = "pXk2vQ9mWc4tLr7sYb1nHd8fGj3aZe6u".into();
+    answer["server_time"] = api::examples::NOW.0.into();
+    made.secret = None;
+    let mut s = people_list();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.invitation_write = Some((201, answer));
+        let mut inv = acme_invitations(rules::people::Role::Owner);
+        inv.insert(0, made);
+        f.members_after = Some(members_answer(rules::people::Role::Owner, false, inv));
+    }
+    let now = s.now;
+    s.send(Msg::CreateInvitationLink {
+        id: api::InvitationId::new("1a710000-0000-4000-8000-000000000007"),
+        now,
+    });
+    s
+}
+
+/// Invite by email refused for the day: the server's sentence, the address kept, the button
+/// held for the wait.
+pub fn people_rate_limited() -> Scene {
+    let mut s = people_list();
+    let now = s.now;
+    let (r, wait) = rules::limit::refusal(rules::limit::RateKind::InvitationsPerTeamDay, now);
+    let body = serde_json::to_value(api::ErrorBody::from_refusal(&r, None).with_retry_after(wait))
+        .unwrap();
+    s.files.lock().unwrap().invitation_write = Some((429, body));
+    s.send(Msg::SetPeopleEmail("hana@example.com".into()));
+    s.send(Msg::InviteByEmail {
+        id: api::InvitationId::new("1a710000-0000-4000-8000-000000000008"),
+        now,
+    });
+    s
+}
+
+/// Revoke refused: another admin revoked it first. The list is read again and says so.
+pub fn people_revoke_conflict() -> Scene {
+    let mut s = people_list();
+    let mut gone = acme_invitations(rules::people::Role::Owner);
+    let mut revoked = gone.remove(1);
+    revoked.status = rules::people::InvitationStatus::Revoked.into();
+    let body = serde_json::to_value(api::ErrorBody::from_refusal(
+        &rules::Refusal::new(rules::Code::WrongState),
+        Some(api::Current::Invitation(revoked)),
+    ))
+    .unwrap();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.invitation_write = Some((409, body));
+        f.members_after = Some(members_answer(rules::people::Role::Owner, false, gone));
+    }
+    let now = s.now;
+    s.send(Msg::RevokeInvitation {
+        invitation: api::InvitationId::new("1a710000-0000-4000-8000-000000000001"),
+        now,
+    });
+    s
+}
+
+/// The team menu, open: "Invite people…" is in it.
+pub fn team_menu_invite() -> Scene {
+    let mut s = now();
+    s.account = ana_owner();
+    s.read_account();
+    s.send(Msg::ToggleTeamMenu);
+    s
 }

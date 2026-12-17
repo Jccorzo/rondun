@@ -15,7 +15,7 @@ use gpui_kit::{
 use crate::brand::{self, Palette};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::{
-    files, first_steps, history, now, plans, review, settings, shell, tools, welcome, work,
+    files, first_steps, history, now, people, plans, review, settings, shell, tools, welcome, work,
 };
 
 /// Draws one screen's view.
@@ -40,6 +40,7 @@ pub fn render_screen(
             first_steps::render_first_steps(p, pal, slots, on_action, window, cx)
         }
         ScreenProps::Work(p) => work::render_work(p, pal, slots, on_action, window, cx),
+        ScreenProps::People(p) => people::render_people(p, pal, slots, on_action, window, cx),
     }
 }
 
@@ -74,6 +75,7 @@ struct LastSynced {
     add_repo_folder: String,
     add_repo_project: String,
     create_team_name: String,
+    people_email: String,
     new_file_path: String,
     new_file_content: String,
     new_plan_title: String,
@@ -86,6 +88,7 @@ struct Inputs {
     add_repo_folder: Entity<InputState>,
     add_repo_project: Entity<InputState>,
     create_team_name: Entity<InputState>,
+    people_email: Entity<InputState>,
     new_file_path: Entity<InputState>,
     new_file_content: Entity<InputState>,
     new_plan_title: Entity<InputState>,
@@ -146,6 +149,7 @@ impl Root {
         let add_repo_folder = make("/Users/you/Code/my-repo or any folder", window, cx);
         let add_repo_project = make("New project name (e.g. shop)", window, cx);
         let create_team_name = make("e.g. Acme Engineering", window, cx);
+        let people_email = make("name@example.com", window, cx);
         let new_file_path = make("notes/architecture.md", window, cx);
         let new_file_content = make("Optional first line or heading", window, cx);
         let new_plan_title = make("Plan title — what are you building?", window, cx);
@@ -229,6 +233,15 @@ impl Root {
         );
         bind(
             &mut subs,
+            &people_email,
+            Action::SetPeopleEmail,
+            Some(Action::InviteByEmail),
+            self.on_action.clone(),
+            window,
+            cx,
+        );
+        bind(
+            &mut subs,
             &new_file_path,
             Action::SetNewFilePath,
             Some(Action::CreateNewFile),
@@ -302,6 +315,7 @@ impl Root {
             add_repo_folder,
             add_repo_project,
             create_team_name,
+            people_email,
             new_file_path,
             new_file_content,
             new_plan_title,
@@ -372,6 +386,17 @@ impl Root {
                 .create_team
                 .as_ref()
                 .map_or("", |m| m.name.as_str()),
+            window,
+            cx,
+        );
+        let people_email = match &self.screen {
+            ScreenProps::People(p) => p.by_email.as_ref().map_or("", |f| f.email.as_str()),
+            _ => "",
+        };
+        sync(
+            &inputs.people_email,
+            &mut inputs.last_synced.people_email,
+            people_email,
             window,
             cx,
         );
@@ -509,6 +534,13 @@ impl Render for Root {
                         .into_any_element(),
                 )
                 .with(
+                    "people-email",
+                    Input::new(&inputs.people_email)
+                        .small()
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
                     "new-file-path",
                     Input::new(&inputs.new_file_path)
                         .small()
@@ -558,6 +590,7 @@ impl Render for Root {
                 i.add_repo_folder.read(cx).focus_handle(cx),
                 i.add_repo_project.read(cx).focus_handle(cx),
                 i.create_team_name.read(cx).focus_handle(cx),
+                i.people_email.read(cx).focus_handle(cx),
                 i.new_file_path.read(cx).focus_handle(cx),
                 i.new_file_content.read(cx).focus_handle(cx),
                 i.new_plan_title.read(cx).focus_handle(cx),

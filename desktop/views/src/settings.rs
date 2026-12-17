@@ -389,6 +389,12 @@ fn account_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                                                 t.role.clone()
                                             }),
                                     )
+                                    .child(parts::ghost(
+                                        SharedString::from(format!("team-people-{}", t.id)),
+                                        "People",
+                                        Action::OpenPeople(t.id.clone()),
+                                        on_action,
+                                    ))
                                     .when_some(t.github_url.clone(), |r, url| {
                                         r.child(parts::ghost(
                                             SharedString::from(format!("team-github-{}", t.id)),

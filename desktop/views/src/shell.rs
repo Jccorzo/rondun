@@ -1748,6 +1748,7 @@ fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action
     let local_cb = on_action.clone();
     let settings_cb = on_action.clone();
     let create_cb = on_action.clone();
+    let invite_cb = on_action.clone();
     let ok = pal.signal(Tone::Ok);
     let all_selected = props.active_team_id.is_none() && !props.local_only_active;
     div()
@@ -1988,6 +1989,27 @@ fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action
                                 .child(UiIcon::muted("user", 13.))
                                 .child("Sign in to sync teams…")
                                 .into_any_element()
+                        })
+                        .when_some(props.invite_team.clone(), |el, team| {
+                            el.child(
+                                h_flex()
+                                    .id("popover-invite-people")
+                                    .h(px(30.))
+                                    .px(px(9.))
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .rounded(brand::RADIUS_ROW)
+                                    .cursor_pointer()
+                                    .text_size(brand::TEXT_12)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(pal.ink_2))
+                                    .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                                    .on_click(move |_, window, cx| {
+                                        invite_cb.emit(Action::OpenPeople(team.clone()), window, cx)
+                                    })
+                                    .child(UiIcon::muted("team", 13.))
+                                    .child("Invite people…"),
+                            )
                         })
                         .child(
                             h_flex()
