@@ -244,7 +244,8 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
         (Some(a), _) => (a.status, a.body),
         (None, _) if here => refused(Refusal::new(Code::NotFound)),
         (None, Some(server)) => {
-            let (status, body) = forward(server, req).await;
+            let path = server_path(c.api.as_ref(), matched.as_ref(), &req.path);
+            let (status, body) = forward(server, req, &path).await;
             if status == 401
                 && let Some(source) = &c.source
             {
@@ -336,13 +337,48 @@ async fn create_team(
     }
 }
 
-async fn forward(server: &Server, req: &SocketRequest) -> (u16, serde_json::Value) {
-    if api::routes::find(req.method, &req.path).is_none() {
+/// The path to ask the server: the request's, with the team's id for a repository the
+/// request named by this machine's id. The app knows a repository of this machine by this
+/// machine's id; the server knows it only by the team's.
+fn server_path<A: LocalApi + ?Sized>(
+    api: &A,
+    matched: Option<&api::routes::Matched<'_>>,
+    path: &str,
+) -> String {
+    let Some(m) = matched else {
+        return path.to_owned();
+    };
+    let (Some(team), Some(repository)) = (m.param("team"), m.param("repository")) else {
+        return path.to_owned();
+    };
+    let Some(server_id) = api.server_repository(team, repository) else {
+        return path.to_owned();
+    };
+    let at = m
+        .route
+        .path
+        .split('/')
+        .filter(|s| s.starts_with('{'))
+        .position(|s| s == "{repository}");
+    let mut params: Vec<&str> = m.params.clone();
+    if let Some(slot) = at.and_then(|i| params.get_mut(i)) {
+        *slot = server_id.as_str();
+    }
+    let mut out = api::routes::fill(m.route.path, &params);
+    if let Some(q) = m.query {
+        out.push('?');
+        out.push_str(q);
+    }
+    out
+}
+
+async fn forward(server: &Server, req: &SocketRequest, path: &str) -> (u16, serde_json::Value) {
+    if api::routes::find(req.method, path).is_none() {
         return refused(Refusal::new(Code::NotFound));
     }
     match server
         .for_surface(Surface::App)
-        .raw(req.method, &req.path, req.body.as_ref())
+        .raw(req.method, path, req.body.as_ref())
         .await
     {
         Reply::Done { status, answer } => (status, answer),

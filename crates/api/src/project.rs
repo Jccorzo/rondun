@@ -390,7 +390,12 @@ pub struct MissingFiles {
 /// Repository-level detail for a repository linked to a project (git remote, checkouts, cloud).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectRepositoryDetail {
+    /// This machine's id for the repository: what the core's routes take.
     pub id: RepositoryId,
+    /// The id the team knows the repository by, once it is in a team. It can differ from
+    /// `id`. A link to the web uses this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_repository: Option<RepositoryId>,
     pub name: String,
     pub home: OpenWord<Home>,
     pub is_git: bool,

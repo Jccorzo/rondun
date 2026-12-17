@@ -273,6 +273,14 @@ pub trait LocalApi: Send + Sync {
     /// members, a teammate's checkpoint): the core then asks the server.
     fn answer(&self, call: &ApiCall<'_>) -> Option<ApiAnswer>;
 
+    /// The team's id of a repository that a path names by this machine's id, when the two
+    /// differ. The server knows only its own id, so the core puts it in the path before it
+    /// asks the server. `None`: the path already names it as the server does, or the
+    /// repository isn't one of this machine's.
+    fn server_repository(&self, _team: &str, _repository: &str) -> Option<RepositoryId> {
+        None
+    }
+
     /// The session with this handle, on this machine.
     fn session_by_handle(&self, handle: &api::SessionHandle) -> LocalResult<Option<HandleRef>>;
 

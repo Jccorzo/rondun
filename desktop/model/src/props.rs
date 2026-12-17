@@ -927,6 +927,12 @@ pub struct RowProps {
     pub loop_warning: Option<crate::saved::LoopWarningProps>,
 }
 
+/// The id the web knows a repository of this machine by: the team's when the core gives it,
+/// which can differ from this machine's.
+fn web_id_of(l: &api::local::LocalRepository) -> &api::RepositoryId {
+    l.team_repository.as_ref().unwrap_or(&l.repository.id)
+}
+
 fn short_time_label(r: &Row, now: Millis, offset: crate::clock::Offset) -> String {
     if r.group == Group::Ended {
         // History keeps 14 days: a time alone doesn't say which day.
@@ -2314,7 +2320,7 @@ impl AppModel {
                     (Some(base), Some(team)) => Some(format!(
                         "{base}/t/{}/r/{}/settings",
                         team.as_str(),
-                        l.repository.id.as_str()
+                        web_id_of(l).as_str()
                     )),
                     _ => None,
                 };
@@ -2361,7 +2367,7 @@ impl AppModel {
                     (Some(base), Some(team)) => Some(format!(
                         "{base}/t/{}/r/{}/settings",
                         team.as_str(),
-                        l.repository.id.as_str()
+                        web_id_of(l).as_str()
                     )),
                     _ => web_url.clone(),
                 };

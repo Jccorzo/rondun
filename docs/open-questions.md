@@ -1585,3 +1585,27 @@ FS4. **Open: no Restore in the app's Deleted list.** The web app restores a dele
     Deleted; the desktop app only deletes permanently there. The team route
     (`project_file_restore`) is open to the app, and the files pass would bring the file back
     to the folder; it was left out of this change.
+
+## A repository's two ids: this machine's and the team's (2026-12-17)
+
+A repository that joined a team has two ids: the one this machine made and the one the team
+uses (`repositories.team_repository_id`). They differ for every repository joined since the
+server makes its own id on a join, and for every second machine of a repository.
+
+ID1. **Fixed (store, local-core): the app is spoken to by this machine's id.** The board the
+    core answers from the team's copy named the repository by the team's id, so in the desktop
+    a team repository's sessions fell out of its project's list and the sidebar's dots, showed
+    the repository's name instead of the project's, lost their folder, and were marked
+    "Cloud". `Store::board` now puts this machine's id in the copy it returns, and the core
+    puts the team's id in a path before it asks the server (`LocalApi::server_repository`,
+    `socket::server_path`), so a request works by either id. Not seen on a real Mac.
+ID2. **Fixed (contract, local-core, desktop): the link to a repository on the web uses the
+    team's id.** The links to a repository's cloud keys (`/t/<team>/r/<repository>/settings`),
+    from its project and from Settings, carried this machine's id, so the web answered not
+    found when the team knows the repository by another. The core's project view
+    (`repository_details`) and its repositories list now carry `team_repository`, the team's
+    id, beside this machine's, and the desktop's links use it. The link to a project
+    (`/t/<team>/projects/<project>`) needs nothing: when a project joins, this machine takes
+    the id the server answers with (`Store::project_joined`), so a team project's id is the
+    team's. Still open, small: while a project is `joining`, its web link names a project the
+    team may not have yet.

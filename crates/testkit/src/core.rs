@@ -271,6 +271,7 @@ impl FakeCore {
                 files: BTreeMap::new(),
                 repositories: vec![LocalRepository {
                     repository: repository(),
+                    team_repository: None,
                     folder: "/Users/ana/code/shop".into(),
                     is_git: true,
                     team: None,

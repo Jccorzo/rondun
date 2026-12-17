@@ -727,9 +727,12 @@ impl Files {
                     } else {
                         "local".to_owned()
                     };
+                    // The web knows the repository by the team's id, which can differ from
+                    // this machine's.
+                    let web_id = r.team_repository.as_ref().unwrap_or(&r.id);
                     let cloud_keys_url = match (web_origin, &team_str, is_team) {
                         (Some(base), Some(tid), true) => {
-                            Some(format!("{base}/t/{tid}/r/{}/settings", r.id.as_str()))
+                            Some(format!("{base}/t/{tid}/r/{}/settings", web_id.as_str()))
                         }
                         _ => None,
                     };
