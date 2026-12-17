@@ -65,6 +65,110 @@ pub fn invitation_status(
     }
 }
 
+/// Whether opening an invitation's link now is recorded as its first opening (`opened_at`):
+/// the first time a valid secret is opened while the invitation is open and has time left.
+///
+/// Being opened is a fact on an open invitation, not a state of its own: an opened invitation is
+/// accepted, revoked, sent again and runs out exactly like one nobody opened, so a state
+/// `opened` would only copy `open` and need every rule twice. `opened_at` is set once and never
+/// cleared; sending the invitation again keeps it (the person saw the invitation, whichever
+/// link it was). The preview's write, after the secret matched:
+///
+/// ```sql
+/// UPDATE rondun.invitations SET opened_at = now()
+///  WHERE id = $1 AND state = 'open' AND expires_at > now() AND opened_at IS NULL
+/// ```
+///
+/// Accepting uses the link too, so the write that accepts sets
+/// `opened_at = COALESCE(opened_at, now())`: every accepted invitation was opened
+/// (`rules::sql::invitation_opened_checks`). Each write that sets it wakes the team's feed
+/// (`api::me_feed`).
+pub fn records_opening(
+    state: InvitationState,
+    expires_at: Millis,
+    opened_at: Option<Millis>,
+    now: Millis,
+) -> bool {
+    state == InvitationState::Open && expires_at.is_after(now) && opened_at.is_none()
+}
+
+/// The line of an open invitation that says whether its link was opened: "Opened 3 min ago" or
+/// "Not opened yet". `opened_ago` is how long ago `InvitationView.opened_at` was, in the
+/// screen's own words ("3 min ago"), `None` when it is not set. Only an open invitation has the
+/// line; `None` for any other status.
+pub fn invitation_opened_line(
+    status: InvitationStatus,
+    opened_ago: Option<&str>,
+) -> Option<String> {
+    if status != InvitationStatus::Open {
+        return None;
+    }
+    Some(match opened_ago {
+        Some(ago) => crate::words::fill(INVITATION_OPENED, &[("ago", ago)]),
+        None => INVITATION_NOT_OPENED.to_owned(),
+    })
+}
+
+/// Who is told what happened to an invitation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvitationReader<'a> {
+    /// An admin of the team: "Revoke", "Send again" and the People screen.
+    Admin,
+    /// A person on the invitation's page: "Accept". `in_team` is the team's name when this person
+    /// is in the team already, `None` otherwise.
+    Invitee { in_team: Option<&'a str> },
+}
+
+/// What happened to an invitation that is no longer open, in the words its reader is shown;
+/// `None` while it is open. `accepted_by` is the name in `InvitationView.accepted_by`, when
+/// known. Screens call it when they read an invitation in that status, and
+/// [`invitation_refusal`] makes it the message of a refused move, so the answer to a request
+/// that came too late says what actually happened.
+pub fn invitation_outcome(
+    status: InvitationStatus,
+    accepted_by: Option<&str>,
+    reader: InvitationReader<'_>,
+) -> Option<String> {
+    use InvitationReader::{Admin, Invitee};
+    Some(match (status, reader) {
+        (InvitationStatus::Open, _) => return None,
+        (
+            _,
+            Invitee {
+                in_team: Some(team),
+            },
+        ) => crate::words::fill(ALREADY_IN_TEAM, &[("team", team)]),
+        (InvitationStatus::Accepted, _) => match accepted_by {
+            Some(person) => crate::words::fill(INVITATION_ACCEPTED_BY, &[("person", person)]),
+            None => INVITATION_WAS_ACCEPTED.to_owned(),
+        },
+        (InvitationStatus::Revoked, Admin) => INVITATION_WAS_REVOKED.to_owned(),
+        (InvitationStatus::Revoked, Invitee { .. }) => INVITATION_REVOKED_ASK.to_owned(),
+        (InvitationStatus::Expired, Admin) => INVITATION_RAN_OUT.to_owned(),
+        (InvitationStatus::Expired, Invitee { .. }) => INVITATION_EXPIRED.to_owned(),
+    })
+}
+
+/// The refusal of accept, revoke or send again, as the server answers it: `refused` is
+/// [`invitation_step`]'s, `status` the invitation's status read in the same transaction. When
+/// the invitation is no longer open and the code is `wrong_state` or `expired`, the message is
+/// [`invitation_outcome`]; any other refusal is kept as it is. Every 409 of the three routes
+/// (`wrong_state`, `expired`, `stale`) carries the invitation as it is now
+/// (`api::Current::Invitation`), so a client shows the outcome and the invitation together.
+pub fn invitation_refusal(
+    refused: Refusal,
+    status: InvitationStatus,
+    accepted_by: Option<&str>,
+    reader: InvitationReader<'_>,
+) -> Refusal {
+    match invitation_outcome(status, accepted_by, reader) {
+        Some(message) if matches!(refused.code, Code::WrongState | Code::Expired) => {
+            Refusal::with_message(refused.code, message)
+        }
+        _ => refused,
+    }
+}
+
 /// How soon after its last email an invitation may be sent again.
 pub const INVITATION_RESEND_AFTER: Millis = Millis::minutes(10);
 /// How many times an invitation by email may be sent again after its first email.
@@ -261,6 +365,23 @@ pub const JOIN_QUESTION: &str = "Join {team} as {role}?";
 /// An invitation in the list of the People screen; `{ago}` is how long ago it was last sent
 /// ("2 min ago").
 pub const INVITED_LINE: &str = "Invited {email}, {role}, sent {ago}";
+/// [`invitation_opened_line`] once the link was opened; `{ago}` like "3 min ago".
+pub const INVITATION_OPENED: &str = "Opened {ago}";
+/// [`invitation_opened_line`] while nobody opened the link.
+pub const INVITATION_NOT_OPENED: &str = "Not opened yet";
+/// [`invitation_outcome`]: accepted, by a person whose name is known.
+pub const INVITATION_ACCEPTED_BY: &str = "{person} accepted this invitation already.";
+/// [`invitation_outcome`]: accepted, by an account that no longer exists.
+pub const INVITATION_WAS_ACCEPTED: &str = "This invitation was accepted already.";
+/// [`invitation_outcome`]: revoked, told to an admin.
+pub const INVITATION_WAS_REVOKED: &str = "This invitation was revoked.";
+/// [`invitation_outcome`]: revoked, told to the invited person.
+pub const INVITATION_REVOKED_ASK: &str = "This invitation was revoked. Ask for a new one.";
+/// [`invitation_outcome`]: ran out, told to an admin. The invited person is told
+/// [`INVITATION_EXPIRED`].
+pub const INVITATION_RAN_OUT: &str = "This invitation ran out.";
+/// [`invitation_outcome`]: the invited person is in the team already; `{team}` is its name.
+pub const ALREADY_IN_TEAM: &str = "You are in {team} already.";
 /// The People screen's choice of an invitation that anyone with the link accepts.
 pub const CREATE_LINK_INSTEAD: &str = "Create a link instead";
 
@@ -1124,6 +1245,147 @@ mod tests {
             .unwrap_err()
             .code,
             Code::WrongEmail
+        );
+    }
+
+    /// Opening is recorded once, only while the invitation is open and has time left, and it is
+    /// no state of its own: every move from an opened invitation is the move from an open one.
+    #[test]
+    fn an_invitation_records_its_first_opening_while_open() {
+        let later = NOW + Millis::HOUR;
+        assert!(records_opening(InvitationState::Open, later, None, NOW));
+        assert!(!records_opening(
+            InvitationState::Open,
+            later,
+            Some(NOW - Millis::MINUTE),
+            NOW
+        ));
+        assert!(!records_opening(InvitationState::Open, NOW, None, NOW));
+        for settled in [InvitationState::Accepted, InvitationState::Revoked] {
+            assert!(!records_opening(settled, later, None, NOW), "{settled}");
+        }
+        assert_eq!(
+            invitation_opened_line(InvitationStatus::Open, Some("3 min ago")).as_deref(),
+            Some("Opened 3 min ago")
+        );
+        assert_eq!(
+            invitation_opened_line(InvitationStatus::Open, None).as_deref(),
+            Some("Not opened yet")
+        );
+        for s in [
+            InvitationStatus::Expired,
+            InvitationStatus::Accepted,
+            InvitationStatus::Revoked,
+        ] {
+            assert_eq!(invitation_opened_line(s, Some("3 min ago")), None, "{s}");
+        }
+    }
+
+    /// What each reader is told about an invitation in each status, and the refusal that carries
+    /// it.
+    #[test]
+    fn a_late_move_on_an_invitation_says_what_happened() {
+        use InvitationReader::{Admin, Invitee};
+        use InvitationStatus as S;
+        let stranger = Invitee { in_team: None };
+        let member = Invitee {
+            in_team: Some("Acme"),
+        };
+        let cases: [(S, Option<&str>, InvitationReader<'_>, Option<&str>); 12] = [
+            (S::Open, None, Admin, None),
+            (S::Open, None, member, None),
+            (
+                S::Accepted,
+                Some("Ana"),
+                Admin,
+                Some("Ana accepted this invitation already."),
+            ),
+            (
+                S::Accepted,
+                Some("Ana"),
+                stranger,
+                Some("Ana accepted this invitation already."),
+            ),
+            (
+                S::Accepted,
+                None,
+                Admin,
+                Some("This invitation was accepted already."),
+            ),
+            (
+                S::Accepted,
+                Some("Ana"),
+                member,
+                Some("You are in Acme already."),
+            ),
+            (
+                S::Revoked,
+                None,
+                Admin,
+                Some("This invitation was revoked."),
+            ),
+            (
+                S::Revoked,
+                None,
+                stranger,
+                Some("This invitation was revoked. Ask for a new one."),
+            ),
+            (S::Revoked, None, member, Some("You are in Acme already.")),
+            (S::Expired, None, Admin, Some("This invitation ran out.")),
+            (
+                S::Expired,
+                None,
+                stranger,
+                Some("This invitation ran out. Ask for a new one."),
+            ),
+            (S::Expired, None, member, Some("You are in Acme already.")),
+        ];
+        for (status, by, reader, want) in cases {
+            assert_eq!(
+                invitation_outcome(status, by, reader).as_deref(),
+                want,
+                "{status} {by:?} {reader:?}"
+            );
+        }
+        // The step's refusal, in the outcome's words; the code stays the step's.
+        let accepted =
+            invitation_step(InvitationState::Accepted, InvitationMove::Revoke).unwrap_err();
+        let r = invitation_refusal(accepted, S::Accepted, Some("Ana"), Admin);
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (Code::WrongState, "Ana accepted this invitation already.")
+        );
+        let late = invitation_step(
+            InvitationState::Open,
+            accept(NOW, Some(Role::Admin), None, None),
+        )
+        .unwrap_err();
+        let r = invitation_refusal(late, S::Expired, None, stranger);
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (Code::Expired, INVITATION_EXPIRED)
+        );
+        // A refusal about an open invitation keeps its own words.
+        let soon = invitation_step(
+            InvitationState::Open,
+            resend(1, Some(NOW - Millis::minutes(2)), true),
+        )
+        .unwrap_err();
+        let kept = invitation_refusal(soon.clone(), S::Open, None, Admin);
+        assert_eq!(kept, soon);
+        let wrong = invitation_step(
+            InvitationState::Open,
+            accept(
+                NOW + Millis::HOUR,
+                Some(Role::Admin),
+                Some("ana@example.com"),
+                None,
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(
+            invitation_refusal(wrong.clone(), S::Open, None, stranger),
+            wrong
         );
     }
 

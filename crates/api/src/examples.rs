@@ -432,7 +432,9 @@ fn preview(change: rules::setup::SetupChange) -> crate::local::SetupPreviewView 
     }
 }
 
+/// A link invitation from Ana. An accepted one was opened and accepted by Bob.
 fn invitation(status: InvitationStatus) -> InvitationView {
+    let accepted = status == InvitationStatus::Accepted;
     InvitationView {
         id: InvitationId::new("1a710000-0000-4000-8000-000000000001"),
         role: Role::Member.into(),
@@ -449,6 +451,8 @@ fn invitation(status: InvitationStatus) -> InvitationView {
         resend_after: None,
         mail: None,
         invited_by: Some(ana()),
+        opened_at: accepted.then(|| at(-12)),
+        accepted_by: accepted.then(bob),
         actions: action_views(actions::invitation_actions(
             &link_invitation_facts(status),
             &reader(),
@@ -1689,6 +1693,16 @@ pub fn all() -> Vec<Example> {
     push(&mut out, "team".into(), &one(team()));
     push(&mut out, "notes".into(), &notes());
     push(&mut out, "feed".into(), &feed());
+    push(
+        &mut out,
+        "me_feed.event".into(),
+        &crate::me_feed::MeFeedEvent { team: team().id },
+    );
+    push(
+        &mut out,
+        "me_feed.ready".into(),
+        &crate::me_feed::MeFeedReady { server_time: NOW },
+    );
     push(&mut out, "version".into(), &version_view());
     push(&mut out, "local.repositories".into(), &local_repositories());
     let mut stale_preview = error(rules::Code::Stale);
@@ -1955,6 +1969,141 @@ fn account_examples(out: &mut Vec<Example>) {
         ))),
     );
     push(out, "error.invitation_exists".into(), &exists);
+    invitation_conflict_examples(out);
+}
+
+/// What a request on an invitation that changed underneath it gets: the step's refusal in the
+/// words of what happened (`rules::people::invitation_refusal`), with the invitation now.
+fn invitation_conflict_examples(out: &mut Vec<Example>) {
+    use rules::people::{
+        InvitationMove, InvitationReader, InvitationState, invitation_refusal, invitation_step,
+    };
+    let mut opened = email_invitation(30, 1, MailState::Sent);
+    opened.opened_at = Some(at(-3));
+    push(out, "invitation.by_email_opened".into(), &one(opened));
+    // Bob, outside the team, on the invitation page: no action is his.
+    let outsider = Actor {
+        role: None,
+        surface: Surface::Browser,
+        ..reader()
+    };
+    let as_reader = |status: InvitationStatus, actor: &Actor| {
+        let mut v = invitation(status);
+        v.actions = action_views(actions::invitation_actions(
+            &link_invitation_facts(status),
+            actor,
+        ));
+        v
+    };
+    let conflict = |state: InvitationState,
+                    mv: InvitationMove<'_>,
+                    status: InvitationStatus,
+                    reader: InvitationReader<'_>,
+                    view: InvitationView| {
+        let refused = invitation_step(state, mv).expect_err("refused");
+        let by = view.accepted_by.as_ref().map(|p| p.name.clone());
+        ErrorBody::from_refusal(
+            &invitation_refusal(refused, status, by.as_deref(), reader),
+            Some(Current::Invitation(view)),
+        )
+    };
+    let accept = InvitationMove::Accept {
+        now: NOW.into(),
+        expires_at: at(60).into(),
+        inviter_role: Some(Role::Owner),
+        invited: None,
+        accepter: None,
+    };
+    // An admin revokes an invitation Bob accepted a moment ago.
+    push(
+        out,
+        "error.invitation_accepted".into(),
+        &conflict(
+            InvitationState::Accepted,
+            InvitationMove::Revoke,
+            InvitationStatus::Accepted,
+            InvitationReader::Admin,
+            invitation(InvitationStatus::Accepted),
+        ),
+    );
+    // Someone accepts an invitation that was revoked.
+    push(
+        out,
+        "error.invitation_revoked".into(),
+        &conflict(
+            InvitationState::Revoked,
+            accept,
+            InvitationStatus::Revoked,
+            InvitationReader::Invitee { in_team: None },
+            as_reader(InvitationStatus::Revoked, &outsider),
+        ),
+    );
+    // An admin sends again an invitation that ran out.
+    let mut ran_out = email_invitation(60 * 24 * 7, 1, MailState::Sent);
+    ran_out.status = InvitationStatus::Expired.into();
+    ran_out.expires_at = at(-60);
+    ran_out.resend_after = None;
+    ran_out.actions = action_views(actions::invitation_actions(
+        &actions::InvitationFacts {
+            is_email: true,
+            sent_count: 1,
+            last_sent_at: Some(at(-60 * 24 * 7).into()),
+            ..link_invitation_facts(InvitationStatus::Expired)
+        },
+        &reader(),
+    ));
+    push(
+        out,
+        "error.invitation_ran_out".into(),
+        &conflict(
+            InvitationState::Open,
+            InvitationMove::Resend {
+                now: NOW.into(),
+                expires_at: at(-60).into(),
+                is_email: true,
+                sent_count: 1,
+                last_sent_at: Some(at(-60 * 24 * 7).into()),
+            },
+            InvitationStatus::Expired,
+            InvitationReader::Admin,
+            ran_out,
+        ),
+    );
+    // Someone in Acme already accepts an invitation that another person accepted.
+    let team = team().name;
+    push(
+        out,
+        "error.invitation_already_in_team".into(),
+        &conflict(
+            InvitationState::Accepted,
+            accept,
+            InvitationStatus::Accepted,
+            InvitationReader::Invitee {
+                in_team: Some(&team),
+            },
+            as_reader(
+                InvitationStatus::Accepted,
+                &Actor {
+                    role: Some(Role::Member),
+                    surface: Surface::Browser,
+                    ..reader()
+                },
+            ),
+        ),
+    );
+    // "Send again" with a count another admin moved: the invitation as it is now.
+    push(
+        out,
+        "error.invitation_stale".into(),
+        &ErrorBody::from_refusal(
+            &rules::Refusal::new(rules::Code::Stale),
+            Some(Current::Invitation(email_invitation(
+                2,
+                2,
+                MailState::Pending,
+            ))),
+        ),
+    );
 }
 
 #[cfg(test)]
@@ -2086,6 +2235,84 @@ mod tests {
             ex("email_verified.needs_name")["name_suggestion"],
             "ana.diaz"
         );
+    }
+
+    /// Every 409 of an invitation route carries the invitation now, and its message says what
+    /// happened to it, from the same fields a screen reads.
+    #[test]
+    fn a_late_invitation_request_says_what_happened() {
+        let all = all();
+        let ex = |name: &str| all.iter().find(|e| e.name == name).unwrap().json.clone();
+        for (name, code, status, message) in [
+            (
+                "error.invitation_accepted",
+                "wrong_state",
+                "accepted",
+                "Bob accepted this invitation already.",
+            ),
+            (
+                "error.invitation_revoked",
+                "wrong_state",
+                "revoked",
+                "This invitation was revoked. Ask for a new one.",
+            ),
+            (
+                "error.invitation_ran_out",
+                "expired",
+                "expired",
+                "This invitation ran out.",
+            ),
+            (
+                "error.invitation_already_in_team",
+                "wrong_state",
+                "accepted",
+                "You are in Acme already.",
+            ),
+            (
+                "error.invitation_stale",
+                "stale",
+                "open",
+                rules::Code::Stale.label(),
+            ),
+        ] {
+            let e = ex(name);
+            assert_eq!(e["error"]["code"], code, "{name}");
+            assert_eq!(e["error"]["message"], message, "{name}");
+            assert_eq!(e["current"]["about"], "invitation", "{name}");
+            assert_eq!(e["current"]["status"], status, "{name}");
+            let back: ErrorBody = serde_json::from_value(e).unwrap();
+            assert_eq!(back.http_status(), 409, "{name}");
+            let Some(Current::Invitation(view)) = back.current else {
+                panic!("{name}: current is the invitation");
+            };
+            // The words come back from the view alone.
+            if status != "open" && name != "error.invitation_already_in_team" {
+                let reader = if name == "error.invitation_revoked" {
+                    rules::people::InvitationReader::Invitee { in_team: None }
+                } else {
+                    rules::people::InvitationReader::Admin
+                };
+                assert_eq!(
+                    rules::people::invitation_outcome(
+                        view.status.known().unwrap(),
+                        view.accepted_by.as_ref().map(|p| p.name.as_str()),
+                        reader,
+                    )
+                    .as_deref(),
+                    Some(message),
+                    "{name}"
+                );
+            }
+        }
+        let accepted = ex("invitation.accepted");
+        assert_eq!(accepted["accepted_by"]["name"], "Bob");
+        assert!(accepted["opened_at"].is_i64());
+        let opened = ex("invitation.by_email_opened");
+        assert_eq!(opened["opened_at"], at(-3).0);
+        assert!(ex("invitation.open").get("opened_at").is_none());
+        assert!(ex("invitation.open").get("accepted_by").is_none());
+        assert_eq!(ex("me_feed.event"), serde_json::json!({"team": ACME}));
+        assert_eq!(ex("me_feed.ready")["server_time"], NOW.0);
     }
 
     #[test]

@@ -1609,3 +1609,13 @@ ID2. **Fixed (contract, local-core, desktop): the link to a repository on the we
     the id the server answers with (`Store::project_joined`), so a team project's id is the
     team's. Still open, small: while a project is `joining`, its web link names a project the
     team may not have yet.
+22. **Who accepted an invitation, told to whoever holds its link.** A 409 from
+    `invitation_accept` carries the invitation (`Current::Invitation`), and with it
+    `accepted_by`, so the invitation page can say "Ana accepted this invitation already." Anyone
+    signed in with the link sees that name; the page already shows the inviter's name to anyone
+    with the link, signed in or not. `InvitationPreview` does not carry `accepted_by`. If the
+    name should stay inside the team, the server leaves `accepted_by` out for a reader outside
+    it and the words fall back to "This invitation was accepted already."
+23. **How long a person's feed stream lives.** `api::me_feed::STREAM_MAX_MS` is 4 minutes, under
+    the 5-minute request timeout of a default Cloud Run service, so the server, not the proxy,
+    ends each stream. A longer stream needs a longer timeout on the service.

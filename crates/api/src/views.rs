@@ -390,6 +390,16 @@ pub struct InvitationView {
     /// Who made it, or sent it again last. `None` from an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invited_by: Option<PersonRef>,
+    /// When its link was first opened while it was open (`rules::people::records_opening`);
+    /// screens say "Opened 3 min ago" or "Not opened yet"
+    /// (`rules::people::invitation_opened_line`). Kept after it is accepted, revoked or sent
+    /// again. `None` until then, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<Time>,
+    /// Who accepted it, for an accepted invitation whose account still exists. Screens say
+    /// "Ana accepted this invitation already." (`rules::people::invitation_outcome`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_by: Option<PersonRef>,
     /// `resend_invitation` (only for one by email) and `revoke_invitation`
     /// (`rules::actions::invitation_actions`).
     pub actions: Vec<ActionView>,

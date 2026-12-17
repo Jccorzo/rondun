@@ -109,6 +109,8 @@ routes! {
     "sign_in_status"     Get  "/v0/sign-ins/{code}" - => "SignInStatusAnswer" Machine,
     "sign_in_use"        Post "/v0/sign-ins/{code}/use" "SignInUse" => "MachineToken" Machine,
     "me"                 Get  "/v0/me" - => "MeAnswer" Both,
+    // Only a server-sent event stream (`crate::me_feed`): the answer names each event's data.
+    "me_feed"            Get  "/v0/me/feed" - => "MeFeedEvent" Both,
     "connector_grants"   Get  "/v0/connector/grants" - => "ConnectorGrantsAnswer" Browser,
     "connector_grant_revoke" Post "/v0/connector/grants/{grant}/revoke" - => "ConnectorGrantViewAnswer" Browser,
     "cloud_session_events" Post "/v0/cloud/sessions/{session}/events" "CloudEventsRequest" => "CloudEventsAnswer" Machine,
@@ -217,6 +219,7 @@ routes! {
 pub const PERSON_ROUTES: &[&str] = &[
     "move",
     "members",
+    "me_feed",
     "invitation_create",
     "invitation_resend",
     "invitation_revoke",
@@ -231,6 +234,11 @@ pub const BROWSER_AND_APP_ROUTES: &[&str] = &[
     "invitation_resend",
     "invitation_revoke",
 ];
+
+/// Routes answered only as a server-sent event stream, to a request with
+/// `Accept: text/event-stream` (any other request is `bad_input`): their `answer` is the data
+/// of each event. The repository's `feed` is not one: it answers JSON too.
+pub const STREAM_ROUTES: &[&str] = &["me_feed"];
 
 /// Browser routes that answer without a session: the sign-in page, signing in by email, and
 /// the invitation page before signing in. Every other browser route is 401 signed out.
@@ -450,6 +458,11 @@ mod tests {
         for name in BROWSER_AND_APP_ROUTES {
             assert!(PERSON_ROUTES.contains(name), "{name}");
             assert_eq!(route(name).unwrap().caller, Caller::Both, "{name}");
+        }
+        for name in STREAM_ROUTES {
+            let r = route(name).unwrap();
+            assert_eq!((r.method, r.request), (Method::Get, None), "{name}");
+            assert!(PERSON_ROUTES.contains(name), "{name}");
         }
         for name in SIGNED_OUT_ROUTES {
             assert_eq!(route(name).unwrap().caller, Caller::Browser, "{name}");

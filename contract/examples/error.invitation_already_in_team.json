@@ -1,0 +1,30 @@
+{
+  "current": {
+    "about": "invitation",
+    "accepted_by": {
+      "id": "b0b00000-0000-4000-8000-000000000002",
+      "name": "Bob"
+    },
+    "actions": [
+      {
+        "action": "revoke_invitation",
+        "allowed": false,
+        "reason": "It is not open."
+      }
+    ],
+    "expires_at": 1797768000000,
+    "id": "1a710000-0000-4000-8000-000000000001",
+    "invited_by": {
+      "id": "a0a00000-0000-4000-8000-000000000001",
+      "name": "Ana"
+    },
+    "opened_at": 1797162480000,
+    "role": "member",
+    "sent_count": 0,
+    "status": "accepted"
+  },
+  "error": {
+    "code": "wrong_state",
+    "message": "You are in Acme already."
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "current": {
+    "about": "invitation",
+    "actions": [
+      {
+        "action": "resend_invitation",
+        "allowed": false,
+        "reason": "It is not open."
+      },
+      {
+        "action": "revoke_invitation",
+        "allowed": false,
+        "reason": "It is not open."
+      }
+    ],
+    "email_display": "Bob@example.com",
+    "expires_at": 1797159600000,
+    "id": "1a710000-0000-4000-8000-000000000002",
+    "invited_by": {
+      "id": "a0a00000-0000-4000-8000-000000000001",
+      "name": "Ana"
+    },
+    "mail": "sent",
+    "role": "member",
+    "sent_at": 1796558400000,
+    "sent_count": 1,
+    "status": "expired"
+  },
+  "error": {
+    "code": "expired",
+    "message": "This invitation ran out."
+  }
+}
