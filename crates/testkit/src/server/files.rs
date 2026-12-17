@@ -79,6 +79,8 @@ pub(super) struct Files {
     pub copies: HashMap<FileWriteId, (ProjectFileId, ProjectFileId)>,
     /// A resolve done, by its write id: the copy it resolved and the file its answer showed.
     pub resolved: HashMap<FileWriteId, (ProjectFileId, ProjectFileId)>,
+    /// Bytes counted as stored in a project beyond its files' versions (`fill_project`).
+    pub filled: HashMap<ProjectId, i64>,
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -159,7 +161,8 @@ impl World {
             .filter(|f| &f.project == project)
             .flat_map(|f| &f.versions)
             .filter_map(|v| v.content.as_ref().map(|c| c.len() as i64))
-            .sum()
+            .sum::<i64>()
+            + self.files.filled.get(project).copied().unwrap_or(0)
     }
 
     pub(super) fn team_bytes(&self, team: &TeamId) -> i64 {
@@ -1170,6 +1173,14 @@ impl super::FakeServer {
         self.with(|w| {
             let f = w.files.files.get_mut(file).expect("the file");
             f.path = path.to_owned();
+        })
+    }
+
+    /// Counts `bytes` more as stored in a project, as old versions would: what fills it to
+    /// `quota_full` without writing 200 MiB. 0 takes it back.
+    pub fn fill_project(&self, project: &ProjectId, bytes: i64) {
+        self.with(|w| {
+            w.files.filled.insert(project.clone(), bytes);
         })
     }
 
