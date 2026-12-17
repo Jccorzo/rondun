@@ -910,6 +910,48 @@ fn the_open_files_text_is_read_again_when_the_core_is_back() {
     assert_eq!(open_text(&m).as_deref(), Some("- [x] one"));
 }
 
+/// A repository the team knows by another id than this machine's: the links to its cloud keys
+/// on the web, from the project and from Settings, use the team's id.
+#[test]
+fn the_link_to_a_repositorys_cloud_keys_uses_the_teams_id() {
+    let mut p = project("p1", "shop", &["r1"], "ok");
+    p["team"] = "t1".into();
+    p["repository_details"] = json!([{
+        "id": "r1", "team_repository": "team-r1", "name": "shop", "home": "team", "is_git": true
+    }]);
+    let mut m = with_projects(&[], &[p]);
+    let me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    super::account_read(
+        &mut m,
+        api::local::AccountAnswer::SignedIn {
+            server: "https://sync.example.com".into(),
+            me,
+        },
+    );
+    let props = files_props(&m);
+    let repo = &props.projects[0].repo_details[0];
+    assert_eq!(repo.id, "r1");
+    assert_eq!(
+        repo.cloud_keys_url.as_deref(),
+        Some("https://sync.example.com/t/t1/r/team-r1/settings")
+    );
+
+    let mut list = testkit::example("local.repositories");
+    list["repositories"][0]["repository"]["home"] = "team".into();
+    list["repositories"][0]["repository"]["team"] = "t1".into();
+    list["repositories"][0]["team"] = "t1".into();
+    list["repositories"][0]["team_repository"] = "team-r1".into();
+    let out = m.update(Msg::Tick {
+        now: T0 + Millis(api::feed::POLL_EVERY_MS),
+    });
+    answer(&mut m, &ask_for(&out, "/local/repositories"), list);
+    let s = m.settings_props(T0);
+    assert_eq!(
+        s.repos[0].cloud_keys_url.as_deref(),
+        Some("https://sync.example.com/t/t1/r/team-r1/settings")
+    );
+}
+
 /// A share or a join the team refused says why, in one line, where it was offered: the offer
 /// on Projects, its card on Sessions, the repository's row of the project and of Settings.
 #[test]
