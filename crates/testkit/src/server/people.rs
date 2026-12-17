@@ -15,12 +15,16 @@
 //! - "Send again" carries the count the admin saw: a retry of a send that went through gets the
 //!   same answer, any other count `stale`; a send within 10 minutes is `rate_limited` with
 //!   `retry_after_ms`;
-//! - a revoke of an invitation that isn't open is 409 `wrong_state` with the invitation now.
+//! - a revoke of an invitation that isn't open is 409 `wrong_state` with the invitation now;
+//! - every 409 of resend and revoke carries the invitation now, and one about an invitation
+//!   that is no longer open says what happened to it (`rules::people::invitation_refusal`);
+//! - [`FakeServer::open_invitation`] and [`FakeServer::accept_invitation`] do what the
+//!   invitation page would: `opened_at`, and `accepted_by`.
 //!
 //! The server's email is [`FakeServer::set_email`]; each email is `sent` at once unless
 //! [`FakeServer::set_mail`] says otherwise.
 
-use super::{Answer, Caller, FakeServer, World, json, new_id, refusal, refusal_with};
+use super::{Answer, Caller, FakeServer, TestPerson, World, json, new_id, refusal, refusal_with};
 use api::account::InvitationResend;
 use api::requests::{InvitationCreate, MembersAnswer, One};
 use api::views::{ActionView, InvitationView, MachineView, MemberView, action_views};
@@ -29,7 +33,8 @@ use rules::actions::{self, Actor, InvitationFacts, Surface, TeamFacts};
 use rules::email::{EmailService, EmailUse, MailState};
 use rules::limit::RateKind;
 use rules::people::{
-    InvitationMove, InvitationState, InvitedRole, MachineState, MembershipFacts, Role,
+    InvitationMove, InvitationReader, InvitationState, InvitationStatus, InvitedRole, MachineState,
+    MembershipFacts, Role,
 };
 use rules::{Code, Millis, Refusal};
 
@@ -46,6 +51,10 @@ pub(super) struct Invitation {
     last_sent_at: Option<Millis>,
     mail: MailState,
     invited_by: UserId,
+    /// When its link was first opened while open (`rules::people::records_opening`).
+    opened_at: Option<Millis>,
+    /// Who accepted it.
+    accepted_by: Option<UserId>,
     /// The body that made it, for a repeat of the same id.
     made_with: InvitationCreate,
     /// The secret of a link invitation, sent only in the answer that makes it.
@@ -99,6 +108,42 @@ impl FakeServer {
                 })
                 .collect()
         })
+    }
+
+    /// Opens an invitation's link as its page would: records `opened_at` the first time, while
+    /// it is open and has time left.
+    pub fn open_invitation(&self, id: &InvitationId) {
+        let now = self.clock.now();
+        self.with(|w| {
+            if let Some(i) = w.invites.invitations.get_mut(id)
+                && rules::people::records_opening(i.state, i.expires_at, i.opened_at, now)
+            {
+                i.opened_at = Some(now);
+            }
+        });
+    }
+
+    /// Accepts an open invitation as `user` would on its page, in the browser: `user` joins the
+    /// team with the invitation's role, or keeps their role when in it already.
+    pub fn accept_invitation(&self, id: &InvitationId, user: &TestPerson) {
+        let now = self.clock.now();
+        self.with(|w| {
+            let Some(i) = w.invites.invitations.get_mut(id) else {
+                return;
+            };
+            if i.state != InvitationState::Open || !i.expires_at.is_after(now) {
+                return;
+            }
+            i.state = InvitationState::Accepted;
+            i.accepted_by = Some(user.id.clone());
+            i.opened_at = i.opened_at.or(Some(now));
+            let (team, role) = (i.team.clone(), role_of(i.role));
+            w.teams
+                .entry(team)
+                .or_default()
+                .entry(user.id.clone())
+                .or_insert(role);
+        });
     }
 
     /// Revokes an invitation as another admin would, in the browser.
@@ -160,6 +205,8 @@ impl World {
             resend_after: rules::people::invitation_resend_after(i.last_sent_at).map(Time::from),
             mail: i.email.as_ref().map(|_| i.mail.into()),
             invited_by: Some(self.person(&i.invited_by)),
+            opened_at: i.opened_at.map(Time::from),
+            accepted_by: i.accepted_by.as_ref().map(|u| self.person(u)),
             actions: action_views(actions::invitation_actions(&facts, actor)),
         }
     }
@@ -226,6 +273,13 @@ impl World {
                 },
             )),
         }
+    }
+
+    /// A refused move in the words of what happened to the invitation, as an admin is told.
+    fn late(&self, refused: Refusal, view: &InvitationView) -> Refusal {
+        let status = view.status.known().unwrap_or(InvitationStatus::Open);
+        let by = view.accepted_by.as_ref().map(|p| p.name.as_str());
+        rules::people::invitation_refusal(refused, status, by, InvitationReader::Admin)
     }
 
     fn one(&self, id: &InvitationId, actor: &Actor, now: Millis) -> serde_json::Value {
@@ -409,6 +463,8 @@ fn create(
             last_sent_at: by_email.then_some(now),
             mail: w.invites.mail.unwrap_or(MailState::Sent),
             invited_by: caller.user.clone(),
+            opened_at: None,
+            accepted_by: None,
             made_with: req.clone(),
             secret: secret.clone(),
         },
@@ -476,7 +532,7 @@ fn resend(
                 ErrorBody::from_refusal(&r, Some(Current::Invitation(view))).with_retry_after(wait);
             (body.http_status(), json(&body))
         }
-        Err(r) => refusal_with(r, Current::Invitation(view)),
+        Err(r) => refusal_with(w.late(r, &view), Current::Invitation(view)),
     }
 }
 
@@ -497,7 +553,7 @@ fn revoke(w: &mut World, id: &InvitationId, actor: &Actor, now: Millis) -> Answe
         }
         Err(r) => {
             let view = w.invitation_view(id, actor, now);
-            refusal_with(r, Current::Invitation(view))
+            refusal_with(w.late(r, &view), Current::Invitation(view))
         }
     }
 }
