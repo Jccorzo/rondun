@@ -1051,6 +1051,7 @@ mod tests {
                     open_conflicts: 0,
                     created_at: api::Time(0),
                     actions: vec![],
+                    bucket: None,
                 },
                 shortcuts: scope.shortcuts.clone(),
                 attached_now: true,

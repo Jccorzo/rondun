@@ -151,6 +151,7 @@ impl World {
             open_conflicts: live.iter().filter(|f| f.conflict_of.is_some()).count() as i64,
             created_at: p.created_at.into(),
             actions: Vec::new(),
+            bucket: None,
         }
     }
 
@@ -234,6 +235,7 @@ impl World {
                 _ => None,
             },
             actions: Vec::new(),
+            stored: None,
         }
     }
 
@@ -250,6 +252,7 @@ impl World {
             at: v.at.into(),
             by: self.author(v),
             actions: Vec::new(),
+            stored: None,
         }
     }
 
@@ -889,7 +892,10 @@ pub(super) fn route(
             .map(|(id, _)| id.clone())
             .collect();
         let projects = ids.iter().map(|id| w.project_view(id)).collect();
-        return Some(one(200, Projects { projects }, now));
+        return Some(one(200, Projects {
+                projects,
+                team: None,
+            }, now));
     }
     let project = ProjectId::new(p("project"));
     if name == "project" {

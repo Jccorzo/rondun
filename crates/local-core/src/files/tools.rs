@@ -81,6 +81,7 @@ fn entry(store: &mut Store, p: &ProjectRow, f: &FileRow, read_only: bool) -> Fil
         read_only,
         conflict_of,
         seen: f.disk_sha256.clone().unwrap_or_default(),
+        stored: None,
     }
 }
 
@@ -244,7 +245,11 @@ pub fn file_read(
         "MCP read"
     };
     let _ = store.record_session_access(session, &t.project.id, &f.path, "read", source, now);
-    Ok(FileRead { file, text })
+    Ok(FileRead {
+        file,
+        text,
+        not_text: None,
+    })
 }
 
 /// `sync_file_write`. Only the session's own project; the change is sent by the core.
