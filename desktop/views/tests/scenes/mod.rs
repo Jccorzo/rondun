@@ -2346,6 +2346,8 @@ pub fn invitation_view(
         resend_after: rules::people::invitation_resend_after(sent_at).map(Into::into),
         mail: email.map(|_| mail.into()),
         invited_by: Some(person(1, "Ana")),
+        opened_at: None,
+        accepted_by: None,
         actions: api::views::action_views(rules::actions::invitation_actions(
             &facts,
             &reader(read_by),

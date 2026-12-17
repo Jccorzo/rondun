@@ -52,6 +52,8 @@ fn invitation(n: u8, email: Option<&str>, sent_ago: Millis, reader: Role) -> Inv
         resend_after: rules::people::invitation_resend_after(sent_at).map(Into::into),
         mail: email.map(|_| MailState::Sent.into()),
         invited_by: Some(person(1, "Ana")),
+        opened_at: None,
+        accepted_by: None,
         actions: action_views(acts::invitation_actions(&facts, &actor(reader))),
     }
 }
