@@ -1241,7 +1241,7 @@ fn local_file(word: rules::project_file::FileWord) -> LocalFileView {
         seen: Some("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into()),
         plan_of: plan.then(|| SessionId::new(SESSION)),
         copy: None,
-        stored: Some(crate::project_media::LocalStoredView {
+        stored: Some(Box::new(crate::project_media::LocalStoredView {
             place: rules::project_file::Place::Database.into(),
             kind: Some(rules::project_media::FileKind::Text.into()),
             media_type: Some(rules::project_media::TEXT_MEDIA_TYPE.into()),
@@ -1251,7 +1251,7 @@ fn local_file(word: rules::project_file::FileWord) -> LocalFileView {
             presence: None,
             actions: Vec::new(),
             transfer: None,
-        }),
+        })),
     }
 }
 
@@ -1795,7 +1795,7 @@ fn local_picture(presence: rules::project_presence::Presence, unsent: bool) -> L
     f.size = Some(PICTURE_SIZE);
     let here = matches!(presence, Presence::Here | Presence::Going);
     f.seen = here.then(|| PICTURE_SHA.into());
-    f.stored = Some(crate::project_media::LocalStoredView {
+    f.stored = Some(Box::new(crate::project_media::LocalStoredView {
         place: rules::project_file::Place::Bucket.into(),
         kind: Some(rules::project_media::FileKind::Picture.into()),
         media_type: Some(PICTURE_TYPE.into()),
@@ -1812,7 +1812,7 @@ fn local_picture(presence: rules::project_presence::Presence, unsent: bool) -> L
             Presence::Here if unsent => Some(transfer(TransferDirection::Sending, 25_165_824)),
             _ => None,
         },
-    });
+    }));
     f
 }
 

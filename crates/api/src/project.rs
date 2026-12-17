@@ -503,7 +503,7 @@ pub struct LocalFileView {
     /// What the file is and, for a file in the bucket, whether its bytes are on this machine.
     /// `None` from an older core, and for a file not sent yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stored: Option<LocalStoredView>,
+    pub stored: Option<Box<LocalStoredView>>,
 }
 
 /// An open conflict copy, as this machine sees it: the file it was meant for, whether this
