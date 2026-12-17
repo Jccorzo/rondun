@@ -9,7 +9,9 @@
 //!   what this machine knows, then a pending move the core sends). The repositories of one
 //!   project move together, as one move; every other repository is a move of its own;
 //! - in that place already, or on its way there: nothing new is started;
-//! - anything else is refused with the words of the rule that refuses it.
+//! - anything else is refused with the words of the rule that refuses it. A team whose cloud
+//!   ended is refused before anything is kept (`rules::moves::move_check_here`, `may_join_here`):
+//!   its words say the repository was not moved, as nothing waits to be sent (CW15).
 //!
 //! The answer says what was started; the joins and moves go on in the background.
 
@@ -18,7 +20,7 @@ use api::local::{LocalJoinAll, LocalJoinResult};
 use api::views::TeamCopy;
 use api::{ErrorBody, RepositoryId};
 use rules::actions::Surface;
-use rules::moves::{JoinAllOutcome, MoveFacts, move_check};
+use rules::moves::{JoinAllOutcome, MoveFacts, move_check, move_check_here};
 use rules::people::{CloudAccess, Role};
 use rules::repository::{Home, JoinAsk, join_ask};
 use rules::{Millis, Refusal};
@@ -131,7 +133,8 @@ pub fn join_all(
             out.insert(id.into(), result(id, JoinAllOutcome::AlreadyThere));
             continue;
         }
-        if let Err(why) = rules::people::may_use_cloud(target_cloud, Some(&to_name)) {
+        // Refused before anything is kept, so its words say it was not moved (CW15).
+        if let Err(why) = rules::moves::may_join_here(target_cloud, &to_name) {
             out.insert(id.into(), refused(id, &why, None));
             continue;
         }
@@ -196,7 +199,8 @@ pub fn join_all(
             .iter()
             .filter_map(|r| r.team_copy.clone())
             .find(|c| c.team.as_str() == team);
-        let checked = move_check(&MoveFacts {
+        // Refused here, nothing is kept: a cloud that ended says it was not moved (CW15).
+        let checked = move_check_here(&MoveFacts {
             from_own_workspace: from_owner,
             to_personal,
             to_role: target.map(|t| t.role),

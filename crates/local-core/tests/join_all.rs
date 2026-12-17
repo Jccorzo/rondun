@@ -212,6 +212,49 @@ fn many_repositories_move_at_once_and_one_refusal_stops_no_other() {
     assert_eq!(body["error"]["message"], "Wait for the move to finish.");
 }
 
+/// A team whose cloud ended, as the cached teams say: refused before anything is kept, in words
+/// that say it was not moved, for a join and for a move alike. Leave works once nothing waits.
+#[test]
+fn a_team_whose_cloud_ended_is_refused_before_anything_is_kept() {
+    let s = Setup::new();
+    s.local.with(|st, now| {
+        let mut ended = team("acme", "Acme", Role::Member, false);
+        ended.cloud = Some(api::views::CloudView {
+            access: rules::people::CloudAccess::Ended.into(),
+            trial_ends: None,
+        });
+        st.save_teams(&[team("ws", "Ana", Role::Owner, true), ended], now)
+            .unwrap();
+    });
+    let here = s.here("github:1");
+    let in_workspace = s.joined("github:2", "ws");
+    let (status, body) = s.ask(
+        "local_repositories_join_all",
+        &[],
+        Some(json!({"team": "acme", "repositories": [here, in_workspace]})),
+    );
+    assert_eq!(status, 200, "{body}");
+    for r in body["results"].as_array().unwrap() {
+        assert_eq!(r["outcome"], "refused", "{r}");
+        assert_eq!(r["refused"]["code"], "cloud_ended", "{r}");
+        assert_eq!(
+            r["refused"]["message"],
+            "The cloud trial ended for Acme. It was not moved; try again when the cloud is on."
+        );
+    }
+    assert_eq!(s.view(&here)["repository"]["home"], "machine");
+    assert!(s.view(&in_workspace).get("moving_to").is_none());
+    assert!(
+        s.local
+            .with(|st, now| st.pending_moves(now))
+            .unwrap()
+            .is_empty()
+    );
+    let (status, body) = s.ask("local_repository_leave", &[&in_workspace], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["repository"]["home"], "machine");
+}
+
 #[test]
 fn the_card_is_answered_once_either_way() {
     let s = Setup::new();
