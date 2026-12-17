@@ -2440,12 +2440,12 @@ fn people_of(team: &str, members: Option<Value>) -> Scene {
     s
 }
 
-/// The invitations of a team: one being sent, a sent one, one sent two minutes ago (Send again
-/// waits), one whose email couldn't be sent, and a link.
+/// The invitations of a team: one being sent, a sent one opened 10 minutes ago, one sent two
+/// minutes ago (Send again waits), one whose email couldn't be sent, and a link.
 fn acme_invitations(read_by: rules::people::Role) -> Vec<api::views::InvitationView> {
     use rules::email::MailState;
     use rules::people::Role;
-    vec![
+    let mut list = vec![
         invitation_view(
             5,
             Some("hana@example.com"),
@@ -2486,7 +2486,9 @@ fn acme_invitations(read_by: rules::people::Role) -> Vec<api::views::InvitationV
             Role::Member,
             read_by,
         ),
-    ]
+    ];
+    list[1].opened_at = Some((Millis(api::examples::NOW.0) - Millis::minutes(10)).into());
+    list
 }
 
 /// People, waiting for the team server's first answer.
@@ -2638,6 +2640,68 @@ pub fn people_revoke_conflict() -> Scene {
         invitation: api::InvitationId::new("1a710000-0000-4000-8000-000000000001"),
         now,
     });
+    s
+}
+
+/// Revoke refused: Erin accepted it a moment before. Her row says so at once, and the server's
+/// sentence is said with the list read after it.
+pub fn people_accepted_conflict() -> Scene {
+    let mut s = people_list();
+    let mut after = acme_invitations(rules::people::Role::Owner);
+    let accepted = &mut after[1];
+    accepted.status = rules::people::InvitationStatus::Accepted.into();
+    accepted.accepted_by = Some(person(5, "Erin"));
+    accepted.actions = Vec::new();
+    let refused = rules::people::invitation_refusal(
+        rules::Refusal::new(rules::Code::WrongState),
+        rules::people::InvitationStatus::Accepted,
+        Some("Erin"),
+        rules::people::InvitationReader::Admin,
+    );
+    let body = serde_json::to_value(api::ErrorBody::from_refusal(
+        &refused,
+        Some(api::Current::Invitation(accepted.clone())),
+    ))
+    .unwrap();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.invitation_write = Some((409, body));
+        f.members_after = Some(members_answer(rules::people::Role::Owner, false, after));
+    }
+    let now = s.now;
+    s.send(Msg::RevokeInvitation {
+        invitation: api::InvitationId::new("1a710000-0000-4000-8000-000000000001"),
+        now,
+    });
+    s
+}
+
+/// The team menu in All workspaces, Ana an owner of Acme and an admin of Lab: "Invite people…"
+/// asked which team.
+pub fn team_menu_choose() -> Scene {
+    let mut s = now();
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana_owner() else {
+        unreachable!("signed in")
+    };
+    let mut lab = me.teams[1].clone();
+    lab.id = api::TeamId::new("7ea70000-0000-4000-8000-000000000003");
+    lab.name = "Lab".into();
+    lab.role = rules::people::Role::Admin.into();
+    lab.repositories = Vec::new();
+    me.teams.push(lab);
+    s.account = api::local::AccountAnswer::SignedIn { server, me };
+    s.read_account();
+    s.send(Msg::ToggleTeamMenu);
+    s.send(Msg::AskInviteTeam);
+    s
+}
+
+/// The team menu, Ana only a member of Acme: "Invite people…" is off, with why.
+pub fn team_menu_no_invite() -> Scene {
+    let mut s = now();
+    s.account = ana_signed_in();
+    s.read_account();
+    s.send(Msg::ToggleTeamMenu);
     s
 }
 

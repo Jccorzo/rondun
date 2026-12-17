@@ -32,6 +32,9 @@ pub fn msg(event: LinkEvent, now: Millis) -> Msg {
             project: e.project,
             now,
         },
+        LinkEvent::Message(SocketMessage::MeReady) => Msg::MeReady { now },
+        LinkEvent::Message(SocketMessage::MeTeam(e)) => Msg::MeTeam { team: e.team, now },
+        LinkEvent::Message(SocketMessage::MeDown) => Msg::MeDown { now },
     }
 }
 

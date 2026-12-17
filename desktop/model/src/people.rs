@@ -12,7 +12,15 @@
 //! screen, so nothing is said that the list doesn't show. A refusal says the server's sentence;
 //! nothing is reported done that the server didn't answer. What the person typed stays until a
 //! write succeeds, and a write that got no answer keeps its id, so trying again is the same
-//! request (the server answers a repeated id with what it did the first time).
+//! request (the server answers a repeated id with what it did the first time). A 409 carries the
+//! invitation as it is now: its row shows that at once, and the server's sentence ("Ana accepted
+//! this invitation already.") is said with the list read after it.
+//!
+//! The list is read again when the person's live feed wakes the app ([`People::wake`]): at once,
+//! or right after the read in flight, which may have been asked before the change. Older answers
+//! are dropped by their generation. On the clock ([`People::due`]) it is read again every
+//! [`PEOPLE_POLL_MS`] while the feed is down, every `api::me_feed::POLL_WHILE_LIVE_MS` while it
+//! is live, and when an invitation runs out or may be sent again by the server's clock.
 
 use api::requests::{MembersAnswer, One};
 use api::views::{ActionView, InvitationView};
@@ -24,7 +32,7 @@ use rules::people::{InvitationStatus, InvitedRole};
 use rules::{ClosedList, Millis};
 
 use crate::clock::length;
-use crate::load::{Failure, Load};
+use crate::load::{Failure, Load, Shown};
 use crate::style::Tone;
 
 /// A write the person asked for.
@@ -93,9 +101,9 @@ impl Write {
     }
 }
 
-/// What the server answered a write with, as the screen needs it: the body, or the refusal
-/// and how long it said to wait. A refusal's `current` isn't kept: the list is read again after
-/// every answer, and the screen shows that.
+/// What the server answered a write with, as the screen needs it: the body, or the refusal,
+/// how long it said to wait, and the invitation as it is now (`Current::Invitation`, which
+/// every 409 of resend and revoke carries).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Done(serde_json::Value),
@@ -103,6 +111,8 @@ pub enum Answer {
         failure: Failure,
         /// `retry_after_ms` of a `rate_limited` refusal.
         retry_after: Option<Millis>,
+        /// The refusal's `current`, when it is an invitation.
+        current: Option<Box<InvitationView>>,
     },
 }
 
@@ -136,12 +146,26 @@ pub struct Held {
     pub reason: String,
 }
 
+/// The person's live feed (`api::me_feed`), as the core says it: live after its `me_ready`, down
+/// after its `me_down` or when the core is away. A core older than the feed never says it is
+/// live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MeLink {
+    #[default]
+    Down,
+    Live,
+}
+
 /// The People screen of one team.
 #[derive(Clone, Debug, PartialEq)]
 pub struct People {
     pub team: TeamId,
     /// `members`, read from the team server through the core.
     pub list: Load<MembersAnswer>,
+    /// When the list was last asked for (the app's clock), for the poll.
+    pub asked_at: Option<Millis>,
+    /// The feed woke the screen while a read was in flight: read once more after it.
+    pub again: bool,
     /// The address being typed.
     pub email: String,
     /// The role the next invitation gives.
@@ -161,6 +185,8 @@ impl People {
         People {
             team,
             list: Load::Idle,
+            asked_at: None,
+            again: false,
             email: String::new(),
             role: InvitedRole::Member,
             step: Step::Idle,
@@ -253,42 +279,105 @@ impl People {
         after.is_after(server_now).then(|| after - server_now)
     }
 
-    /// Whether the list should be read again now: an invitation whose "Send again" was refused
-    /// for its 10 minutes may be sent again by now, and the list on screen was read before
-    /// that. The server's verdict is made when it is read, so it is asked again.
-    pub fn due(&self, now: Millis) -> bool {
+    /// Whether the list should be read again now, on the clock:
+    ///
+    /// - it was last asked [`PEOPLE_POLL_MS`] ago while the feed is down, or
+    ///   `api::me_feed::POLL_WHILE_LIVE_MS` ago while it is live;
+    /// - an invitation on screen runs out by now, or one whose "Send again" was refused for its
+    ///   10 minutes may be sent again by now, and the list was read before that. The server's
+    ///   verdict is made when it is read, so it is asked again.
+    pub fn due(&self, now: Millis, feed: MeLink) -> bool {
         if self.busy() || self.list.is_waiting() {
             return false;
+        }
+        let every = match feed {
+            MeLink::Down => PEOPLE_POLL_MS,
+            MeLink::Live => api::me_feed::POLL_WHILE_LIVE_MS,
+        };
+        if self
+            .asked_at
+            .is_some_and(|at| !(at + Millis(every)).is_after(now))
+        {
+            return true;
         }
         let (Some(shown), Some(server_now)) = (self.list.last(), self.server_now(now)) else {
             return false;
         };
         let read_at = Millis::from(shown.data.server_time);
+        let passed = |t: Millis| t.is_after(read_at) && !t.is_after(server_now);
         shown.data.invitations.iter().any(|i| {
             let refused = i
                 .actions
                 .iter()
                 .any(|a| a.action.known() == Some(Do::ResendInvitation) && !a.allowed);
-            i.resend_after.map(Millis::from).is_some_and(|after| {
-                refused && after.is_after(read_at) && !after.is_after(server_now)
-            })
+            let resend = refused && i.resend_after.map(Millis::from).is_some_and(passed);
+            let runs_out = i.status.known() == Some(InvitationStatus::Open)
+                && passed(Millis::from(i.expires_at));
+            resend || runs_out
         })
+    }
+
+    /// The person's feed says something about this team changed. Returns whether to read the
+    /// list now; with a read in flight, it is read once more after that one is answered.
+    pub fn wake(&mut self) -> bool {
+        if self.list.is_waiting() {
+            self.again = true;
+            false
+        } else {
+            true
+        }
     }
 
     /// The list was asked as `generation`.
     pub fn reading(&mut self, generation: u64, now: Millis) {
         self.list = std::mem::take(&mut self.list).request(generation, now);
+        self.asked_at = Some(now);
     }
 
     /// The list's answer for `generation`: an older one is dropped. A write whose answer waits
-    /// for this read is said now.
-    pub fn read(&mut self, generation: u64, result: Result<MembersAnswer, Failure>, now: Millis) {
+    /// for a read is said once a read at least that new is on screen, never with an older list.
+    /// Returns whether to read again now: the feed woke the screen while this read was out.
+    pub fn read(
+        &mut self,
+        generation: u64,
+        result: Result<MembersAnswer, Failure>,
+        now: Millis,
+    ) -> bool {
         self.list = std::mem::take(&mut self.list).answer(generation, result, now);
+        let settled = match &self.list {
+            Load::Shown(s) => Some(s.generation),
+            Load::Failed { generation, .. } => Some(*generation),
+            Load::Idle | Load::Waiting { .. } => None,
+        };
         if let Step::Showing { read, .. } = &self.step
-            && generation >= *read
+            && settled.is_some_and(|g| g >= *read)
             && let Step::Showing { said, .. } = std::mem::take(&mut self.step)
         {
             self.step = Step::Said(said);
+        }
+        if self.again && settled.is_some() {
+            self.again = false;
+            return true;
+        }
+        false
+    }
+
+    /// The invitation as a refusal says it is now: its row shows it at once. Taken only when
+    /// the list on screen was asked before the write (`write`), so it can't be older than the
+    /// row it replaces.
+    fn show_current(&mut self, view: &InvitationView, write: u64) {
+        let Some(Shown {
+            data, generation, ..
+        }) = self.list.last_mut()
+        else {
+            return;
+        };
+        if *generation >= write {
+            return;
+        }
+        match data.invitations.iter_mut().find(|i| i.id == view.id) {
+            Some(row) => *row = view.clone(),
+            None => data.invitations.insert(0, view.clone()),
         }
     }
 
@@ -406,8 +495,11 @@ impl People {
             Answer::Refused {
                 failure,
                 retry_after,
-                ..
+                current,
             } => {
+                if let Some(view) = current {
+                    self.show_current(view, generation);
+                }
                 if let Some(wait) = retry_after {
                     self.held = Some(Held {
                         action: write.action(),
@@ -416,7 +508,7 @@ impl People {
                         reason: failure.message.clone(),
                     });
                 }
-                refused(&write, failure)
+                refused(&write, failure, current.is_some())
             }
         };
         self.retry = match (&answer, &write) {
@@ -479,11 +571,17 @@ impl People {
     }
 }
 
+/// How often the People screen is read again while the person's live feed is down. While it is
+/// live, only every `api::me_feed::POLL_WHILE_LIVE_MS`.
+pub const PEOPLE_POLL_MS: i64 = 10_000;
+
 /// Why nothing can be sent while the core is away.
 pub const NO_CORE: &str = "Can't reach rondun's background process.";
 
 /// What is said when a write was refused or got no answer: the server's sentence, never more.
-fn refused(write: &Write, f: &Failure) -> Said {
+/// A 409 that carries the invitation says what happened to it already
+/// (`rules::people::invitation_refusal`); one without says the list shows how it is now.
+fn refused(write: &Write, f: &Failure, carries_invitation: bool) -> Said {
     let none_made = matches!(write, Write::ByEmail { .. } | Write::Link { .. });
     if f.status == 0 || f.code.as_deref() == Some("no_answer") {
         return Said {
@@ -498,7 +596,7 @@ fn refused(write: &Write, f: &Failure) -> Said {
     let conflict = f.status == 409;
     Said {
         tone: if conflict { Tone::Warn } else { Tone::Stop },
-        text: if conflict {
+        text: if conflict && !carries_invitation {
             format!("{} The list below shows how it is now.", f.message)
         } else {
             f.message.clone()
@@ -562,9 +660,16 @@ pub struct InvitationRowProps {
     /// "sent 4 min ago", "expires 2026-12-24", "Expired".
     pub when: String,
     pub expired: bool,
+    /// "Opened 3 min ago" or "Not opened yet", for an open invitation
+    /// (`rules::people::invitation_opened_line`).
+    pub opened: Option<String>,
+    /// What happened to one no longer open: "Ana accepted this invitation already."
+    /// (`rules::people::invitation_outcome`).
+    pub outcome: Option<String>,
     /// "Send again", for one by email.
     pub resend: Option<ButtonProps>,
-    pub revoke: ButtonProps,
+    /// "Revoke", for one that is open or ran out.
+    pub revoke: Option<ButtonProps>,
 }
 
 /// The form that invites by email.
@@ -682,9 +787,11 @@ impl People {
             .iter()
             .filter_map(|i| {
                 let status = i.status.known()?;
-                if !matches!(status, InvitationStatus::Open | InvitationStatus::Expired) {
+                // A revoked one is gone; an accepted one says who took it.
+                if status == InvitationStatus::Revoked {
                     return None;
                 }
+                let settled = status == InvitationStatus::Accepted;
                 let expired = status == InvitationStatus::Expired;
                 let has = |action: Do| i.actions.iter().any(|a| a.action.known() == Some(action));
                 let mail = i.mail.as_ref().map(|m| {
@@ -720,18 +827,32 @@ impl People {
                     mail: mail.map(|(m, _)| m),
                     when,
                     expired,
-                    resend: has(Do::ResendInvitation).then(|| {
+                    resend: (!settled && has(Do::ResendInvitation)).then(|| {
                         button(
                             Do::ResendInvitation.label(),
                             Do::ResendInvitation,
                             Some(&i.id),
                         )
                     }),
-                    revoke: button(
-                        Do::RevokeInvitation.label(),
-                        Do::RevokeInvitation,
-                        Some(&i.id),
+                    opened: rules::people::invitation_opened_line(
+                        status,
+                        i.opened_at
+                            .map(|at| ago(server_now, Millis::from(at)))
+                            .as_deref(),
                     ),
+                    outcome: rules::people::invitation_outcome(
+                        status,
+                        i.accepted_by.as_ref().map(|p| p.name.as_str()),
+                        rules::people::InvitationReader::Admin,
+                    )
+                    .filter(|_| settled),
+                    revoke: (!settled).then(|| {
+                        button(
+                            Do::RevokeInvitation.label(),
+                            Do::RevokeInvitation,
+                            Some(&i.id),
+                        )
+                    }),
                 })
             })
             .collect();

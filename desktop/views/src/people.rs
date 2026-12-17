@@ -286,7 +286,9 @@ fn invitation_row(
 ) -> AnyElement {
     let mut buttons: Vec<&ButtonProps> = Vec::new();
     buttons.extend(r.resend.as_ref());
-    buttons.push(&r.revoke);
+    if let Some(b) = &r.revoke {
+        buttons.push(b);
+    }
     v_flex()
         .id(("people-invitation", i))
         .px_3()
@@ -322,15 +324,45 @@ fn invitation_row(
                             h_flex()
                                 .gap_2()
                                 .items_center()
-                                .when_some(r.mail.clone().zip(r.mail_tone), |el, (m, t)| {
-                                    el.child(mail(&m, t, pal))
+                                .when(r.outcome.is_none(), |el| {
+                                    el.when_some(r.mail.clone().zip(r.mail_tone), |el, (m, t)| {
+                                        el.child(mail(&m, t, pal))
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(c(pal.ink_3))
+                                            .child(r.when.clone()),
+                                    )
                                 })
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(c(pal.ink_3))
-                                        .child(r.when.clone()),
-                                ),
+                                .when_some(r.opened.clone(), |el, opened| {
+                                    el.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "people-opened-{}",
+                                                r.id
+                                            )))
+                                            .test_support()
+                                            .aria_label(SharedString::from(opened.clone()))
+                                            .text_size(px(11.))
+                                            .text_color(c(pal.ink_3))
+                                            .child(opened),
+                                    )
+                                })
+                                .when_some(r.outcome.clone(), |el, outcome| {
+                                    el.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "people-outcome-{}",
+                                                r.id
+                                            )))
+                                            .test_support()
+                                            .aria_label(SharedString::from(outcome.clone()))
+                                            .text_size(px(11.))
+                                            .text_color(c(pal.ink_2))
+                                            .child(outcome),
+                                    )
+                                }),
                         ),
                 )
                 .when_some(r.resend.as_ref(), |el, b| {
@@ -342,13 +374,15 @@ fn invitation_row(
                         on_action,
                     ))
                 })
-                .child(gated(
-                    format!("people-revoke-{}", r.id),
-                    &r.revoke,
-                    false,
-                    Action::RevokeInvitation(r.id.clone()),
-                    on_action,
-                )),
+                .when_some(r.revoke.as_ref(), |el, b| {
+                    el.child(gated(
+                        format!("people-revoke-{}", r.id),
+                        b,
+                        false,
+                        Action::RevokeInvitation(r.id.clone()),
+                        on_action,
+                    ))
+                }),
         )
         .when_some(
             reasons(&format!("people-invitation-{}", r.id), &buttons, skip, pal),
@@ -415,7 +449,13 @@ pub fn render_people(
                     .filter_map(|r| r.resend.as_ref())
                     .collect(),
             ),
-            shared(props.invitations.iter().map(|r| &r.revoke).collect()),
+            shared(
+                props
+                    .invitations
+                    .iter()
+                    .filter_map(|r| r.revoke.as_ref())
+                    .collect(),
+            ),
         ]
         .into_iter()
         .flatten()
@@ -430,10 +470,10 @@ pub fn render_people(
             })
             .collect();
         let invitations = card(
-            format!("Open invitations ({})", props.invitations.len()),
+            format!("Invitations ({})", props.invitations.len()),
             pal,
             if props.invitations.is_empty() {
-                said_quietly("people-none".into(), "No open invitations.".into(), pal)
+                said_quietly("people-none".into(), "No invitations.".into(), pal)
             } else {
                 v_flex()
                     .gap_2()

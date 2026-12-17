@@ -138,6 +138,15 @@ impl<T> Load<T> {
         }
     }
 
+    /// The answer on screen, to change in place (a row a refusal carried).
+    pub fn last_mut(&mut self) -> Option<&mut Shown<T>> {
+        match self {
+            Load::Idle => None,
+            Load::Waiting { last, .. } | Load::Failed { last, .. } => last.as_mut(),
+            Load::Shown(s) => Some(s),
+        }
+    }
+
     pub fn last(&self) -> Option<&Shown<T>> {
         match self {
             Load::Idle => None,

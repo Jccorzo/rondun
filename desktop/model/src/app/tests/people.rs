@@ -1,7 +1,7 @@
 //! The People screen: every state it can be in, from the server's answers through the core.
 
 use super::*;
-use crate::people::{InvitationRowProps, PeopleProps};
+use crate::people::{InvitationRowProps, PEOPLE_POLL_MS, PeopleProps};
 use crate::props::ScreenProps;
 use api::PersonRef;
 use api::views::{InvitationView, MemberView, action_views};
@@ -197,7 +197,7 @@ fn the_screen_loads_then_lists_members_and_open_invitations() {
     assert_eq!(names, [("Ana", "Owner", true), ("Bob", "Member", false)]);
     let link = row(&p, "Invitation link");
     assert!(link.resend.is_none() && link.mail.is_none());
-    assert!(link.revoke.enabled);
+    assert!(link.revoke.as_ref().unwrap().enabled);
     assert_eq!(link.when, "expires in 7 d");
     let bob = row(&p, "Bob@example.com");
     assert_eq!(bob.mail.as_deref(), Some("Sent"));
@@ -286,7 +286,7 @@ fn refused_actions_show_the_servers_reasons() {
     );
     let cy = row(&p, "cy@example.com");
     assert_eq!(
-        cy.revoke.reason.as_deref(),
+        cy.revoke.as_ref().unwrap().reason.as_deref(),
         Some("Only an admin revokes invitations.")
     );
     // Pressing anyway sends nothing.
@@ -494,7 +494,28 @@ fn send_again_counts_down_in_the_rules_words_then_reads_the_list_again() {
             .as_deref(),
         Some("It was sent a moment ago. You can send it again in a minute.")
     );
+    // The clock's poll reads it again meanwhile; the server still says not yet.
     let out = m.update(Msg::Tick { now: later });
+    let poll = ask_for(&out, "/members");
+    m.update(Msg::Answer {
+        id: poll.id,
+        status: 200,
+        body: members(
+            Role::Owner,
+            false,
+            vec![invitation(
+                2,
+                Some("bob@example.com"),
+                Millis::minutes(2),
+                Role::Owner,
+            )],
+            T0,
+        ),
+        now: later,
+    });
+    let out = m.update(Msg::Tick {
+        now: later + Millis(1_000),
+    });
     assert_eq!(asks_ending(&out, "/members"), 0, "not yet");
     // Its 10 minutes are over: the server is asked again, once.
     let after = T0 + Millis::minutes(8) + Millis(1);
@@ -584,7 +605,7 @@ fn a_revoke_refused_409_reads_again_and_shows_what_is_now() {
     let p = props(&m, T0);
     assert!(p.busy);
     assert!(
-        !row(&p, "bob@example.com").revoke.enabled,
+        !row(&p, "bob@example.com").revoke.as_ref().unwrap().enabled,
         "one write at a time"
     );
     // Another admin revoked it first.
@@ -804,7 +825,7 @@ fn every_disabled_button_says_why() {
     let p = props(&m, T0);
     let mut buttons = vec![p.link.clone(), p.by_email.unwrap().send];
     for r in &p.invitations {
-        buttons.push(r.revoke.clone());
+        buttons.extend(r.revoke.clone());
         buttons.extend(r.resend.clone());
     }
     for b in buttons {
@@ -831,5 +852,502 @@ fn a_member_is_told_why_not_and_not_a_countdown() {
             .reason
             .as_deref(),
         Some("Only an admin sends invitations again.")
+    );
+}
+
+// ---- Live updates: the person's feed through the core ----
+
+fn account_reads(out: &[Out]) -> usize {
+    out.iter()
+        .filter(|o| matches!(o, Out::ReadAccount { .. }))
+        .count()
+}
+
+fn account_read(out: &[Out]) -> u64 {
+    out.iter()
+        .find_map(|o| match o {
+            Out::ReadAccount { generation } => Some(*generation),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no account read in {out:?}"))
+}
+
+fn signed_in_answer() -> api::local::AccountAnswer {
+    let mut me: api::requests::MeAnswer = serde_json::from_value(testkit::example("me")).unwrap();
+    me.person = person(1, "Ana");
+    api::local::AccountAnswer::SignedIn {
+        server: SERVER.into(),
+        me,
+    }
+}
+
+#[test]
+fn a_team_event_reads_the_account_and_the_open_teams_people_again() {
+    let (mut m, read) = opened();
+    answer_at(&mut m, &read, 200, members(Role::Owner, false, vec![], T0));
+
+    let out = m.update(Msg::MeTeam {
+        team: TeamId::new(ACME),
+        now: T0,
+    });
+    assert_eq!(asks_ending(&out, "/members"), 1, "{out:?}");
+    assert_eq!(account_reads(&out), 1, "the team list may have changed");
+
+    // Another team: the account only.
+    let generation = account_read(&out);
+    m.update(Msg::AccountRead {
+        generation,
+        read: Ok(signed_in_answer()),
+        failed: None,
+    });
+    let out = m.update(Msg::MeTeam {
+        team: TeamId::new("7ea40000-0000-4000-8000-0000000000b2"),
+        now: T0,
+    });
+    assert_eq!(asks_ending(&out, "/members"), 0);
+    assert_eq!(account_reads(&out), 1);
+}
+
+#[test]
+fn ready_reads_everything_again_and_the_poll_is_slow_while_the_feed_is_live() {
+    let (mut m, read) = opened();
+    answer_at(&mut m, &read, 200, members(Role::Owner, false, vec![], T0));
+    // Down, as before the feed: the screen is read again on the clock.
+    let out = m.update(Msg::Tick {
+        now: T0 + Millis(PEOPLE_POLL_MS),
+    });
+    let poll = ask_for(&out, "/members");
+    m.update(Msg::Answer {
+        id: poll.id,
+        status: 200,
+        body: members(Role::Owner, false, vec![], T0),
+        now: T0 + Millis(PEOPLE_POLL_MS),
+    });
+
+    let t = T0 + Millis(PEOPLE_POLL_MS + 1);
+    let out = m.update(Msg::MeReady { now: t });
+    let again = ask_for(&out, "/members");
+    assert_eq!(account_reads(&out), 1);
+    m.update(Msg::Answer {
+        id: again.id,
+        status: 200,
+        body: members(Role::Owner, false, vec![], t),
+        now: t,
+    });
+    // Live: not on the fast clock, only every POLL_WHILE_LIVE_MS.
+    let out = m.update(Msg::Tick {
+        now: t + Millis(PEOPLE_POLL_MS + 1),
+    });
+    assert_eq!(asks_ending(&out, "/members"), 0, "live: no fast poll");
+    let out = m.update(Msg::Tick {
+        now: t + Millis(api::me_feed::POLL_WHILE_LIVE_MS),
+    });
+    let slow = ask_for(&out, "/members");
+    let t = t + Millis(api::me_feed::POLL_WHILE_LIVE_MS);
+    m.update(Msg::Answer {
+        id: slow.id,
+        status: 200,
+        body: members(Role::Owner, false, vec![], t),
+        now: t,
+    });
+    // Down again: back to the fast clock.
+    m.update(Msg::MeDown { now: t });
+    let out = m.update(Msg::Tick {
+        now: t + Millis(PEOPLE_POLL_MS),
+    });
+    assert_eq!(asks_ending(&out, "/members"), 1);
+    // The core went away: the feed is down with it.
+    m.update(Msg::MeReady { now: t });
+    m.update(Msg::Disconnected { now: t });
+    assert!(!m.me_live(), "no feed without the core");
+}
+
+#[test]
+fn a_wake_during_a_read_reads_again_once_it_is_answered() {
+    let (mut m, read) = opened();
+    // The read in flight may have been made before the change: one more read after it.
+    let out = m.update(Msg::MeTeam {
+        team: TeamId::new(ACME),
+        now: T0,
+    });
+    assert_eq!(asks_ending(&out, "/members"), 0, "one read at a time");
+    let out = m.update(Msg::MeTeam {
+        team: TeamId::new(ACME),
+        now: T0,
+    });
+    assert_eq!(asks_ending(&out, "/members"), 0);
+    let out = answer_at(&mut m, &read, 200, members(Role::Owner, false, vec![], T0));
+    let after = ask_for(&out, "/members");
+    let bob = invitation(2, Some("bob@example.com"), Millis::minutes(1), Role::Owner);
+    let out = answer_at(
+        &mut m,
+        &after,
+        200,
+        members(Role::Owner, false, vec![bob], T0),
+    );
+    assert_eq!(
+        asks_ending(&out, "/members"),
+        0,
+        "read once more, not twice"
+    );
+    assert_eq!(props(&m, T0).invitations.len(), 1);
+}
+
+#[test]
+fn a_wake_during_an_account_read_reads_it_again_after() {
+    let (mut m, read) = opened();
+    answer_at(&mut m, &read, 200, members(Role::Owner, false, vec![], T0));
+    let out = m.update(Msg::WindowActivated { now: T0 });
+    let generation = account_read(&out);
+    // The read in flight was asked before the change.
+    let out = m.update(Msg::MeTeam {
+        team: TeamId::new(ACME),
+        now: T0,
+    });
+    assert_eq!(account_reads(&out), 0, "one account read at a time");
+    let out = m.update(Msg::AccountRead {
+        generation,
+        read: Ok(signed_in_answer()),
+        failed: None,
+    });
+    let again = account_read(&out);
+    let out = m.update(Msg::AccountRead {
+        generation: again,
+        read: Ok(signed_in_answer()),
+        failed: None,
+    });
+    assert_eq!(
+        account_reads(&out),
+        0,
+        "read once more, not again and again"
+    );
+}
+
+#[test]
+fn a_writes_words_wait_for_the_newest_read_not_an_older_one() {
+    let (mut m, read) = opened();
+    let bob = invitation(2, Some("bob@example.com"), Millis::minutes(30), Role::Owner);
+    answer_at(
+        &mut m,
+        &read,
+        200,
+        members(Role::Owner, false, vec![bob.clone()], T0),
+    );
+    let out = m.update(Msg::RevokeInvitation {
+        invitation: bob.id.clone(),
+        now: T0,
+    });
+    let revoke = ask_for(&out, "/revoke");
+    let mut done = bob.clone();
+    done.status = InvitationStatus::Revoked.into();
+    let out = answer_at(&mut m, &revoke, 200, one(&done));
+    let after_write = ask_for(&out, "/members");
+    // A newer read goes out before that one is answered (the screen opened again, a wake).
+    let out = m.update(Msg::OpenPeople {
+        team: TeamId::new(ACME),
+        now: T0,
+    });
+    let newer = ask_for(&out, "/members");
+    // The older read's answer is dropped: the list on screen is still the one before the
+    // write, so nothing may be said yet.
+    answer_at(
+        &mut m,
+        &after_write,
+        200,
+        members(Role::Owner, false, vec![done.clone()], T0),
+    );
+    let p = props(&m, T0);
+    assert!(
+        p.said.is_none(),
+        "said over a list that doesn't show it: {p:?}"
+    );
+    assert!(p.busy);
+    answer_at(
+        &mut m,
+        &newer,
+        200,
+        members(Role::Owner, false, vec![done], T0),
+    );
+    let p = props(&m, T0);
+    assert!(!p.busy && p.invitations.is_empty());
+    assert_eq!(
+        p.said.map(|(_, t)| t).as_deref(),
+        Some("Revoked the invitation for bob@example.com.")
+    );
+}
+
+#[test]
+fn a_late_revoke_says_what_happened_and_shows_the_invitation_as_it_is_now() {
+    let (mut m, read) = opened();
+    let bob = invitation(2, Some("bob@example.com"), Millis::minutes(30), Role::Owner);
+    answer_at(
+        &mut m,
+        &read,
+        200,
+        members(Role::Owner, false, vec![bob.clone()], T0),
+    );
+    let out = m.update(Msg::RevokeInvitation {
+        invitation: bob.id.clone(),
+        now: T0,
+    });
+    let revoke = ask_for(&out, "/revoke");
+    // Bob accepted it a moment before.
+    let mut accepted = bob.clone();
+    accepted.status = InvitationStatus::Accepted.into();
+    accepted.accepted_by = Some(person(2, "Bob"));
+    accepted.opened_at = Some((T0 - Millis::MINUTE).into());
+    accepted.actions = Vec::new();
+    let refused = rules::people::invitation_refusal(
+        rules::Refusal::new(rules::Code::WrongState),
+        InvitationStatus::Accepted,
+        Some("Bob"),
+        rules::people::InvitationReader::Admin,
+    );
+    let body = serde_json::to_value(api::ErrorBody::from_refusal(
+        &refused,
+        Some(api::Current::Invitation(accepted.clone())),
+    ))
+    .unwrap();
+    let out = answer_at(&mut m, &revoke, 409, body);
+    // The row is the invitation the answer carries, before the list is read again.
+    let p = props(&m, T0);
+    let r = row(&p, "bob@example.com");
+    assert_eq!(
+        r.outcome.as_deref(),
+        Some("Bob accepted this invitation already.")
+    );
+    assert!(r.revoke.is_none() && r.resend.is_none(), "{r:?}");
+    assert!(p.busy, "busy until the list is read again");
+    let reread = ask_for(&out, "/members");
+    answer_at(
+        &mut m,
+        &reread,
+        200,
+        members(Role::Owner, false, vec![accepted], T0),
+    );
+    let p = props(&m, T0);
+    assert!(!p.busy);
+    let (tone, text) = p.said.unwrap();
+    assert_eq!(tone, crate::style::Tone::Warn);
+    assert_eq!(text, "Bob accepted this invitation already.");
+}
+
+#[test]
+fn a_late_send_again_shows_the_invitation_the_answer_carries() {
+    let (mut m, read) = opened();
+    let bob = invitation(2, Some("bob@example.com"), Millis::minutes(30), Role::Owner);
+    answer_at(
+        &mut m,
+        &read,
+        200,
+        members(Role::Owner, false, vec![bob.clone()], T0),
+    );
+    let out = m.update(Msg::ResendInvitation {
+        invitation: bob.id.clone(),
+        now: T0,
+    });
+    let resend = ask_for(&out, "/resend");
+    // Another admin sent it again first: `stale`, with the invitation as it is.
+    let mut now_sent = invitation(2, Some("bob@example.com"), Millis::MINUTE, Role::Owner);
+    now_sent.sent_count = 2;
+    let body = serde_json::to_value(api::ErrorBody::from_refusal(
+        &rules::Refusal::new(rules::Code::Stale),
+        Some(api::Current::Invitation(now_sent)),
+    ))
+    .unwrap();
+    answer_at(&mut m, &resend, 409, body);
+    let p = props(&m, T0);
+    assert_eq!(row(&p, "bob@example.com").when, "sent 1 min ago");
+}
+
+#[test]
+fn rows_say_when_a_link_was_opened_and_who_accepted() {
+    let (mut m, read) = opened();
+    let fresh = invitation(1, Some("cy@example.com"), Millis::minutes(5), Role::Owner);
+    let mut seen = invitation(2, Some("bob@example.com"), Millis::minutes(30), Role::Owner);
+    seen.opened_at = Some((T0 - Millis::minutes(3)).into());
+    let mut took = invitation(3, Some("dan@example.com"), Millis::minutes(40), Role::Owner);
+    took.status = InvitationStatus::Accepted.into();
+    took.accepted_by = Some(person(4, "Dan"));
+    took.opened_at = Some((T0 - Millis::minutes(20)).into());
+    let mut gone = invitation(4, Some("eve@example.com"), Millis::minutes(50), Role::Owner);
+    gone.status = InvitationStatus::Revoked.into();
+    answer_at(
+        &mut m,
+        &read,
+        200,
+        members(Role::Owner, false, vec![fresh, seen, took, gone], T0),
+    );
+    let p = props(&m, T0);
+    assert_eq!(
+        row(&p, "cy@example.com").opened.as_deref(),
+        Some("Not opened yet")
+    );
+    assert_eq!(
+        row(&p, "bob@example.com").opened.as_deref(),
+        Some("Opened 3 min ago")
+    );
+    let dan = row(&p, "dan@example.com");
+    assert_eq!(dan.opened, None, "only an open invitation says it");
+    assert_eq!(
+        dan.outcome.as_deref(),
+        Some("Dan accepted this invitation already.")
+    );
+    assert!(dan.revoke.is_none() && dan.resend.is_none());
+    assert!(
+        p.invitations.iter().all(|r| r.who != "eve@example.com"),
+        "a revoked one isn't listed"
+    );
+}
+
+#[test]
+fn the_list_is_read_again_when_an_invitation_runs_out() {
+    let (mut m, read) = opened();
+    let mut soon = invitation(2, Some("bob@example.com"), Millis::minutes(30), Role::Owner);
+    soon.expires_at = (T0 + Millis(30_000)).into();
+    answer_at(
+        &mut m,
+        &read,
+        200,
+        members(Role::Owner, false, vec![soon.clone()], T0),
+    );
+    // Live: the clock's poll is a minute, longer than the 30 s left.
+    let out = m.update(Msg::MeReady { now: T0 });
+    let again = ask_for(&out, "/members");
+    answer_at(
+        &mut m,
+        &again,
+        200,
+        members(Role::Owner, false, vec![soon], T0),
+    );
+    let out = m.update(Msg::Tick {
+        now: T0 + Millis(29_000),
+    });
+    assert_eq!(asks_ending(&out, "/members"), 0, "not yet");
+    let out = m.update(Msg::Tick {
+        now: T0 + Millis(30_001),
+    });
+    assert_eq!(asks_ending(&out, "/members"), 1, "it ran out: read again");
+}
+
+// ---- "Invite people…" in All workspaces ----
+
+fn team(id: &str, name: &str, role: Role, personal: bool) -> api::views::TeamView {
+    api::views::TeamView {
+        id: TeamId::new(id),
+        name: name.into(),
+        role: role.into(),
+        is_personal: personal,
+        repositories: Vec::new(),
+        cloud: None,
+    }
+}
+
+/// Signed in as Ana with `teams`, connected, in All workspaces, the team menu open.
+fn menu(teams: Vec<api::views::TeamView>) -> AppModel {
+    let mut m = AppModel::new(Offset(0));
+    core_is_back(&mut m);
+    let out = m.update(Msg::Show {
+        section: Section::Settings,
+        now: T0,
+    });
+    let api::local::AccountAnswer::SignedIn { server, mut me } = signed_in_answer() else {
+        unreachable!()
+    };
+    me.teams = teams;
+    m.update(Msg::AccountRead {
+        generation: account_read(&out),
+        read: Ok(api::local::AccountAnswer::SignedIn { server, me }),
+        failed: None,
+    });
+    m.update(Msg::ToggleTeamMenu);
+    m
+}
+
+const BETA: &str = "7ea40000-0000-4000-8000-0000000000b1";
+const GAMMA: &str = "7ea40000-0000-4000-8000-0000000000c1";
+const OWN: &str = "7ea40000-0000-4000-8000-0000000000a1";
+
+#[test]
+fn invite_people_asks_which_team_when_several_take_invitations() {
+    let mut m = menu(vec![
+        team(ACME, "Acme", Role::Owner, false),
+        team(OWN, "Ana", Role::Owner, true),
+        team(BETA, "Beta", Role::Admin, false),
+        team(GAMMA, "Gamma", Role::Member, false),
+    ]);
+    let invite = m.shell_props().invite.expect("offered");
+    assert_eq!(invite.team, None, "it doesn't pick one");
+    let names: Vec<&str> = invite.choices.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Acme", "Beta"],
+        "where Ana may invite: not her own workspace, not where she is a member"
+    );
+    assert!(!invite.asking);
+
+    m.update(Msg::AskInviteTeam);
+    assert!(m.team_menu_open, "the menu stays open with the question");
+    assert!(m.shell_props().invite.unwrap().asking);
+
+    let out = m.update(Msg::OpenPeople {
+        team: TeamId::new(BETA),
+        now: T0,
+    });
+    assert_eq!(m.screen, Screen::People(Section::Settings));
+    assert_eq!(m.people.as_ref().unwrap().team, TeamId::new(BETA));
+    assert_eq!(asks_ending(&out, &format!("/v0/teams/{BETA}/members")), 1);
+    assert!(!m.team_menu_open);
+    // Opened again later, it asks again.
+    m.update(Msg::ToggleTeamMenu);
+    assert!(!m.shell_props().invite.unwrap().asking);
+}
+
+#[test]
+fn invite_people_opens_the_one_team_that_takes_invitations() {
+    let m = menu(vec![
+        team(OWN, "Ana", Role::Owner, true),
+        team(GAMMA, "Gamma", Role::Member, false),
+        team(BETA, "Beta", Role::Admin, false),
+    ]);
+    let invite = m.shell_props().invite.unwrap();
+    assert_eq!(invite.team.as_deref(), Some(BETA));
+    assert!(invite.choices.is_empty());
+    assert_eq!(invite.reason, None);
+}
+
+#[test]
+fn invite_people_says_why_when_no_team_takes_invitations() {
+    let m = menu(vec![
+        team(OWN, "Ana", Role::Owner, true),
+        team(GAMMA, "Gamma", Role::Member, false),
+    ]);
+    let invite = m.shell_props().invite.unwrap();
+    assert_eq!(invite.team, None);
+    assert!(invite.choices.is_empty());
+    assert_eq!(
+        invite.reason.as_deref(),
+        Some("Only an admin invites people.")
+    );
+    let m = menu(vec![team(OWN, "Ana", Role::Owner, true)]);
+    assert_eq!(
+        m.shell_props().invite.unwrap().reason.as_deref(),
+        Some("A workspace of your own has no other members. Make a team to work with others.")
+    );
+}
+
+#[test]
+fn invite_people_in_a_chosen_team_opens_that_team() {
+    let mut m = menu(vec![
+        team(ACME, "Acme", Role::Owner, false),
+        team(BETA, "Beta", Role::Admin, false),
+        team(GAMMA, "Gamma", Role::Member, false),
+    ]);
+    m.update(Msg::SelectTeam(Some(TeamId::new(GAMMA))));
+    let invite = m.shell_props().invite.unwrap();
+    assert_eq!(
+        invite.team.as_deref(),
+        Some(GAMMA),
+        "its People screen says what may be done there"
     );
 }

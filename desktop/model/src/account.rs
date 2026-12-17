@@ -9,7 +9,10 @@
 //! is taken, so an answer to a cancelled sign-in or an older read is dropped.
 //!
 //! The app also reads in the background ([`Account::recheck`]), when the window comes forward
-//! and every minute, so a team made on the web shows without opening Settings.
+//! and every minute, so a team made on the web shows without opening Settings; and when the
+//! person's live feed says one of their teams changed ([`Account::wake`]).
+//! A wake while a read is in flight reads once more after it, because that read may have been
+//! asked before the change.
 
 use api::local::AccountAnswer;
 use api::requests::MeAnswer;
@@ -61,6 +64,8 @@ pub struct Account {
     pub last: Last,
     pub wait: Wait,
     pub failed: Option<String>,
+    /// The feed woke the account while a read was in flight: read once more after it.
+    pub again: bool,
 }
 
 impl Account {
@@ -125,6 +130,29 @@ impl Account {
         }
         self.wait = Wait::Rechecking(generation);
         true
+    }
+
+    /// The person's feed says one of their teams changed: read again in the background now
+    /// (returns `true`), or once more after the read in flight. A sign-in or a sign-out in
+    /// flight reads at its end anyway.
+    pub fn wake(&mut self, generation: u64) -> bool {
+        match self.wait {
+            Wait::None => self.recheck(generation),
+            Wait::Reading(_) | Wait::Rechecking(_) => {
+                self.again = true;
+                false
+            }
+            Wait::SigningIn { .. } | Wait::SigningOut(_) => false,
+        }
+    }
+
+    /// After an answer: whether the feed woke the account while that read was out, so it is
+    /// read once more now. Clears the mark.
+    pub fn read_again(&mut self) -> bool {
+        if self.wait != Wait::None {
+            return false;
+        }
+        std::mem::take(&mut self.again)
     }
 
     /// Whether the last read found a machine token: signed in, or signed in with the server

@@ -1,6 +1,7 @@
 //! The People screen in the app: opening it, reading `members` through the core, sending its
-//! writes and reading the list again after each answer. The screen's own state and words are
-//! `crate::people`.
+//! writes and reading the list again after each answer, when the person's live feed says the
+//! team changed, and on the clock. The screen's own state and words are `crate::people`.
+//! "Invite people…" in the team menu is here too.
 
 use api::TeamId;
 use api::local::AccountAnswer;
@@ -8,7 +9,10 @@ use rules::Millis;
 
 use super::{AppModel, Out, Screen, Section, Target};
 use crate::load::Failure;
-use crate::people::{Answer, People, PeopleProps, Write};
+use crate::people::{Answer, MeLink, People, PeopleProps, Write};
+use crate::props::{InviteChoiceProps, InviteMenuProps};
+use rules::actions::{Action as Do, Actor, Surface, TeamFacts};
+use rules::email::EmailService;
 
 impl AppModel {
     /// Opens a team's People screen and reads its list. Back goes to where it was opened from.
@@ -73,16 +77,39 @@ impl AppModel {
         }
     }
 
-    /// The list's answer. An answer for a team whose screen closed is dropped.
+    /// The list's answer. An answer for a team whose screen closed is dropped. A wake that came
+    /// while it was out reads once more.
     pub(super) fn members_answered(
         &mut self,
+        out: &mut Vec<Out>,
         id: u64,
         team: &TeamId,
         result: Result<api::requests::MembersAnswer, Failure>,
         now: Millis,
     ) {
-        if let Some(p) = self.people.as_mut().filter(|p| &p.team == team) {
-            p.read(id, result, now);
+        let again = self
+            .people
+            .as_mut()
+            .filter(|p| &p.team == team)
+            .is_some_and(|p| p.read(id, result, now));
+        if again && self.connection.may_write() {
+            self.read_members(out, now);
+        }
+    }
+
+    /// The person's feed says `team` changed (`None`: the stream opened, anything may have): the
+    /// open People screen of that team is read again, now or after the read in flight.
+    pub(super) fn wake_people(&mut self, out: &mut Vec<Out>, team: Option<&TeamId>, now: Millis) {
+        if !matches!(self.screen, Screen::People(_)) || !self.connection.may_write() {
+            return;
+        }
+        let read = self
+            .people
+            .as_mut()
+            .filter(|p| team.is_none_or(|t| &p.team == t))
+            .is_some_and(People::wake);
+        if read {
+            self.read_members(out, now);
         }
     }
 
@@ -113,14 +140,82 @@ impl AppModel {
         }
     }
 
-    /// Every second: reads the list again when an invitation may be sent again by now.
+    /// Every second: reads the list again when it is due ([`People::due`]).
     pub(super) fn people_tick(&mut self, out: &mut Vec<Out>, now: Millis) {
         if matches!(self.screen, Screen::People(_))
             && self.connection.may_write()
-            && self.people.as_ref().is_some_and(|p| p.due(now))
+            && self.people.as_ref().is_some_and(|p| p.due(now, self.me))
         {
             self.read_members(out, now);
         }
+    }
+
+    /// Whether the person's live feed is open now.
+    pub fn me_live(&self) -> bool {
+        self.me == MeLink::Live
+    }
+
+    /// "Invite people…" in the team menu. In a chosen team it opens that team's People screen,
+    /// which says what may be done there. In All workspaces it offers the teams where the
+    /// person may invite (`rules::actions::team_actions`, as the desktop app): the one at once,
+    /// several after asking which, and none with the reason. `None`: not offered.
+    pub(crate) fn invite_menu(&self, chosen: Option<&TeamId>) -> Option<InviteMenuProps> {
+        let me = self.account.signed_in()?;
+        if let Some(team) = chosen {
+            return Some(InviteMenuProps {
+                team: Some(team.as_str().to_owned()),
+                ..InviteMenuProps::default()
+            });
+        }
+        // Whether a link may be made there, by the server's own rule, before it is asked.
+        let verdict = |t: &api::views::TeamView| {
+            let actor = Actor {
+                surface: Surface::App,
+                role: t.role.known(),
+                is_holders_person: false,
+                is_sender: false,
+            };
+            let facts = TeamFacts {
+                is_personal: t.is_personal,
+                email: EmailService::On,
+            };
+            rules::actions::team_actions(&actor, facts)
+                .into_iter()
+                .find(|a| a.action == Do::Invite)
+        };
+        let mut choices: Vec<InviteChoiceProps> = Vec::new();
+        // Why not, from a shared team first, else from the person's own workspace.
+        let mut shared_reason = None;
+        let mut own_reason = None;
+        for t in &me.teams {
+            match verdict(t) {
+                Some(a) if a.allowed => choices.push(InviteChoiceProps {
+                    id: t.id.as_str().to_owned(),
+                    name: t.name.clone(),
+                }),
+                Some(a) if t.is_personal => own_reason = own_reason.or(a.reason),
+                Some(a) => shared_reason = shared_reason.or(a.reason),
+                None => {}
+            }
+        }
+        if me.teams.is_empty() {
+            return None;
+        }
+        Some(match choices.len() {
+            0 => InviteMenuProps {
+                reason: shared_reason.or(own_reason).map(str::to_owned),
+                ..InviteMenuProps::default()
+            },
+            1 => InviteMenuProps {
+                team: choices.pop().map(|c| c.id),
+                ..InviteMenuProps::default()
+            },
+            _ => InviteMenuProps {
+                asking: self.invite_asking && self.team_menu_open,
+                choices,
+                ..InviteMenuProps::default()
+            },
+        })
     }
 
     /// The People screen's props.

@@ -285,6 +285,8 @@ pub enum Action {
     SetTheme(ThemeChoice),
     /// The People screen of a team (its id): from the team menu and Settings.
     OpenPeople(String),
+    /// "Invite people…" in All workspaces, with several teams: ask which.
+    AskInviteTeam,
     SetPeopleEmail(String),
     /// `member` or `admin`.
     SetPeopleRole(String),
@@ -638,6 +640,7 @@ impl Action {
                 team: api::TeamId::new(team),
                 now,
             },
+            Action::AskInviteTeam => Msg::AskInviteTeam,
             Action::SetPeopleEmail(email) => Msg::SetPeopleEmail(email),
             Action::SetPeopleRole(role) => {
                 Msg::SetPeopleRole(rules::people::InvitedRole::parse(&role)?)
@@ -870,9 +873,8 @@ pub struct ShellProps {
     pub active_team_sub: String,
     pub team_menu_open: bool,
     pub teams: Vec<TeamItemProps>,
-    /// "Invite people…" in the team menu opens this team's People screen: the team chosen, or
-    /// else the first shared team. The server says on that screen what may be done.
-    pub invite_team: Option<String>,
+    /// "Invite people…" in the team menu; `None`: not offered (signed out, or Local only).
+    pub invite: Option<InviteMenuProps>,
     pub signed_in: bool,
     pub person_name: Option<String>,
     /// Projects listed in the left sidebar (clean, no repo count badges).
@@ -893,6 +895,28 @@ pub struct ShellProps {
     pub new_project: Option<NewProjectModalProps>,
     /// The one list that moves repositories to a team.
     pub move_list: Option<crate::moves::MoveListProps>,
+}
+
+/// "Invite people…" in the team menu.
+#[derive(Clone, Debug, PartialEq, Eq, Default, HotValue)]
+pub struct InviteMenuProps {
+    /// Opens this team's People screen at once: the team chosen, or the one team of All
+    /// workspaces where the person may invite.
+    pub team: Option<String>,
+    /// In All workspaces, the teams where the person may invite, when there are two or more:
+    /// "Invite people…" asks which.
+    pub choices: Vec<InviteChoiceProps>,
+    /// The menu shows the choices now.
+    pub asking: bool,
+    /// Why nobody can be invited from All workspaces: no team where the person may invite.
+    pub reason: Option<String>,
+}
+
+/// A team to invite people to.
+#[derive(Clone, Debug, PartialEq, Eq, Default, HotValue)]
+pub struct InviteChoiceProps {
+    pub id: String,
+    pub name: String,
 }
 
 /// A lane: where the last event sits on the last two hours, and how it is drawn.
@@ -1817,17 +1841,8 @@ impl AppModel {
             active_team_name,
             active_team_sub,
             team_menu_open: self.team_menu_open,
-            invite_team: (self.account.signed_in().is_some() && !local_only_active)
-                .then(|| {
-                    active_team_id.map(|t| t.as_str().to_owned()).or_else(|| {
-                        account
-                            .teams
-                            .iter()
-                            .find(|t| !t.is_personal)
-                            .or(account.teams.first())
-                            .map(|t| t.id.clone())
-                    })
-                })
+            invite: (!local_only_active)
+                .then(|| self.invite_menu(active_team_id))
                 .flatten(),
             teams: account.teams,
             signed_in: self.account.signed_in().is_some(),
