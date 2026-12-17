@@ -178,7 +178,7 @@ fn local_repo_view(
         Vec::new()
     };
     Ok(LocalRepository {
-        team_repository: None,
+        team_repository: r.team_repository_id.clone().map(RepositoryId::new),
         folder,
         is_git,
         team: r.team_id.clone().map(api::TeamId::new),

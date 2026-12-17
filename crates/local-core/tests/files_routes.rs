@@ -950,3 +950,43 @@ fn a_join_to_another_team_is_refused_and_a_refused_share_is_said() {
     let (_, body) = s.ask("local_projects", &[], None);
     assert!(body["projects"][0].get("share_refused").is_none(), "{body}");
 }
+
+/// A repository the team knows by another id than this machine's: the project view and the
+/// repositories list still name it by this machine's id, and also carry the team's, which a
+/// link to the web uses.
+#[test]
+fn a_team_repository_carries_the_teams_id_beside_this_machines() {
+    let s = Setup::new();
+    let (status, body) = s.ask("local_projects", &[], None);
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body["projects"][0]["repository_details"][0]
+            .get("team_repository")
+            .is_none(),
+        "{body}"
+    );
+    s.local.with(|st, now| {
+        let seq = st.start_join(&s.repository, "t1", &[], now).unwrap();
+        st.join_answered(
+            seq,
+            &api::requests::JoinAnswer {
+                server_time: now.into(),
+                repository: api::RepositoryId::new("team-shop"),
+                items: vec![],
+                skipped: vec![],
+            },
+            now,
+        )
+        .unwrap();
+    });
+    let (status, body) = s.ask("local_projects", &[], None);
+    assert_eq!(status, 200, "{body}");
+    let detail = &body["projects"][0]["repository_details"][0];
+    assert_eq!(detail["id"], s.repository.as_str(), "{body}");
+    assert_eq!(detail["team_repository"], "team-shop", "{body}");
+    let (status, list) = s.ask("local_repositories", &[], None);
+    assert_eq!(status, 200, "{list}");
+    let r = &list["repositories"][0];
+    assert_eq!(r["repository"]["id"], s.repository.as_str(), "{list}");
+    assert_eq!(r["team_repository"], "team-shop", "{list}");
+}
