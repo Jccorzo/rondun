@@ -27,6 +27,8 @@
 //!   carries done items and past sessions as `rules::moves::join_carries` allows; `team_copies`
 //!   finds the teams that have a repository already.
 //!
+//! - a person's live feed, `me_feed`, a server-sent event stream (`me_feed`).
+//!
 //! Tests can also stop answering ([`FakeServer::set_reachable`]): connections are then closed
 //! without an answer, which is what a client sees when the network is down.
 
@@ -34,7 +36,7 @@ use crate::FakeClock;
 use api::requests::*;
 use api::views::*;
 use api::*;
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Either, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response};
 use rules::Millis;
@@ -56,8 +58,10 @@ use std::sync::{Arc, Mutex};
 
 mod cloud;
 mod files;
+mod me_feed;
 mod people;
 pub use files::ServerFile;
+pub use me_feed::FeedBody;
 
 /// A running test server. Dropping it stops it.
 pub struct FakeServer {
@@ -242,6 +246,7 @@ impl FakeServer {
                 .get_mut(team)
                 .expect("team")
                 .insert(person.id.clone(), role);
+            w.wake(team, None);
         });
     }
 
@@ -249,6 +254,7 @@ impl FakeServer {
     pub fn remove_member(&self, team: &TeamId, person: &TestPerson) {
         self.with(|w| {
             w.teams.get_mut(team).expect("team").remove(&person.id);
+            w.wake(team, Some(&person.id));
         });
     }
 
@@ -553,6 +559,8 @@ struct World {
     moves: HashMap<MoveId, (TeamId, MoveRequest, MoveAnswer)>,
     /// Invitations, and how the server sends email.
     invites: people::People,
+    /// Each person's live feed (`me_feed`).
+    me_feeds: me_feed::MeFeeds,
 }
 
 /// Who calls: the machine and its person. A cloud key calls as an agent of its maker, limited
@@ -624,6 +632,7 @@ impl World {
             extra_bytes: HashMap::new(),
             moves: HashMap::new(),
             invites: people::People::default(),
+            me_feeds: me_feed::MeFeeds::default(),
         }
     }
 
@@ -1006,8 +1015,13 @@ async fn serve(
     world: &Mutex<World>,
     clock: &FakeClock,
     reachable: &AtomicBool,
-) -> Result<Response<Full<Bytes>>, std::io::Error> {
+) -> Result<Response<Either<Full<Bytes>, FeedBody>>, std::io::Error> {
     let method = req.method().clone();
+    let streams = req
+        .headers()
+        .get(hyper::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/event-stream"));
     let path = req
         .uri()
         .path_and_query()
@@ -1058,6 +1072,34 @@ async fn serve(
                 Some(matched) if too_old && matched.route.name != "version" => {
                     refusal(Refusal::new(Code::UpdateRequired))
                 }
+                Some(matched) if matched.route.name == "me_feed" => {
+                    *w.counts.entry(matched.route.name.to_owned()).or_default() += 1;
+                    w.surfaces
+                        .push((matched.route.name.to_owned(), surface.clone()));
+                    let user = token
+                        .as_deref()
+                        .and_then(|t| w.tokens.get(t))
+                        .and_then(|m| w.machines.get(m))
+                        .filter(|m| !m.removed)
+                        .map(|m| m.user.clone());
+                    match user {
+                        None => refusal(Refusal::new(Code::SignedOut)),
+                        Some(_) if w.me_feeds.off => refusal(Refusal::new(Code::NotFound)),
+                        Some(_) if !streams => refusal(Refusal::with_message(
+                            Code::BadInput,
+                            "Ask for text/event-stream.",
+                        )),
+                        Some(user) => {
+                            let feed = w.open_me_feed(&user, now);
+                            return Ok(Response::builder()
+                                .status(200)
+                                .header("content-type", "text/event-stream")
+                                .header("cache-control", "no-cache")
+                                .body(Either::Right(feed))
+                                .expect("response"));
+                        }
+                    }
+                }
                 Some(matched) => {
                     w.bodies.push(body.to_vec());
                     *w.counts.entry(matched.route.name.to_owned()).or_default() += 1;
@@ -1084,7 +1126,7 @@ async fn serve(
     Ok(Response::builder()
         .status(status)
         .header("content-type", content_type)
-        .body(Full::new(Bytes::from(bytes)))
+        .body(Either::Left(Full::new(Bytes::from(bytes))))
         .expect("response"))
 }
 

@@ -19,7 +19,8 @@
 //! - every 409 of resend and revoke carries the invitation now, and one about an invitation
 //!   that is no longer open says what happened to it (`rules::people::invitation_refusal`);
 //! - [`FakeServer::open_invitation`] and [`FakeServer::accept_invitation`] do what the
-//!   invitation page would: `opened_at`, and `accepted_by`.
+//!   invitation page would: `opened_at`, and `accepted_by`;
+//! - every change to an invitation wakes the team's live feeds (`super::me_feed`).
 //!
 //! The server's email is [`FakeServer::set_email`]; each email is `sent` at once unless
 //! [`FakeServer::set_mail`] says otherwise.
@@ -119,6 +120,8 @@ impl FakeServer {
                 && rules::people::records_opening(i.state, i.expires_at, i.opened_at, now)
             {
                 i.opened_at = Some(now);
+                let team = i.team.clone();
+                w.wake(&team, None);
             }
         });
     }
@@ -139,10 +142,11 @@ impl FakeServer {
             i.opened_at = i.opened_at.or(Some(now));
             let (team, role) = (i.team.clone(), role_of(i.role));
             w.teams
-                .entry(team)
+                .entry(team.clone())
                 .or_default()
                 .entry(user.id.clone())
                 .or_insert(role);
+            w.wake(&team, None);
         });
     }
 
@@ -151,6 +155,8 @@ impl FakeServer {
         self.with(|w| {
             if let Some(i) = w.invites.invitations.get_mut(id) {
                 i.state = InvitationState::Revoked;
+                let team = i.team.clone();
+                w.wake(&team, None);
             }
         });
     }
@@ -332,7 +338,7 @@ pub(super) fn route(
         let body = ErrorBody::from_refusal(&r, None).with_retry_after(wait);
         return Some((body.http_status(), json(&body)));
     }
-    Some(match name {
+    let answer = match name {
         "members" => {
             let team = TeamId::new(m.param("team").unwrap_or(""));
             if w.role(&team, &caller.user).is_none() {
@@ -368,7 +374,23 @@ pub(super) fn route(
                 revoke(w, &id, &actor, now)
             }
         }
-    })
+    };
+    // A write that changed something wakes the team's feeds. A repeat answered the same is
+    // woken again, which costs a reader one read.
+    if name != "members" && (200..300).contains(&answer.0) {
+        let team = match m.param("invitation") {
+            Some(id) => w
+                .invites
+                .invitations
+                .get(&InvitationId::new(id))
+                .map(|i| i.team.clone()),
+            None => m.param("team").map(TeamId::new),
+        };
+        if let Some(team) = team {
+            w.wake(&team, None);
+        }
+    }
+    Some(answer)
 }
 
 fn create(
