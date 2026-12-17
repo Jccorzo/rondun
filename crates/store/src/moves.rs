@@ -857,6 +857,39 @@ mod tests {
     }
 
     #[test]
+    fn a_person_leaving_waits_for_the_pending_move() {
+        let mut s = store();
+        let r = in_workspace(&mut s);
+        s.start_move(
+            "m1",
+            std::slice::from_ref(&r.id),
+            "acme",
+            MoveHistory::FromNow,
+            &[],
+            T0,
+        )
+        .unwrap();
+        let err = s.leave(&r.id, T0).unwrap_err();
+        assert_eq!(err.code(), Some(Code::WrongState));
+        assert_eq!(err.to_string(), "Wait for the move to finish.");
+        let here = s.repository(&r.id, T0).unwrap();
+        assert_eq!(
+            (here.home, here.team_id.as_deref()),
+            (Home::Team, Some("ws"))
+        );
+        assert_eq!(
+            s.move_row("m1", T0).unwrap().unwrap().upload,
+            UploadState::Pending
+        );
+        // Once the move is settled, the person may leave.
+        let body = ErrorBody::from_refusal(&Refusal::new(Code::NotMember), None);
+        s.move_refused("m1", &body, T0).unwrap();
+        let left = s.leave(&r.id, T0).unwrap();
+        assert_eq!((left.home, left.team_id), (Home::Machine, None));
+        assert_eq!(s.leave(&r.id, T0).unwrap().home, Home::Machine);
+    }
+
+    #[test]
     fn a_join_carries_what_its_history_allows_and_keeps_which_sessions_it_left() {
         use crate::sessions::tests::event;
         for (team, history, carried) in [

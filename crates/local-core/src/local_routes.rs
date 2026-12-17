@@ -488,36 +488,21 @@ impl MachineFacts for StoreLocal {
                 None,
             ));
         }
+        // The store's write decides: refused while a move of it waits
+        // (`rules::repository::may_leave`), as `rondun leave` is.
         Some(self.with(|s, now| {
-            let repo = match s.repository(repository, now) {
-                Ok(r) => r,
-                Err(store::StoreError::Refused(r)) => {
-                    let body = ErrorBody::from_refusal(&r, None);
-                    return json(body.http_status(), &body);
-                }
-                Err(e) => return broken(&e.to_string()),
-            };
-            let pending = match s.move_pending(&repo.id, now) {
-                Ok(p) => p,
-                Err(e) => return broken(&e.to_string()),
-            };
-            if let Err(r) = rules::repository::may_leave(pending) {
-                let body = ErrorBody::from_refusal(&r, None);
-                return json(body.http_status(), &body);
-            }
-            if repo.home != Home::Machine
-                && let Err(e) = s.not_a_member(&repo.id, now)
-            {
-                return broken(&e.to_string());
-            }
             match s
-                .repository(&repo.id, now)
+                .leave(repository, now)
                 .and_then(|r| local_repo_view(s, r, now))
             {
                 Ok(view) => ok(&One {
                     server_time: now.into(),
                     view,
                 }),
+                Err(store::StoreError::Refused(r)) => {
+                    let body = ErrorBody::from_refusal(&r, None);
+                    json(body.http_status(), &body)
+                }
                 Err(e) => broken(&e.to_string()),
             }
         }))

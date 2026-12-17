@@ -422,6 +422,19 @@ impl Store {
         })
     }
 
+    /// A person makes the repository local only (`local_repository_leave`, `rondun leave`):
+    /// refused while a move of it waits for the server, in the words of
+    /// `rules::repository::may_leave`, checked in the same write that leaves. Otherwise as
+    /// [`Store::not_a_member`]: a join under way is cancelled, copies of other people's data are
+    /// deleted, own records stay. A repository on this machine only is left as it is.
+    pub fn leave(&mut self, repository: &str, now: Millis) -> Result<RepositoryRow> {
+        self.write(now, |tx| {
+            let pending = crate::moves::pending_move_of(tx, repository)?.is_some();
+            rules::repository::may_leave(pending)?;
+            leave_in(tx, repository)
+        })
+    }
+
     /// Why the team refused the repository's last join, as the answer's JSON, while the
     /// repository is on this machine only again: the newest join row's answer when it was
     /// refused. A new join (a newer join row) ends it.
