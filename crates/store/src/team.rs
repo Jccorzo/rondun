@@ -805,6 +805,27 @@ mod tests {
             .unwrap()
     }
 
+    /// The team names the repository `tr`; this machine made its own id for it. The app asks
+    /// for the board by this machine's id and looks the answer up among the repositories it
+    /// knows here, so the board must not come back under the team's id.
+    #[test]
+    fn the_board_from_the_teams_copy_names_the_repository_by_this_machines_id() {
+        let mut s = store();
+        let r = team_repo(&mut s);
+        assert_ne!(r.id, "tr");
+        let mut b = board(&r, 1);
+        b.repository.id = api::RepositoryId::new("tr");
+        s.save_copy(&r.id, &b, 3, T0, T0).unwrap();
+        let read = s
+            .board(&r.id, rules::actions::Surface::App, T0)
+            .unwrap();
+        assert_eq!(read.repository.id.as_str(), r.id);
+        assert!(read.as_of.is_some(), "the copy, not this machine's records");
+        // The copy itself keeps what the team sent.
+        let copy = s.team_copy(&r.id, T0).unwrap().unwrap();
+        assert_eq!(copy.board.repository.id.as_str(), "tr");
+    }
+
     /// Machine B never saw #42: it is only in the team's copy. `claim 42` and `continue 42`
     /// found nothing on this machine before.
     #[test]

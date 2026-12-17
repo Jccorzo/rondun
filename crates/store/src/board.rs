@@ -107,8 +107,8 @@ fn item_view(i: &ItemRow, holder: Option<&SessionRow>, actor: &Actor) -> ItemVie
 
 impl Store {
     /// The board of a repository, for a reader on `surface`. For a team repository whose copy
-    /// the core saved, the copy, with its `as_of`; otherwise this machine's own records, with
-    /// `as_of` empty.
+    /// the core saved, the copy, with its `as_of` and with this machine's id for the
+    /// repository; otherwise this machine's own records, with `as_of` empty.
     pub fn board(&mut self, repository: &str, surface: Surface, now: Millis) -> Result<Board> {
         let repo = self.repository(repository, now)?;
         if repo.home != Home::Machine
@@ -116,6 +116,10 @@ impl Store {
         {
             let mut board = copy.board;
             board.as_of = Some(copy.as_of.into());
+            // The team has its own id for this repository. A reader on this machine asked by
+            // this machine's id, and matches the answer against the repositories and projects
+            // it knows here, so the board names the repository the same way.
+            board.repository.id = api::RepositoryId::new(&repo.id);
             // Fill missing titles from local SQLite so sessions show their prompt immediately
             // even before the server round-trip settles.
             let local_titles: std::collections::HashMap<String, String> = self
