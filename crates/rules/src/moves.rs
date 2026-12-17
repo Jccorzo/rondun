@@ -181,10 +181,25 @@ closed_list! {
     }
 }
 
+/// An open session with no event for this long at the move is counted as past, not as open
+/// work: a session that crashed or was left long ago never ends, and its stored state stays
+/// open ([`long_quiet`]).
+pub const PAST_AFTER_QUIET: Millis = Millis::days(7);
+
+/// Whether a session's last event is more than [`PAST_AFTER_QUIET`] before `now`, the clock of
+/// the transaction that stamps (the move's `now()` on the server).
+pub fn long_quiet(last_event_at: Millis, now: Millis) -> bool {
+    now - last_event_at > PAST_AFTER_QUIET
+}
+
 /// One record of a moved repository, as a move "from now on" reads it in its own transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PastRecord {
-    Session(SessionState),
+    /// `long_quiet`: [`long_quiet`] of the session's last event and the move's `now()`.
+    Session {
+        state: SessionState,
+        long_quiet: bool,
+    },
     Item {
         source: Source,
         tracker: TrackerState,
@@ -198,11 +213,15 @@ pub enum PastRecord {
 }
 
 impl PastRecord {
-    /// The record's kind and the word of its state, as `sql::CLOSED_AT_MOVE` takes them;
-    /// `None` for a GitHub issue, which is never stamped.
+    /// The record's kind, the word of its state and the flag, as `sql::CLOSED_AT_MOVE` takes
+    /// them (`kind`, `state`, `written_before`); `None` for a GitHub issue, which is never
+    /// stamped. The flag is `long_quiet` for a session and `written_before_move` for a note;
+    /// other kinds pass `false`.
     pub fn sql_args(self) -> Option<(PastKind, &'static str, bool)> {
         match self {
-            PastRecord::Session(s) => Some((PastKind::Session, s.as_str(), false)),
+            PastRecord::Session { state, long_quiet } => {
+                Some((PastKind::Session, state.as_str(), long_quiet))
+            }
             PastRecord::Item {
                 source: Source::Local,
                 tracker,
@@ -217,14 +236,15 @@ impl PastRecord {
 }
 
 /// Whether a record was closed at the move, and so stays visible only to the person who moved
-/// it: a session that ended (ended, taken over, revoked); a work item started on rondun that is
-/// done (closed or gone); a message that is closed (a notice, an answered or a withdrawn
-/// question); a note written before the move. Open work is shared from the moment of the move.
+/// it: a session that ended (ended, taken over, revoked), or that is open but [`long_quiet`]
+/// (its last event is more than [`PAST_AFTER_QUIET`] before the move); a work item started on
+/// rondun that is done (closed or gone); a message that is closed (a notice, an answered or a
+/// withdrawn question); a note written before the move. Open work is shared from the moment of the move.
 /// The same rule is `sql/closed_at_move.sql`, for the server's one `UPDATE … SET private_to`
 /// per table.
 pub fn closed_at_move(record: PastRecord) -> bool {
     match record {
-        PastRecord::Session(s) => !s.is_open(),
+        PastRecord::Session { state, long_quiet } => !state.is_open() || long_quiet,
         PastRecord::Item {
             source: Source::Local,
             tracker,
@@ -243,7 +263,8 @@ pub fn closed_at_move(record: PastRecord) -> bool {
 /// The server sets `private_to = <the mover>` on each stamped row (a person's own workspace has
 /// one member, so every record in it is theirs), in the move's transaction. A checkpoint, a
 /// claim, a takeover or a handoff has no stamp of its own: it is seen by whoever sees its
-/// session or item. Nothing is ever unstamped.
+/// session or item. Nothing is ever unstamped: a long quiet session stamped at the move stays
+/// private if it wakes up later.
 pub fn stamped_at_move(history: MoveHistory, record: PastRecord) -> bool {
     history == MoveHistory::FromNow && closed_at_move(record)
 }
@@ -481,8 +502,11 @@ mod tests {
     #[test]
     fn from_now_on_keeps_what_was_closed_private_and_shares_open_work() {
         use PastRecord as P;
-        for &s in SessionState::ALL {
-            assert_eq!(closed_at_move(P::Session(s)), !s.is_open(), "{s}");
+        for &state in SessionState::ALL {
+            let session = |long_quiet| P::Session { state, long_quiet };
+            assert_eq!(closed_at_move(session(false)), !state.is_open(), "{state}");
+            assert!(closed_at_move(session(true)), "{state}");
+            assert_eq!(session(true).sql_args().map(|a| a.2), Some(true));
         }
         let item = |source, tracker| P::Item { source, tracker };
         assert!(!closed_at_move(item(Source::Local, TrackerState::Open)));
@@ -499,10 +523,29 @@ mod tests {
         assert!(!closed_at_move(P::Note {
             written_before_move: false
         }));
-        let ended = P::Session(SessionState::Ended);
+        let ended = P::Session {
+            state: SessionState::Ended,
+            long_quiet: false,
+        };
         assert!(stamped_at_move(MoveHistory::FromNow, ended));
         assert!(!stamped_at_move(MoveHistory::All, ended));
+        let quiet = P::Session {
+            state: SessionState::Idle,
+            long_quiet: true,
+        };
+        assert!(stamped_at_move(MoveHistory::FromNow, quiet));
+        assert!(!stamped_at_move(MoveHistory::All, quiet));
         assert_eq!(item(Source::Github, TrackerState::Closed).sql_args(), None);
+    }
+
+    #[test]
+    fn a_session_is_long_quiet_after_seven_days_without_an_event() {
+        let now = Millis::days(100);
+        assert_eq!(PAST_AFTER_QUIET, Millis::days(7));
+        assert!(!long_quiet(now, now));
+        assert!(!long_quiet(Millis::days(93), now));
+        assert!(long_quiet(Millis(Millis::days(93).0 - 1), now));
+        assert!(long_quiet(Millis::days(1), now));
     }
 
     #[test]

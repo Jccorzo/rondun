@@ -10,7 +10,7 @@ use crate::ClosedList;
 use crate::claim::{ClaimState, ClaimStatus, claim_status, paths_overlap};
 use crate::item::{Intake, Source, TrackerState, item_status};
 use crate::message::MessageState;
-use crate::moves::{PastKind, PastRecord, closed_at_move, visible_to};
+use crate::moves::{PastRecord, closed_at_move, visible_to};
 use crate::project::{ShortcutState, shortcut_status};
 use crate::project_file::{
     FileState, FileSync, VersionState, file_status, file_word, version_status,
@@ -153,6 +153,12 @@ pub const VISIBLE_TO: Rule = Rule {
     body: include_str!("sql/visible_to.sql"),
 };
 
+/// `moves::closed_at_move`. Its third argument, `written_before`, is the flag of
+/// `moves::PastRecord::sql_args`: for a session, the session is long quiet
+/// (`moves::long_quiet`, its last event more than `moves::PAST_AFTER_QUIET` before the move's
+/// `now()`); for a note, it was written before the move; other kinds ignore it. Never NULL. The
+/// name stays `written_before` because `CREATE OR REPLACE FUNCTION` cannot rename an argument
+/// of a function that a database has already.
 pub const CLOSED_AT_MOVE: Rule = Rule {
     name: "closed_at_move",
     params: &[
@@ -310,7 +316,8 @@ pub const SAMPLE_PATHS: &[&str] = &["a", "a/", "a/b", "a/b/", "a/bc", "ab", "b/"
 /// may be missing (`item_status`'s claim when the item has no held claim, `share_status`'s
 /// upload when the record has no outbox row). That is 12 + 56 + 72 + 14 + 16 = 170 combinations,
 /// plus 8 of `takeover_status`, 8 + 12 + 8 + 40 of the project file rules, and 6 of `visible_to`
-/// and 28 of `closed_at_move` (each kind with the states of its own list).
+/// and 28 of `closed_at_move` (each kind with the states of its own list, and both values of
+/// its flag).
 /// Plan 01 reports 138; it doesn't list its inputs. One reading that gives exactly 138 limits
 /// `item_status`'s claim to what a held claim can read as (`live`, `paused`, `expired`, none)
 /// and `share_status`'s home to `machine` and `team`: 12 + 56 + 48 + 14 + 8. This list is a
@@ -464,35 +471,41 @@ pub fn combinations() -> Vec<Case> {
             });
         }
     }
-    let mut past: Vec<PastRecord> = Vec::new();
-    past.extend(SessionState::ALL.iter().map(|&s| PastRecord::Session(s)));
-    past.extend(TrackerState::ALL.iter().map(|&tracker| PastRecord::Item {
-        source: Source::Local,
-        tracker,
-    }));
-    past.extend(MessageState::ALL.iter().map(|&m| PastRecord::Message(m)));
-    for record in past {
-        for written_before in bools {
-            let (kind, state, _) = record.sql_args().expect("a stamped kind");
-            out.push(Case {
-                rule: CLOSED_AT_MOVE,
-                args: vec![word(kind), Value::Text(state), Value::Bool(written_before)],
-                expected: Value::Bool(closed_at_move(record)),
-            });
+    // Sessions and notes carry the flag; items and messages ignore it, so they run with both.
+    let mut flagged: Vec<PastRecord> = Vec::new();
+    for &state in SessionState::ALL {
+        for long_quiet in bools {
+            flagged.push(PastRecord::Session { state, long_quiet });
         }
     }
     for written_before_move in bools {
+        flagged.push(PastRecord::Note {
+            written_before_move,
+        });
+    }
+    for record in flagged {
+        let (kind, state, flag) = record.sql_args().expect("a stamped kind");
         out.push(Case {
             rule: CLOSED_AT_MOVE,
-            args: vec![
-                word(PastKind::Note),
-                Value::Text(""),
-                Value::Bool(written_before_move),
-            ],
-            expected: Value::Bool(closed_at_move(PastRecord::Note {
-                written_before_move,
-            })),
+            args: vec![word(kind), Value::Text(state), Value::Bool(flag)],
+            expected: Value::Bool(closed_at_move(record)),
         });
+    }
+    let mut unflagged: Vec<PastRecord> = Vec::new();
+    unflagged.extend(TrackerState::ALL.iter().map(|&tracker| PastRecord::Item {
+        source: Source::Local,
+        tracker,
+    }));
+    unflagged.extend(MessageState::ALL.iter().map(|&m| PastRecord::Message(m)));
+    for record in unflagged {
+        for flag in bools {
+            let (kind, state, _) = record.sql_args().expect("a stamped kind");
+            out.push(Case {
+                rule: CLOSED_AT_MOVE,
+                args: vec![word(kind), Value::Text(state), Value::Bool(flag)],
+                expected: Value::Bool(closed_at_move(record)),
+            });
+        }
     }
     for &a in SAMPLE_PATHS {
         for &b in SAMPLE_PATHS {
