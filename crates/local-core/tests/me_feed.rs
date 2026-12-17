@@ -211,8 +211,17 @@ async fn an_invitation_opened_and_accepted_reaches_the_app_at_once() {
 
     fake.accept_invitation(&api::InvitationId::new(&id), &bob);
     assert!(app.hear(SOON, team_event(&team)).await, "accepted");
+    // Accepted, it leaves the list at once, and Bob is in the team.
     let (_, members) = app.ask("members", &[team.as_str()], None).await;
-    assert_eq!(members["invitations"][0]["accepted_by"]["name"], "Bob");
+    assert_eq!(members["invitations"], json!([]), "{members}");
+    assert!(
+        members["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["person"]["name"] == "Bob"),
+        "{members}"
+    );
 
     // Someone removed from a team: everyone left in it hears it.
     fake.add_member(&team, &bob, Role::Member);
