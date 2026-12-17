@@ -37,7 +37,8 @@ pub enum CoreEnd {
     AlreadyRunning,
 }
 
-/// Runs the core until Ctrl-C: the sending loop, the socket, and the tidy-up.
+/// Runs the core until Ctrl-C: the sending loop, the socket, the person's live feed, and the
+/// tidy-up.
 pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
     let Some(lock) = CoreLock::try_acquire(folders).map_err(|e| e.to_string())? else {
         return Ok(CoreEnd::AlreadyRunning);
@@ -86,6 +87,7 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         };
         let sync = tokio::spawn(core.clone().sync_loop(stopped(stop_rx.clone())));
         let serve = tokio::spawn(core.clone().serve_loop(listener, stopped(stop_rx.clone())));
+        let me_feed = tokio::spawn(core.clone().me_feed_loop(stopped(stop_rx.clone())));
         let tidy_local = local.clone();
         let poke = core.poke.clone();
         let mut tidy_stop = stop_rx.clone();
@@ -109,7 +111,7 @@ pub fn run_core(folders: &Folders) -> Result<CoreEnd, String> {
         });
         let _ = tokio::signal::ctrl_c().await;
         let _ = stop_tx.send(true);
-        let _ = tokio::join!(sync, serve, tidy);
+        let _ = tokio::join!(sync, serve, tidy, me_feed);
         drop(lock);
         Ok(CoreEnd::Stopped)
     })

@@ -44,6 +44,7 @@ async fn app(fake: &FakeServer, token: String) -> Client {
             poke: None,
             routes: None,
             files: None,
+            me: None,
         },
     ));
     let (read, mut w) = tokio::io::split(client);

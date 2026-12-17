@@ -1620,6 +1620,7 @@ async fn through_socket(
             poke: None,
             routes: Some(std::sync::Arc::new(routes)),
             files: None,
+            me: None,
         },
     ));
     let (read, mut w) = tokio::io::split(client);

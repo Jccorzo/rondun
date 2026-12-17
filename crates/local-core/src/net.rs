@@ -252,6 +252,42 @@ impl Server {
         }
     }
 
+    /// Opens a server-sent event stream (`api::routes::STREAM_ROUTES`), with the machine token
+    /// and this client's version and surface, as [`Self::raw`] sends a request. `longest` replaces
+    /// [`REQUEST_TIMEOUT`] for this request: a stream lasts minutes. `Ok`: the server answered 200
+    /// with `text/event-stream`, and the body is read with `chunk()`. `Err(Some(status))`: any
+    /// other answer; `Err(None)`: none.
+    pub async fn open_stream(
+        &self,
+        path: &str,
+        longest: Duration,
+    ) -> Result<reqwest::Response, Option<u16>> {
+        let mut req = self
+            .http
+            .get(format!("{}{}", self.base, path))
+            .timeout(longest)
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .header(VERSION_HEADER, api::THIS_VERSION);
+        if let Some(t) = &self.token {
+            req = req.bearer_auth(t);
+        }
+        if let Some(value) = api::surface_header_value(self.surface) {
+            req = req.header(SURFACE_HEADER, value);
+        }
+        let resp = req.send().await.map_err(|_| None)?;
+        let status = resp.status().as_u16();
+        let events = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/event-stream"));
+        if status == 200 && events {
+            Ok(resp)
+        } else {
+            Err(Some(status))
+        }
+    }
+
     /// Sends a file's bytes to an upload link. Links carry their own permission, so no token
     /// is sent.
     pub async fn put_bytes(&self, url: &str, bytes: Vec<u8>) -> Result<(), String> {

@@ -332,6 +332,7 @@ async fn the_socket_answers_from_the_store_and_asks_the_server_for_the_rest() {
             poke: None,
             routes: None,
             files: None,
+            me: None,
         },
     ));
     let (read, mut w) = tokio::io::split(client);
@@ -448,6 +449,7 @@ async fn the_server_is_asked_by_the_teams_id_when_the_app_names_this_machines() 
             poke: None,
             routes: None,
             files: None,
+            me: None,
         },
     ));
     let (read, mut w) = tokio::io::split(client);
@@ -503,6 +505,7 @@ async fn a_client_too_old_for_the_core_is_told_and_closed() {
             poke: None,
             routes: None,
             files: None,
+            me: None,
         },
     ));
     let (read, mut w) = tokio::io::split(client);
@@ -540,6 +543,7 @@ async fn a_local_route_the_core_doesnt_answer_is_not_found_not_signed_out() {
             poke: None,
             routes: None,
             files: None,
+            me: None,
         },
     ));
     let (read, mut w) = tokio::io::split(client);

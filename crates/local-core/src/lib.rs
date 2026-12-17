@@ -11,6 +11,7 @@
 //! - [`sync`]: sending the outbox and reading the feed into the store's copy;
 //! - [`run`]: the core's loops: sending and reading, and serving the socket's clients;
 //! - [`socket`]: the private socket's protocol, on any byte stream;
+//! - [`me_feed`]: the person's live feed, held open for the desktop app;
 //! - [`setup_journal`]: the settings writer's journal in the store;
 //! - [`local_routes`]: the socket's own routes: the tools' settings files and the repositories;
 //! - [`mcp`]: the MCP server's protocol and tools;
@@ -37,6 +38,7 @@ pub mod local;
 pub mod local_routes;
 pub mod loops;
 pub mod mcp;
+pub mod me_feed;
 pub mod memory;
 pub mod net;
 pub mod pilot;

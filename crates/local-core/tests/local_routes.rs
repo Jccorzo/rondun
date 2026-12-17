@@ -94,6 +94,7 @@ impl Socket {
                 poke: None,
                 routes: Some(Arc::new(routes)),
                 files: None,
+                me: None,
             },
         ));
         let (read, mut w) = tokio::io::split(client);
