@@ -29,6 +29,16 @@
       "action": "share_file",
       "allowed": false,
       "reason": "The team has it already."
+    },
+    {
+      "action": "purge_file",
+      "allowed": false,
+      "reason": "It is gone."
+    },
+    {
+      "action": "purge_versions",
+      "allowed": false,
+      "reason": "It is gone."
     }
   ],
   "changed_at": 1797162900000,

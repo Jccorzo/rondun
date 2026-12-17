@@ -5,6 +5,10 @@
         {
           "action": "delete_project",
           "allowed": true
+        },
+        {
+          "action": "empty_deleted",
+          "allowed": true
         }
       ],
       "created_at": 1796558400000,

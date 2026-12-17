@@ -4,6 +4,11 @@
       "action": "delete_project",
       "allowed": false,
       "reason": "It is being deleted already."
+    },
+    {
+      "action": "empty_deleted",
+      "allowed": false,
+      "reason": "It is being deleted already."
     }
   ],
   "created_at": 1796558400000,
