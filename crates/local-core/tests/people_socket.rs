@@ -4,7 +4,6 @@
 //! (`Surface::App`), and hands back what the server answered — a refusal with its body, and a
 //! `rate_limited` one with `retry_after_ms`, because the app never sees the headers.
 
-use api::routes::Method;
 use api::socket::{Hello, HelloAnswer, SocketMessage, SocketRequest};
 use api::{MachineId, Version};
 use local_core::memory::MemoryLocal;
