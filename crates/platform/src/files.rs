@@ -107,6 +107,39 @@ pub fn replace_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(path, bytes, true)
 }
 
+/// Puts the file at `from` in place of `path` by renaming it: for a file too big to hold in
+/// memory, written beside `path` first (a part file of a download, flushed by its writer).
+/// `path` keeps its mode when it existed; a busy file on Windows is retried for a second, then the
+/// call fails with [`is_busy`] and both files are as they were. `from` must be on the same
+/// filesystem as `path`.
+pub fn replace_file_with(path: &Path, from: &Path) -> io::Result<()> {
+    if let Ok(meta) = fs::metadata(path) {
+        let file = OpenOptions::new().write(true).open(from)?;
+        crate::sys::copy_mode(&file, &meta)?;
+        file.sync_all()?;
+    } else {
+        OpenOptions::new().write(true).open(from)?.sync_all()?;
+    }
+    crate::sys::before_replace(path)?;
+    let start = Instant::now();
+    loop {
+        match fs::rename(from, path) {
+            Ok(()) => break,
+            Err(e) if crate::sys::rename_may_succeed_later(&e) => {
+                if start.elapsed() >= BUSY_RETRY {
+                    return Err(busy(path, "is in use by another program"));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if let Some(parent) = path.parent() {
+        crate::sys::sync_dir(parent)?;
+    }
+    Ok(())
+}
+
 /// Reads `path` (`None` when it doesn't exist), passes the bytes to `change`, and writes back what
 /// it returns, all under the lock at `lock`. `change` returns the new bytes, or `None` to leave the
 /// file alone, and a value for the caller. Another process that edits the same file with the same
@@ -370,6 +403,25 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+    }
+
+    #[test]
+    fn a_file_written_beside_takes_the_place_of_another() {
+        let dir = TestDir::new("replace-with");
+        let file = dir.path().join("video.mp4");
+        let part = dir.path().join(".video.mp4.part");
+        fs::write(&file, b"old").unwrap();
+        fs::write(&part, b"new bytes").unwrap();
+        replace_file_with(&file, &part).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new bytes");
+        assert!(!part.exists());
+        // A new path is made, and a missing part changes nothing.
+        let other = dir.path().join("other.mp4");
+        fs::write(&part, b"more").unwrap();
+        replace_file_with(&other, &part).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"more");
+        assert!(replace_file_with(&file, &part).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"new bytes");
     }
 
     #[test]
