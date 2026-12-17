@@ -159,6 +159,14 @@ impl AppModel {
         trial_line(cloud, now)
     }
 
+    /// The account with the line of the trial of the person's own workspace.
+    pub fn account_props(&self, now: Millis) -> crate::account::AccountProps {
+        let mut p = self.account.props();
+        p.trial = self.trial_line(now);
+        p.trial_ended = p.trial.as_deref() == Some(rules::people::TRIAL_ENDED);
+        p
+    }
+
     /// The line of a team whose cloud ended: its repositories stop sending and stay readable
     /// (`rules::people::may_use_cloud`). `None` while it may send, or when not known.
     pub fn cloud_ended_line(&self, team: &TeamId) -> Option<String> {

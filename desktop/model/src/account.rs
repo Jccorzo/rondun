@@ -357,6 +357,11 @@ pub struct AccountProps {
     pub cancel: bool,
     /// Why the last sign-in or sign-out didn't happen.
     pub failed: Option<String>,
+    /// "12 days left in the trial", "Last day of the trial", "The cloud trial ended." for the
+    /// person's own workspace (`rules::people::trial_line`).
+    pub trial: Option<String>,
+    /// The trial ended: the line is a warning.
+    pub trial_ended: bool,
 }
 
 #[cfg(test)]

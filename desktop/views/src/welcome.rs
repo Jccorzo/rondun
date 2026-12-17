@@ -213,6 +213,14 @@ fn step_sign_in(props: &WelcomeProps, pal: &Palette, on_action: &UiCallback<Acti
                             .into_any_element()
                         })),
                 )
+                .when_some(props.account.trial.clone(), |el, line| {
+                    el.child(crate::account::trial_line(
+                        "ob-trial",
+                        &line,
+                        props.account.trial_ended,
+                        pal,
+                    ))
+                })
                 .when_some(props.new_repositories.clone(), |el, n| {
                     el.child(
                         h_flex()

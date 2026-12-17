@@ -672,3 +672,72 @@ fn a_teams_repository_says_its_cloud_ended() {
     );
     assert_eq!(settings_repo(&m, SHOP).cloud_ended, None);
 }
+
+// ---- The trial ----
+
+/// Ana signed in, her own workspace in `access` with the trial ending at `ends`.
+fn with_cloud(access: rules::people::CloudAccess, ends: Option<Millis>) -> AppModel {
+    let mut m = connected(&[("working", "w")]);
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana() else {
+        unreachable!()
+    };
+    me.cloud = Some(
+        rules::people::Cloud {
+            access,
+            trial_ends: ends,
+        }
+        .into(),
+    );
+    account_read(&mut m, api::local::AccountAnswer::SignedIn { server, me });
+    m
+}
+
+fn trial(m: &AppModel) -> (Option<String>, bool) {
+    let a = m.settings_props(m.now).account;
+    assert_eq!(
+        a,
+        m.onboarding_props(m.now).account,
+        "the same line at first run"
+    );
+    (a.trial, a.trial_ended)
+}
+
+#[test]
+fn the_account_says_how_many_days_of_the_trial_are_left() {
+    use rules::people::CloudAccess;
+    let m = with_cloud(CloudAccess::Trial, Some(T0 + Millis(Millis::DAY.0 * 12)));
+    assert_eq!(
+        trial(&m),
+        (
+            Some(rules::words::fill(
+                rules::people::TRIAL_DAYS_LEFT,
+                &[("days", "12")]
+            )),
+            false
+        )
+    );
+    let m = with_cloud(CloudAccess::Trial, Some(T0 + Millis(3_600_000)));
+    assert_eq!(
+        trial(&m),
+        (Some(rules::people::TRIAL_LAST_DAY.to_owned()), false)
+    );
+}
+
+#[test]
+fn the_account_says_when_the_trial_ended() {
+    use rules::people::CloudAccess;
+    let m = with_cloud(CloudAccess::Ended, Some(T0 - Millis(1)));
+    assert_eq!(
+        trial(&m),
+        (Some(rules::people::TRIAL_ENDED.to_owned()), true)
+    );
+}
+
+#[test]
+fn paid_or_signed_out_the_account_has_no_trial_line() {
+    use rules::people::CloudAccess;
+    let mut m = with_cloud(CloudAccess::Paid, None);
+    assert_eq!(trial(&m), (None, false));
+    account_read(&mut m, api::local::AccountAnswer::SignedOut);
+    assert_eq!(trial(&m), (None, false));
+}

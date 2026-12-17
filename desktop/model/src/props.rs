@@ -1964,7 +1964,7 @@ impl AppModel {
         let mut w = welcome_props();
         let tools = self.tools_props(now);
         w.step = self.onboarding_step;
-        w.account = self.account.props();
+        w.account = self.account_props(now);
         w.connected_count = tools
             .rows
             .iter()
@@ -2249,8 +2249,8 @@ impl AppModel {
         }
     }
 
-    pub fn settings_props(&self, _now: Millis) -> SettingsProps {
-        let account = self.account.props();
+    pub fn settings_props(&self, now: Millis) -> SettingsProps {
+        let account = self.account_props(now);
         let web_url = account.server.as_deref().map(crate::account::web_origin);
         let core_version = match &self.connection {
             Connection::Connected { core_version, .. } | Connection::TooOld { core_version } => {
