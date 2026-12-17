@@ -54,8 +54,9 @@ see and one button; `move-sent-light.png` the same list once the move was sent, 
 with what happened to it, and the one Acme refused with its words and the button to work on
 Acme's copy. `move-moving-light.png` is Settings, Repositories with "Moving to Acme" on a
 repository whose move waits for the server, and `move-cloud-ended-light.png` the line on a
-team's repository once that team's cloud trial ended. `move-first-run-light.png` is the first
-run's step that links a repository, signed in, with where new repositories go;
+team's repository once that team's cloud trial ended (no "Share with" that team is offered).
+`move-first-run-light.png` is the first run's step that links a repository, signed in, with
+where new repositories go and the Workspace that starts from it (the person's own workspace);
 `move-settings-choice-light.png` the same choice in Settings, General; and
 `move-trial-light.png` Settings, Account with the days left in the trial.
 `settings-share-refused-*.png` also shows "Move to a team" beside "+ Track folder…".

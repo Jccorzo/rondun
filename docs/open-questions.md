@@ -1494,9 +1494,11 @@ CW12. **Open: desktop words the contract does not have.** The desktop screens fo
     `rules::moves::MOVE_TO_A_TEAM`, `rules::moves::move_button(team)`,
     `rules::moves::HISTORY_QUESTION`, `rules::settings::NEW_REPOSITORIES_HEADING`), the app
     takes them from there.
-CW13. **Open (desktop): what the app does with a team whose cloud ended, beyond the line.**
-    The app says so on the team's repositories (`may_use_cloud`) and leaves that team out of
-    the one list and of "Work on it in <team>", but Settings, Repositories still offers "Share
-    with <team>" for it; the core refuses or waits (CW8). The first run's step that links a
-    repository still starts its Workspace choice on "Local only" whatever `new_repositories`
-    says; whether that choice should follow the setting is not decided.
+CW13. **Built (desktop): a team whose cloud ended, and the first run's workspace.** The app
+    says so on the team's repositories (`may_use_cloud`); in the one list and on "Work on it in
+    <team>" that team can't be chosen, and the "Share with <team>" buttons of Settings,
+    Repositories and of a project's Repositories leave it out. The first
+    run's step that links a repository starts its Workspace choice from `new_repositories`:
+    `cloud` and signed in picks the person's own workspace; `machine` or signed out picks
+    "Local only". Until the person picks a workspace by hand, a change of `new_repositories`
+    moves it too; after that their pick stays.
