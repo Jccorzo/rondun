@@ -1574,11 +1574,13 @@ ID1. **Fixed (store, local-core): the app is spoken to by this machine's id.** T
     "Cloud". `Store::board` now puts this machine's id in the copy it returns, and the core
     puts the team's id in a path before it asks the server (`LocalApi::server_repository`,
     `socket::server_path`), so a request works by either id. Not seen on a real Mac.
-ID2. **Open (desktop): the link to a repository on the web carries this machine's id.** The
-    link to a repository's cloud keys (`/t/<team>/r/<repository>/settings`, in
-    `desktop/model/src/files.rs`) is built from the id in the core's project view, which is
-    this machine's (`local-core/src/files/views.rs`). When it differs from the team's, the web
-    answers not found. The view would need to carry the team's id (`api::local`), which is a
-    contract change. Not checked: whether the link to a project
-    (`/t/<team>/projects/<project>`) has the same problem for a project the team knows by
-    another id.
+ID2. **Fixed (contract, local-core, desktop): the link to a repository on the web uses the
+    team's id.** The links to a repository's cloud keys (`/t/<team>/r/<repository>/settings`),
+    from its project and from Settings, carried this machine's id, so the web answered not
+    found when the team knows the repository by another. The core's project view
+    (`repository_details`) and its repositories list now carry `team_repository`, the team's
+    id, beside this machine's, and the desktop's links use it. The link to a project
+    (`/t/<team>/projects/<project>`) needs nothing: when a project joins, this machine takes
+    the id the server answers with (`Store::project_joined`), so a team project's id is the
+    team's. Still open, small: while a project is `joining`, its web link names a project the
+    team may not have yet.
