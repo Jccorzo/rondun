@@ -379,7 +379,7 @@ async fn forward(server: &Server, req: &SocketRequest, path: &str) -> (u16, serd
     }
     match server
         .for_surface(Surface::App)
-        .raw(req.method, path, req.body.as_ref())
+        .raw_for_person(req.method, path, req.body.as_ref())
         .await
     {
         Reply::Done { status, answer } => (status, answer),

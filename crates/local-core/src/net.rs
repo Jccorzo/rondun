@@ -229,6 +229,29 @@ impl Server {
         self.send(method, &url, body).await
     }
 
+    /// [`Self::raw`] for a request a person makes through the core's socket. A `rate_limited`
+    /// refusal (429) comes back as the server's refusal, with its body and `retry_after_ms`, so
+    /// the person reads how long to wait: the socket carries no headers. Everything else is
+    /// sorted as [`sort`] does; the core's own loops keep sending a 429 again later.
+    pub async fn raw_for_person(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Reply<serde_json::Value> {
+        let url = format!("{}{}", self.base, path_and_query);
+        match self.send_bytes(method, &url, body).await {
+            Ok((429, bytes)) => match serde_json::from_slice::<ErrorBody>(&bytes) {
+                Ok(body) if body.error.code.known() == Some(rules::Code::RateLimited) => {
+                    Reply::Refused { status: 429, body }
+                }
+                _ => sort(429, &bytes),
+            },
+            Ok((status, bytes)) => sort(status, &bytes),
+            Err(why) => Reply::NoAnswer(why),
+        }
+    }
+
     /// Sends a file's bytes to an upload link. Links carry their own permission, so no token
     /// is sent.
     pub async fn put_bytes(&self, url: &str, bytes: Vec<u8>) -> Result<(), String> {
@@ -265,6 +288,19 @@ impl Server {
         url: &str,
         body: Option<&B>,
     ) -> Reply<T> {
+        match self.send_bytes(method, url, body).await {
+            Ok((status, bytes)) => sort(status, &bytes),
+            Err(why) => Reply::NoAnswer(why),
+        }
+    }
+
+    /// Sends one request; the answer's status and body, or why there was none.
+    async fn send_bytes<B: Serialize>(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&B>,
+    ) -> Result<(u16, Vec<u8>), String> {
         let mut req = match method {
             Method::Get => self.http.get(url),
             Method::Put => self.http.put(url),
@@ -286,19 +322,13 @@ impl Server {
                         .header(reqwest::header::CONTENT_TYPE, "application/json")
                         .body(bytes)
                 }
-                Err(e) => return Reply::NoAnswer(format!("request body: {e}")),
+                Err(e) => return Err(format!("request body: {e}")),
             }
         }
-        let resp = match req.send().await {
-            Ok(r) => r,
-            Err(e) => return Reply::NoAnswer(describe(&e)),
-        };
+        let resp = req.send().await.map_err(|e| describe(&e))?;
         let status = resp.status().as_u16();
-        let bytes = match resp.bytes().await {
-            Ok(b) => b,
-            Err(e) => return Reply::NoAnswer(describe(&e)),
-        };
-        sort(status, &bytes)
+        let bytes = resp.bytes().await.map_err(|e| describe(&e))?;
+        Ok((status, bytes.to_vec()))
     }
 }
 
