@@ -56,6 +56,7 @@ use std::sync::{Arc, Mutex};
 
 mod cloud;
 mod files;
+mod people;
 pub use files::ServerFile;
 
 /// A running test server. Dropping it stops it.
@@ -550,6 +551,8 @@ struct World {
     extra_bytes: HashMap<TeamId, i64>,
     /// Each accepted move by its id: the team it left, its request and its answer.
     moves: HashMap<MoveId, (TeamId, MoveRequest, MoveAnswer)>,
+    /// Invitations, and how the server sends email.
+    invites: people::People,
 }
 
 /// Who calls: the machine and its person. A cloud key calls as an agent of its maker, limited
@@ -620,6 +623,7 @@ impl World {
             clouds: HashMap::new(),
             extra_bytes: HashMap::new(),
             moves: HashMap::new(),
+            invites: people::People::default(),
         }
     }
 
@@ -1208,6 +1212,9 @@ fn route(
     }
     if name == "team_copies" {
         return team_copies(w, &caller, tri!(parse(body)), now);
+    }
+    if let Some(answer) = people::route(w, &caller, m, surface, body, now) {
+        return answer;
     }
     let Some(team) = m.param("team").map(TeamId::new) else {
         return refusal(Refusal::new(Code::NotFound));
