@@ -1,0 +1,13 @@
+{
+  "content_type": "image/jpeg",
+  "expires_at": 1797164100000,
+  "file": "f11e0000-0000-4000-8000-000000000003",
+  "inline": true,
+  "kind": "picture",
+  "media_type": "image/jpeg",
+  "preview": "large",
+  "server_time": 1797163200000,
+  "size": 412004,
+  "url": "https://files.example.com/projects/9a0e0000-0000-4000-8000-000000000001/f11e0000-0000-4000-8000-000000000003/e1e00000-0000-4000-8000-000000000103.large.jpg?X-Amz-Expires=900&X-Amz-Signature=example",
+  "version": 3
+}

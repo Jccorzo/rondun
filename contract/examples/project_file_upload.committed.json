@@ -1,0 +1,98 @@
+{
+  "server_time": 1797163200000,
+  "upload": {
+    "abandon_at": 1797249420000,
+    "base_version": 2,
+    "begun_at": 1797163020000,
+    "executable": false,
+    "file": "f11e0000-0000-4000-8000-000000000003",
+    "path": "design/hero.png",
+    "piece_bytes": 39845888,
+    "pieces": 0,
+    "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+    "size": 39845888,
+    "status": "committed",
+    "write": "e1e00000-0000-4000-8000-000000000103"
+  },
+  "written": {
+    "created": false,
+    "file": {
+      "actions": [
+        {
+          "action": "write_file",
+          "allowed": true
+        },
+        {
+          "action": "delete_file",
+          "allowed": true
+        },
+        {
+          "action": "restore_file",
+          "allowed": false,
+          "reason": "It isn't deleted."
+        },
+        {
+          "action": "keep_both",
+          "allowed": false,
+          "reason": "It isn't an open conflict copy."
+        },
+        {
+          "action": "use_copy",
+          "allowed": false,
+          "reason": "It isn't an open conflict copy."
+        },
+        {
+          "action": "share_file",
+          "allowed": false,
+          "reason": "The team has it already."
+        },
+        {
+          "action": "purge_file",
+          "allowed": false,
+          "reason": "Delete it first."
+        },
+        {
+          "action": "purge_versions",
+          "allowed": true
+        }
+      ],
+      "changed_at": 1797162900000,
+      "changed_by": {
+        "cloud": false,
+        "machine": "Ana's MacBook",
+        "session": "5e55a1c0-0000-4000-8000-000000000001",
+        "surface": "agent",
+        "user": {
+          "id": "a0a00000-0000-4000-8000-000000000001",
+          "name": "Ana"
+        }
+      },
+      "conflict_of": null,
+      "executable": false,
+      "id": "f11e0000-0000-4000-8000-000000000003",
+      "kind": "write",
+      "open_conflicts": 0,
+      "path": "design/hero.png",
+      "project": "9a0e0000-0000-4000-8000-000000000001",
+      "restorable_until": null,
+      "seq": 41,
+      "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+      "size": 39845888,
+      "status": "live",
+      "stored": {
+        "facts": {
+          "height": 4000,
+          "width": 6000
+        },
+        "kind": "picture",
+        "media_type": "image/png",
+        "place": "bucket",
+        "preview": "ready"
+      },
+      "version": 3,
+      "visibility": "team"
+    },
+    "restored": false,
+    "unchanged": false
+  }
+}

@@ -592,6 +592,32 @@
       ],
       "type": "object"
     },
+    "BucketUse": {
+      "description": "A project's bytes in the bucket, on [`crate::project::ProjectView`]. The team's limit is the\nonly one: there is no limit per project.",
+      "properties": {
+        "bytes": {
+          "description": "This project's bytes in the bucket: its kept big versions and its open uploads.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "team_bytes": {
+          "description": "The team's, every project counted (`rules::project_upload::check_bucket_room`).",
+          "format": "int64",
+          "type": "integer"
+        },
+        "team_max_bytes": {
+          "description": "`rules::project_upload::MAX_TEAM_BUCKET_BYTES`.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "bytes",
+        "team_bytes",
+        "team_max_bytes"
+      ],
+      "type": "object"
+    },
     "CardAside": {
       "description": "A card of the Sessions screen put aside: which card, what it is about, the mark of its\nsubject when it was put aside (`rules::attention::AsideSubject::mark`), and until when.",
       "properties": {
@@ -2793,6 +2819,56 @@
       ],
       "type": "object"
     },
+    "EntryStored": {
+      "description": "What a file is, on a tool's [`FileEntry`].",
+      "properties": {
+        "facts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileKindOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "media_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "presence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFilePresenceOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a file in the bucket: whether it is in the folder. `not_here`: sync_file_get puts it\nthere."
+        },
+        "preview_path": {
+          "description": "A preview picture on this machine, as a full path, that an agent can open itself.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ErrorBody": {
       "description": "`{\"error\": {\"code\": …, \"message\": …}, \"current\": {…}}`.",
       "properties": {
@@ -3194,6 +3270,12 @@
           "format": "int64",
           "type": "integer"
         },
+        "not_here": {
+          "default": 0,
+          "description": "Files in the bucket whose bytes are not on this machine.",
+          "format": "int64",
+          "type": "integer"
+        },
         "pending": {
           "format": "int64",
           "type": "integer"
@@ -3247,12 +3329,23 @@
           "type": "boolean"
         },
         "seen": {
-          "description": "The SHA-256 of the content on this machine: pass it as `seen` to write.",
+          "description": "The SHA-256 of the content on this machine: pass it as `seen` to write. For a file\nwhose bytes are not on this machine, the SHA-256 of its newest version.",
           "type": "string"
         },
         "size": {
           "format": "int64",
           "type": "integer"
+        },
+        "stored": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntryStored"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the file is, and whether its bytes are on this machine. `None` from an older core."
         },
         "visibility": {
           "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
@@ -3270,6 +3363,86 @@
         "word",
         "read_only",
         "seen"
+      ],
+      "type": "object"
+    },
+    "FileFacts": {
+      "description": "What a sender says about a file: `rules::project_media::Facts`, bounded by\n`rules::project_media::check_facts`. Each is left out when not known or not of its kind.",
+      "properties": {
+        "duration_ms": {
+          "description": "A video's or a sound's length, in milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "height": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pages": {
+          "description": "A PDF's pages.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "width": {
+          "description": "A picture's or a video's width, in pixels.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "FileGetInput": {
+      "additionalProperties": false,
+      "description": "`sync_file_get`.\nAn agent's input is guessed: a key this tool doesn't know is refused, never dropped.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "description": "Another project's name, for what a shortcut shows. Default: this repository's project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        }
+      },
+      "required": [
+        "session",
+        "path"
+      ],
+      "type": "object"
+    },
+    "FileGot": {
+      "description": "What `sync_file_get` answers: the file, and its full path on disk once it is here.",
+      "properties": {
+        "disk_path": {
+          "description": "Set once the file is in the folder; until then its presence is `coming`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "$ref": "#/$defs/FileEntry"
+        }
+      },
+      "required": [
+        "file"
       ],
       "type": "object"
     },
@@ -3390,6 +3563,76 @@
       ],
       "type": "object"
     },
+    "FileLook": {
+      "description": "What `sync_file_look` answers: the facts as one line, and for a picture with a ready preview,\nthe preview as an image block beside this JSON.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/FileEntry"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LookImage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "line": {
+          "description": "`rules::project_media::facts_line`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "line"
+      ],
+      "type": "object"
+    },
+    "FileLookInput": {
+      "additionalProperties": false,
+      "description": "`sync_file_look`.\nAn agent's input is guessed: a key this tool doesn't know is refused, never dropped.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "description": "Another project's name, for what a shortcut shows. Default: this repository's project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/SessionHandle"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFilePreviewSize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The preview to see: `large` (1568 px on the long side, the default) or `small` (256 px)."
+        },
+        "version": {
+          "description": "A number from sync_file_history. Default: the file now.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "path"
+      ],
+      "type": "object"
+    },
     "FileMatch": {
       "description": "One line that holds the text.",
       "properties": {
@@ -3428,7 +3671,19 @@
         "file": {
           "$ref": "#/$defs/FileEntry"
         },
+        "not_text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a file that isn't text: what it is, in place of its bytes."
+        },
         "text": {
+          "description": "Empty when `not_text` is set.",
           "type": "string"
         }
       },
@@ -3467,6 +3722,77 @@
       "required": [
         "session",
         "path"
+      ],
+      "type": "object"
+    },
+    "FileUploadView": {
+      "description": "One upload.",
+      "properties": {
+        "abandon_at": {
+          "$ref": "#/$defs/Time",
+          "description": "When a begun upload stops holding space (`rules::project_upload::abandon_at`)."
+        },
+        "base_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "begun_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "piece_bytes": {
+          "description": "`rules::project_upload::PIECE_BYTES`; the whole size for one request.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "pieces": {
+          "description": "0: one request (`rules::project_upload::Sending::OneRequest`); else how many pieces.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "received": {
+          "description": "The pieces the bucket has now, as it says: a sender back after a break sends only the\nothers. Empty for one request, and once committed or abandoned.",
+          "items": {
+            "$ref": "#/$defs/PieceReceived"
+          },
+          "type": "array"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectFileUploadStatusOrUnknown",
+          "description": "`rules::project_upload::upload_status`, read now."
+        },
+        "write": {
+          "$ref": "#/$defs/FileWriteId"
+        }
+      },
+      "required": [
+        "write",
+        "file",
+        "path",
+        "base_version",
+        "size",
+        "sha256",
+        "executable",
+        "status",
+        "pieces",
+        "piece_bytes",
+        "begun_at",
+        "abandon_at"
       ],
       "type": "object"
     },
@@ -5494,6 +5820,22 @@
       ],
       "type": "object"
     },
+    "LinkHeader": {
+      "description": "A header a link must be sent with, exactly as given (it is part of the link's signature).",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
     "LocalAsides": {
       "description": "The answer of `local_card_aside` and `local_card_back`: every card put aside, as stored.",
       "properties": {
@@ -5702,6 +6044,32 @@
       ],
       "type": "object"
     },
+    "LocalFilePut": {
+      "additionalProperties": false,
+      "description": "`POST /v0/local/projects/{project}/files/put`: save a file from anywhere on this machine\ninto the project at `path`, any size up to the top. The core copies it (a big one as a\nstream, never whole in memory), records it, and sends it: in a write up to 1 MiB, in an\nupload above. The answer is the file now; its transfer shows how far the upload is.",
+      "properties": {
+        "from": {
+          "description": "The file to copy, as a full path on this machine.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its path in the project.",
+          "type": "string"
+        },
+        "seen": {
+          "description": "To replace a file: the SHA-256 the person saw (`LocalFileView::seen`, or the version's\nfor a file not on this machine). Left out for a new path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "from",
+        "path"
+      ],
+      "type": "object"
+    },
     "LocalFileResolve": {
       "description": "`POST …/files/{copy}/resolve` on the socket: a person's answer to the two versions of a file,\non its conflict copy. The core asks the team server, with the version of the file it has on\ndisk, and puts the answer in the folder; the answer is the file that stays (for keep both,\nthe copy, now a file of its own). A `stale` or `wrong_state` refusal changes nothing here.",
       "properties": {
@@ -5885,6 +6253,17 @@
             "null"
           ]
         },
+        "stored": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalStoredView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the file is and, for a file in the bucket, whether its bytes are on this machine.\n`None` from an older core, and for a file not sent yet."
+        },
         "visibility": {
           "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
         },
@@ -5988,6 +6367,17 @@
             "null"
           ]
         },
+        "stored": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalStoredView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the file is and, for a file in the bucket, whether its bytes are on this machine.\n`None` from an older core, and for a file not sent yet."
+        },
         "visibility": {
           "$ref": "#/$defs/ProjectFileVisibilityOrUnknown"
         },
@@ -6036,6 +6426,60 @@
       "required": [
         "server_time",
         "results"
+      ],
+      "type": "object"
+    },
+    "LocalFilesSettingsAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "fetch_up_to": {
+          "description": "Fetch a file in the bucket by itself up to this many bytes\n(`rules::project_presence::FETCH_UP_TO_DEFAULT`).",
+          "format": "int64",
+          "type": "integer"
+        },
+        "fetch_up_to_max": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "fetch_up_to_min": {
+          "description": "`rules::project_presence::FETCH_UP_TO_MIN` and `FETCH_UP_TO_MAX`, for the screen.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "server_time",
+        "version",
+        "fetch_up_to",
+        "fetch_up_to_min",
+        "fetch_up_to_max"
+      ],
+      "type": "object"
+    },
+    "LocalFilesSettingsChange": {
+      "additionalProperties": false,
+      "description": "`PUT /v0/local/files/settings`. Another `seen_version` than the one now is `stale`.",
+      "properties": {
+        "fetch_up_to": {
+          "description": "`rules::project_presence::check_fetch_up_to`.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seen_version",
+        "fetch_up_to"
       ],
       "type": "object"
     },
@@ -7041,6 +7485,90 @@
       ],
       "type": "object"
     },
+    "LocalStoredView": {
+      "description": "What a file of this machine is and where its bytes are, on [`crate::project::LocalFileView`].",
+      "properties": {
+        "actions": {
+          "description": "Get, Free and Cancel, each allowed or not; empty for a file in the database.",
+          "items": {
+            "$ref": "#/$defs/PresenceActionView"
+          },
+          "type": "array"
+        },
+        "facts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileKindOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "media_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "place": {
+          "$ref": "#/$defs/ProjectFilePlaceOrUnknown"
+        },
+        "presence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFilePresenceOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a file in the bucket. A file in the database is always here."
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFilePreviewStateOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preview_path": {
+          "description": "A preview picture kept on this machine, as a full path: a screen or an agent reads it\nfrom disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transfer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalTransferView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its bytes going now, if they are."
+        }
+      },
+      "required": [
+        "place"
+      ],
+      "type": "object"
+    },
     "LocalTeamCopyAnswer": {
       "additionalProperties": false,
       "description": "`POST /v0/local/repositories/{repository}/team-copy`: the person's answer to the card\n`rules::attention::Card::TeamHasIt`. `team` joins the team's copy (`team` names the team,\none of the teams that have it; the repository joins it as a join from this machine would,\nwith the history choice of `history`); `machine` keeps it on this machine only. Either way\nthe card is not asked again for this repository. The answer is the repository now.",
@@ -7073,6 +7601,84 @@
       },
       "required": [
         "answer"
+      ],
+      "type": "object"
+    },
+    "LocalTransferView": {
+      "description": "The bytes of one big file going between this machine and the bucket.",
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/ProjectFileTransferOrUnknown"
+        },
+        "done_bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "started_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "total_bytes": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "project",
+        "file",
+        "path",
+        "direction",
+        "done_bytes",
+        "total_bytes",
+        "started_at"
+      ],
+      "type": "object"
+    },
+    "LocalTransfersAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "transfers": {
+          "items": {
+            "$ref": "#/$defs/LocalTransferView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "server_time",
+        "transfers"
+      ],
+      "type": "object"
+    },
+    "LookImage": {
+      "description": "The picture a look answers with. Its bytes are an `image` block of the tool's result\n([`crate::mcp::ToolContent::Image`]), not in this JSON.",
+      "properties": {
+        "bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "media_type": {
+          "type": "string"
+        },
+        "size": {
+          "$ref": "#/$defs/ProjectFilePreviewSizeOrUnknown"
+        }
+      },
+      "required": [
+        "size",
+        "media_type",
+        "bytes"
       ],
       "type": "object"
     },
@@ -8177,6 +8783,37 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "NotText": {
+      "description": "What `sync_file_read` answers in place of text for a file that isn't text. Its `text` is\nthen empty.",
+      "properties": {
+        "facts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectFileKindOrUnknown"
+        },
+        "line": {
+          "description": "`rules::project_media::not_text_line`.",
+          "type": "string"
+        },
+        "media_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "media_type",
+        "line"
+      ],
+      "type": "object"
+    },
     "NoteCounts": {
       "description": "The counts of the notes screen.",
       "properties": {
@@ -8703,6 +9340,79 @@
       ],
       "type": "object"
     },
+    "PieceLink": {
+      "description": "The link of one piece: `PUT` bytes `start..end` (end not included,\n`rules::project_upload::piece_range`) to `url`. One request is piece 1, the whole file.",
+      "properties": {
+        "end": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "headers": {
+          "items": {
+            "$ref": "#/$defs/LinkHeader"
+          },
+          "type": "array"
+        },
+        "number": {
+          "description": "From 1.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "start": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "start",
+        "end",
+        "url"
+      ],
+      "type": "object"
+    },
+    "PieceReceived": {
+      "description": "A piece the bucket has, with the tag it answered.",
+      "properties": {
+        "number": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "size": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tag": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "tag",
+        "size"
+      ],
+      "type": "object"
+    },
+    "PieceTag": {
+      "description": "A piece the sender sent, and the tag the bucket answered.",
+      "properties": {
+        "number": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "tag": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "tag"
+      ],
+      "type": "object"
+    },
     "PilotPhase": {
       "enum": [
         "none",
@@ -8836,6 +9546,72 @@
         "in_progress",
         "pending",
         "dropped"
+      ],
+      "type": "object"
+    },
+    "PresenceActionView": {
+      "description": "One action about where a big file is (`rules::project_presence::presence_actions`).",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ProjectFilePresenceActionOrUnknown"
+        },
+        "allowed": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action",
+        "allowed"
+      ],
+      "type": "object"
+    },
+    "PreviewLink": {
+      "description": "The link of one preview: `PUT` the JPEG to `url`.",
+      "properties": {
+        "headers": {
+          "items": {
+            "$ref": "#/$defs/LinkHeader"
+          },
+          "type": "array"
+        },
+        "size": {
+          "$ref": "#/$defs/ProjectFilePreviewSizeOrUnknown"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "size",
+        "url"
+      ],
+      "type": "object"
+    },
+    "PreviewSend": {
+      "description": "One preview to send.",
+      "properties": {
+        "bytes": {
+          "description": "At most `rules::project_media::PreviewSize::max_bytes`.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "size": {
+          "$ref": "#/$defs/ProjectFilePreviewSize"
+        }
+      },
+      "required": [
+        "size",
+        "bytes",
+        "sha256"
       ],
       "type": "object"
     },
@@ -9031,11 +9807,13 @@
         "secret_file",
         "too_large",
         "bad_name",
-        "read_only"
+        "read_only",
+        "over_top"
       ],
       "type": "string",
       "x-labels": {
         "bad_name": "Its name can't be used on every system",
+        "over_top": "It is over 5 GiB",
         "read_only": "From another project: read only",
         "secret": "It holds a secret",
         "secret_file": "Key and .env files stay on this machine",
@@ -9057,6 +9835,110 @@
       "description": "A project file's id (a UUID, made by the machine or browser that creates the file).",
       "type": "string"
     },
+    "ProjectFileKind": {
+      "enum": [
+        "text",
+        "picture",
+        "video",
+        "sound",
+        "pdf",
+        "archive",
+        "other"
+      ],
+      "type": "string",
+      "x-labels": {
+        "archive": "Archive",
+        "other": "Other",
+        "pdf": "PDF",
+        "picture": "Picture",
+        "sound": "Sound",
+        "text": "Text",
+        "video": "Video"
+      }
+    },
+    "ProjectFileKindOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileKind"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFileLinkAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "content_type": {
+          "description": "The `Content-Type` the bucket answers with.",
+          "type": "string"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "inline": {
+          "description": "The link shows it in the page (`rules::project_media::serve`); else it downloads.",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectFileKindOrUnknown"
+        },
+        "media_type": {
+          "description": "Of what the link gives: a preview's is `image/jpeg`.",
+          "type": "string"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFilePreviewSizeOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set for a preview's link."
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "sha256": {
+          "description": "The version's SHA-256: check it after a download. `None` for a preview.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "description": "Of what the link gives: the version's bytes, or the preview's.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "server_time",
+        "file",
+        "version",
+        "url",
+        "expires_at",
+        "size",
+        "kind",
+        "media_type",
+        "inline",
+        "content_type"
+      ],
+      "type": "object"
+    },
     "ProjectFileNow": {
       "description": "The `current` of a write refused as `stale`: the file now, and the copy that keeps the\ncaller's content. `conflict_copy` is `None` for a delete or restore refused as `stale`.",
       "properties": {
@@ -9077,6 +9959,197 @@
       "required": [
         "file"
       ],
+      "type": "object"
+    },
+    "ProjectFilePlace": {
+      "enum": [
+        "database",
+        "bucket"
+      ],
+      "type": "string",
+      "x-labels": {
+        "bucket": "In file storage",
+        "database": "On the team server"
+      }
+    },
+    "ProjectFilePlaceOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFilePlace"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFilePresence": {
+      "enum": [
+        "here",
+        "not_here",
+        "coming",
+        "going"
+      ],
+      "type": "string",
+      "x-labels": {
+        "coming": "Coming to this machine",
+        "going": "Being freed",
+        "here": "On this machine",
+        "not_here": "Not on this machine"
+      }
+    },
+    "ProjectFilePresenceAction": {
+      "enum": [
+        "get",
+        "free",
+        "cancel"
+      ],
+      "type": "string",
+      "x-labels": {
+        "cancel": "Cancel",
+        "free": "Free",
+        "get": "Get"
+      }
+    },
+    "ProjectFilePresenceActionOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFilePresenceAction"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFilePresenceOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFilePresence"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFilePreviewSize": {
+      "enum": [
+        "large",
+        "small"
+      ],
+      "type": "string",
+      "x-labels": {
+        "large": "Large",
+        "small": "Small"
+      }
+    },
+    "ProjectFilePreviewSizeOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFilePreviewSize"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFilePreviewState": {
+      "enum": [
+        "waiting",
+        "ready",
+        "failed",
+        "none"
+      ],
+      "type": "string",
+      "x-labels": {
+        "failed": "No preview: it could not be made",
+        "none": "No preview for this kind of file",
+        "ready": "Preview ready",
+        "waiting": "Preview not made yet"
+      }
+    },
+    "ProjectFilePreviewStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFilePreviewState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFilePreviewsAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "links": {
+          "items": {
+            "$ref": "#/$defs/PreviewLink"
+          },
+          "type": "array"
+        },
+        "links_expire_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "version": {
+          "$ref": "#/$defs/ProjectFileVersionView"
+        }
+      },
+      "required": [
+        "server_time",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ProjectFilePreviewsBegin": {
+      "description": "`PUT …/files/{file}/versions/{version}/previews`: a machine or browser that has a picture's\nbytes (any size, in the database or the bucket, made by anyone) asks to send its previews.\nThe server checks a read, and `rules::project_media::may_send_previews`: for previews\nalready ready the answer has no links. Asking again gives fresh links.",
+      "properties": {
+        "previews": {
+          "description": "Every size `rules::project_media::previews_for` names.",
+          "items": {
+            "$ref": "#/$defs/PreviewSend"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "previews"
+      ],
+      "type": "object"
+    },
+    "ProjectFilePreviewsCommit": {
+      "description": "`POST …/files/{file}/versions/{version}/previews/commit`: the previews are sent, or could not\nbe made; and the facts the sender read. The server checks each preview in the bucket\n(`rules::project_media::check_preview`) and moves the state with\n`rules::project_media::preview_step`. Facts are kept only when the version has none yet, and\npass `rules::project_media::check_facts`; they may be sent for any kind, previews or not. The\nanswer is the version (`ProjectFileVersionViewAnswer`). A retry answers the same.",
+      "properties": {
+        "facts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileFacts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "made": {
+          "description": "`true`: every preview is sent. `false`: they could not be made (failed). Left out: only\nfacts are sent.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "ProjectFilePurge": {
@@ -9241,6 +10314,167 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "ProjectFileTransfer": {
+      "enum": [
+        "sending",
+        "getting"
+      ],
+      "type": "string",
+      "x-labels": {
+        "getting": "Getting",
+        "sending": "Sending"
+      }
+    },
+    "ProjectFileTransferOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileTransfer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "ProjectFileUploadAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "links": {
+          "description": "For a begun upload's begin: a link for every piece, fresh each time it is asked. Empty\notherwise.",
+          "items": {
+            "$ref": "#/$defs/PieceLink"
+          },
+          "type": "array"
+        },
+        "links_expire_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the links stop working (`rules::project_upload::LINK_LIFE` after they were made)."
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "upload": {
+          "$ref": "#/$defs/FileUploadView"
+        },
+        "written": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileWritten"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a committed upload begun or read again: what its commit wrote. A commit that made a\nconflict copy is answered as the commit was: 409 `stale` with the file and the copy."
+        }
+      },
+      "required": [
+        "server_time",
+        "upload"
+      ],
+      "type": "object"
+    },
+    "ProjectFileUploadBegin": {
+      "description": "`PUT …/files/{file}/uploads/{write}`: begin sending a file over 1 MiB to the bucket. The\nwrite id is the upload's id, the version's id and the retry key: sending the same begin again\nanswers the same upload with fresh links (`rules::project_upload::upload_begin`), or, once it\nwas committed, what the commit answered. The server checks the path and who may write there,\nas for `project_file_write`, holds `size` bytes of the team's bucket in the same transaction,\nand opens the upload in the bucket.",
+      "properties": {
+        "base_version": {
+          "description": "The version the caller saw. 0: none. Read again at commit: an old base then makes a\nconflict copy that keeps the uploaded bytes.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "facts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileFacts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the sender read from the file, such as a picture's size. The kind is not sent: the\nserver reads it from the first bytes at commit."
+        },
+        "path": {
+          "type": "string"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sha256": {
+          "description": "SHA-256 of the bytes, lower-case hex. The server never checks it; every reader does.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Over `rules::project_file::MAX_FILE_BYTES`, at most `TOP_FILE_BYTES`.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "base_version",
+        "size",
+        "sha256",
+        "executable"
+      ],
+      "type": "object"
+    },
+    "ProjectFileUploadCommit": {
+      "description": "`POST …/files/{file}/uploads/{write}/commit`: every piece is sent. The server joins the\npieces, asks the bucket the object's size, refuses another size than the begin said (and\ndeletes the object), reads the first bytes for the kind, and writes the version as\n`project_file_write` would: the answer is `ProjectFileWrittenAnswer`, or 409 `stale` with\nthe conflict copy that keeps the uploaded bytes. A retry answers the same.",
+      "properties": {
+        "pieces": {
+          "default": [],
+          "description": "Every piece's tag, in order. Empty for one request.",
+          "items": {
+            "$ref": "#/$defs/PieceTag"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ProjectFileUploadStatus": {
+      "enum": [
+        "begun",
+        "expired",
+        "committed",
+        "abandoned"
+      ],
+      "type": "string",
+      "x-labels": {
+        "abandoned": "Abandoned",
+        "begun": "Sending",
+        "committed": "Saved",
+        "expired": "Not finished within a day"
+      }
+    },
+    "ProjectFileUploadStatusOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileUploadStatus"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "ProjectFileVersionKind": {
       "enum": [
         "write",
@@ -9356,6 +10590,17 @@
         "status": {
           "$ref": "#/$defs/ProjectFileVersionStatusOrUnknown"
         },
+        "stored": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoredView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where this version's bytes are and what they are. `None` for a delete, and from an older\nserver."
+        },
         "version": {
           "format": "int64",
           "type": "integer"
@@ -9365,6 +10610,83 @@
         }
       },
       "required": [
+        "write",
+        "version",
+        "kind",
+        "status",
+        "base_version",
+        "executable",
+        "at",
+        "by",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "ProjectFileVersionViewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "at": {
+          "$ref": "#/$defs/Time"
+        },
+        "base_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "by": {
+          "$ref": "#/$defs/FileAuthor"
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectFileVersionKindOrUnknown"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectFileVersionStatusOrUnknown"
+        },
+        "stored": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoredView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where this version's bytes are and what they are. `None` for a delete, and from an older\nserver."
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "write": {
+          "$ref": "#/$defs/FileWriteId"
+        }
+      },
+      "required": [
+        "server_time",
         "write",
         "version",
         "kind",
@@ -9480,6 +10802,17 @@
         "status": {
           "$ref": "#/$defs/ProjectFileStatusOrUnknown"
         },
+        "stored": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoredView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the newest version's bytes are and what they are. `None` for a delete, and from an\nolder server: then the bytes are in the database."
+        },
         "version": {
           "description": "The newest version.",
           "format": "int64",
@@ -9588,6 +10921,17 @@
         },
         "status": {
           "$ref": "#/$defs/ProjectFileStatusOrUnknown"
+        },
+        "stored": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoredView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the newest version's bytes are and what they are. `None` for a delete, and from an\nolder server: then the bytes are in the database."
         },
         "version": {
           "description": "The newest version.",
@@ -9709,6 +11053,32 @@
         "content",
         "sha256",
         "executable"
+      ],
+      "type": "object"
+    },
+    "ProjectFileWritten": {
+      "description": "The answer to a write that was stored, or had nothing to store.",
+      "properties": {
+        "created": {
+          "type": "boolean"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileView"
+        },
+        "restored": {
+          "description": "True when the file was deleted and this write brought it back.",
+          "type": "boolean"
+        },
+        "unchanged": {
+          "description": "True when the file already had this content and nothing was stored.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "file",
+        "created",
+        "restored",
+        "unchanged"
       ],
       "type": "object"
     },
@@ -10018,6 +11388,17 @@
           },
           "type": "array"
         },
+        "bucket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BucketUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its bytes in the bucket and the team's. `None` from an older server."
+        },
         "created_at": {
           "$ref": "#/$defs/Time"
         },
@@ -10091,6 +11472,17 @@
             "$ref": "#/$defs/ActionView"
           },
           "type": "array"
+        },
+        "bucket": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BucketUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its bytes in the bucket and the team's. `None` from an older server."
         },
         "created_at": {
           "$ref": "#/$defs/Time"
@@ -10172,6 +11564,17 @@
         },
         "server_time": {
           "$ref": "#/$defs/Time"
+        },
+        "team": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeamFilesUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team's room for project files. `None` from an older server."
         }
       },
       "required": [
@@ -10376,13 +11779,137 @@
       ],
       "type": "object"
     },
+    "RemoteFileLinkInput": {
+      "additionalProperties": false,
+      "description": "The connector's `sync_file_link`: the team server's `project_file_link`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFilePreviewSize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A picture's preview instead of the file: `large` or `small`."
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        },
+        "version": {
+          "description": "A version from sync_file_history. Default: the newest.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "team",
+        "project",
+        "path"
+      ],
+      "type": "object"
+    },
+    "RemoteFileLook": {
+      "description": "What the connector's `sync_file_look` answers, with the preview as an image block.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ProjectFileView"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LookImage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "line": {
+          "type": "string"
+        },
+        "version": {
+          "description": "The version looked at.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file",
+        "version",
+        "line"
+      ],
+      "type": "object"
+    },
+    "RemoteFileLookInput": {
+      "additionalProperties": false,
+      "description": "The connector's `sync_file_look`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFilePreviewSize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`large` (the default) or `small`."
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        },
+        "version": {
+          "description": "A version from sync_file_history. Default: the newest.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "team",
+        "project",
+        "path"
+      ],
+      "type": "object"
+    },
     "RemoteFileRead": {
       "description": "What `sync_file_read` answers.",
       "properties": {
         "file": {
           "$ref": "#/$defs/ProjectFileView"
         },
+        "not_text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a file that isn't text, or is kept in the bucket: what it is, in place of its bytes."
+        },
         "text": {
+          "description": "Empty when `not_text` is set.",
           "type": "string"
         },
         "version": {
@@ -12425,6 +13952,59 @@
       ],
       "type": "object"
     },
+    "StoredView": {
+      "description": "Where one version's bytes are and what they are. On [`ProjectFileView`] (its newest\nversion) and [`ProjectFileVersionView`]; `None` there for a delete, and from an older server.",
+      "properties": {
+        "facts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileFacts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its sender said about it."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileKindOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Read by the server from the first bytes (`rules::project_media::sniff`). `None` for a\nversion made before kinds were read."
+        },
+        "media_type": {
+          "description": "Such as `image/png`; with `kind`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "place": {
+          "$ref": "#/$defs/ProjectFilePlaceOrUnknown",
+          "description": "`rules::project_file::place_for` its size. A client reads it from the list or the changes\nfeed and knows, without fetching anything, that the bytes are in the bucket: read them\nthrough `project_file_link`, never `project_file`."
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFilePreviewStateOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its previews (`rules::project_media::PreviewState`); with `kind`."
+        }
+      },
+      "required": [
+        "place"
+      ],
+      "type": "object"
+    },
     "SuggestNoteInput": {
       "description": "`sync_suggest_note`.",
       "properties": {
@@ -12856,6 +14436,36 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "TeamFilesUse": {
+      "description": "A team's room for project files, on [`crate::project::Projects`]: the database's and the\nbucket's, counted apart. Previews are not counted.",
+      "properties": {
+        "bucket_bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "max_bucket_bytes": {
+          "description": "`rules::project_upload::MAX_TEAM_BUCKET_BYTES`.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "max_stored_bytes": {
+          "description": "`rules::project_file::MAX_TEAM_BYTES`.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "stored_bytes": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stored_bytes",
+        "max_stored_bytes",
+        "bucket_bytes",
+        "max_bucket_bytes"
+      ],
+      "type": "object"
     },
     "TeamId": {
       "description": "A team's id (a UUID). A repository whose home is this machine uses [`LOCAL_TEAM`].",
@@ -15726,6 +17336,10 @@
         {
           "label": "From another project: read only",
           "word": "read_only"
+        },
+        {
+          "label": "It is over 5 GiB",
+          "word": "over_top"
         }
       ]
     },
@@ -15816,6 +17430,184 @@
         {
           "label": "From the team",
           "word": "team"
+        }
+      ]
+    },
+    {
+      "list": "project_file_place",
+      "type": "ProjectFilePlace",
+      "words": [
+        {
+          "label": "On the team server",
+          "word": "database"
+        },
+        {
+          "label": "In file storage",
+          "word": "bucket"
+        }
+      ]
+    },
+    {
+      "list": "project_file_upload_state",
+      "type": "ProjectFileUploadState",
+      "words": [
+        {
+          "label": "Sending",
+          "word": "begun"
+        },
+        {
+          "label": "Saved",
+          "word": "committed"
+        },
+        {
+          "label": "Abandoned",
+          "word": "abandoned"
+        }
+      ]
+    },
+    {
+      "list": "project_file_upload_status",
+      "type": "ProjectFileUploadStatus",
+      "words": [
+        {
+          "label": "Sending",
+          "word": "begun"
+        },
+        {
+          "label": "Not finished within a day",
+          "word": "expired"
+        },
+        {
+          "label": "Saved",
+          "word": "committed"
+        },
+        {
+          "label": "Abandoned",
+          "word": "abandoned"
+        }
+      ]
+    },
+    {
+      "list": "project_file_presence",
+      "type": "ProjectFilePresence",
+      "words": [
+        {
+          "label": "On this machine",
+          "word": "here"
+        },
+        {
+          "label": "Not on this machine",
+          "word": "not_here"
+        },
+        {
+          "label": "Coming to this machine",
+          "word": "coming"
+        },
+        {
+          "label": "Being freed",
+          "word": "going"
+        }
+      ]
+    },
+    {
+      "list": "project_file_presence_action",
+      "type": "ProjectFilePresenceAction",
+      "words": [
+        {
+          "label": "Get",
+          "word": "get"
+        },
+        {
+          "label": "Free",
+          "word": "free"
+        },
+        {
+          "label": "Cancel",
+          "word": "cancel"
+        }
+      ]
+    },
+    {
+      "list": "project_file_transfer",
+      "type": "ProjectFileTransfer",
+      "words": [
+        {
+          "label": "Sending",
+          "word": "sending"
+        },
+        {
+          "label": "Getting",
+          "word": "getting"
+        }
+      ]
+    },
+    {
+      "list": "project_file_kind",
+      "type": "ProjectFileKind",
+      "words": [
+        {
+          "label": "Text",
+          "word": "text"
+        },
+        {
+          "label": "Picture",
+          "word": "picture"
+        },
+        {
+          "label": "Video",
+          "word": "video"
+        },
+        {
+          "label": "Sound",
+          "word": "sound"
+        },
+        {
+          "label": "PDF",
+          "word": "pdf"
+        },
+        {
+          "label": "Archive",
+          "word": "archive"
+        },
+        {
+          "label": "Other",
+          "word": "other"
+        }
+      ]
+    },
+    {
+      "list": "project_file_preview_size",
+      "type": "ProjectFilePreviewSize",
+      "words": [
+        {
+          "label": "Large",
+          "word": "large"
+        },
+        {
+          "label": "Small",
+          "word": "small"
+        }
+      ]
+    },
+    {
+      "list": "project_file_preview_state",
+      "type": "ProjectFilePreviewState",
+      "words": [
+        {
+          "label": "Preview not made yet",
+          "word": "waiting"
+        },
+        {
+          "label": "Preview ready",
+          "word": "ready"
+        },
+        {
+          "label": "No preview: it could not be made",
+          "word": "failed"
+        },
+        {
+          "label": "No preview for this kind of file",
+          "word": "none"
         }
       ]
     },
@@ -15917,7 +17709,7 @@
     },
     {
       "answer": "RemoteFileRead",
-      "description": "Read one project file as text. Returns its `version`, which you pass to sync_file_write as `seen_version`.",
+      "description": "Read one project file as text. Returns its `version`, which you pass to sync_file_write as `seen_version`. For a file that isn't text, such as a picture or a video, it says what the file is instead; see it with sync_file_look, or download it with sync_file_link.",
       "input": "RemoteFileReadInput",
       "name": "sync_file_read"
     },
@@ -15932,6 +17724,18 @@
       "description": "The saved versions of one project file, newest first. Read an older one with sync_file_read and its `version`.",
       "input": "RemoteFileHistoryInput",
       "name": "sync_file_history"
+    },
+    {
+      "answer": "RemoteFileLook",
+      "description": "See what one project file is without reading it: its kind, size and facts (such as a picture's pixels or a video's length) in one line, and for a picture, a preview image. Use it for a file that sync_file_read says isn't text.",
+      "input": "RemoteFileLookInput",
+      "name": "sync_file_look"
+    },
+    {
+      "answer": "ProjectFileLinkAnswer",
+      "description": "A link, good for a few minutes, to download one project file or a picture's preview. Use it for a file that sync_file_read says isn't text, or is too big to read.",
+      "input": "RemoteFileLinkInput",
+      "name": "sync_file_link"
     },
     {
       "answer": "PairAnswer",
@@ -16950,6 +18754,62 @@
       "request": "ProjectEmptyDeleted"
     },
     {
+      "answer": "ProjectFileUploadAnswer",
+      "caller": "both",
+      "method": "PUT",
+      "name": "project_file_upload",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/uploads/{write}",
+      "request": "ProjectFileUploadBegin"
+    },
+    {
+      "answer": "ProjectFileUploadAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "project_file_upload_read",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/uploads/{write}",
+      "request": null
+    },
+    {
+      "answer": "ProjectFileWrittenAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_upload_commit",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/uploads/{write}/commit",
+      "request": "ProjectFileUploadCommit"
+    },
+    {
+      "answer": "ProjectFileUploadAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_upload_abandon",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/uploads/{write}/abandon",
+      "request": null
+    },
+    {
+      "answer": "ProjectFileLinkAnswer",
+      "caller": "both",
+      "method": "GET",
+      "name": "project_file_link",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/link",
+      "request": null
+    },
+    {
+      "answer": "ProjectFilePreviewsAnswer",
+      "caller": "both",
+      "method": "PUT",
+      "name": "project_file_previews",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/versions/{version}/previews",
+      "request": "ProjectFilePreviewsBegin"
+    },
+    {
+      "answer": "ProjectFileVersionViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_previews_commit",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/versions/{version}/previews/commit",
+      "request": "ProjectFilePreviewsCommit"
+    },
+    {
       "answer": "LocalProjectsAnswer",
       "caller": "local",
       "method": "GET",
@@ -17020,6 +18880,62 @@
       "name": "local_project_file_resolve",
       "path": "/v0/local/projects/{project}/files/{file}/resolve",
       "request": "LocalFileResolve"
+    },
+    {
+      "answer": "LocalFileViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_file_get",
+      "path": "/v0/local/projects/{project}/files/{file}/get",
+      "request": null
+    },
+    {
+      "answer": "LocalFileViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_file_free",
+      "path": "/v0/local/projects/{project}/files/{file}/free",
+      "request": null
+    },
+    {
+      "answer": "LocalFileViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_file_cancel",
+      "path": "/v0/local/projects/{project}/files/{file}/cancel",
+      "request": null
+    },
+    {
+      "answer": "LocalFileViewAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_file_put",
+      "path": "/v0/local/projects/{project}/files/put",
+      "request": "LocalFilePut"
+    },
+    {
+      "answer": "LocalTransfersAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_transfers",
+      "path": "/v0/local/transfers",
+      "request": null
+    },
+    {
+      "answer": "LocalFilesSettingsAnswer",
+      "caller": "local",
+      "method": "GET",
+      "name": "local_files_settings",
+      "path": "/v0/local/files/settings",
+      "request": null
+    },
+    {
+      "answer": "LocalFilesSettingsAnswer",
+      "caller": "local",
+      "method": "PUT",
+      "name": "local_files_settings_change",
+      "path": "/v0/local/files/settings",
+      "request": "LocalFilesSettingsChange"
     },
     {
       "answer": "LocalProjectViewAnswer",
@@ -17129,6 +19045,13 @@
     "project_file_version_status",
     "project_file_visibility",
     "project_file_held",
+    "project_file_place",
+    "project_file_upload_status",
+    "project_file_presence",
+    "project_file_presence_action",
+    "project_file_transfer",
+    "project_file_kind",
+    "project_file_preview_state",
     "shortcut_status",
     "project_folder"
   ],
@@ -17712,7 +19635,7 @@
     },
     {
       "answer": "FileRead",
-      "description": "Read one project file as text. Returns `seen`, which you pass to sync_file_write.",
+      "description": "Read one project file as text. Returns `seen`, which you pass to sync_file_write. For a file that isn't text, such as a picture or a video, it says what the file is instead; see it with sync_file_look.",
       "input": "FileReadInput",
       "name": "sync_file_read"
     },
@@ -17733,6 +19656,18 @@
       "description": "Find text in the project files you may read: this repository's project and the places its shortcuts show. Letter case is ignored. Returns each match's path, line number and line.",
       "input": "FilesSearchInput",
       "name": "sync_files_search"
+    },
+    {
+      "answer": "FileLook",
+      "description": "See what one project file is without reading it: its kind, size and facts (such as a picture's pixels or a video's length) in one line, and for a picture, a preview image. Use it for a file that sync_file_read says isn't text.",
+      "input": "FileLookInput",
+      "name": "sync_file_look"
+    },
+    {
+      "answer": "FileGot",
+      "description": "Bring one project file that is not on this machine yet (a big file kept in the team's file storage) into the project's folder, so you can open it from disk. Answers its full path once it is there; until then call it again.",
+      "input": "FileGetInput",
+      "name": "sync_file_get"
     }
   ],
   "version": "0.2.6"

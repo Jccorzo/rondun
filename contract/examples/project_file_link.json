@@ -1,0 +1,13 @@
+{
+  "content_type": "image/png",
+  "expires_at": 1797164100000,
+  "file": "f11e0000-0000-4000-8000-000000000003",
+  "inline": true,
+  "kind": "picture",
+  "media_type": "image/png",
+  "server_time": 1797163200000,
+  "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+  "size": 39845888,
+  "url": "https://files.example.com/projects/9a0e0000-0000-4000-8000-000000000001/f11e0000-0000-4000-8000-000000000003/e1e00000-0000-4000-8000-000000000103?X-Amz-Expires=900&X-Amz-Signature=example",
+  "version": 3
+}

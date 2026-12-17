@@ -1,0 +1,62 @@
+{
+  "links": [
+    {
+      "end": 16777216,
+      "number": 1,
+      "start": 0,
+      "url": "https://files.example.com/projects/9a0e0000-0000-4000-8000-000000000001/f11e0000-0000-4000-8000-000000000003/e1e00000-0000-4000-8000-000000000103?partNumber=1&uploadId=example&X-Amz-Expires=900&X-Amz-Signature=example"
+    },
+    {
+      "end": 33554432,
+      "number": 2,
+      "start": 16777216,
+      "url": "https://files.example.com/projects/9a0e0000-0000-4000-8000-000000000001/f11e0000-0000-4000-8000-000000000003/e1e00000-0000-4000-8000-000000000103?partNumber=2&uploadId=example&X-Amz-Expires=900&X-Amz-Signature=example"
+    },
+    {
+      "end": 50331648,
+      "number": 3,
+      "start": 33554432,
+      "url": "https://files.example.com/projects/9a0e0000-0000-4000-8000-000000000001/f11e0000-0000-4000-8000-000000000003/e1e00000-0000-4000-8000-000000000103?partNumber=3&uploadId=example&X-Amz-Expires=900&X-Amz-Signature=example"
+    },
+    {
+      "end": 67108864,
+      "number": 4,
+      "start": 50331648,
+      "url": "https://files.example.com/projects/9a0e0000-0000-4000-8000-000000000001/f11e0000-0000-4000-8000-000000000003/e1e00000-0000-4000-8000-000000000103?partNumber=4&uploadId=example&X-Amz-Expires=900&X-Amz-Signature=example"
+    },
+    {
+      "end": 83886080,
+      "number": 5,
+      "start": 67108864,
+      "url": "https://files.example.com/projects/9a0e0000-0000-4000-8000-000000000001/f11e0000-0000-4000-8000-000000000003/e1e00000-0000-4000-8000-000000000103?partNumber=5&uploadId=example&X-Amz-Expires=900&X-Amz-Signature=example"
+    }
+  ],
+  "links_expire_at": 1797164100000,
+  "server_time": 1797163200000,
+  "upload": {
+    "abandon_at": 1797249420000,
+    "base_version": 2,
+    "begun_at": 1797163020000,
+    "executable": false,
+    "file": "f11e0000-0000-4000-8000-000000000003",
+    "path": "design/hero.png",
+    "piece_bytes": 16777216,
+    "pieces": 5,
+    "received": [
+      {
+        "number": 1,
+        "size": 16777216,
+        "tag": "\"00000000000000000000000000000001\""
+      },
+      {
+        "number": 2,
+        "size": 16777216,
+        "tag": "\"00000000000000000000000000000002\""
+      }
+    ],
+    "sha256": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+    "size": 83886080,
+    "status": "begun",
+    "write": "e1e00000-0000-4000-8000-000000000103"
+  }
+}

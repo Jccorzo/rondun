@@ -1,0 +1,30 @@
+{
+  "file": {
+    "changed_at": 1797163020000,
+    "conflict_of": null,
+    "held": null,
+    "path": "design/hero.png",
+    "project": "shop",
+    "read_only": false,
+    "seen": "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b",
+    "size": 39845888,
+    "stored": {
+      "facts": {
+        "height": 4000,
+        "width": 6000
+      },
+      "kind": "picture",
+      "media_type": "image/png",
+      "presence": "not_here",
+      "preview_path": "/Users/ana/Library/Caches/rondun/previews/e1e00000-0000-4000-8000-000000000103.large.jpg"
+    },
+    "visibility": "team",
+    "word": "synced"
+  },
+  "image": {
+    "bytes": 412004,
+    "media_type": "image/jpeg",
+    "size": "large"
+  },
+  "line": "Picture, image/png, 6000 × 4000 pixels, 38 MiB."
+}

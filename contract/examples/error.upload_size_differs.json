@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "bad_input",
+    "message": "The file storage holds 38 MiB for this upload, not the 38 MiB it said. Send the file again, with a new write id."
+  }
+}
