@@ -6,6 +6,7 @@
 //! - Cloud Keys (scoped cloud keys overview + Manage in Web)
 
 use desktop_model::app::{SettingsTab, ThemeChoice};
+use desktop_model::moves::NewRepositoriesProps;
 use desktop_model::props::{Action, SettingsProps};
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -19,6 +20,41 @@ use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::widgets::{ProjectBadge, ProviderIcon, UiIcon};
 use crate::{account, parts};
+
+/// The heading of where new repositories go. The two places are the words of
+/// `rules::settings::NewRepositories`.
+pub(crate) const NEW_REPOSITORIES: &str = "New repositories";
+
+/// Where new repositories go: the two places, and why the last change didn't happen.
+pub(crate) fn new_repositories(
+    id: &str,
+    n: &NewRepositoriesProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    v_flex()
+        .id(SharedString::from(id.to_owned()))
+        .test_support()
+        .role(Role::RadioGroup)
+        .aria_label(NEW_REPOSITORIES)
+        .gap_2()
+        .child(crate::shell::choices(
+            id,
+            &n.choices,
+            n.enabled,
+            Action::SetNewRepositories,
+            on_action,
+        ))
+        .when_some(n.failed.clone(), |el, why| {
+            el.child(parts::banner(
+                &format!("{id}-failed"),
+                &why,
+                Tone::Stop,
+                pal,
+            ))
+        })
+        .into_any_element()
+}
 
 /// "Moving to Acme": a quiet line with the dot of something on its way.
 pub(crate) fn moving_line(id: &str, line: &str, pal: &Palette) -> AnyElement {
@@ -171,6 +207,13 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                 })
                 .into_any_element(),
         ))
+        .when_some(props.new_repositories.clone(), |el, n| {
+            el.child(section_card(
+                NEW_REPOSITORIES,
+                pal,
+                new_repositories("settings-new-repositories", &n, pal, on_action),
+            ))
+        })
         .when_some(props.share_counts, |el, on| {
             el.child(section_card(
                 "Pilot",

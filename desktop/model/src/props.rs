@@ -1166,6 +1166,8 @@ pub struct SettingsProps {
     pub repo_manage_error: Option<String>,
     /// [Move to a team]: the one list, while signed in and a repository can move.
     pub move_button: Option<String>,
+    /// Where new repositories go: only while signed in.
+    pub new_repositories: Option<crate::moves::NewRepositoriesProps>,
     pub may_write: bool,
     pub web_url: Option<String>,
     /// Machine-level default handover provider (`ask`, `claude-code`, `antigravity`, `codex`, `cursor`).
@@ -1432,6 +1434,8 @@ pub struct WelcomeProps {
     pub demo_phase: DemoPhase,
     pub show_cli: bool,
     pub local_only: bool,
+    /// Where new repositories go: shown once signed in, under the account.
+    pub new_repositories: Option<crate::moves::NewRepositoriesProps>,
 }
 
 /// The words of the first open.
@@ -1467,6 +1471,7 @@ pub fn welcome_props() -> WelcomeProps {
         demo_phase: DemoPhase::Working,
         show_cli: false,
         local_only: false,
+        new_repositories: None,
     }
 }
 
@@ -1970,6 +1975,7 @@ impl AppModel {
         w.demo_phase = self.ob_demo_phase;
         w.show_cli = self.ob_show_cli;
         w.local_only = self.local_only_chosen;
+        w.new_repositories = self.new_repositories_props();
         w
     }
 
@@ -2421,6 +2427,7 @@ impl AppModel {
             available_teams,
             repo_manage_error: self.repo_manage_error.clone(),
             move_button: self.move_button(),
+            new_repositories: self.new_repositories_props(),
             may_write: self.connection.may_write(),
             web_url,
             continue_with: self.continue_with_setting().as_str().to_owned(),

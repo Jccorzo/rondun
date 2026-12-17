@@ -133,6 +133,20 @@ fn where_new_repositories_go_is_offered_and_saved_only_while_signed_in() {
 }
 
 #[test]
+fn the_first_run_and_settings_show_where_new_repositories_go_once_signed_in() {
+    let mut m = connected(&[("working", "w")]);
+    account_read(&mut m, api::local::AccountAnswer::SignedOut);
+    assert_eq!(m.onboarding_props(m.now).new_repositories, None);
+    assert_eq!(m.settings_props(m.now).new_repositories, None);
+    account_read(&mut m, ana());
+    let first = m
+        .onboarding_props(m.now)
+        .new_repositories
+        .expect("signed in");
+    assert_eq!(Some(first), m.settings_props(m.now).new_repositories);
+}
+
+#[test]
 fn another_setting_leaves_where_new_repositories_go_unchanged() {
     let mut m = connected(&[("working", "w")]);
     let out = m.update(Msg::SetContinueWith {
