@@ -20,6 +20,26 @@ use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::widgets::{ProjectBadge, ProviderIcon, UiIcon};
 use crate::{account, parts};
 
+/// "Moving to Acme": a quiet line with the dot of something on its way.
+pub(crate) fn moving_line(id: &str, line: &str, pal: &Palette) -> AnyElement {
+    let wait = pal.signal(Tone::Wait);
+    h_flex()
+        .id(SharedString::from(id.to_owned()))
+        .test_support()
+        .role(Role::Status)
+        .aria_label(SharedString::from(line.to_owned()))
+        .gap(px(6.))
+        .items_center()
+        .child(div().size(px(7.)).rounded_full().bg(c(wait.mark)))
+        .child(
+            div()
+                .text_size(brand::TEXT_12)
+                .text_color(c(wait.text))
+                .child(line.to_owned()),
+        )
+        .into_any_element()
+}
+
 fn section_card(title: &str, pal: &Palette, body: AnyElement) -> AnyElement {
     v_flex()
         .gap_3()
@@ -812,11 +832,22 @@ fn repositories_tab(
                                 )
                             }),
                     )
+                    .when_some(r.moving.clone(), |el, line| {
+                        el.child(moving_line(&format!("settings-moving-{}", r.id), &line, pal))
+                    })
                     .when_some(r.refused.clone(), |el, why| {
                         el.child(parts::banner(
                             &format!("settings-refused-{}", r.id),
                             &why,
                             Tone::Stop,
+                            pal,
+                        ))
+                    })
+                    .when_some(r.cloud_ended.clone(), |el, why| {
+                        el.child(parts::banner(
+                            &format!("settings-cloud-ended-{}", r.id),
+                            &why,
+                            Tone::Warn,
                             pal,
                         ))
                     })

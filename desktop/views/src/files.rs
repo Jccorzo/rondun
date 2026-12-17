@@ -1659,11 +1659,26 @@ fn repo_detail_row(
                     }),
             )
         })
+        .when_some(r.moving.clone(), |el, line| {
+            el.child(div().pl(px(44.)).child(crate::settings::moving_line(
+                &format!("repo-moving-{}", r.id),
+                &line,
+                pal,
+            )))
+        })
         .when_some(r.refused.clone(), |el, why| {
             el.child(div().pl(px(44.)).child(parts::banner(
                 &format!("repo-refused-{}", r.id),
                 &why,
                 Tone::Stop,
+                pal,
+            )))
+        })
+        .when_some(r.cloud_ended.clone(), |el, why| {
+            el.child(div().pl(px(44.)).child(parts::banner(
+                &format!("repo-cloud-ended-{}", r.id),
+                &why,
+                Tone::Warn,
                 pal,
             )))
         })

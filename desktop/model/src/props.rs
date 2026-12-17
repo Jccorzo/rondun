@@ -1123,6 +1123,10 @@ pub struct SettingsRepoItemProps {
     pub selected: bool,
     pub cloud_agents: Vec<String>,
     pub cloud_keys_url: Option<String>,
+    /// "Moving to Acme" while a move of it waits for the server.
+    pub moving: Option<String>,
+    /// Its team's cloud ended: it stops sending and stays readable.
+    pub cloud_ended: Option<String>,
     /// Why the team refused its last join or its project's share, in one line, under its
     /// [Share with <team>].
     pub refused: Option<String>,
@@ -2124,6 +2128,13 @@ impl AppModel {
         });
         p.undo = self.undo_line_props(now);
         p.move_button = self.move_button();
+        let rows = p
+            .projects
+            .iter_mut()
+            .chain(p.open.as_mut().map(|o| &mut o.project));
+        for d in rows.flat_map(|r| r.repo_details.iter_mut()) {
+            self.fill_move_lines(d);
+        }
         p
     }
 
@@ -2317,6 +2328,8 @@ impl AppModel {
                         .refused
                         .as_ref()
                         .map(|e| rules::repository::refused_line(&e.message)),
+                    moving: self.moving_line_of(l),
+                    cloud_ended: l.team.as_ref().and_then(|t| self.cloud_ended_line(t)),
                 }
             })
             .collect();

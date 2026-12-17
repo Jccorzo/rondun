@@ -750,6 +750,8 @@ impl Files {
                             .refused
                             .as_ref()
                             .map(|e| rules::repository::refused_line(&e.message)),
+                        moving: None,
+                        cloud_ended: None,
                     }
                 })
                 .collect()
@@ -786,6 +788,8 @@ impl Files {
                         can_unlink: is_local_only,
                         cloud_keys_url,
                         refused: None,
+                        moving: None,
+                        cloud_ended: None,
                     }
                 })
                 .collect()
@@ -1253,6 +1257,10 @@ pub struct ProjectRepoProps {
     pub cloud_keys_url: Option<String>,
     /// Why the team refused its last join, in one line, under its [Share with <team>].
     pub refused: Option<String>,
+    /// "Moving to Acme" while a move of it waits for the server.
+    pub moving: Option<String>,
+    /// Its team's cloud ended: it stops sending and stays readable.
+    pub cloud_ended: Option<String>,
 }
 
 /// One project of this machine.

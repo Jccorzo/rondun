@@ -175,6 +175,17 @@ impl AppModel {
             .map(|t| moving_line(&self.team_name(t)))
     }
 
+    /// A project's repository: "Moving to Acme" while its move waits, and its team's cloud that
+    /// ended, from this machine's list of repositories.
+    pub(crate) fn fill_move_lines(&self, d: &mut crate::files::ProjectRepoProps) {
+        let id = RepositoryId::new(d.id.clone());
+        let Some(r) = self.local_repository(&id) else {
+            return;
+        };
+        d.moving = self.moving_line_of(r);
+        d.cloud_ended = r.team.as_ref().and_then(|t| self.cloud_ended_line(t));
+    }
+
     // ---- Where new repositories go ----
 
     /// The machine's setting; the default until the core says.

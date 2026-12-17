@@ -563,3 +563,98 @@ fn signed_out_nothing_offers_to_move() {
     m.update(Msg::OpenMoveList);
     assert!(one_list(&m).repos.is_empty());
 }
+
+// ---- A move on its way ----
+
+fn settings_repo(m: &AppModel, id: &str) -> crate::props::SettingsRepoItemProps {
+    m.settings_props(m.now)
+        .repos
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap_or_else(|| panic!("no {id} in Settings"))
+}
+
+#[test]
+fn a_repository_on_its_way_says_where_it_is_moving() {
+    let m = signed_in();
+    assert_eq!(
+        settings_repo(&m, NOTES).moving.as_deref(),
+        Some(rules::moves::moving_line("Acme").as_str())
+    );
+    assert_eq!(settings_repo(&m, SHOP).moving, None);
+}
+
+#[test]
+fn a_refused_move_says_why_and_no_longer_says_moving() {
+    let mut m = connected(&[("working", "w")]);
+    account_read(&mut m, ana());
+    let mut l = testkit::example("local.repositories_moving");
+    let notes = &mut l["repositories"][1];
+    notes.as_object_mut().unwrap().remove("moving_to");
+    notes["refused"] = refusal("Acme takes no new repositories.")["error"].clone();
+    list(&mut m, l);
+    let r = settings_repo(&m, NOTES);
+    assert_eq!(r.moving, None);
+    assert_eq!(
+        r.refused.as_deref(),
+        Some(rules::repository::refused_line("Acme takes no new repositories.").as_str())
+    );
+}
+
+#[test]
+fn leave_shows_the_cores_refusal_while_a_move_waits() {
+    let mut m = signed_in();
+    let out = m.update(Msg::LeaveRepoTeam {
+        repo: RepositoryId::new(NOTES.to_owned()),
+        now: m.now,
+    });
+    let a = ask_for(&out, "/leave");
+    let wait = rules::repository::may_leave(true).unwrap_err().message;
+    refused(&mut m, &a, refusal(&wait));
+    assert_eq!(m.settings_props(m.now).repo_manage_error, Some(wait));
+    // Still on its way.
+    assert!(settings_repo(&m, NOTES).moving.is_some());
+}
+
+#[test]
+fn a_project_shows_the_move_of_its_repository() {
+    let m = signed_in();
+    let mut d = crate::files::ProjectRepoProps {
+        id: NOTES.into(),
+        name: "notes".into(),
+        is_git: true,
+        home_label: String::new(),
+        mode_tag: String::new(),
+        remote: None,
+        checkouts: Vec::new(),
+        cloud_agents: Vec::new(),
+        has_local_checkout: true,
+        team_id: None,
+        can_unlink: false,
+        cloud_keys_url: None,
+        refused: None,
+        moving: None,
+        cloud_ended: None,
+    };
+    m.fill_move_lines(&mut d);
+    assert_eq!(d.moving, Some(rules::moves::moving_line("Acme")));
+}
+
+#[test]
+fn a_teams_repository_says_its_cloud_ended() {
+    let mut m = connected(&[("working", "w")]);
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana() else {
+        unreachable!()
+    };
+    me.teams[0].cloud = Some(serde_json::from_value(testkit::example("cloud.ended")).unwrap());
+    account_read(&mut m, api::local::AccountAnswer::SignedIn { server, me });
+    list(&mut m, three_repositories());
+    let site = settings_repo(&m, "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a62");
+    assert_eq!(
+        site.cloud_ended,
+        rules::people::may_use_cloud(rules::people::CloudAccess::Ended, Some("Acme"))
+            .err()
+            .map(|r| r.message)
+    );
+    assert_eq!(settings_repo(&m, SHOP).cloud_ended, None);
+}
