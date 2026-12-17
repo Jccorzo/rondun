@@ -4,7 +4,7 @@
 //! Two kinds of answer can be undone. One that is done at once and can be taken back
 //! ([`Done`]: a card put aside, which Undo brings back). And one that can't be taken back once
 //! it is sent ([`Held`]: sharing a project with a team, an answer to the two versions of a
-//! file): it is held, the card leaves at once, and the request is sent only when the time is
+//! file, an answer to a team's copy of a repository, moving repositories): it is held, the card leaves at once, and the request is sent only when the time is
 //! over. Undo within the time means nothing was sent. Answers that open a terminal or a screen
 //! run at once and have no undo.
 //!
@@ -12,9 +12,10 @@
 //! screen's timing, the server never sees it, and what it holds is the app's own request.
 //! Its words come from `rules::attention` and `rules::project_file`.
 
-use api::{ProjectFileId, ProjectId, TeamId};
+use api::{ProjectFileId, ProjectId, RepositoryId, TeamId};
 use rules::Millis;
-use rules::attention::Card;
+use rules::attention::{Card, TeamCopyAnswer};
+use rules::moves::MoveHistory;
 use rules::project_file::CopyAnswer;
 
 /// How long the line shows and a held answer waits before it is sent.
@@ -32,6 +33,21 @@ pub enum Held {
         copy: ProjectFileId,
         path: String,
         answer: CopyAnswer,
+    },
+    /// [Work on it in <team>] or [Keep on this machine] on the card of a repository a team
+    /// already has, or "switch to the team's copy" after a move it refused: `team` names the
+    /// team for `Team`.
+    TeamCopy {
+        repository: RepositoryId,
+        answer: TeamCopyAnswer,
+        team: Option<TeamId>,
+    },
+    /// The one list's [Move]: the repositories ticked, to `team`; `history` for a team, `None`
+    /// for the person's own workspace, which always takes everything.
+    Move {
+        team: TeamId,
+        repositories: Vec<RepositoryId>,
+        history: Option<MoveHistory>,
     },
 }
 

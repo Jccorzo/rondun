@@ -3,6 +3,7 @@ use crate::load::Look;
 
 mod cards;
 mod files;
+mod moves;
 mod resolve;
 mod sessions;
 

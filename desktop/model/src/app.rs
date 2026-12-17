@@ -223,6 +223,10 @@ pub enum Target {
     ReviewStart(SessionId),
     /// A card put aside or brought back (`local_card_aside`, `local_card_back`).
     CardAside,
+    /// The answer to a team's copy of a repository (`local_repository_team_copy`).
+    TeamCopy(RepositoryId),
+    /// The one list's move (`local_repositories_join_all`).
+    JoinAll,
 }
 
 /// A request for the link to send.
@@ -462,6 +466,30 @@ pub enum Msg {
         project: ProjectId,
         copy: ProjectFileId,
         answer: rules::project_file::CopyAnswer,
+        now: Millis,
+    },
+    /// [Work on it in <team>] or [Keep on this machine] on the card of a repository a team
+    /// already has, or the switch to the team's copy after a refused move: held, and sent when
+    /// the time to undo it is over.
+    HoldTeamCopy {
+        repository: RepositoryId,
+        answer: rules::attention::TeamCopyAnswer,
+        team: Option<TeamId>,
+        now: Millis,
+    },
+    /// Where new repositories go, once signed in (`PUT /v0/local/settings`).
+    SetNewRepositories {
+        choice: rules::settings::NewRepositories,
+        now: Millis,
+    },
+    /// "Move to a team": the one list of the repositories that can move.
+    OpenMoveList,
+    CloseMoveList,
+    SetMoveTeam(TeamId),
+    ToggleMoveRepo(RepositoryId),
+    SetMoveHistory(rules::moves::MoveHistory),
+    /// [Move to <team>]: held, and sent as one move when the time to undo it is over.
+    HoldMove {
         now: Millis,
     },
     /// [Undo] on the line at the bottom of Sessions.
@@ -853,6 +881,12 @@ pub struct AppModel {
     pub show_aside: bool,
     /// The one undo of the Sessions screen.
     pub undo: crate::undo::Undo,
+    /// Answers about a team's copy sent and not answered yet.
+    pub team_copy_busy: BTreeSet<RepositoryId>,
+    /// Why the last answer about a repository's team copy didn't happen.
+    pub team_copy_said: BTreeMap<RepositoryId, String>,
+    /// The one list that moves repositories to a team.
+    pub move_list: crate::moves::MoveList,
     pub tray: Tray,
     pub reduce_motion: bool,
     /// Whether the system lets the app notify; asked once per run ([`AppModel::ask_notifications`]).
@@ -951,6 +985,9 @@ impl AppModel {
             aside_sent: BTreeMap::new(),
             show_aside: false,
             undo: crate::undo::Undo::Nothing,
+            team_copy_busy: BTreeSet::new(),
+            team_copy_said: BTreeMap::new(),
+            move_list: crate::moves::MoveList::default(),
             tray: Tray::default(),
             reduce_motion: false,
             notification_access: Default::default(),
@@ -1161,7 +1198,7 @@ impl AppModel {
         self.pending.len()
     }
 
-    fn ask(
+    pub(crate) fn ask(
         &mut self,
         out: &mut Vec<Out>,
         target: Target,
@@ -1222,12 +1259,12 @@ impl AppModel {
         self.tools = std::mem::take(&mut self.tools).request(g, now);
     }
 
-    fn read_repositories(&mut self, out: &mut Vec<Out>, now: Millis) {
+    pub(crate) fn read_repositories(&mut self, out: &mut Vec<Out>, now: Millis) {
         let g = self.ask(out, Target::Repositories, "local_repositories", &[], None);
         self.repositories = std::mem::take(&mut self.repositories).request(g, now);
     }
 
-    fn read_projects(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
+    pub(crate) fn read_projects(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
         let g = self.ask(out, Target::Projects, "local_projects", &[], None);
         self.files.changed_since_read = false;
         self.files.projects = std::mem::take(&mut self.files.projects).request(g, now);
@@ -1436,6 +1473,7 @@ impl AppModel {
         out: &mut Vec<Out>,
         choice: ContinueWith,
         share: Option<ShareCounts>,
+        new_repositories: Option<rules::settings::NewRepositories>,
     ) {
         if self.connection.may_write() && !self.settings_save_busy {
             let (seen_version, team_features, share_counts) = match self.machine_settings.data() {
@@ -1454,7 +1492,7 @@ impl AppModel {
                 continue_with: choice.into(),
                 team_features: team_features.into(),
                 share_counts: share_counts.into(),
-                new_repositories: None,
+                new_repositories: new_repositories.map(Into::into),
             };
             self.ask(
                 out,
@@ -2408,11 +2446,11 @@ impl AppModel {
                 } else {
                     ShareCounts::Off
                 };
-                self.save_settings(&mut out, choice, Some(share));
+                self.save_settings(&mut out, choice, Some(share), None);
             }
             Msg::SetContinueWith { choice, now } => {
                 self.now = now;
-                self.save_settings(&mut out, choice, None);
+                self.save_settings(&mut out, choice, None, None);
             }
             Msg::DismissStop { stop, now } => {
                 self.now = now;
@@ -2541,6 +2579,38 @@ impl AppModel {
             } => {
                 self.now = now;
                 self.hold_resolve(&mut out, project, copy, answer, now);
+            }
+            Msg::HoldTeamCopy {
+                repository,
+                answer,
+                team,
+                now,
+            } => {
+                self.now = now;
+                self.hold_team_copy(&mut out, repository, answer, team, now);
+            }
+            Msg::SetNewRepositories { choice, now } => {
+                self.now = now;
+                if self.account.signed_in().is_some() && self.machine_settings.data().is_some() {
+                    let current = self.continue_with_setting();
+                    self.save_settings(&mut out, current, None, Some(choice));
+                }
+            }
+            Msg::OpenMoveList => {
+                self.team_menu_open = false;
+                self.open_move_list();
+            }
+            Msg::CloseMoveList => self.move_list.open = false,
+            Msg::SetMoveTeam(team) => self.set_move_team(team),
+            Msg::ToggleMoveRepo(repository) => self.toggle_move_repo(repository),
+            Msg::SetMoveHistory(history) => {
+                if self.move_list.sent.is_none() {
+                    self.move_list.history = history;
+                }
+            }
+            Msg::HoldMove { now } => {
+                self.now = now;
+                self.hold_move(&mut out, now);
             }
             Msg::Undo { now } => {
                 self.now = now;
@@ -4295,6 +4365,14 @@ impl AppModel {
                 if let Ok(list) = parse::<api::local::LocalAsides>(result) {
                     self.listed_asides(id, &list.asides);
                 }
+            }
+            Target::TeamCopy(repository) => {
+                let r = result.map_err(|(f, _)| f);
+                self.team_copy_answered(out, repository, r, now);
+            }
+            Target::JoinAll => {
+                let r = parse::<api::local::LocalJoinAllAnswer>(result).map_err(|(f, _)| f);
+                self.move_answered(out, id, r, now);
             }
             Target::StopDrop(_) => {
                 if result.is_ok() && self.connection.may_write() {

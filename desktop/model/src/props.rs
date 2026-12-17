@@ -120,6 +120,26 @@ pub enum Action {
         copy: String,
         answer: String,
     },
+    /// An answer about a team's copy of a repository (the repository's id, the answer's word,
+    /// and for `team` the team's id): held until the time to undo it is over.
+    HoldTeamCopy {
+        repo: String,
+        answer: String,
+        team: Option<String>,
+    },
+    /// Where new repositories go (`rules::settings::NewRepositories`'s word).
+    SetNewRepositories(String),
+    /// "Move to a team": the one list.
+    OpenMoveList,
+    CloseMoveList,
+    /// A team's id.
+    SetMoveTeam(String),
+    /// A repository's id: ticked or not.
+    ToggleMoveRepo(String),
+    /// `rules::moves::MoveHistory`'s word.
+    SetMoveHistory(String),
+    /// [Move to <team>]: held until the time to undo it is over.
+    HoldMove,
     /// A card chosen on Sessions, by its id.
     SelectCard(String),
     /// The quiet button of a card: the card's word, its subject, the mark of its subject now,
@@ -398,6 +418,22 @@ impl Action {
                 answer: rules::project_file::CopyAnswer::parse(&answer)?,
                 now,
             },
+            Action::HoldTeamCopy { repo, answer, team } => Msg::HoldTeamCopy {
+                repository: api::RepositoryId::new(repo),
+                answer: rules::attention::TeamCopyAnswer::parse(&answer)?,
+                team: team.map(api::TeamId::new),
+                now,
+            },
+            Action::SetNewRepositories(w) => Msg::SetNewRepositories {
+                choice: rules::settings::NewRepositories::parse(&w)?,
+                now,
+            },
+            Action::OpenMoveList => Msg::OpenMoveList,
+            Action::CloseMoveList => Msg::CloseMoveList,
+            Action::SetMoveTeam(t) => Msg::SetMoveTeam(api::TeamId::new(t)),
+            Action::ToggleMoveRepo(r) => Msg::ToggleMoveRepo(api::RepositoryId::new(r)),
+            Action::SetMoveHistory(w) => Msg::SetMoveHistory(rules::moves::MoveHistory::parse(&w)?),
+            Action::HoldMove => Msg::HoldMove { now },
             Action::SelectCard(id) => Msg::SelectCard(id),
             Action::PutAside {
                 card,

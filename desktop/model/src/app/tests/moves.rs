@@ -1,0 +1,342 @@
+//! Repositories that go to the cloud and to a team: where new repositories go, the card of a
+//! repository a team already has, the one list that moves many, the line of a move on its way,
+//! the trial and a team's cloud that ended.
+
+use super::*;
+use crate::props::Action;
+use crate::sessions::{CardProps, SessionsKey};
+use crate::undo::UNDO_FOR;
+use rules::attention::TeamCopyAnswer;
+use rules::settings::NewRepositories;
+use serde_json::{Value, json};
+
+const ACME: &str = "7ea40000-0000-4000-8000-000000000001";
+const WORKSPACE: &str = "7ea40000-0000-4000-8000-0000000000a1";
+const SHOP: &str = "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60";
+const NOTES: &str = "0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a61";
+const CARD: &str = "repo-team_has_it-0b8e3c3e-5d1a-4f2e-9b7a-1c2d3e4f5a60";
+
+/// Ana, signed in: in Acme (paid) and her own workspace (a trial).
+fn ana() -> api::local::AccountAnswer {
+    api::local::AccountAnswer::SignedIn {
+        server: "https://sync.example.com".into(),
+        me: serde_json::from_value(testkit::example("me")).unwrap(),
+    }
+}
+
+/// The core lists `repositories` (a `RepositoriesAnswer`).
+fn list(m: &mut AppModel, repositories: Value) -> Vec<Out> {
+    let mut out = Vec::new();
+    m.read_repositories(&mut out, m.now);
+    answer(m, &ask_for(&out, "/local/repositories"), repositories)
+}
+
+/// Ana signed in, with `shop` on this machine that Acme already has, and `notes` in her
+/// workspace on its way to Acme.
+fn signed_in() -> AppModel {
+    let mut m = connected(&[("working", "w")]);
+    account_read(&mut m, ana());
+    list(&mut m, testkit::example("local.repositories_moving"));
+    m
+}
+
+fn cards(m: &AppModel) -> Vec<CardProps> {
+    m.now_props(m.now)
+        .groups
+        .into_iter()
+        .flat_map(|g| g.cards)
+        .collect()
+}
+
+fn card(m: &AppModel) -> Option<CardProps> {
+    cards(m).into_iter().find(|c| c.id == CARD)
+}
+
+fn press(m: &mut AppModel, action: Action) -> Vec<Out> {
+    let msg = action.msg(m.now, String::new).expect("a message");
+    m.update(msg)
+}
+
+fn button(c: &CardProps, label: &str) -> Action {
+    c.answers
+        .iter()
+        .chain(&c.aside)
+        .find(|a| a.label == label)
+        .unwrap_or_else(|| panic!("no {label} on {c:?}"))
+        .action
+        .clone()
+}
+
+fn refusal(message: &str) -> Value {
+    let r = rules::Refusal::with_message(rules::refusal::Code::WrongState, message);
+    serde_json::to_value(ErrorBody::from_refusal(&r, None)).unwrap()
+}
+
+fn refused(m: &mut AppModel, a: &Ask, body: Value) -> Vec<Out> {
+    m.update(Msg::Answer {
+        id: a.id,
+        status: 409,
+        body,
+        now: m.now,
+    })
+}
+
+// ---- Where new repositories go ----
+
+#[test]
+fn where_new_repositories_go_is_offered_and_saved_only_while_signed_in() {
+    let mut m = connected(&[("working", "w")]);
+    account_read(&mut m, api::local::AccountAnswer::SignedOut);
+    assert_eq!(m.new_repositories_props(), None);
+    assert!(
+        asks(&m.update(Msg::SetNewRepositories {
+            choice: NewRepositories::Machine,
+            now: T0,
+        }))
+        .is_empty(),
+        "signed out, the setting doesn't apply"
+    );
+
+    account_read(&mut m, ana());
+    let p = m.new_repositories_props().expect("signed in");
+    let shown: Vec<(&str, bool)> = p
+        .choices
+        .iter()
+        .map(|c| (c.label.as_str(), c.selected))
+        .collect();
+    // The core kept none yet: the default, the cloud.
+    assert_eq!(
+        shown,
+        [
+            (NewRepositories::Cloud.label(), true),
+            (NewRepositories::Machine.label(), false)
+        ]
+    );
+    assert!(p.enabled);
+
+    let out = press(&mut m, Action::SetNewRepositories("machine".into()));
+    let a = ask_for(&out, "/local/settings");
+    assert_eq!(a.method, Method::Put);
+    let body = a.body.clone().unwrap();
+    assert_eq!(body["new_repositories"], "machine");
+    // The other settings are sent as they are.
+    assert_eq!(body["continue_with"], "ask");
+    assert!(!m.new_repositories_props().unwrap().enabled, "busy");
+    let mut saved = testkit::example("local.settings");
+    saved["new_repositories"] = "machine".into();
+    answer(&mut m, &a, saved);
+    let p = m.new_repositories_props().unwrap();
+    assert!(p.enabled);
+    assert!(p.choices.iter().any(|c| c.word == "machine" && c.selected));
+}
+
+#[test]
+fn another_setting_leaves_where_new_repositories_go_unchanged() {
+    let mut m = connected(&[("working", "w")]);
+    let out = m.update(Msg::SetContinueWith {
+        choice: ContinueWith::Codex,
+        now: T0,
+    });
+    let body = ask_for(&out, "/local/settings").body.unwrap();
+    assert!(body.get("new_repositories").is_none(), "{body}");
+}
+
+#[test]
+fn a_refused_setting_says_why() {
+    let mut m = connected(&[("working", "w")]);
+    account_read(&mut m, ana());
+    let out = press(&mut m, Action::SetNewRepositories("machine".into()));
+    refused(
+        &mut m,
+        &ask_for(&out, "/local/settings"),
+        refusal("The settings changed."),
+    );
+    let p = m.new_repositories_props().unwrap();
+    assert_eq!(p.failed.as_deref(), Some("The settings changed."));
+    assert!(p.choices.iter().any(|c| c.word == "cloud" && c.selected));
+}
+
+// ---- The card of a repository a team already has ----
+
+#[test]
+fn a_repository_a_team_has_asks_once_where_to_work_on_it() {
+    let m = signed_in();
+    let c = card(&m).expect("the card");
+    assert_eq!(c.title, rules::attention::team_copy_question("Acme"));
+    assert_eq!(c.status, rules::attention::Card::TeamHasIt.label());
+    assert_eq!(c.tone, crate::style::Tone::Warn);
+    let labels: Vec<(&str, &str, bool)> = c
+        .answers
+        .iter()
+        .map(|a| (a.label.as_str(), a.key.as_str(), a.primary))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("Work on it in Acme", "1", true),
+            (TeamCopyAnswer::Machine.label(), "2", false)
+        ]
+    );
+    let aside = c.aside.expect("Not now");
+    assert_eq!(aside.label, rules::attention::AsideWord::NotNow.label());
+    assert_eq!(aside.key, "3");
+    assert_eq!(c.icon.as_deref(), Some("repo"));
+    // It needs the person.
+    assert_eq!(m.now_props(m.now).groups[0].title, "Needs you");
+}
+
+#[test]
+fn signed_out_or_answered_the_card_is_not_there() {
+    let mut m = signed_in();
+    let mut repos = testkit::example("local.repositories_moving");
+    repos["repositories"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("team_copy");
+    list(&mut m, repos);
+    assert!(card(&m).is_none());
+}
+
+#[test]
+fn an_answer_is_held_for_the_undo_then_sent() {
+    let mut m = signed_in();
+    let c = card(&m).unwrap();
+    let out = press(&mut m, button(&c, "Work on it in Acme"));
+    assert!(asks(&out).is_empty(), "nothing is sent yet");
+    assert!(card(&m).is_none(), "the card leaves at once");
+    let line = m.undo_line_props(m.now).expect("the undo line");
+    assert_eq!(line.text, "Work on it in Acme: shop");
+
+    // Undo in time: nothing was sent, and the card is back.
+    let out = m.update(Msg::Undo { now: m.now });
+    assert!(asks(&out).is_empty());
+    assert!(card(&m).is_some());
+
+    // Again, and the time runs out: the answer goes.
+    press(&mut m, button(&c, "Work on it in Acme"));
+    let out = m.update(Msg::Tick {
+        now: m.now + UNDO_FOR,
+    });
+    let a = ask_for(&out, &format!("/local/repositories/{SHOP}/team-copy"));
+    assert_eq!(a.method, Method::Post);
+    assert_eq!(
+        a.body.clone().unwrap(),
+        json!({"answer": "team", "team": ACME, "history": null})
+    );
+    assert!(card(&m).is_none(), "on its way");
+    // The core's answer reads the repositories again; the card is gone with its question.
+    let out = answer(&mut m, &a, json!({"server_time": T0.0, "view": {}}));
+    let mut repos = testkit::example("local.repositories_moving");
+    repos["repositories"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("team_copy");
+    answer(&mut m, &ask_for(&out, "/local/repositories"), repos);
+    assert!(card(&m).is_none());
+    assert!(m.team_copy_said(&RepositoryId::new(SHOP)).is_none());
+}
+
+#[test]
+fn keep_on_this_machine_sends_no_team() {
+    let mut m = signed_in();
+    let c = card(&m).unwrap();
+    press(&mut m, button(&c, TeamCopyAnswer::Machine.label()));
+    assert_eq!(
+        m.undo_line_props(m.now).unwrap().text,
+        "Keep on this machine: shop"
+    );
+    let out = m.update(Msg::Tick {
+        now: m.now + UNDO_FOR,
+    });
+    let a = ask_for(&out, "/team-copy");
+    assert_eq!(
+        a.body.unwrap(),
+        json!({"answer": "machine", "team": null, "history": null})
+    );
+}
+
+#[test]
+fn a_refused_answer_shows_on_the_card_and_the_card_comes_back() {
+    let mut m = signed_in();
+    let c = card(&m).unwrap();
+    press(&mut m, button(&c, "Work on it in Acme"));
+    let out = m.update(Msg::Tick {
+        now: m.now + UNDO_FOR,
+    });
+    let out = refused(
+        &mut m,
+        &ask_for(&out, "/team-copy"),
+        refusal("Only an owner of Acme adds a repository."),
+    );
+    let c = card(&m).expect("back");
+    assert_eq!(
+        c.note.as_deref(),
+        Some("Only an owner of Acme adds a repository.")
+    );
+    assert!(c.answers.iter().all(|a| a.enabled));
+    // What the core has now is read again.
+    ask_for(&out, "/local/repositories");
+}
+
+#[test]
+fn the_number_keys_answer_and_put_the_card_aside() {
+    let mut m = signed_in();
+    m.update(Msg::SelectCard(CARD.into()));
+    assert!(card(&m).unwrap().keys);
+    let out = m.update(Msg::SessionsKey {
+        key: SessionsKey::Number(2),
+        typing: false,
+        now: m.now,
+    });
+    // The selection moves on to the next session; nothing is answered yet.
+    assert!(asks(&out).iter().all(|a| !a.path.ends_with("/team-copy")));
+    assert!(matches!(
+        m.undo.held(),
+        Some(crate::undo::Held::TeamCopy {
+            answer: TeamCopyAnswer::Machine,
+            ..
+        })
+    ));
+    m.update(Msg::Undo { now: m.now });
+    m.update(Msg::SelectCard(CARD.into()));
+    let out = m.update(Msg::SessionsKey {
+        key: SessionsKey::Number(3),
+        typing: false,
+        now: m.now,
+    });
+    let a = ask_for(&out, "/local/cards/aside");
+    let body = a.body.unwrap();
+    assert_eq!(body["card"], "team_has_it");
+    assert_eq!(body["subject"], SHOP);
+    assert_eq!(
+        body["mark"],
+        rules::attention::AsideSubject::Repository { team: ACME }.mark()
+    );
+    assert!(card(&m).is_none(), "put aside");
+    // Shown again with the cards put aside, with Bring back.
+    m.update(Msg::ShowAside(true));
+    let aside = m.now_props(m.now).aside.unwrap();
+    assert_eq!(aside.cards[0].id, CARD);
+}
+
+#[test]
+fn a_team_whose_cloud_ended_cant_take_it() {
+    let mut m = connected(&[("working", "w")]);
+    let api::local::AccountAnswer::SignedIn { server, mut me } = ana() else {
+        unreachable!()
+    };
+    me.teams[0].cloud = Some(serde_json::from_value(testkit::example("cloud.ended")).unwrap());
+    account_read(&mut m, api::local::AccountAnswer::SignedIn { server, me });
+    list(&mut m, testkit::example("local.repositories_moving"));
+    let c = card(&m).unwrap();
+    assert!(!c.answers[0].enabled, "Work on it in Acme");
+    assert!(c.answers[1].enabled, "Keep on this machine");
+    assert_eq!(
+        c.note,
+        rules::people::may_use_cloud(rules::people::CloudAccess::Ended, Some("Acme"))
+            .err()
+            .map(|r| r.message)
+    );
+    let _ = WORKSPACE;
+    let _ = NOTES;
+}

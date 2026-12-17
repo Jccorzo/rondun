@@ -87,7 +87,14 @@ impl AppModel {
                 .mark();
                 (n.project.as_str().to_owned(), mark)
             }
-            (_, None, None) => return None,
+            (_, None, None) => {
+                let r = e.repo.as_ref()?;
+                let mark = AsideSubject::Repository {
+                    team: r.copy.team.as_str(),
+                }
+                .mark();
+                (r.repository.as_str().to_owned(), mark)
+            }
         };
         Some((card, subject, mark))
     }
@@ -112,6 +119,10 @@ impl AppModel {
                 matches!(self.undo.held(), Some(Held::Resolve { copy, .. }) if copy == &c.id)
                     || self.files.resolve_busy(&n.project, &c.id)
             }),
+            (Some(Card::TeamHasIt), _) => e
+                .repo
+                .as_ref()
+                .is_some_and(|r| self.team_copy_held(&r.repository)),
             _ => false,
         }
     }
@@ -329,6 +340,16 @@ impl AppModel {
                     path,
                     answer,
                 }) => self.resolve_copy(out, project, copy, path, answer),
+                UndoEffect::Send(Held::TeamCopy {
+                    repository,
+                    answer,
+                    team,
+                }) => self.send_team_copy(out, repository, answer, team),
+                UndoEffect::Send(Held::Move {
+                    team,
+                    repositories,
+                    history,
+                }) => self.send_move(out, team, repositories, history),
                 UndoEffect::TakeBack(Done::Aside { card, subject }) => {
                     self.bring_back(out, card, subject)
                 }
@@ -361,6 +382,7 @@ impl AppModel {
             || self.new_project.open
             || self.confirm_delete_project.is_some()
             || self.team_menu_open
+            || self.move_list.open
     }
 
     /// The selected card as drawn, with its buttons.
@@ -399,6 +421,11 @@ impl AppModel {
         typing: bool,
         now: Millis,
     ) {
+        // The one list shows its own undo line: Cmd+Z works there.
+        if !typing && key == SessionsKey::Undo && self.move_list.open {
+            self.step_undo(out, UndoEvent::Undo, now);
+            return;
+        }
         if typing || self.dialog_open() {
             return;
         }

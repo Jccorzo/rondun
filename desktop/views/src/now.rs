@@ -356,6 +356,7 @@ fn row_line(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyE
 /// card gets a file tile and no badge.
 fn tile(
     agent_word: Option<&str>,
+    icon: Option<&str>,
     badge: Option<&BadgeProps>,
     size: f32,
     pal: &Palette,
@@ -370,7 +371,7 @@ fn tile(
             .size(px(size))
             .rounded(brand::RADIUS_PANEL)
             .bg(brand::avatar_well(pal.dark))
-            .child(UiIcon::new("file", (size * 0.5).round()))
+            .child(UiIcon::new(icon.unwrap_or("file"), (size * 0.5).round()))
             .into_any_element(),
     };
     div()
@@ -583,7 +584,13 @@ fn card(k: &CardProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>
             h_flex()
                 .gap(px(11.))
                 .items_start()
-                .child(tile(k.agent_word.as_deref(), k.badge.as_ref(), 30., pal))
+                .child(tile(
+                    k.agent_word.as_deref(),
+                    k.icon.as_deref(),
+                    k.badge.as_ref(),
+                    30.,
+                    pal,
+                ))
                 .child(
                     v_flex()
                         .flex_1()
@@ -694,7 +701,7 @@ fn line(l: &LineProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>
                 .cursor_pointer()
                 .hover(|st| st.border_color(c(pal.line_strong)))
                 .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
-                .child(tile(Some(&l.agent_word), l.badge.as_ref(), 26., pal))
+                .child(tile(Some(&l.agent_word), None, l.badge.as_ref(), 26., pal))
                 .child(
                     v_flex()
                         .flex_1()

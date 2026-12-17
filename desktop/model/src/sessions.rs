@@ -54,6 +54,8 @@ pub struct Entry {
     pub need: Option<Need>,
     /// The session's plan, as the core lists it.
     pub plan: Option<api::local::LocalPlanView>,
+    /// For a repository's card: the team that already has it.
+    pub repo: Option<crate::moves::TeamCopyNeed>,
 }
 
 impl Entry {
@@ -69,7 +71,9 @@ impl Entry {
     pub fn dot(&self) -> Option<Dot> {
         match (self.card, self.word()) {
             (Some(c), Some(w)) => c.dot(w),
-            (Some(Card::TwoVersions | Card::ShareOffer), None) => Some(Dot::NeedsAnswer),
+            (Some(Card::TwoVersions | Card::ShareOffer | Card::TeamHasIt), None) => {
+                Some(Dot::NeedsAnswer)
+            }
             (_, w) => w.and_then(word_dot),
         }
     }
@@ -91,9 +95,14 @@ pub enum SessionsKey {
 /// The id of an entry's card or row on the screen: the session's id, or for a project file's
 /// card its kind, its project and its file.
 pub fn entry_id(e: &Entry) -> String {
-    match (&e.row, &e.need) {
-        (Some(r), _) => r.session.0.clone(),
-        (None, n) => {
+    match (&e.row, &e.need, &e.repo) {
+        (Some(r), _, _) => r.session.0.clone(),
+        (None, None, Some(t)) => format!(
+            "repo-{}-{}",
+            e.card.map_or("", Card::as_str),
+            t.repository.as_str()
+        ),
+        (None, n, _) => {
             let n = n.as_ref();
             format!(
                 "file-{}-{}",
@@ -174,6 +183,8 @@ pub struct CardProps {
     pub keys: bool,
     pub spoken: String,
     pub loop_warning: Option<LoopWarningProps>,
+    /// The tile's icon when the card is about no session: `None` draws a file.
+    pub icon: Option<String>,
 }
 
 /// "2 put aside · Show" at the end of the list, and the cards put aside when shown.
@@ -425,6 +436,7 @@ impl AppModel {
                 row: Some(r.clone()),
                 need: None,
                 plan,
+                repo: None,
             });
         }
         out.sort_by(|a, b| {
@@ -458,8 +470,18 @@ impl AppModel {
                     row: None,
                     need: Some(n),
                     plan: None,
+                    repo: None,
                 })
             })
+            // A repository a team already has asks once where to work on it.
+            .chain(self.team_copy_needs().into_iter().map(|t| Entry {
+                group: Group::NeedsYou,
+                card: Some(Card::TeamHasIt),
+                row: None,
+                need: None,
+                plan: None,
+                repo: Some(t),
+            }))
             .collect();
         out.splice(at..at, files);
         out
@@ -896,10 +918,11 @@ impl AppModel {
     fn card_props_only(&self, e: &Entry, teams: bool, now: Millis) -> CardProps {
         let selected = |s: &api::SessionId| self.selected.as_ref().is_some_and(|w| &w.session == s);
         let tone = dot_tone(e.dot());
-        let mut answers = match (&e.row, &e.need) {
-            (Some(r), _) => self.session_answers(e, r),
-            (None, Some(n)) => self.file_answers(e, n),
-            (None, None) => Vec::new(),
+        let mut answers = match (&e.row, &e.need, &e.repo) {
+            (Some(r), _, _) => self.session_answers(e, r),
+            (None, Some(n), _) => self.file_answers(e, n),
+            (None, None, Some(t)) => self.team_copy_answers(t),
+            (None, None, None) => Vec::new(),
         };
         for (i, a) in answers.iter_mut().enumerate() {
             a.key = (i + 1).to_string();
@@ -931,6 +954,35 @@ impl AppModel {
                     selected: selected(&r.session),
                     keys: false,
                     loop_warning: self.loop_warning_of(r),
+                    icon: None,
+                }
+            }
+            (None, None) if e.repo.is_some() => {
+                let t = e.repo.as_ref().expect("checked above");
+                let status = e.card.map_or("", Card::label).to_owned();
+                let id = entry_id(e);
+                let title = AppModel::team_copy_title(t);
+                CardProps {
+                    selected: self.selected_file.as_ref() == Some(&id),
+                    id,
+                    session: None,
+                    agent_word: None,
+                    badge: None,
+                    who: None,
+                    meta: format!("{} · {}", t.name, t.folder),
+                    spoken: format!("{status}, {title}"),
+                    title,
+                    status,
+                    tone,
+                    text: String::new(),
+                    reset: None,
+                    bar: None,
+                    answers,
+                    note: self.team_copy_note(t),
+                    aside: None,
+                    keys: false,
+                    loop_warning: None,
+                    icon: Some("repo".into()),
                 }
             }
             (None, need) => {
@@ -978,6 +1030,7 @@ impl AppModel {
                     aside: None,
                     keys: false,
                     loop_warning: None,
+                    icon: None,
                 }
             }
         }

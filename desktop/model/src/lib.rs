@@ -18,6 +18,7 @@ pub mod files;
 pub mod load;
 pub mod login;
 pub mod menu;
+pub mod moves;
 pub mod notifications;
 pub mod now;
 pub mod plans;
