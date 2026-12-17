@@ -42,6 +42,9 @@ pub struct PassOptions {
     /// every file is read, even one changed a moment ago, which a pass otherwise leaves for the
     /// next.
     pub last: bool,
+    /// A cloud sandbox's pass: a big file is never fetched by itself
+    /// (`rules::project_presence::fetches_by_itself`).
+    pub sandbox: bool,
 }
 
 impl PassOptions {
@@ -55,6 +58,7 @@ impl PassOptions {
             first: None,
             read_only: false,
             last: false,
+            sandbox: false,
         }
     }
 }
@@ -1221,7 +1225,7 @@ impl Pass<'_> {
         view: &ProjectFileView,
     ) -> Result<bool, FilesError> {
         let _lock = lock_project(self.folders, &p.id)?;
-        match self.store.record_head(&p.id, view)? {
+        match self.store.record_head(&p.id, view, self.options.sandbox)? {
             HeadSeen::PathTaken(local) => {
                 if local.sync != FileSync::HeldBack || local.base_version != 0 {
                     // Pending: its send gets `stale` and a conflict copy.
@@ -1236,7 +1240,7 @@ impl Pass<'_> {
                 }
                 self.store.move_aside(&local.id, &aside)?;
                 Ok(!matches!(
-                    self.store.record_head(&p.id, view)?,
+                    self.store.record_head(&p.id, view, self.options.sandbox)?,
                     HeadSeen::PathTaken(_)
                 ))
             }

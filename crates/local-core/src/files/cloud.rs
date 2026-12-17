@@ -815,6 +815,7 @@ impl Sandbox for RealSandbox<'_> {
             first: Some(PLANS_FIRST.to_owned()),
             read_only,
             last,
+            sandbox: true,
         };
         let report = super::pass(
             self.store,

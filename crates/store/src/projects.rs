@@ -38,6 +38,9 @@ pub struct ProjectRow {
     /// Why the team refused the last share, as `{"code","message"}`, while the project is on
     /// this machine only again. Cleared by the next share.
     pub share_refused: Option<serde_json::Value>,
+    /// The team server keeps the project's big files in a bucket (its view has `bucket`): a
+    /// file over 1 MiB is sent there. Without one such a file stays here, `too_large`.
+    pub bucket: bool,
 }
 
 /// A shortcut of a repository of this machine, with its status read now.
@@ -55,7 +58,7 @@ pub struct ShortcutRow {
     pub status: ShortcutStatus,
 }
 
-pub(crate) const COLUMNS: &str = "id, name, home, team_id, follow, read_only, folder, folder_state, cursor, last_scan_at, last_sync_at, stopped, share_refused";
+pub(crate) const COLUMNS: &str = "id, name, home, team_id, follow, read_only, folder, folder_state, cursor, last_scan_at, last_sync_at, stopped, share_refused, bucket";
 
 fn from_row(r: &Row<'_>) -> Result<ProjectRow> {
     let stopped: Option<String> = r.get(11)?;
@@ -76,6 +79,7 @@ fn from_row(r: &Row<'_>) -> Result<ProjectRow> {
         share_refused: share_refused
             .map(|s| serde_json::from_str(&s))
             .transpose()?,
+        bucket: r.get::<_, i64>(13)? == 1,
     })
 }
 

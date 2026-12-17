@@ -11,6 +11,7 @@
 //! the facts and runs the statements, with the old state in each `WHERE`.
 
 mod asides;
+mod big_files;
 mod board;
 mod claims;
 mod cloud_projects;
@@ -42,6 +43,7 @@ mod tool_events;
 mod tool_process;
 
 pub use asides::AsideRow;
+pub use big_files::{FilesSettingsRow, TransferRow, TransferStart};
 pub use claims::{ClaimRow, Taken};
 pub use cloud_projects::CloudProjects;
 pub use error::StoreError;

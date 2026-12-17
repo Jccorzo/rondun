@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 21;
+pub const VERSION: i64 = 22;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -48,6 +48,7 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (19, version_limit_resets),
     (20, version_share_refused),
     (21, version_moves),
+    (22, version_big_files),
 ];
 
 /// Tool-call repetition digests on `loop_watch`, clearing any stale `NoChange` warnings left by
@@ -147,6 +148,155 @@ ALTER TABLE asides_now RENAME TO asides;
         answer = check_in_or_null::<TeamCopyAnswer>("team_copy_answer"),
         history = check_in::<MoveHistory>("history"),
         upload = check_in::<UploadState>("upload"),
+    )
+}
+
+/// Big project files (`rules::project_upload`, `rules::project_media`,
+/// `rules::project_presence`). `project_files` is made again, because SQLite can't change a
+/// CHECK in place:
+///
+/// - `held` lists the words of today, `over_top` among them, whatever the store was made with;
+/// - a file over 1 MiB is read now (its SHA-256 is kept, its bytes are not): only one held back
+///   as `too_large` (a server without a bucket, or a store from before) or `over_top` is present
+///   without a hash;
+/// - `presence`: for a file whose newest version is in the bucket, whether it is in the folder
+///   (`rules::project_presence::Presence`, moved only by `presence_step`). A file `not_here` or
+///   `coming` is not on disk, and is up to date with the team: its base is the team's newest;
+/// - `head_size`, `head_place`, `head_kind`, `head_media_type`, `head_facts`, `head_preview`:
+///   what the team's newest version is, as the server said;
+/// - `write_size`: the size a claimed write of a big file sends; its `write_id` is the upload's
+///   id, kept until the upload ends, so a crash resumes the same upload.
+///
+/// Also `projects.bucket` (the team server of the project keeps big files: its `ProjectView`
+/// has `bucket`), `file_transfers` (the bytes of a big file going now, for the screens) and
+/// `files_settings` ("fetch by itself up to", with its version).
+fn version_big_files() -> String {
+    use rules::project_file::{FileSync, HeldBack, Place};
+    use rules::project_media::{FileKind, PreviewState};
+    use rules::project_presence::{
+        FETCH_UP_TO_DEFAULT, FETCH_UP_TO_MAX, FETCH_UP_TO_MIN, Presence, TransferDirection,
+    };
+    let columns = "id, project_id, path, path_key, personal, disk, disk_sha256, disk_size, \
+        disk_mtime_ns, executable, base_version, base_sha256, base_deleted, head_version, \
+        head_deleted, head_sha256, sync, held, answer, write_id, write_sha256, write_base, \
+        write_executable, conflict_of, plan_of_session, changed_at, plan_item, plan_item_sha256";
+    format!(
+        r#"
+CREATE TABLE project_files_22 (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE,
+  path TEXT NOT NULL CHECK (length(path) > 0),
+  path_key TEXT NOT NULL,
+  personal INTEGER NOT NULL CHECK (personal IN (0, 1)),
+  -- What the last scan found on disk. A file over 1 MiB is read too (its bytes are not kept);
+  -- only one held back as too large is present without a hash.
+  disk TEXT NOT NULL CHECK (disk IN ('present','gone')),
+  disk_sha256 TEXT, disk_size INTEGER, disk_mtime_ns INTEGER,
+  executable INTEGER NOT NULL DEFAULT 0 CHECK (executable IN (0, 1)),
+  base_version INTEGER NOT NULL DEFAULT 0 CHECK (base_version >= 0),
+  base_sha256 TEXT,
+  base_deleted INTEGER NOT NULL DEFAULT 0 CHECK (base_deleted IN (0, 1)),
+  head_version INTEGER NOT NULL DEFAULT 0 CHECK (head_version >= base_version),
+  head_deleted INTEGER NOT NULL DEFAULT 0 CHECK (head_deleted IN (0, 1)),
+  head_sha256 TEXT,
+  sync TEXT NOT NULL DEFAULT '{pending}' {sync},
+  held TEXT {held},
+  answer TEXT CHECK (answer IS NULL OR json_valid(answer)),
+  write_id TEXT, write_sha256 TEXT, write_base INTEGER, write_executable INTEGER
+    CHECK (write_executable IS NULL OR write_executable IN (0, 1)),
+  conflict_of TEXT,
+  plan_of_session TEXT UNIQUE,
+  changed_at INTEGER NOT NULL,
+  plan_item TEXT,
+  plan_item_sha256 TEXT CHECK (plan_item_sha256 IS NOT NULL OR plan_item IS NULL),
+  -- For a file whose newest version is in the bucket: whether it is in the folder.
+  presence TEXT {presence},
+  -- What the team's newest version is, as the server said.
+  head_size INTEGER CHECK (head_size IS NULL OR head_size >= 0),
+  head_place TEXT {place},
+  head_kind TEXT {kind},
+  head_media_type TEXT,
+  head_facts TEXT CHECK (head_facts IS NULL OR json_valid(head_facts)),
+  head_preview TEXT {preview},
+  -- The size a claimed write of a big file sends.
+  write_size INTEGER CHECK (write_size IS NULL OR write_size >= 0),
+  CHECK (personal = (path_key LIKE 'personal/%')),
+  CHECK (disk = 'present' OR disk_sha256 IS NULL),
+  CHECK (disk = 'gone' OR disk_sha256 IS NOT NULL OR held IN ('{too_large}','{over_top}')),
+  CHECK ((sync = '{held_back}') = (held IS NOT NULL)),
+  CHECK ((sync IN ('{refused}','{conflict}')) = (answer IS NOT NULL)),
+  CHECK (base_version > 0 OR base_deleted = 0),
+  CHECK ((base_version = 0 OR base_deleted = 1) = (base_sha256 IS NULL)),
+  -- Up to date: gone with its base a delete, a file the team has that never was here, or a big
+  -- file not in the folder (its base is the team's newest); or on disk exactly as its base.
+  CHECK (sync <> '{synced}' OR (disk = 'gone' AND (base_deleted = 1 OR base_version = 0
+           OR coalesce(presence IN ('{not_here}','{coming}'), 0)))
+         OR (disk = 'present' AND disk_sha256 = base_sha256)),
+  CHECK ((head_version = 0 OR head_deleted = 1) = (head_sha256 IS NULL)),
+  CHECK (head_version > 0 OR head_deleted = 0),
+  CHECK ((write_id IS NULL) = (write_base IS NULL)),
+  CHECK ((write_id IS NULL) = (write_executable IS NULL)),
+  CHECK (write_id IS NOT NULL OR write_sha256 IS NULL),
+  CHECK (write_id IS NOT NULL OR write_size IS NULL),
+  CHECK (sync <> '{conflict}' OR write_id IS NOT NULL),
+  -- Only a file whose newest version is in the bucket has a presence, and one that is not in
+  -- the folder is not on disk.
+  CHECK (presence IS NULL OR head_place = '{bucket}'),
+  CHECK (presence IS NULL OR presence NOT IN ('{not_here}','{coming}') OR disk = 'gone')
+) STRICT;
+INSERT INTO project_files_22 ({columns}) SELECT {columns} FROM project_files;
+DROP TABLE project_files;
+ALTER TABLE project_files_22 RENAME TO project_files;
+CREATE UNIQUE INDEX project_files_path ON project_files (project_id, path_key)
+  WHERE disk = 'present' AND (held IS NULL OR held <> '{bad_name}');
+CREATE INDEX project_files_sync ON project_files (project_id, sync);
+CREATE UNIQUE INDEX project_files_write ON project_files (write_id) WHERE write_id IS NOT NULL;
+CREATE INDEX project_files_plan_item ON project_files (project_id, plan_item)
+  WHERE plan_item IS NOT NULL;
+
+ALTER TABLE projects ADD COLUMN bucket INTEGER NOT NULL DEFAULT 0 CHECK (bucket IN (0, 1));
+
+-- The bytes of one big file going between this machine and the bucket now.
+CREATE TABLE file_transfers (
+  file_id TEXT PRIMARY KEY REFERENCES project_files ON DELETE CASCADE,
+  direction TEXT NOT NULL {direction},
+  -- The version fetched; 0 for a file being sent.
+  version INTEGER NOT NULL CHECK (version >= 0),
+  sha256 TEXT NOT NULL,
+  total_bytes INTEGER NOT NULL CHECK (total_bytes >= 0),
+  done_bytes INTEGER NOT NULL DEFAULT 0 CHECK (done_bytes >= 0 AND done_bytes <= total_bytes),
+  started_at INTEGER NOT NULL
+) STRICT;
+
+-- This machine's settings of project files.
+CREATE TABLE files_settings (
+  one INTEGER PRIMARY KEY CHECK (one = 1),
+  fetch_up_to INTEGER NOT NULL CHECK (fetch_up_to BETWEEN {min} AND {max}),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1)
+) STRICT;
+INSERT INTO files_settings (one, fetch_up_to) VALUES (1, {default});
+"#,
+        pending = FileSync::Pending.as_str(),
+        sync = check_in::<FileSync>("sync"),
+        held = check_in_or_null::<HeldBack>("held"),
+        presence = check_in_or_null::<Presence>("presence"),
+        place = check_in_or_null::<Place>("head_place"),
+        kind = check_in_or_null::<FileKind>("head_kind"),
+        preview = check_in_or_null::<PreviewState>("head_preview"),
+        too_large = HeldBack::TooLarge.as_str(),
+        over_top = HeldBack::OverTop.as_str(),
+        bad_name = HeldBack::BadName.as_str(),
+        held_back = FileSync::HeldBack.as_str(),
+        refused = FileSync::Refused.as_str(),
+        conflict = FileSync::Conflict.as_str(),
+        synced = FileSync::Synced.as_str(),
+        not_here = Presence::NotHere.as_str(),
+        coming = Presence::Coming.as_str(),
+        bucket = Place::Bucket.as_str(),
+        direction = check_in::<TransferDirection>("direction"),
+        min = FETCH_UP_TO_MIN,
+        max = FETCH_UP_TO_MAX,
+        default = FETCH_UP_TO_DEFAULT,
     )
 }
 
@@ -1098,7 +1248,8 @@ pub fn views() -> String {
         &[
             "p.home",
             "f.sync",
-            "(f.head_version > f.base_version AND NOT (f.head_deleted = 1 AND f.disk = 'gone'))",
+            "(f.head_version > f.base_version AND NOT (f.head_deleted = 1 AND f.disk = 'gone')
+              AND f.presence IS NOT 'not_here')",
         ],
     );
     format!(
@@ -1676,6 +1827,26 @@ INSERT INTO move_repositories (move_id, repository_id) VALUES ('move-1', 'repo-t
 INSERT INTO join_sessions (session_id, repository_id, carried) VALUES ('sess-paused', 'repo-team', 0);
 UPDATE teams SET cloud = '{"access":"trial","trial_ends":1800000000000}';"#,
         ),
+        (
+            22,
+            r#"UPDATE projects SET bucket = 1 WHERE id = 'proj-team';
+-- A big file sent from here, its newest version in the bucket.
+INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_sha256,
+    disk_size, base_version, base_sha256, head_version, head_sha256, sync, changed_at, presence,
+    head_size, head_place, head_kind, head_media_type, head_facts, head_preview)
+  VALUES ('file-video', 'proj-team', 'media/demo.mp4', 'media/demo.mp4', 0, 'present', 'ff',
+    40000000, 1, 'ff', 1, 'ff', 'synced', 600, 'here', 40000000, 'bucket', 'video', 'video/mp4',
+    '{"width":1920,"height":1080}', 'none');
+-- A teammate's big file, not on this machine.
+INSERT INTO project_files (id, project_id, path, path_key, personal, disk, base_version,
+    base_sha256, head_version, head_sha256, sync, changed_at, presence, head_size, head_place)
+  VALUES ('file-away', 'proj-team', 'media/raw.mov', 'media/raw.mov', 0, 'gone', 2, '11', 2,
+    '11', 'synced', 700, 'not_here', 900000000, 'bucket');
+INSERT INTO file_transfers (file_id, direction, version, sha256, total_bytes, done_bytes,
+    started_at)
+  VALUES ('file-video', 'sending', 0, 'ff', 40000000, 16777216, 650);
+UPDATE files_settings SET fetch_up_to = 104857600, version = 2;"#,
+        ),
     ];
 
     #[test]
@@ -1794,7 +1965,13 @@ UPDATE teams SET cloud = '{"access":"trial","trial_ends":1800000000000}';"#,
                 // keys are off around the steps, as the store turns them off.
                 for (step, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= at) {
                     conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
-                    conn.execute_batch(&sql())
+                    // A store made before the word `over_top` lists the words of its day.
+                    let sql = if *step == 6 {
+                        sql().replace(",'over_top'", "")
+                    } else {
+                        sql()
+                    };
+                    conn.execute_batch(&sql)
                         .unwrap_or_else(|e| panic!("version {step}: {e}"));
                     conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
                     for (_, rows) in ROWS_ADDED_AT.iter().filter(|(v, _)| v == step) {
@@ -1857,6 +2034,28 @@ UPDATE teams SET cloud = '{"access":"trial","trial_ends":1800000000000}';"#,
                     now,
                 )
                 .unwrap_or_else(|e| panic!("from {at}: {e}"));
+            // Big files: the setting is there, and a store made before `over_top` takes it.
+            assert_eq!(
+                store.files_settings().unwrap().fetch_up_to,
+                if at >= 22 {
+                    100 * 1_048_576
+                } else {
+                    rules::project_presence::FETCH_UP_TO_DEFAULT
+                }
+            );
+            if at >= 6 {
+                store
+                    .conn()
+                    .execute(
+                        "UPDATE project_files SET held = 'over_top' WHERE id = 'file-big'",
+                        [],
+                    )
+                    .unwrap_or_else(|e| panic!("from {at}: {e}"));
+                assert_eq!(
+                    store.file("file-big").unwrap().held,
+                    Some(rules::project_file::HeldBack::OverTop)
+                );
+            }
             // From version 19 a session keeps when its limit resets; before, none is known.
             assert_eq!(s.limit_resets_at, (at >= 19).then_some(rules::Millis(9000)));
             drop(store);

@@ -10,11 +10,15 @@ use crate::error::word;
 use crate::{Result, Store, StoreError};
 use api::error::{Current, ErrorBody};
 use api::project::ProjectFileView;
+use api::project_media::FileFacts;
 use rules::project_file::{
     FileStatus, FileSync, FileWord, HeldBack, MAX_FILE_BYTES, SyncMove, VersionKind, VersionSource,
     Visibility, among_newest, check_path, file_sync_step, path_key, push_refusal_settles,
     visibility, within_keep,
 };
+use rules::project_file::{Place, TOP_FILE_BYTES};
+use rules::project_media::{FileKind, PreviewState};
+use rules::project_presence::{Presence, PresenceMove, presence_step};
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
@@ -61,6 +65,37 @@ pub struct FileRow {
     pub changed_at: Millis,
     /// The word a screen shows, from the view (`rules::project_file::file_word`).
     pub word: FileWord,
+    /// For a file whose newest version is in the bucket: whether it is in the folder. `None`
+    /// for a file in the database, always here.
+    pub presence: Option<Presence>,
+    /// What the team's newest version is, as the server said (`api::project_media::StoredView`).
+    pub head_size: Option<i64>,
+    pub head_place: Option<Place>,
+    pub head_kind: Option<FileKind>,
+    pub head_media_type: Option<String>,
+    pub head_facts: Option<FileFacts>,
+    pub head_preview: Option<PreviewState>,
+    /// The size a claimed write of a big file sends.
+    pub write_size: Option<i64>,
+}
+
+impl FileRow {
+    /// Whether the file's bytes are in the folder: a file in the database always is when on
+    /// disk; a big one when its presence says so.
+    pub fn here(&self) -> bool {
+        self.on_disk
+            && !matches!(
+                self.presence,
+                Some(Presence::NotHere) | Some(Presence::Coming)
+            )
+    }
+
+    /// Whether the file in the folder has changes not sent to the team (or never sent).
+    pub fn unsent(&self) -> bool {
+        self.write_id.is_some()
+            || !matches!(self.sync, FileSync::Synced)
+                && !(self.sync == FileSync::HeldBack && self.held == Some(HeldBack::ReadOnly))
+    }
 }
 
 /// What a scan or a tool found on disk for one file.
@@ -101,6 +136,8 @@ pub struct PendingWrite {
     pub sha256: Option<String>,
     pub base_version: i64,
     pub executable: bool,
+    /// For a big file: its size. The write is then an upload, whose id is `write_id`.
+    pub size: Option<i64>,
 }
 
 /// The server's answer to a write.
@@ -148,7 +185,7 @@ pub struct VersionRow {
     pub server_version: Option<i64>,
 }
 
-const COLUMNS: &str = "f.id, f.project_id, f.path, f.path_key, f.personal, f.disk, f.disk_sha256, f.disk_size, f.disk_mtime_ns, f.executable, f.base_version, f.base_sha256, f.head_version, f.head_deleted, f.head_sha256, f.sync, f.held, f.answer, f.write_id, f.write_sha256, f.write_base, f.write_executable, f.conflict_of, f.plan_of_session, f.changed_at, f.base_deleted, w.word, f.plan_item, f.plan_item_sha256";
+const COLUMNS: &str = "f.id, f.project_id, f.path, f.path_key, f.personal, f.disk, f.disk_sha256, f.disk_size, f.disk_mtime_ns, f.executable, f.base_version, f.base_sha256, f.head_version, f.head_deleted, f.head_sha256, f.sync, f.held, f.answer, f.write_id, f.write_sha256, f.write_base, f.write_executable, f.conflict_of, f.plan_of_session, f.changed_at, f.base_deleted, w.word, f.plan_item, f.plan_item_sha256, f.presence, f.head_size, f.head_place, f.head_kind, f.head_media_type, f.head_facts, f.head_preview, f.write_size";
 
 const FROM: &str = "project_files f JOIN temp.project_file_words w ON w.id = f.id";
 
@@ -202,7 +239,24 @@ fn from_row(r: &Row<'_>) -> Result<FileRow> {
         word: word(&r.get::<_, String>(26)?)?,
         plan_item: r.get(27)?,
         plan_item_sha256: r.get(28)?,
+        presence: opt_word(r.get(29)?)?,
+        head_size: r.get(30)?,
+        head_place: opt_word(r.get(31)?)?,
+        head_kind: opt_word(r.get(32)?)?,
+        head_media_type: r.get(33)?,
+        head_facts: r
+            .get::<_, Option<String>>(34)?
+            .map(|j| serde_json::from_str(&j))
+            .transpose()?,
+        head_preview: opt_word(r.get(35)?)?,
+        write_size: r.get(36)?,
     })
+}
+
+fn opt_word<T: ClosedList + std::str::FromStr<Err = rules::UnknownWord>>(
+    w: Option<String>,
+) -> Result<Option<T>> {
+    w.map(|w| word(&w)).transpose()
 }
 
 fn query(tx: &Transaction<'_>, filter: &str, args: impl rusqlite::Params) -> Result<Vec<FileRow>> {
@@ -215,11 +269,11 @@ fn query(tx: &Transaction<'_>, filter: &str, args: impl rusqlite::Params) -> Res
     Ok(out)
 }
 
-fn find(tx: &Transaction<'_>, id: &str) -> Result<Option<FileRow>> {
+pub(crate) fn find(tx: &Transaction<'_>, id: &str) -> Result<Option<FileRow>> {
     Ok(query(tx, "f.id = ?1", [id])?.into_iter().next())
 }
 
-fn get(tx: &Transaction<'_>, id: &str) -> Result<FileRow> {
+pub(crate) fn get(tx: &Transaction<'_>, id: &str) -> Result<FileRow> {
     find(tx, id)?.ok_or_else(|| Refusal::new(Code::NotFound).into())
 }
 
@@ -245,17 +299,17 @@ fn at_path(tx: &Transaction<'_>, project: &str, path: &str) -> Result<Option<Fil
 }
 
 /// One row of a file's history.
-struct NewVersion<'a> {
-    kind: VersionKind,
+pub(crate) struct NewVersion<'a> {
+    pub kind: VersionKind,
     /// SHA-256, size, executable. `None`: a delete.
-    content: Option<(&'a str, i64, bool)>,
-    at: Millis,
-    made_by: VersionSource,
-    session: Option<&'a str>,
-    server_version: Option<i64>,
+    pub content: Option<(&'a str, i64, bool)>,
+    pub at: Millis,
+    pub made_by: VersionSource,
+    pub session: Option<&'a str>,
+    pub server_version: Option<i64>,
 }
 
-fn add_version(tx: &Transaction<'_>, file: &str, v: NewVersion<'_>) -> Result<()> {
+pub(crate) fn add_version(tx: &Transaction<'_>, file: &str, v: NewVersion<'_>) -> Result<()> {
     let NewVersion {
         kind,
         content,
@@ -284,13 +338,13 @@ fn add_version(tx: &Transaction<'_>, file: &str, v: NewVersion<'_>) -> Result<()
     Ok(())
 }
 
-fn stale(why: &str) -> StoreError {
+pub(crate) fn stale(why: &str) -> StoreError {
     Refusal::with_message(Code::Stale, why).into()
 }
 
 /// Moves a row's sync with the rule, `WHERE sync = <from>` plus `guard`. No row changed: the row
 /// moved meanwhile, `stale`.
-fn move_sync(
+pub(crate) fn move_sync(
     tx: &Transaction<'_>,
     row: &FileRow,
     mv: SyncMove,
@@ -314,7 +368,12 @@ fn move_sync(
 
 /// Why new content stays on this machine, decided from its name and size: the core checks
 /// secrets itself and calls [`Store::hold`].
-fn hold_for(tx: &Transaction<'_>, row: &FileRow, read_only: bool) -> Result<Option<HeldBack>> {
+fn hold_for(
+    tx: &Transaction<'_>,
+    row: &FileRow,
+    read_only: bool,
+    bucket: bool,
+) -> Result<Option<HeldBack>> {
     if read_only {
         return Ok(Some(HeldBack::ReadOnly));
     }
@@ -330,12 +389,23 @@ fn hold_for(tx: &Transaction<'_>, row: &FileRow, read_only: bool) -> Result<Opti
     if twin && row.on_disk {
         return Ok(Some(HeldBack::BadName));
     }
-    if row.on_disk
-        && (row.disk_sha256.is_none() || row.disk_size.unwrap_or(0) > MAX_FILE_BYTES as i64)
-    {
-        return Ok(Some(HeldBack::TooLarge));
+    if row.on_disk {
+        let size = row.disk_size.unwrap_or(0);
+        if size > TOP_FILE_BYTES {
+            return Ok(Some(HeldBack::OverTop));
+        }
+        // Never read, or a big file for a server that keeps none: it stays here.
+        if row.disk_sha256.is_none() || (size > MAX_FILE_BYTES as i64 && !bucket) {
+            return Ok(Some(HeldBack::TooLarge));
+        }
     }
     Ok(None)
+}
+
+/// Whether a hold is about the file's size: it is decided again whenever the content changes,
+/// even with a write in flight.
+fn size_hold(why: HeldBack) -> bool {
+    matches!(why, HeldBack::TooLarge | HeldBack::OverTop)
 }
 
 fn hold_row(tx: &Transaction<'_>, row: &FileRow, why: HeldBack) -> Result<()> {
@@ -403,8 +473,10 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
         )?;
         return get(tx, &r.id);
     };
-    let too_large = stat.sha256.is_none() || stat.size > MAX_FILE_BYTES as i64;
-    let sha = if too_large { None } else { stat.sha256.clone() };
+    // A file over the top is never read; a big one is read (its bytes are not kept).
+    let over_top = stat.size > TOP_FILE_BYTES;
+    let sha = if over_top { None } else { stat.sha256.clone() };
+    let too_large = sha.is_none();
     let id = match &row {
         Some(r) => {
             if r.on_disk && r.disk_sha256 == sha && sha.is_some() && r.executable == stat.executable
@@ -421,13 +493,17 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
             } else {
                 ""
             };
+            let presence = match r.presence {
+                Some(p) => Some(presence_step(p, PresenceMove::ChangedHere)?.as_str()),
+                None => None,
+            };
             move_sync(
                 tx,
                 r,
                 SyncMove::Changed,
                 &format!(
                     "disk = 'present', disk_sha256 = ?2, disk_size = ?3, disk_mtime_ns = ?4,
-                     executable = ?5, changed_at = ?6{clear}"
+                     executable = ?5, changed_at = ?6, presence = ?8{clear}"
                 ),
                 "AND disk_sha256 IS ?7",
                 &[
@@ -437,6 +513,7 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
                     &i64::from(stat.executable),
                     &now.0,
                     &c.seen,
+                    &presence,
                 ],
             )?;
             r.id.clone()
@@ -453,6 +530,8 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
             )?;
             let first_hold = if twin {
                 Some(HeldBack::BadName)
+            } else if over_top {
+                Some(HeldBack::OverTop)
             } else if too_large {
                 Some(HeldBack::TooLarge)
             } else {
@@ -500,10 +579,10 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
     }
     let r = get(tx, &id)?;
     if r.sync == FileSync::Pending
-        && let Some(why) = hold_for(tx, &r, project.read_only)?
+        && let Some(why) = hold_for(tx, &r, project.read_only, project.bucket)?
     {
-        // A write in flight is finished first; a file over 1 MiB has no bytes to send at all.
-        if r.write_id.is_none() || why == HeldBack::TooLarge {
+        // A write in flight is finished first; a file held for its size has no bytes to send.
+        if r.write_id.is_none() || size_hold(why) {
             hold_row(tx, &r, why)?;
         }
     }
@@ -521,6 +600,7 @@ fn claim_write(tx: &Transaction<'_>, id: &str, new_write_id: &str) -> Result<Opt
             sha256: r.write_sha256.clone(),
             base_version: r.write_base?,
             executable: r.write_executable?,
+            size: r.write_size,
         })
     };
     if r.write_id.is_some() {
@@ -546,15 +626,19 @@ fn claim_write(tx: &Transaction<'_>, id: &str, new_write_id: &str) -> Result<Opt
         )?;
         return Ok(None);
     }
-    if r.on_disk && r.disk_sha256.is_none() {
-        hold_row(tx, &r, HeldBack::TooLarge)?;
+    let project = crate::projects::get(tx, &r.project_id)?;
+    if let Some(why) = hold_for(tx, &r, false, project.bucket)?.filter(|w| size_hold(*w)) {
+        hold_row(tx, &r, why)?;
         return Ok(None);
     }
+    // A big file's write is its upload: the size goes with it, and the id stays until the
+    // upload ends.
     let changed = tx.execute(
         "UPDATE project_files SET write_id = ?2, write_sha256 = disk_sha256,
-           write_base = base_version, write_executable = executable
+           write_base = base_version, write_executable = executable,
+           write_size = CASE WHEN disk = 'present' AND disk_size > ?3 THEN disk_size END
          WHERE id = ?1 AND write_id IS NULL AND sync = 'pending'",
-        params![id, new_write_id],
+        params![id, new_write_id, MAX_FILE_BYTES as i64],
     )?;
     if changed == 0 {
         return Err(stale("This file changed meanwhile."));
@@ -603,6 +687,7 @@ fn settle_write(
     mv: SyncMove,
     answer: &WriteAnswer,
 ) -> Result<FileRow> {
+    let mut stored: Option<&ProjectFileView> = None;
     let Some(mut r) = query(tx, "f.write_id = ?1", [write_id])?.into_iter().next() else {
         return Err(Refusal::with_message(
             Code::NotFound,
@@ -616,6 +701,7 @@ fn settle_write(
                 rename_file(tx, &r.id, view.id.as_str())?;
                 r = get(tx, view.id.as_str())?;
             }
+            stored = Some(view);
             let (head, head_deleted, head_sha) = head_of(view);
             // A write sent again is answered with the file as it is now. When that isn't what
             // this write made (a teammate wrote or deleted it since), the base is what was
@@ -654,7 +740,7 @@ fn settle_write(
                  head_sha256 = CASE WHEN ?6 >= head_version THEN ?8 ELSE head_sha256 END,
                  head_version = max(head_version, ?6),
                  write_id = NULL, write_sha256 = NULL, write_base = NULL,
-                 write_executable = NULL, answer = NULL";
+                 write_executable = NULL, write_size = NULL, answer = NULL";
             let args: [&dyn rusqlite::ToSql; 7] = [
                 &version,
                 &sha,
@@ -697,6 +783,7 @@ fn settle_write(
             let Some(Current::ProjectFile(now)) = &body.current else {
                 return Err(bad("A stale answer names the file now."));
             };
+            stored = Some(&now.file);
             if body.error.code.known() != Some(Code::Stale) || now.conflict_copy.is_none() {
                 return Err(bad(
                     "A stale answer with its conflict copy settles as stale.",
@@ -739,7 +826,7 @@ fn settle_write(
                  base_sha256 = CASE WHEN disk = 'gone' THEN NULL ELSE base_sha256 END,
                  base_deleted = CASE WHEN disk = 'gone' THEN 0 ELSE base_deleted END,
                  write_id = NULL, write_sha256 = NULL, write_base = NULL,
-                 write_executable = NULL, answer = NULL";
+                 write_executable = NULL, write_size = NULL, answer = NULL";
             let args: [&dyn rusqlite::ToSql; 4] = [&version, &i64::from(deleted), &sha, &write_id];
             if r.sync == FileSync::HeldBack {
                 tx.execute(
@@ -770,27 +857,39 @@ fn settle_write(
                 &r,
                 SyncMove::Refused,
                 "answer = ?2, held = NULL, write_id = NULL, write_sha256 = NULL,
-                 write_base = NULL, write_executable = NULL",
+                 write_base = NULL, write_executable = NULL, write_size = NULL",
                 "AND write_id = ?3",
                 &[&json, &write_id],
             )?;
         }
         _ => return Err(bad("The move doesn't match the server's answer.")),
     }
+    if let Some(view) = stored {
+        crate::big_files::note_stored(tx, &r.id, view)?;
+        crate::big_files::settle_presence(tx, &r.id, false)?;
+    }
     get(tx, &r.id)
 }
 
-fn rearm_quota_refused(tx: &Transaction<'_>, project: &str) -> Result<usize> {
+/// Moves the files refused `quota_full` back to `pending`: the files in the database
+/// (`big = false`), whose room is the project's, or the big files (`big = true`), whose room
+/// is the team's bucket.
+pub(crate) fn rearm_quota_refused(tx: &Transaction<'_>, project: &str, big: bool) -> Result<usize> {
     let to = file_sync_step(FileSync::Refused, SyncMove::QuotaEnded)?;
+    let size = if big {
+        "coalesce(disk_size, 0) > ?2"
+    } else {
+        "coalesce(disk_size, 0) <= ?2"
+    };
     Ok(tx.execute(
         &format!(
             "UPDATE project_files SET sync = '{}', answer = NULL
              WHERE project_id = ?1 AND sync = '{}' AND write_id IS NULL
-               AND json_extract(answer, '$.error.code') = 'quota_full'",
+               AND json_extract(answer, '$.error.code') = 'quota_full' AND {size}",
             to.as_str(),
             FileSync::Refused.as_str()
         ),
-        [project],
+        params![project, MAX_FILE_BYTES as i64],
     )?)
 }
 
@@ -850,11 +949,11 @@ fn forget_purged(tx: &Transaction<'_>, r: &FileRow, whole: bool) -> Result<Vec<S
     Ok(out)
 }
 
-fn bad(why: &str) -> StoreError {
+pub(crate) fn bad(why: &str) -> StoreError {
     Refusal::with_message(Code::BadInput, why).into()
 }
 
-fn clean(r: &FileRow) -> bool {
+pub(crate) fn clean(r: &FileRow) -> bool {
     matches!(r.sync, FileSync::Synced)
         || (r.sync == FileSync::HeldBack && r.held == Some(HeldBack::ReadOnly))
 }
@@ -873,7 +972,12 @@ fn todo_for(r: FileRow) -> HeadSeen {
     }
 }
 
-fn record_head(tx: &Transaction<'_>, project: &str, v: &ProjectFileView) -> Result<HeadSeen> {
+fn record_head(
+    tx: &Transaction<'_>,
+    project: &str,
+    v: &ProjectFileView,
+    sandbox: bool,
+) -> Result<HeadSeen> {
     let p = crate::projects::get(tx, project)?;
     let (version, deleted, sha) = head_of(v);
     let conflict_of = v.conflict_of.as_ref().map(|c| c.file.as_str().to_owned());
@@ -896,6 +1000,8 @@ fn record_head(tx: &Transaction<'_>, project: &str, v: &ProjectFileView) -> Resu
                 params![r.id, version],
             )?;
         }
+        crate::big_files::note_stored(tx, &r.id, v)?;
+        crate::big_files::settle_presence(tx, &r.id, sandbox)?;
         return Ok(todo_for(get(tx, &r.id)?));
     }
     // The path becomes a file name on this machine: only a path the rules allow.
@@ -931,6 +1037,8 @@ fn record_head(tx: &Transaction<'_>, project: &str, v: &ProjectFileView) -> Resu
             sha
         ],
     )?;
+    crate::big_files::note_stored(tx, v.id.as_str(), v)?;
+    crate::big_files::settle_presence(tx, v.id.as_str(), sandbox)?;
     Ok(todo_for(get(tx, v.id.as_str())?))
 }
 
@@ -1066,6 +1174,8 @@ fn conflict_placed(
                 server_version: Some(1),
             },
         )?;
+        crate::big_files::note_stored(tx, copy.id.as_str(), copy)?;
+        crate::big_files::settle_presence(tx, copy.id.as_str(), false)?;
     }
     // 2. or 3. The original.
     let (head, deleted, head_sha) = head_of(&now.file);
@@ -1082,7 +1192,7 @@ fn conflict_placed(
                 disk_is_what_was_sent: true,
             },
             "answer = NULL, write_id = NULL, write_sha256 = NULL, write_base = NULL,
-             write_executable = NULL, base_version = ?2, base_sha256 = ?3, base_deleted = ?4,
+             write_executable = NULL, write_size = NULL, base_version = ?2, base_sha256 = ?3, base_deleted = ?4,
              head_deleted = CASE WHEN ?2 >= head_version THEN ?4 ELSE head_deleted END,
              head_sha256 = CASE WHEN ?2 >= head_version THEN ?3 ELSE head_sha256 END,
              head_version = max(head_version, ?2),
@@ -1120,7 +1230,7 @@ fn conflict_placed(
                 disk_is_what_was_sent: false,
             },
             "answer = NULL, write_id = NULL, write_sha256 = NULL, write_base = NULL,
-             write_executable = NULL",
+             write_executable = NULL, write_size = NULL",
             "",
             &[],
         )?;
@@ -1150,8 +1260,9 @@ fn reissue_file(tx: &Transaction<'_>, id: &str, new_id: &str) -> Result<FileRow>
         "UPDATE project_files SET base_version = 0, base_sha256 = NULL, base_deleted = 0,
            head_version = 0,
            head_deleted = 0, head_sha256 = NULL, write_id = NULL, write_sha256 = NULL, write_base = NULL,
-           write_executable = NULL, conflict_of = NULL,
+           write_executable = NULL, write_size = NULL, conflict_of = NULL,
            answer = CASE WHEN ?2 IN ('refused','conflict') THEN answer ELSE NULL END,
+           presence = CASE WHEN disk = 'present' THEN presence END,
            sync = ?2 WHERE id = ?1",
         params![new_id, to.as_str()],
     )?;
@@ -1169,9 +1280,10 @@ pub(crate) fn forget_server(tx: &Transaction<'_>, project: &str) -> Result<()> {
         "UPDATE project_files SET base_version = 0, base_sha256 = NULL, base_deleted = 0,
            head_version = 0,
            head_deleted = 0, head_sha256 = NULL, write_id = NULL, write_sha256 = NULL, write_base = NULL,
-           write_executable = NULL, conflict_of = NULL, answer = NULL,
+           write_executable = NULL, write_size = NULL, conflict_of = NULL, answer = NULL,
            sync = CASE WHEN held IS NOT NULL THEN 'held_back'
-                       WHEN disk = 'present' THEN 'pending' ELSE 'synced' END
+                       WHEN disk = 'present' THEN 'pending' ELSE 'synced' END,
+           presence = CASE WHEN disk = 'present' THEN presence END
          WHERE project_id = ?1",
         [project],
     )?;
@@ -1283,8 +1395,18 @@ impl Store {
 
     /// A file the team changed (from `project_changes`): the newest version this machine knows
     /// of moves up, and the answer says what the core does next.
-    pub fn record_head(&mut self, project: &str, view: &ProjectFileView) -> Result<HeadSeen> {
-        self.write(Millis::ZERO, |tx| record_head(tx, project, view))
+    ///
+    /// A file whose newest version is in the bucket gets its presence here: a file on disk is
+    /// `here`, and its newer version is fetched as any file's; one that never was is `coming`
+    /// when this machine fetches it by itself (`rules::project_presence::fetches_by_itself`,
+    /// never in a `sandbox`), else `not_here`, and nothing is put in the folder for it.
+    pub fn record_head(
+        &mut self,
+        project: &str,
+        view: &ProjectFileView,
+        sandbox: bool,
+    ) -> Result<HeadSeen> {
+        self.write(Millis::ZERO, |tx| record_head(tx, project, view, sandbox))
     }
 
     /// The team's `version` is now on disk (`sha256`, `on_disk`), or the file was removed
@@ -1424,7 +1546,7 @@ impl Store {
     /// was the project's full storage, not the file. Each moves only while it is still refused
     /// for that, decided in the statement. Returns how many.
     pub fn rearm_quota_refused(&mut self, project: &str) -> Result<usize> {
-        self.write(Millis::ZERO, |tx| rearm_quota_refused(tx, project))
+        self.write(Millis::ZERO, |tx| rearm_quota_refused(tx, project, false))
     }
 
     /// The project's `quota_full` stop is over (a write was stored, or the person freed space):
@@ -1437,7 +1559,7 @@ impl Store {
                  WHERE id = ?1 AND json_extract(stopped, '$.code') = 'quota_full'",
                 [project],
             )?;
-            rearm_quota_refused(tx, project)
+            rearm_quota_refused(tx, project, false)
         })
     }
 
@@ -1913,7 +2035,9 @@ mod tests {
             assert_eq!(after.head_version, 3, "{path}");
             assert_eq!(after.head_deleted, newer.is_none(), "{path}");
             // The teammate's version is what the fetch does next.
-            let todo = s.record_head(&p, &view(&f.id, path, 3, newer)).unwrap();
+            let todo = s
+                .record_head(&p, &view(&f.id, path, 3, newer), false)
+                .unwrap();
             match newer {
                 Some(_) => assert!(matches!(todo, HeadSeen::Fetch(_)), "{todo:?}"),
                 None => assert!(matches!(todo, HeadSeen::Remove(_)), "{todo:?}"),
@@ -2016,7 +2140,7 @@ mod tests {
             )
             .unwrap();
         let seen = s
-            .record_head("lib", &view("f-1", "a.md", 2, Some("aa")))
+            .record_head("lib", &view("f-1", "a.md", 2, Some("aa")), false)
             .unwrap();
         let HeadSeen::Fetch(row) = seen else {
             panic!("{seen:?}")
@@ -2040,7 +2164,7 @@ mod tests {
         // Edited again, and the team saves a newer version: it replaces the edit.
         s.record_change(&change("lib", "a.md", Some("aa"), Some("cc")), T0)
             .unwrap();
-        s.record_head("lib", &view("f-1", "a.md", 3, Some("dd")))
+        s.record_head("lib", &view("f-1", "a.md", 3, Some("dd")), false)
             .unwrap();
         let newer = s
             .pulled("f-1", 3, Some("dd"), Some(&stat("dd")), None, T0)
@@ -2052,7 +2176,8 @@ mod tests {
             .unwrap();
         assert_eq!(again.base_version, 3);
         // The team deletes it, and the agent makes it again: the delete goes back over it.
-        s.record_head("lib", &view("f-1", "a.md", 4, None)).unwrap();
+        s.record_head("lib", &view("f-1", "a.md", 4, None), false)
+            .unwrap();
         let gone = s.pulled("f-1", 4, None, None, None, T0).unwrap();
         assert!(gone.base_deleted);
         let made = s
@@ -2072,12 +2197,12 @@ mod tests {
             .record_change(&change(&p, "a.md", None, Some("aa")), T0)
             .unwrap();
         let seen = s
-            .record_head(&p, &view("f-team", "a.md", 1, Some("bb")))
+            .record_head(&p, &view("f-team", "a.md", 1, Some("bb")), false)
             .unwrap();
         assert!(matches!(seen, HeadSeen::PathTaken(ref r) if r.id == mine.id));
         s.move_aside(&mine.id, "a (mine).md").unwrap();
         let seen = s
-            .record_head(&p, &view("f-team", "a.md", 1, Some("bb")))
+            .record_head(&p, &view("f-team", "a.md", 1, Some("bb")), false)
             .unwrap();
         assert!(matches!(seen, HeadSeen::Fetch(_)), "{seen:?}");
     }
@@ -2099,7 +2224,7 @@ mod tests {
         .enumerate()
         {
             let seen = s
-                .record_head(&p, &view(&format!("f-{n}"), path, 1, Some("aa")))
+                .record_head(&p, &view(&format!("f-{n}"), path, 1, Some("aa")), false)
                 .unwrap();
             assert!(matches!(seen, HeadSeen::BadPath), "{path}: {seen:?}");
         }
@@ -2113,7 +2238,7 @@ mod tests {
         let p = team_project(&mut s);
         for (path, version) in [("clean.md", 1), ("deleted.md", 1)] {
             let id = format!("f-{path}");
-            s.record_head(&p, &view(&id, path, version, Some("aa")))
+            s.record_head(&p, &view(&id, path, version, Some("aa")), false)
                 .unwrap();
             s.pulled(&id, version, Some("aa"), Some(&stat("aa")), None, T0)
                 .unwrap();
@@ -2158,7 +2283,7 @@ mod tests {
     fn a_delete_that_meets_a_newer_edit_is_dropped_and_the_file_is_fetched() {
         let mut s = store();
         let p = team_project(&mut s);
-        s.record_head(&p, &view("f-1", "a.md", 1, Some("aa")))
+        s.record_head(&p, &view("f-1", "a.md", 1, Some("aa")), false)
             .unwrap();
         s.pulled("f-1", 1, Some("aa"), Some(&stat("aa")), None, T0)
             .unwrap();
@@ -2180,7 +2305,7 @@ mod tests {
         assert!(!r.head_deleted);
         assert_eq!(r.word, FileWord::Incoming);
         // The next pass fetches the team's version, as for any newer head.
-        let seen = s.record_head(&p, &team).unwrap();
+        let seen = s.record_head(&p, &team, false).unwrap();
         assert!(matches!(seen, HeadSeen::Fetch(_)), "{seen:?}");
         let back = s
             .pulled("f-1", 2, Some("bb"), Some(&stat("bb")), None, T0)
@@ -2220,12 +2345,12 @@ mod tests {
     fn the_head_keeps_its_sha256_so_a_cut_fetch_is_finished_here() {
         let mut s = store();
         let p = team_project(&mut s);
-        s.record_head(&p, &view("f-1", "a.md", 1, Some("aa")))
+        s.record_head(&p, &view("f-1", "a.md", 1, Some("aa")), false)
             .unwrap();
         s.pulled("f-1", 1, Some("aa"), Some(&stat("aa")), None, T0)
             .unwrap();
         let seen = s
-            .record_head(&p, &view("f-1", "a.md", 2, Some("bb")))
+            .record_head(&p, &view("f-1", "a.md", 2, Some("bb")), false)
             .unwrap();
         let HeadSeen::Fetch(row) = seen else {
             panic!("{seen:?}")
@@ -2240,7 +2365,8 @@ mod tests {
         s.pulled("f-1", 2, Some("bb"), Some(&stat("bb")), None, T0)
             .unwrap();
         // A delete has no SHA-256.
-        s.record_head(&p, &view("f-1", "a.md", 3, None)).unwrap();
+        s.record_head(&p, &view("f-1", "a.md", 3, None), false)
+            .unwrap();
         let f = s.file("f-1").unwrap();
         assert!(f.head_deleted);
         assert_eq!(f.head_sha256, None);
@@ -2250,20 +2376,20 @@ mod tests {
     fn a_file_restored_after_its_delete_was_pulled_comes_back() {
         let mut s = store();
         let p = team_project(&mut s);
-        s.record_head(&p, &view("f-1", "notes/old.md", 1, Some("aa")))
+        s.record_head(&p, &view("f-1", "notes/old.md", 1, Some("aa")), false)
             .unwrap();
         s.pulled("f-1", 1, Some("aa"), Some(&stat("aa")), None, T0)
             .unwrap();
         // Deleted in the browser: this machine removes it.
         let seen = s
-            .record_head(&p, &view("f-1", "notes/old.md", 2, None))
+            .record_head(&p, &view("f-1", "notes/old.md", 2, None), false)
             .unwrap();
         assert!(matches!(seen, HeadSeen::Remove(_)), "{seen:?}");
         let gone = s.pulled("f-1", 2, None, None, None, T0).unwrap();
         assert_eq!((gone.sync, gone.on_disk), (FileSync::Synced, false));
         // Restored: version 3 has content again.
         let seen = s
-            .record_head(&p, &view("f-1", "notes/old.md", 3, Some("aa")))
+            .record_head(&p, &view("f-1", "notes/old.md", 3, Some("aa")), false)
             .unwrap();
         let HeadSeen::Fetch(row) = seen else {
             panic!("{seen:?}")
@@ -2325,7 +2451,7 @@ mod tests {
     fn a_copy_kept_as_a_file_of_its_own_loses_its_link_with_no_new_version() {
         let mut s = store();
         let p = team_project(&mut s);
-        s.record_head(&p, &view("f-1", "a.md", 1, Some("aa")))
+        s.record_head(&p, &view("f-1", "a.md", 1, Some("aa")), false)
             .unwrap();
         let mut copy = view("f-copy", "a (conflict).md", 1, Some("bb"));
         copy.conflict_of = Some(api::project::ConflictOf {
@@ -2333,7 +2459,7 @@ mod tests {
             path: "a.md".into(),
             base_version: 1,
         });
-        s.record_head(&p, &copy).unwrap();
+        s.record_head(&p, &copy, false).unwrap();
         s.pulled("f-copy", 1, Some("bb"), Some(&stat("bb")), None, T0)
             .unwrap();
         assert_eq!(
@@ -2344,14 +2470,14 @@ mod tests {
         let mut kept = copy.clone();
         kept.conflict_of = None;
         kept.version = 0;
-        s.record_head(&p, &kept).unwrap();
+        s.record_head(&p, &kept, false).unwrap();
         assert_eq!(
             s.file("f-copy").unwrap().conflict_of.as_deref(),
             Some("f-1")
         );
         // Kept: the same version, no link.
         kept.version = 1;
-        let seen = s.record_head(&p, &kept).unwrap();
+        let seen = s.record_head(&p, &kept, false).unwrap();
         assert!(matches!(seen, HeadSeen::Current(_)), "{seen:?}");
         let f = s.file("f-copy").unwrap();
         assert_eq!(
@@ -2426,7 +2552,7 @@ mod tests {
             Some("bb"),
         );
         assert!(matches!(
-            s.record_head(&p, &theirs).unwrap(),
+            s.record_head(&p, &theirs, false).unwrap(),
             HeadSeen::Fetch(_)
         ));
         s.pulled(
@@ -2457,7 +2583,7 @@ mod tests {
         );
         // Or the team's board shows the session on the item.
         let board_plan = view("f-c", "personal/plans/2026-12-15-c.md", 1, Some("cc"));
-        s.record_head(&p, &board_plan).unwrap();
+        s.record_head(&p, &board_plan, false).unwrap();
         s.pulled(
             "f-c",
             1,
@@ -2516,7 +2642,7 @@ mod tests {
         let item = s.add_issue(&r.id, 42, "Add CSV export", T0).unwrap();
         // Pulled from the team, made by a session this machine never heard of.
         let path = "personal/plans/2026-12-13-42-add-csv-export.md";
-        s.record_head(&p, &view("f-a", path, 1, Some("aa")))
+        s.record_head(&p, &view("f-a", path, 1, Some("aa")), false)
             .unwrap();
         s.pulled(
             "f-a",

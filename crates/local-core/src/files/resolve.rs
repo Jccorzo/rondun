@@ -235,13 +235,13 @@ fn settle(
     let shown = match answer.request() {
         // The copy is a file of its own: the server's view no longer links it.
         CopyRequest::Resolve(ResolveAction::KeepBoth) => {
-            s.record_head(&p.id, view)?;
+            s.record_head(&p.id, view, false)?;
             asked.copy.id.clone()
         }
         // The file's new version has the copy's content, which this machine has; the copy is
         // deleted on the team, one version after the one here.
         CopyRequest::Resolve(ResolveAction::UseCopy) => {
-            if let HeadSeen::Fetch(o) = s.record_head(&p.id, view)?
+            if let HeadSeen::Fetch(o) = s.record_head(&p.id, view, false)?
                 && let Some(sha) = view.sha256.as_deref()
                 && asked.copy.base_sha256.as_deref() == Some(sha)
                 && let Ok(bytes) = blobs.get(sha)
@@ -254,7 +254,7 @@ fn settle(
         }
         // The copy is deleted; the file stays as it is.
         CopyRequest::DeleteCopy => {
-            if let HeadSeen::Remove(c) = s.record_head(&p.id, view)? {
+            if let HeadSeen::Remove(c) = s.record_head(&p.id, view, false)? {
                 remove(s, &folder, &c, view.version, now)?;
             }
             asked

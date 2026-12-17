@@ -154,6 +154,7 @@ fn options() -> PassOptions {
 fn sandbox() -> PassOptions {
     PassOptions {
         record_deletes: false,
+        sandbox: true,
         ..options()
     }
 }
@@ -724,7 +725,7 @@ async fn a_fetch_cut_short_after_the_file_was_replaced_finishes_without_a_confli
         panic!("changes");
     };
     for v in &answer.view.files {
-        m.store.record_head(&m.project, v).unwrap();
+        m.store.record_head(&m.project, v, false).unwrap();
     }
     m.put("a.md", b"bob's");
     let r = m.pass().await;
