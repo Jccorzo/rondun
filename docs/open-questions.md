@@ -1507,3 +1507,22 @@ CW14. **Open: what a move "from now on" counts as past.** An open session with n
     session stays private even if it wakes up later. Rows that reach the server late, through
     the old team's path, are stamped when they arrive closed
     (`rules::moves::stamped_on_late_arrival`), including ones made offline after the move.
+CW15. **Decided (client): a join or a move into a team whose cloud ended is refused before it is
+    kept, and says so.** The command does what the app's one list does (CW10): `rondun move
+    <team>`, `rondun join <team> --all` and `rondun join <team>` from the own workspace refuse it
+    at once and keep nothing, so nothing is sent later. The words are
+    `rules::moves::NOT_MOVED_CLOUD_ENDED` ("The cloud trial ended for Acme. It was not moved; try
+    again when the cloud is on."), through `move_check_here` and `may_join_here`;
+    `people::CLOUD_ENDED_TEAM` ("Work is kept on this machine and sent when the cloud is on
+    again") stays for what is kept and waits: outbox rows, and a move the server answers
+    `cloud_ended` after it was kept (CW8). A join of a repository from this machine with
+    `rondun join <team>`, and "Work on it in <team>", are kept and wait like other rows.
+CW16. **Decided (client): `rondun join <team>` uses the team's copy; `rondun move` points to it.**
+    In a repository whose kept team copy (`repositories.team_copy`, from a move refused because
+    the team has it, or a new repository's card) is of that team, `rondun join <team>` takes the
+    same store write as the app's "Work on it in <team>" (`Store::answer_team_copy`) and prints
+    `rules::moves::using_team_copy_line`. `rondun move <team>` stays a move of the whole project
+    and is refused again; after any refusal that carries the team's copy, the command prints
+    `rules::moves::team_copy_command_line` ("To work on Acme's copy, run this in shop: rondun
+    join Acme"). `rondun leave` and the app's Leave both go through `Store::leave`, which
+    refuses while a move waits (`rules::repository::may_leave`).
