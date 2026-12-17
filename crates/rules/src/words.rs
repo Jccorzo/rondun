@@ -90,7 +90,7 @@ pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
 /// `contract/schema.json`), in a fixed order. Lists of words a template uses are in
 /// [`calendar_words`].
 pub fn templates() -> Vec<Template> {
-    use crate::{attention, moves, people, stop};
+    use crate::{attention, moves, people, settings, stop};
     vec![
         Template {
             name: "limit_has_reset",
@@ -156,6 +156,26 @@ pub fn templates() -> Vec<Template> {
             name: "moving_to",
             text: moves::MOVING_TO,
             doc: "moves::moving_line, while a move waits for the server",
+        },
+        Template {
+            name: "move_to_a_team",
+            text: moves::MOVE_TO_A_TEAM,
+            doc: "moves::MOVE_TO_A_TEAM, the button that opens the list of repositories that can move to a team, and the list's title",
+        },
+        Template {
+            name: "move_to",
+            text: moves::MOVE_TO,
+            doc: "moves::move_to_label, the list's button once a team is chosen; {team} is its name",
+        },
+        Template {
+            name: "history_question",
+            text: moves::HISTORY_QUESTION,
+            doc: "moves::HISTORY_QUESTION, before the labels of move_history",
+        },
+        Template {
+            name: "new_repositories_heading",
+            text: settings::NEW_REPOSITORIES_HEADING,
+            doc: "settings::NEW_REPOSITORIES_HEADING, before the labels of new_repositories",
         },
         Template {
             name: "team_copy_question",

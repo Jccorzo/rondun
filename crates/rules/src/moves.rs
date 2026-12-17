@@ -168,6 +168,22 @@ pub fn moving_line(team: &str) -> String {
 /// The text of [`moving_line`].
 pub const MOVING_TO: &str = "Moving to {team}";
 
+/// The button that opens the list of repositories that can move to a team, and that list's
+/// title.
+pub const MOVE_TO_A_TEAM: &str = "Move to a team";
+
+/// The list's button once a team is chosen: "Move to Acme".
+pub fn move_to_label(team: &str) -> String {
+    crate::words::fill(MOVE_TO, &[("team", team)])
+}
+
+/// The text of [`move_to_label`].
+pub const MOVE_TO: &str = "Move to {team}";
+
+/// The words before the two labels of [`MoveHistory`], where the person chooses what teammates
+/// see of the past.
+pub const HISTORY_QUESTION: &str = "Teammates see";
+
 // ---- What stays the person's own after a move "from now on" ----
 
 closed_list! {
@@ -518,6 +534,9 @@ mod tests {
         assert_eq!(ended.0, Code::CloudEnded);
         assert!(ended.1.contains("for Acme"), "{}", ended.1);
         assert_eq!(moving_line("Acme"), "Moving to Acme");
+        assert_eq!(move_to_label("Acme"), "Move to Acme");
+        assert_eq!(MOVE_TO_A_TEAM, "Move to a team");
+        assert_eq!(HISTORY_QUESTION, "Teammates see");
         assert_eq!(MoveHistory::default(), MoveHistory::FromNow);
         assert_eq!(MoveHistory::FromNow.label(), "Only from now on");
         assert_eq!(MoveHistory::All.label(), "Past sessions too");

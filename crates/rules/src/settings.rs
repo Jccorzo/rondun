@@ -75,6 +75,9 @@ closed_list! {
     }
 }
 
+/// The heading before the two labels of [`NewRepositories`], at first run and in the settings.
+pub const NEW_REPOSITORIES_HEADING: &str = "New repositories";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +91,7 @@ mod tests {
         assert_eq!(PilotPhase::default(), PilotPhase::None);
         assert_eq!(NewRepositories::default(), NewRepositories::Cloud);
         assert_eq!(NewRepositories::Machine.label(), "This machine only");
+        assert_eq!(NEW_REPOSITORIES_HEADING, "New repositories");
         assert!(!PilotPhase::Baseline.offers_continue());
         assert!(PilotPhase::None.offers_continue() && PilotPhase::Continue.offers_continue());
         for &agent in Agent::ALL {

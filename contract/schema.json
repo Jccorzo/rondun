@@ -15630,6 +15630,26 @@
       "text": "Moving to {team}"
     },
     {
+      "doc": "moves::MOVE_TO_A_TEAM, the button that opens the list of repositories that can move to a team, and the list's title",
+      "name": "move_to_a_team",
+      "text": "Move to a team"
+    },
+    {
+      "doc": "moves::move_to_label, the list's button once a team is chosen; {team} is its name",
+      "name": "move_to",
+      "text": "Move to {team}"
+    },
+    {
+      "doc": "moves::HISTORY_QUESTION, before the labels of move_history",
+      "name": "history_question",
+      "text": "Teammates see"
+    },
+    {
+      "doc": "settings::NEW_REPOSITORIES_HEADING, before the labels of new_repositories",
+      "name": "new_repositories_heading",
+      "text": "New repositories"
+    },
+    {
       "doc": "attention::team_copy_question, the question of the card team_has_it",
       "name": "team_copy_question",
       "text": "Work on it in {team}?"
