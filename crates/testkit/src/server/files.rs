@@ -892,10 +892,14 @@ pub(super) fn route(
             .map(|(id, _)| id.clone())
             .collect();
         let projects = ids.iter().map(|id| w.project_view(id)).collect();
-        return Some(one(200, Projects {
+        return Some(one(
+            200,
+            Projects {
                 projects,
                 team: None,
-            }, now));
+            },
+            now,
+        ));
     }
     let project = ProjectId::new(p("project"));
     if name == "project" {
