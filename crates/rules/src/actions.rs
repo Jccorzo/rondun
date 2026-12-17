@@ -586,7 +586,7 @@ pub fn invitation_actions(inv: &InvitationFacts, actor: &Actor) -> Vec<Allowed> 
 }
 
 /// `resend_invitation` within its 10 minutes; screens count down to `resend_after`.
-const RESEND_SOON: &str = "It was sent less than 10 minutes ago.";
+pub const RESEND_SOON: &str = "It was sent less than 10 minutes ago.";
 
 /// The facts the invitation page reads, under the team's lock when it accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
