@@ -1395,3 +1395,69 @@ async fn a_plan_pulled_or_scanned_is_known_by_the_item_it_names() {
     );
     assert_eq!(m.store.plans_to_read(&m.project.clone()).unwrap(), vec![]);
 }
+
+/// A project stopped `quota_full` still sends its deletes, at once and before any write: a
+/// delete needs no room, and the server takes it. Its writes wait for the hourly try, and an
+/// accepted delete doesn't end the stop.
+#[tokio::test]
+async fn a_project_stopped_full_still_sends_its_deletes_and_its_writes_wait() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("frames/1.png", b"frame one");
+    m.put("frames/2.png", b"frame two");
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.stopped.clone()), (2, None), "{r:?}");
+    let quota_full = |m: &mut Machine| {
+        m.store
+            .project(&m.project)
+            .unwrap()
+            .stopped
+            .and_then(|s| s.get("code").and_then(|c| c.as_str()).map(str::to_owned))
+    };
+
+    // The project fills up: the next write is refused and sending stops.
+    fake.fill_project(&project, rules::project_file::MAX_PROJECT_BYTES);
+    m.put("notes.md", b"a note");
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    assert_eq!(quota_full(&mut m).as_deref(), Some("quota_full"));
+    assert!(on_server(&fake, &project, "notes.md").is_none());
+    // The first try after the stop: refused again. The next try is an hour away.
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    assert_eq!(quota_full(&mut m).as_deref(), Some("quota_full"));
+
+    // Within the hour: another write, and the person removes a frame. The delete goes; the
+    // writes wait.
+    m.put("more.md", b"more");
+    m.remove("frames/1.png");
+    let r = m.pass().await;
+    assert_eq!(
+        on_server(&fake, &project, "frames/1.png").unwrap().state,
+        rules::project_file::FileState::Deleted,
+        "the delete is sent while the project is stopped: {r:?}"
+    );
+    assert_eq!(r.sent, 1, "{r:?}");
+    assert_eq!(r.left, 1, "the new write waits: {r:?}");
+    assert!(on_server(&fake, &project, "more.md").is_none());
+    assert_eq!(
+        quota_full(&mut m).as_deref(),
+        Some("quota_full"),
+        "an accepted delete doesn't end the stop"
+    );
+    assert_eq!(m.row("frames/1.png").sync, FileSync::Synced);
+
+    // Space is freed on the server meanwhile, and another frame is removed: the delete goes
+    // at once again; the write still waits for the hour.
+    fake.fill_project(&project, 0);
+    m.remove("frames/2.png");
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.left), (1, 1), "{r:?}");
+    assert_eq!(
+        on_server(&fake, &project, "frames/2.png").unwrap().state,
+        rules::project_file::FileState::Deleted
+    );
+    assert!(on_server(&fake, &project, "more.md").is_none());
+    assert_eq!(quota_full(&mut m).as_deref(), Some("quota_full"));
+}
