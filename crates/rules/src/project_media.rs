@@ -190,7 +190,10 @@ fn iso_media(b: &[u8]) -> Sniffed {
     let compatible: Vec<&[u8]> = b
         .get(16..brands_end)
         .unwrap_or_default()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| c.as_slice())
         .collect();
     let has = |brand: &[u8]| major == brand || compatible.contains(&brand);
     match major {
@@ -775,7 +778,7 @@ mod tests {
         let mut text = vec![b'x'; SNIFF_BYTES];
         text.push(0);
         assert_eq!(sniff(&text).kind, FileKind::Text);
-        assert!(SNIFF_BYTES >= 262, "tar needs 262 bytes");
+        const { assert!(SNIFF_BYTES >= 262, "tar needs 262 bytes") };
     }
 
     #[test]

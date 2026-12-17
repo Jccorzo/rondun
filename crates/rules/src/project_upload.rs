@@ -407,7 +407,7 @@ mod tests {
         assert_eq!(MAX_PIECES, 10_000);
         assert_eq!(LINK_LIFE, Millis(900_000));
         assert_eq!(ABANDON_AFTER, Millis(86_400_000));
-        assert!(PIECE_BYTES >= BUCKET_PIECE_MIN_BYTES);
+        const { assert!(PIECE_BYTES >= BUCKET_PIECE_MIN_BYTES) };
         // The top size fits in far fewer pieces than the bucket allows.
         assert_eq!(
             sending(TOP_FILE_BYTES as u64),
