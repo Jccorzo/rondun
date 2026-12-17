@@ -257,17 +257,21 @@ impl Store {
     }
 
     /// The previews of a file's version `version` moved on the server (this machine sent them,
-    /// or said they couldn't be made): kept while it is still the newest.
+    /// or said they couldn't be made), with the facts it now keeps: kept while it is still the
+    /// newest. Facts left out stay as they were.
     pub fn set_head_preview(
         &mut self,
         id: &str,
         version: i64,
         state: rules::project_media::PreviewState,
+        facts: Option<&api::project_media::FileFacts>,
     ) -> Result<()> {
+        let facts = facts.map(serde_json::to_string).transpose()?;
         self.write(Millis::ZERO, |tx| {
             tx.execute(
-                "UPDATE project_files SET head_preview = ?3 WHERE id = ?1 AND head_version = ?2",
-                params![id, version, state.as_str()],
+                "UPDATE project_files SET head_preview = ?3, head_facts = COALESCE(?4, head_facts)
+                 WHERE id = ?1 AND head_version = ?2",
+                params![id, version, state.as_str(), facts],
             )?;
             Ok(())
         })
