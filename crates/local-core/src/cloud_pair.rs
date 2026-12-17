@@ -437,6 +437,7 @@ pub fn session_change(
             event: Word(event),
             reason: reason.map(Word),
             title,
+            limit_resets_at: None,
         },
     }
 }

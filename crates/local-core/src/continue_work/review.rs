@@ -169,6 +169,7 @@ mod tests {
             at: now.0,
             seq: 1,
             paths: vec!["login.txt".into()],
+            tool_digests: Vec::new(),
             title: Some("Fix the login page".into()),
             repeat_key: None,
             ran_shell: false,

@@ -783,6 +783,7 @@ fn a_sessions_changed_files_carry_the_line_counts_of_its_checkpoint() {
         at: T0.0 + 10,
         seq: 2,
         paths: vec!["src/login.rs".into(), "docs/a note.md".into()],
+        tool_digests: Vec::new(),
         title: None,
         repeat_key: None,
         ran_shell: false,
