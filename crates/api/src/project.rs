@@ -2,11 +2,15 @@
 //! routes, of the local core's socket routes, and of the four MCP tools, in one file.
 //!
 //! A file's content travels as base64 text (standard alphabet, with padding) in a JSON field; a
-//! file is at most 1 MiB. Answers carry words as [`OpenWord`]; requests as [`Word`]. Every state
+//! file sent this way is at most 1 MiB; a bigger one goes to the bucket
+//! ([`crate::project_media`]). Answers carry words as [`OpenWord`]; requests as [`Word`]. Every state
 //! and word comes from `rules::project` and `rules::project_file`.
 
 use crate::common::*;
 use crate::error::{ErrorBody, ErrorDetail};
+use crate::project_media::{
+    BucketUse, EntryStored, LocalStoredView, NotText, StoredView, TeamFilesUse,
+};
 use crate::views::{ActionView, RepositoryRef};
 use crate::word::{OpenWord, Word};
 use rules::actions::Surface;
@@ -47,6 +51,9 @@ pub struct ProjectView {
     pub open_conflicts: i64,
     pub created_at: Time,
     pub actions: Vec<ActionView>,
+    /// Its bytes in the bucket and the team's. `None` from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<BucketUse>,
 }
 
 /// Who made a version.
@@ -97,6 +104,10 @@ pub struct ProjectFileView {
     /// When a deleted file stops being restorable.
     pub restorable_until: Option<Time>,
     pub actions: Vec<ActionView>,
+    /// Where the newest version's bytes are and what they are. `None` for a delete, and from an
+    /// older server: then the bytes are in the database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<StoredView>,
 }
 
 /// One version of a file.
@@ -113,6 +124,10 @@ pub struct ProjectFileVersionView {
     pub at: Time,
     pub by: FileAuthor,
     pub actions: Vec<ActionView>,
+    /// Where this version's bytes are and what they are. `None` for a delete, and from an older
+    /// server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<StoredView>,
 }
 
 /// A read-only view, for one repository's agents, of a folder or file of another project.
@@ -257,6 +272,9 @@ pub struct ProjectFileShare {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Projects {
     pub projects: Vec<ProjectView>,
+    /// The team's room for project files. `None` from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamFilesUse>,
 }
 
 /// A repository's project and its shortcuts.
@@ -300,7 +318,9 @@ pub struct ProjectFiles {
     pub more: bool,
 }
 
-/// `GET …/files/{file}?version=`: the content of one version.
+/// `GET …/files/{file}?version=`: the content of one version. A version kept in the bucket
+/// (over 1 MiB, `StoredView::place`) has no content here: `wrong_state`; its bytes are read
+/// through `project_file_link`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectFileContent {
     pub file: ProjectFileView,
@@ -378,6 +398,9 @@ pub struct FileCounts {
     pub conflicts: i64,
     pub refused: i64,
     pub incoming: i64,
+    /// Files in the bucket whose bytes are not on this machine.
+    #[serde(default)]
+    pub not_here: i64,
 }
 
 /// For a folder at `many_missing`: how many files are gone, and up to 20 of their paths.
@@ -477,6 +500,10 @@ pub struct LocalFileView {
     /// For an open conflict copy: its file, who made it, and the answers a person may give.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<LocalCopyView>,
+    /// What the file is and, for a file in the bucket, whether its bytes are on this machine.
+    /// `None` from an older core, and for a file not sent yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<LocalStoredView>,
 }
 
 /// An open conflict copy, as this machine sees it: the file it was meant for, whether this
@@ -673,8 +700,12 @@ pub struct FileEntry {
     pub read_only: bool,
     /// Set for a conflict copy: the path it was meant for.
     pub conflict_of: Option<String>,
-    /// The SHA-256 of the content on this machine: pass it as `seen` to write.
+    /// The SHA-256 of the content on this machine: pass it as `seen` to write. For a file
+    /// whose bytes are not on this machine, the SHA-256 of its newest version.
     pub seen: String,
+    /// What the file is, and whether its bytes are on this machine. `None` from an older core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<EntryStored>,
 }
 
 /// What `sync_files_list` answers.
@@ -707,7 +738,11 @@ pub struct FileReadInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FileRead {
     pub file: FileEntry,
+    /// Empty when `not_text` is set.
     pub text: String,
+    /// For a file that isn't text: what it is, in place of its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_text: Option<NotText>,
 }
 
 /// `sync_file_write`.

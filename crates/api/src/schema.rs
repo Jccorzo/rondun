@@ -9,6 +9,7 @@ use crate::feed::{FeedAnswer, FeedEvent};
 use crate::local::*;
 use crate::mcp::*;
 use crate::project::*;
+use crate::project_media::*;
 use crate::requests::*;
 use crate::socket::{Hello, HelloAnswer, SocketMessage, SocketRequest};
 use crate::views::*;
@@ -199,6 +200,25 @@ pub fn document() -> Value {
         FileHistory,
         FilesSearchInput,
         FilesSearch,
+        ProjectFileUploadBegin,
+        ProjectFileUploadCommit,
+        One<ProjectFileUpload>,
+        One<ProjectFileLink>,
+        ProjectFilePreviewsBegin,
+        ProjectFilePreviewsCommit,
+        One<ProjectFilePreviews>,
+        One<ProjectFileVersionView>,
+        LocalFilePut,
+        One<LocalTransfers>,
+        One<LocalFilesSettings>,
+        LocalFilesSettingsChange,
+        FileLookInput,
+        FileLook,
+        FileGetInput,
+        FileGot,
+        RemoteFileLookInput,
+        RemoteFileLook,
+        RemoteFileLinkInput,
         ConnectorGrantsAnswer,
         One<ConnectorGrantView>,
         PlacesInput,

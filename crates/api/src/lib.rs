@@ -16,6 +16,7 @@ pub mod feed;
 pub mod local;
 pub mod mcp;
 pub mod project;
+pub mod project_media;
 pub mod requests;
 pub mod routes;
 pub mod schema;
