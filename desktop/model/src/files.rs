@@ -246,6 +246,8 @@ pub enum FilesViewMode {
     Tree,
     Attention,
     Recent,
+    /// The deleted files the team server keeps (a team project).
+    Deleted,
 }
 
 /// Everything Files shows, as the core sent it, and the state of its buttons.
@@ -269,6 +271,8 @@ pub struct Files {
     pub collapsed_dirs: BTreeSet<String>,
     /// File path search query inside the opened project.
     pub search: String,
+    /// Freeing the opened project's space: ticked files, deleted files, old versions.
+    pub space: crate::free_space::Space,
 }
 
 /// The kinds of things Files puts on top, in the order they show.
@@ -858,6 +862,8 @@ impl Files {
             open: self.history.as_ref().is_some_and(|h| h.file == f.id),
             plan_of: f.plan_of.as_ref().map(|s| s.as_str().to_owned()),
             needs_attention,
+            selectable: crate::free_space::deletable(f),
+            selected: self.space.selected.contains(&f.id),
         }
     }
 
@@ -1013,7 +1019,18 @@ impl Files {
             )),
             _ => None,
         };
+        let open_file = self
+            .history
+            .as_ref()
+            .filter(|h| &h.project == id)
+            .map(|h| &h.file);
+        let space = self
+            .space
+            .props(v.team.is_some(), files, open_file, enabled, |t| {
+                when((*t).into(), now, offset)
+            });
         Some(OpenProjectProps {
+            space,
             project: self.project_row(v, enabled, writing, reading, active_sessions, web_origin),
             tab: self.tab,
             sessions,
@@ -1346,6 +1363,9 @@ pub struct FileRowProps {
     pub plan_of: Option<String>,
     /// True if conflict, held back, refused, pending, or incoming.
     pub needs_attention: bool,
+    /// It may be ticked to delete (on disk, not read only), and whether it is.
+    pub selectable: bool,
+    pub selected: bool,
 }
 
 /// One row of the deterministic collapsible folder tree inside an opened project.
@@ -1359,6 +1379,8 @@ pub struct FileTreeRowProps {
     pub file_count: u32,
     pub attention_count: u32,
     pub is_personal: bool,
+    /// A folder with files that may be deleted: "Delete folder".
+    pub deletable: bool,
     pub file: Option<FileRowProps>,
 }
 
@@ -1369,6 +1391,10 @@ struct TreeNode {
 }
 
 impl TreeNode {
+    fn any_selectable(&self) -> bool {
+        self.files.iter().any(|f| f.selectable) || self.dirs.values().any(TreeNode::any_selectable)
+    }
+
     fn counts(&self) -> (u32, u32) {
         let mut total = self.files.len() as u32;
         let mut attn = self.files.iter().filter(|f| f.needs_attention).count() as u32;
@@ -1412,6 +1438,7 @@ impl TreeNode {
                 file_count,
                 attention_count,
                 is_personal,
+                deletable: child.any_selectable(),
                 file: None,
             });
             if expanded {
@@ -1438,6 +1465,7 @@ impl TreeNode {
                 file_count: 1,
                 attention_count,
                 is_personal,
+                deletable: false,
                 file: Some(f),
             });
         }
@@ -1606,6 +1634,8 @@ pub struct OpenProjectProps {
     pub history: Option<HistoryProps>,
     pub look: LookProps,
     pub empty: Option<String>,
+    /// Deleting files, and freeing the team server's space.
+    pub space: crate::free_space::SpaceProps,
 }
 
 /// Files / Projects.
@@ -1757,6 +1787,8 @@ mod tests {
             open: false,
             plan_of: None,
             needs_attention,
+            selectable: true,
+            selected: false,
         }
     }
 

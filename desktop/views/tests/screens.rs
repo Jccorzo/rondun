@@ -872,6 +872,45 @@ fn files_sharing() {
     );
 }
 
+fn files_deleted() {
+    check(
+        "files-deleted",
+        scenes::files_deleted(),
+        &[
+            "Deleted",
+            "design/old-logo.png",
+            "notes/draft.md",
+            "Delete design/old-logo.png permanently",
+            "Delete notes/draft.md permanently",
+            "Empty deleted files",
+            "Delete design/old-logo.png permanently? It can't be restored after this.",
+        ],
+    );
+}
+
+fn files_selected() {
+    check(
+        "files-selected",
+        scenes::files_selected(),
+        &[
+            "Delete selected (2)",
+            "Clear selection",
+            "Delete folder notes",
+            "Delete folder design",
+            "Untick notes/rollout.md",
+            "Tick scripts/deploy.sh",
+        ],
+    );
+}
+
+fn files_versions() {
+    check(
+        "files-versions",
+        scenes::files_versions(),
+        &["Delete old versions"],
+    );
+}
+
 fn files_history() {
     check(
         "files-history",
@@ -1276,7 +1315,10 @@ const TESTS: &[(&str, fn())] = &[
     ("files_share_offer", files_share_offer),
     ("files_sharing", files_sharing),
     ("files_share_refused", files_share_refused),
+    ("files_deleted", files_deleted),
+    ("files_selected", files_selected),
     ("files_history", files_history),
+    ("files_versions", files_versions),
     ("files_fullscreen", files_fullscreen),
     (
         "files_double_click_opens_fullscreen",

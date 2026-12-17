@@ -163,6 +163,12 @@ pub enum Target {
     ProjectAct(ProjectId, Button),
     /// Restoring a version of a file.
     Restore(ProjectFileId),
+    /// A team project's deleted files, from the team server through the core.
+    DeletedFiles(ProjectId),
+    /// The open file as the team server has it, with its versions.
+    ServerVersions(ProjectFileId),
+    /// Deleting files, or freeing the team server's space, in a project.
+    FreeSpace(ProjectId),
     /// Per-session plan progress and live project usage.
     SessionsSummary,
     Plans,
@@ -647,6 +653,19 @@ pub enum Msg {
     /// Switch Option C Project sub-tab (`Docs` | `Sessions` | `Repositories`).
     SetProjectTab(crate::files::ProjectTab),
     SetPlansOrder(crate::plans::PlansOrder),
+    /// Ticks or unticks a file to delete.
+    ToggleFileSelected(ProjectFileId),
+    ClearFileSelection,
+    /// "Delete selected (n)", "Delete folder", "Delete permanently", "Empty deleted files",
+    /// "Delete old versions": each asks first.
+    AskDeleteSelected,
+    AskDeleteFolder(String),
+    AskPurgeFile(ProjectFileId),
+    AskEmptyDeleted,
+    AskPurgeVersions,
+    /// The yes, or "Cancel", to what was asked.
+    ConfirmFreeSpace,
+    CancelFreeSpace,
     /// Project file tree & search & file creation.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
@@ -1221,14 +1240,31 @@ impl AppModel {
         values: &[&str],
         body: Option<serde_json::Value>,
     ) -> u64 {
+        self.ask_query(out, target, route, values, "", body)
+    }
+
+    /// [`Self::ask`] with a query (`deleted=true`), already encoded; `""` for none.
+    pub(crate) fn ask_query(
+        &mut self,
+        out: &mut Vec<Out>,
+        target: Target,
+        route: &str,
+        values: &[&str],
+        query: &str,
+        body: Option<serde_json::Value>,
+    ) -> u64 {
         let id = self.next_generation;
         self.next_generation += 1;
         let r = routes::route(route).expect("a route of the contract");
         self.pending.insert(id, target);
+        let mut path = routes::fill(r.path, values);
+        if !query.is_empty() {
+            path = format!("{path}?{query}");
+        }
         let ask = Ask {
             id,
             method: r.method,
-            path: routes::fill(r.path, values),
+            path,
             body,
         };
         if !self.connection.may_write() {
@@ -1327,6 +1363,8 @@ impl AppModel {
         if let Some(h) = self.files.history.as_mut() {
             h.versions = std::mem::take(&mut h.versions).request(g, now);
         }
+        // What "Delete old versions" stands on: the team server's newest version.
+        self.read_server_versions(out, now);
         g
     }
 
@@ -1350,6 +1388,125 @@ impl AppModel {
             h.content = std::mem::take(&mut h.content).request(g, now);
         }
         g
+    }
+
+    /// The team of the opened project, when it is a team's.
+    fn open_team(&self) -> Option<(ProjectId, TeamId)> {
+        let p = self.files.open.clone()?;
+        let team = self.files.project(&p)?.team.clone()?;
+        Some((p, team))
+    }
+
+    /// Reads the opened team project's deleted files from the team server, page by page.
+    fn read_deleted(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
+        let Some((project, team)) = self.open_team() else {
+            return 0;
+        };
+        let g = self.ask_query(
+            out,
+            Target::DeletedFiles(project.clone()),
+            "project_files",
+            &[team.as_str(), project.as_str()],
+            "deleted=true",
+            None,
+        );
+        let space = &mut self.files.space;
+        space.pages = None;
+        space.deleted = std::mem::take(&mut space.deleted).request(g, now);
+        g
+    }
+
+    /// Reads the open file of a team project as the team server has it.
+    fn read_server_versions(&mut self, out: &mut Vec<Out>, now: Millis) -> u64 {
+        let Some((project, team)) = self.open_team() else {
+            return 0;
+        };
+        let Some(file) = self
+            .files
+            .history
+            .as_ref()
+            .filter(|h| h.project == project)
+            .map(|h| h.file.clone())
+        else {
+            return 0;
+        };
+        let g = self.ask(
+            out,
+            Target::ServerVersions(file.clone()),
+            "project_file_versions",
+            &[team.as_str(), project.as_str(), file.as_str()],
+            None,
+        );
+        let load = match self.files.space.versions.take() {
+            Some((f, l)) if f == file => l,
+            _ => Load::Idle,
+        };
+        self.files.space.versions = Some((file, load.request(g, now)));
+        g
+    }
+
+    /// Sends what the person said yes to.
+    fn send_free_space(&mut self, out: &mut Vec<Out>) {
+        let (Some((project, team)), true) = (
+            self.files.open.clone().map(|p| {
+                (
+                    p.clone(),
+                    self.files.project(&p).and_then(|v| v.team.clone()),
+                )
+            }),
+            self.connection.may_write(),
+        ) else {
+            return;
+        };
+        let crate::free_space::Step::Asking(ask) = &self.files.space.step else {
+            return;
+        };
+        let target = Target::FreeSpace(project.clone());
+        let g = match (ask.clone(), team) {
+            (crate::free_space::Ask::Delete { files, .. }, _) => {
+                let body = api::project::LocalFilesDelete {
+                    files: files
+                        .into_iter()
+                        .map(|(file, _, seen)| api::project::LocalFileDeleteOne { file, seen })
+                        .collect(),
+                };
+                self.ask(
+                    out,
+                    target,
+                    "local_project_files_delete",
+                    &[project.as_str()],
+                    Some(serde_json::to_value(body).expect("JSON")),
+                )
+            }
+            (
+                crate::free_space::Ask::Purge {
+                    file, seen_version, ..
+                },
+                Some(team),
+            ) => self.ask(
+                out,
+                target,
+                "project_file_purge",
+                &[team.as_str(), project.as_str(), file.as_str()],
+                Some(serde_json::json!({ "seen_version": seen_version })),
+            ),
+            (crate::free_space::Ask::PurgeVersions { file, version, .. }, Some(team)) => self.ask(
+                out,
+                target,
+                "project_file_purge_versions",
+                &[team.as_str(), project.as_str(), file.as_str()],
+                Some(serde_json::json!({ "seen_version": version })),
+            ),
+            (crate::free_space::Ask::Empty { seen_seq, .. }, Some(team)) => self.ask(
+                out,
+                target,
+                "project_empty_deleted",
+                &[team.as_str(), project.as_str()],
+                Some(serde_json::json!({ "seen_seq": seen_seq })),
+            ),
+            _ => return,
+        };
+        self.files.space.sent(g);
     }
 
     /// The projects whose file lists the screens need: Files' and the open work's.
@@ -2717,6 +2874,12 @@ impl AppModel {
             Msg::OpenProject { project, now } => {
                 self.screen = Screen::Section(Section::Files);
                 self.files.history = None;
+                if self.files.open.as_ref() != Some(&project) {
+                    self.files.space = crate::free_space::Space::of(project.clone());
+                    if self.files.view_mode == FilesViewMode::Deleted {
+                        self.files.view_mode = FilesViewMode::Tree;
+                    }
+                }
                 self.files.open = Some(project.clone());
                 self.file_move_error = None;
                 self.confirm_delete_project = None;
@@ -2988,7 +3151,99 @@ impl AppModel {
             Msg::ToggleOnboardingCli => self.ob_show_cli = !self.ob_show_cli,
             Msg::SetProjectTab(tab) => self.files.tab = tab,
             Msg::SetPlansOrder(order) => self.plans_order = order,
-            Msg::SetFilesViewMode(mode) => self.files.view_mode = mode,
+            Msg::SetFilesViewMode(mode) => {
+                self.files.view_mode = mode;
+                if mode == FilesViewMode::Deleted && !self.files.space.deleted.is_waiting() {
+                    self.read_deleted(&mut out, self.now);
+                }
+            }
+            Msg::ToggleFileSelected(file) => {
+                let sel = &mut self.files.space.selected;
+                if !sel.remove(&file) {
+                    sel.insert(file);
+                }
+            }
+            Msg::ClearFileSelection => {
+                if !self.files.space.busy() {
+                    self.files.space.selected.clear();
+                }
+            }
+            Msg::AskDeleteSelected => {
+                if let Some(p) = self.files.open.clone() {
+                    let files: Vec<&api::project::LocalFileView> = self
+                        .files
+                        .files(&p)
+                        .iter()
+                        .filter(|f| {
+                            self.files.space.selected.contains(&f.id)
+                                && crate::free_space::deletable(f)
+                        })
+                        .collect();
+                    let what = crate::free_space::plural(files.len(), "selected file");
+                    if let Some(ask) = crate::free_space::delete_ask(what, &files) {
+                        self.files.space.ask(ask);
+                    }
+                }
+            }
+            Msg::AskDeleteFolder(folder) => {
+                if let Some(p) = self.files.open.clone() {
+                    let files = crate::free_space::in_folder(self.files.files(&p), &folder);
+                    let what = format!("the folder {}", folder.trim_end_matches('/'));
+                    if let Some(ask) = crate::free_space::delete_ask(what, &files) {
+                        self.files.space.ask(ask);
+                    }
+                }
+            }
+            Msg::AskPurgeFile(file) => {
+                let ask = self.files.space.deleted.data().and_then(|d| {
+                    d.files
+                        .iter()
+                        .find(|f| f.id == file)
+                        .map(|f| crate::free_space::Ask::Purge {
+                            file: f.id.clone(),
+                            path: f.path.clone(),
+                            seen_version: f.version,
+                        })
+                });
+                if let Some(ask) = ask {
+                    self.files.space.ask(ask);
+                }
+            }
+            Msg::AskEmptyDeleted => {
+                let ask = self
+                    .files
+                    .space
+                    .deleted
+                    .data()
+                    .filter(|d| !d.files.is_empty())
+                    .map(|d| crate::free_space::Ask::Empty {
+                        files: d.files.len(),
+                        seen_seq: d.project.seq,
+                    });
+                if let Some(ask) = ask {
+                    self.files.space.ask(ask);
+                }
+            }
+            Msg::AskPurgeVersions => {
+                let open = self.files.history.as_ref().map(|h| h.file.clone());
+                let ask = self
+                    .files
+                    .space
+                    .versions
+                    .as_ref()
+                    .filter(|(f, _)| Some(f) == open.as_ref())
+                    .and_then(|(_, l)| l.data())
+                    .map(|v| crate::free_space::Ask::PurgeVersions {
+                        file: v.file.id.clone(),
+                        path: v.file.path.clone(),
+                        version: v.file.version,
+                    });
+                if let Some(ask) = ask {
+                    self.files.space.ask(ask);
+                }
+            }
+            Msg::ConfirmFreeSpace => self.send_free_space(&mut out),
+            Msg::CancelFreeSpace => self.files.space.cancel(),
             Msg::ToggleDir(dir) => {
                 if !self.files.collapsed_dirs.remove(&dir) {
                     self.files.collapsed_dirs.insert(dir);
@@ -3958,6 +4213,11 @@ impl AppModel {
                             act.step(ActMove::Read { generation: id }),
                         );
                     }
+                    if load.generation() == id
+                        && self.files.space.project.as_ref() == Some(&project)
+                    {
+                        self.files.space.read(id);
+                    }
                     self.files.lists.insert(project, load);
                 }
             }
@@ -3972,6 +4232,100 @@ impl AppModel {
                             std::mem::take(&mut h.restore).step(ActMove::Read { generation: id });
                     }
                 }
+            }
+            Target::DeletedFiles(project) => {
+                if self.files.space.project.as_ref() != Some(&project) {
+                    return;
+                }
+                match parse::<One<api::project::ProjectFiles>>(result) {
+                    Ok(o) => {
+                        let page = crate::free_space::DeletedFiles {
+                            project: o.view.project,
+                            files: o.view.files,
+                        };
+                        if let Some(after) = self.files.space.page(id, page, o.view.more, now) {
+                            // The next page: the pages read so far wait for it.
+                            if let Some((p, team)) = self.open_team() {
+                                let query = format!(
+                                    "deleted=true&after_path={}",
+                                    crate::free_space::query_encode(&after)
+                                );
+                                let g = self.ask_query(
+                                    out,
+                                    Target::DeletedFiles(p.clone()),
+                                    "project_files",
+                                    &[team.as_str(), p.as_str()],
+                                    &query,
+                                    None,
+                                );
+                                self.files.space.next_page(g, now);
+                            }
+                        } else if self.files.space.deleted.generation() == id {
+                            self.files.space.read(id);
+                        }
+                    }
+                    Err((f, _)) => {
+                        let space = &mut self.files.space;
+                        if space.deleted.generation() == id {
+                            space.pages = None;
+                            space.deleted =
+                                std::mem::take(&mut space.deleted).answer(id, Err(f), now);
+                            space.read(id);
+                        }
+                    }
+                }
+            }
+            Target::ServerVersions(file) => {
+                let r = parse::<One<api::project::ProjectFileVersions>>(result)
+                    .map(|o| o.view)
+                    .map_err(|(f, _)| f);
+                if let Some((f, load)) = self.files.space.versions.take() {
+                    let current = f == file && load.generation() == id;
+                    let load = if current {
+                        load.answer(id, r, now)
+                    } else {
+                        load
+                    };
+                    self.files.space.versions = Some((f, load));
+                    if current {
+                        self.files.space.read(id);
+                    }
+                }
+            }
+            Target::FreeSpace(project) => {
+                if self.files.space.project.as_ref() != Some(&project) {
+                    return;
+                }
+                let may = self.connection.may_write();
+                let Some(ask) = self.files.space.answered(id, result, 0) else {
+                    return;
+                };
+                if !may {
+                    return;
+                }
+                // Read again what it changed; what is said waits for that read.
+                self.read_projects(out, now);
+                let read = match ask {
+                    crate::free_space::Ask::Delete { .. } => {
+                        self.read_files(out, project.clone(), now)
+                    }
+                    crate::free_space::Ask::PurgeVersions { .. } => {
+                        self.read_content(out, now);
+                        self.read_versions(out, now);
+                        self.files
+                            .space
+                            .versions
+                            .as_ref()
+                            .map_or(0, |(_, l)| l.generation())
+                    }
+                    crate::free_space::Ask::Purge { .. } | crate::free_space::Ask::Empty { .. } => {
+                        if self.files.lists.contains_key(&project) {
+                            self.read_files(out, project.clone(), now);
+                        }
+                        self.read_deleted(out, now)
+                    }
+                };
+                self.files.space.reading(read);
             }
             Target::FileContent(file) => {
                 let r = parse::<One<LocalFileContent>>(result)

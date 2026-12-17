@@ -189,6 +189,17 @@ pub enum Action {
     ToggleOnboardingCli,
     /// Switch Option C Project sub-tab (`Docs & Plans` | `Sessions` | `Repositories`).
     SetProjectTab(crate::files::ProjectTab),
+    /// Freeing a project's space: tick a file (its id), clear the ticks, and the buttons that
+    /// ask first (a folder's path, a deleted file's id), then yes or cancel.
+    ToggleFileSelected(String),
+    ClearFileSelection,
+    AskDeleteSelected,
+    AskDeleteFolder(String),
+    AskPurgeFile(String),
+    AskEmptyDeleted,
+    AskPurgeVersions,
+    ConfirmFreeSpace,
+    CancelFreeSpace,
     /// Project file tree, search & create file.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
@@ -486,6 +497,15 @@ impl Action {
             Action::SetDemoPhase(phase) => Msg::SetDemoPhase(phase),
             Action::ToggleOnboardingCli => Msg::ToggleOnboardingCli,
             Action::SetProjectTab(tab) => Msg::SetProjectTab(tab),
+            Action::ToggleFileSelected(f) => Msg::ToggleFileSelected(api::ProjectFileId::new(f)),
+            Action::ClearFileSelection => Msg::ClearFileSelection,
+            Action::AskDeleteSelected => Msg::AskDeleteSelected,
+            Action::AskDeleteFolder(folder) => Msg::AskDeleteFolder(folder),
+            Action::AskPurgeFile(f) => Msg::AskPurgeFile(api::ProjectFileId::new(f)),
+            Action::AskEmptyDeleted => Msg::AskEmptyDeleted,
+            Action::AskPurgeVersions => Msg::AskPurgeVersions,
+            Action::ConfirmFreeSpace => Msg::ConfirmFreeSpace,
+            Action::CancelFreeSpace => Msg::CancelFreeSpace,
             Action::SetFilesViewMode(mode) => Msg::SetFilesViewMode(mode),
             Action::ToggleDir(dir) => Msg::ToggleDir(dir),
             Action::SetFileSearch(q) => Msg::SetFileSearch(q),

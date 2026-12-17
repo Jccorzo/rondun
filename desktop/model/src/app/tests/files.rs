@@ -973,3 +973,340 @@ fn a_refused_share_or_join_says_why_where_it_was_offered() {
         Some("Not shared: the team refused it. Only an owner adds a repository.")
     );
 }
+
+// ---- Freeing a project's space (07-project-files.md, 5.9) ----
+
+/// A team project "p1" open, its files listed.
+fn open_team_project(paths: &[(&str, &str)]) -> AppModel {
+    let mut p = project("p1", "shop", &[REPO], "ok");
+    p["team"] = "t1".into();
+    let mut m = with_projects(&[], &[p]);
+    let out = m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p1"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/projects/p1/files"),
+        files_of("p1", paths),
+    );
+    m
+}
+
+/// The team server's deleted files of p1: `ids` with purge allowed, and "Empty deleted files"
+/// allowed or refused with `reason`.
+fn deleted_list(ids: &[(&str, &str)], empty: Result<(), &str>) -> Value {
+    let mut l = testkit::example("project_files");
+    l["project"]["id"] = "p1".into();
+    l["project"]["seq"] = 42.into();
+    l["project"]["actions"] = json!([match empty {
+        Ok(()) => json!({"action": "empty_deleted", "allowed": true}),
+        Err(r) => json!({"action": "empty_deleted", "allowed": false, "reason": r}),
+    }]);
+    let one = testkit::example("project_file.deleted");
+    l["files"] = ids
+        .iter()
+        .map(|(id, path)| {
+            let mut f = one.clone();
+            f.as_object_mut().unwrap().remove("server_time");
+            f["id"] = (*id).into();
+            f["path"] = (*path).into();
+            f["version"] = 3.into();
+            f
+        })
+        .collect();
+    l["more"] = false.into();
+    l
+}
+
+fn space(m: &AppModel) -> crate::free_space::SpaceProps {
+    files_props(m).open.expect("open").space
+}
+
+#[test]
+fn deleted_files_are_read_from_the_team_server_and_one_is_deleted_permanently() {
+    let mut m = open_team_project(&[("notes.md", "synced")]);
+    let out = m.update(Msg::SetFilesViewMode(FilesViewMode::Deleted));
+    let read = ask_for(&out, "/teams/t1/projects/p1/files?deleted=true");
+    assert!(space(&m).deleted_loading);
+    answer(
+        &mut m,
+        &read,
+        deleted_list(&[("d1", "old.png"), ("d2", "big.mov")], Ok(())),
+    );
+    let s = space(&m);
+    assert_eq!(
+        s.deleted
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect::<Vec<_>>(),
+        ["big.mov", "old.png"]
+    );
+    assert!(s.deleted.iter().all(|r| r.purge));
+    assert_eq!(s.deleted_note, crate::free_space::DELETED_NOTE);
+    let empty = s.empty_button.expect("an admin may empty");
+    assert_eq!(
+        (empty.label.as_str(), empty.enabled),
+        ("Empty deleted files", true)
+    );
+
+    // "Delete permanently" asks first; Cancel sends nothing.
+    m.update(Msg::AskPurgeFile(api::ProjectFileId::new("d1")));
+    let confirm = space(&m).confirm.expect("asks first");
+    assert_eq!(
+        confirm.text,
+        "Delete old.png permanently? It can't be restored after this."
+    );
+    assert_eq!(confirm.yes, "Delete permanently");
+    m.update(Msg::CancelFreeSpace);
+    assert!(space(&m).confirm.is_none());
+
+    m.update(Msg::AskPurgeFile(api::ProjectFileId::new("d1")));
+    let out = m.update(Msg::ConfirmFreeSpace);
+    let sent = ask_for(&out, "/teams/t1/projects/p1/files/d1/purge");
+    assert_eq!(sent.body, Some(json!({"seen_version": 3})));
+    assert!(space(&m).busy);
+    // A second yes while busy sends nothing.
+    assert!(asks(&m.update(Msg::ConfirmFreeSpace)).is_empty());
+
+    let mut purged = testkit::example("project_file_purged");
+    purged["freed_bytes"] = 4300.into();
+    let after = answer(&mut m, &sent, purged);
+    assert!(space(&m).busy, "busy until the list read after it is shown");
+    assert!(
+        space(&m).said.is_none(),
+        "nothing said the screen doesn't show yet"
+    );
+    answer(
+        &mut m,
+        &ask_for(&after, "/teams/t1/projects/p1/files?deleted=true"),
+        deleted_list(&[("d2", "big.mov")], Ok(())),
+    );
+    let s = space(&m);
+    assert!(!s.busy);
+    assert_eq!(
+        s.said.expect("said").text,
+        "Deleted old.png permanently. 4.2 KiB freed."
+    );
+    assert_eq!(s.deleted.len(), 1);
+}
+
+#[test]
+fn a_member_sees_empty_deleted_files_disabled_with_the_reason() {
+    let mut m = open_team_project(&[]);
+    let out = m.update(Msg::SetFilesViewMode(FilesViewMode::Deleted));
+    answer(
+        &mut m,
+        &ask_for(&out, "files?deleted=true"),
+        deleted_list(
+            &[("d1", "old.png")],
+            Err("Only an admin empties a project's deleted files."),
+        ),
+    );
+    let empty = space(&m).empty_button.expect("shown, disabled");
+    assert!(!empty.enabled);
+    assert_eq!(
+        empty.reason.as_deref(),
+        Some("Only an admin empties a project's deleted files.")
+    );
+}
+
+#[test]
+fn emptying_the_deleted_files_sends_the_change_number_seen() {
+    let mut m = open_team_project(&[]);
+    let out = m.update(Msg::SetFilesViewMode(FilesViewMode::Deleted));
+    answer(
+        &mut m,
+        &ask_for(&out, "files?deleted=true"),
+        deleted_list(&[("d1", "old.png"), ("d2", "big.mov")], Ok(())),
+    );
+    m.update(Msg::AskEmptyDeleted);
+    assert_eq!(
+        space(&m).confirm.unwrap().text,
+        "Delete all 2 deleted files permanently? Nobody can restore them after this. Their space is freed now. Files deleted after you opened this list stay, and so do other people's personal files."
+    );
+    let out = m.update(Msg::ConfirmFreeSpace);
+    let sent = ask_for(&out, "/teams/t1/projects/p1/empty-deleted");
+    assert_eq!(sent.body, Some(json!({"seen_seq": 42})));
+    let mut emptied = testkit::example("project_emptied");
+    emptied["files"] = 2.into();
+    emptied["freed_bytes"] = 12.into();
+    let after = answer(&mut m, &sent, emptied);
+    answer(
+        &mut m,
+        &ask_for(&after, "files?deleted=true"),
+        deleted_list(&[], Ok(())),
+    );
+    let s = space(&m);
+    assert_eq!(
+        s.said.unwrap().text,
+        "Deleted 2 files permanently. 12 bytes freed."
+    );
+    assert_eq!(
+        s.deleted_empty.as_deref(),
+        Some(crate::free_space::NO_DELETED)
+    );
+}
+
+#[test]
+fn ticked_files_are_deleted_through_the_core_and_each_outcome_is_said() {
+    let mut m = open_team_project(&[
+        ("plans/a.md", "synced"),
+        ("plans/b.md", "synced"),
+        ("notes.md", "synced"),
+    ]);
+    // `files_of` names them f-0, f-1, f-2.
+    m.update(Msg::ToggleFileSelected(api::ProjectFileId::new("f-0")));
+    m.update(Msg::ToggleFileSelected(api::ProjectFileId::new("f-2")));
+    assert_eq!(space(&m).selected, 2);
+    m.update(Msg::AskDeleteSelected);
+    let confirm = space(&m).confirm.unwrap();
+    assert_eq!(
+        confirm.text,
+        "Delete 2 selected files? That is 2 files. They can be restored for 30 days. Deleting gives back their places among the 2,000 files; their space is freed only once they are deleted permanently, from Deleted."
+    );
+    assert_eq!(confirm.yes, "Delete 2 files");
+    let out = m.update(Msg::ConfirmFreeSpace);
+    let sent = ask_for(&out, "/local/projects/p1/files/delete");
+    let seen = testkit::example("local.project_files")["files"][0]["seen"].clone();
+    assert_eq!(
+        sent.body,
+        Some(json!({"files": [
+            {"file": "f-0", "seen": seen},
+            {"file": "f-2", "seen": seen},
+        ]}))
+    );
+    let after = answer(
+        &mut m,
+        &sent,
+        json!({"server_time": T0.0, "results": [
+            {"id": "f-0", "file": testkit::example("local.project_files")["files"][0], "error": null},
+            {"id": "f-2", "file": null, "error": {"error": {"code": "stale", "message": "This file changed since you saw it. It was not deleted."}}},
+        ]}),
+    );
+    assert!(space(&m).busy);
+    answer(
+        &mut m,
+        &ask_for(&after, "/local/projects/p1/files"),
+        files_of("p1", &[("plans/b.md", "synced"), ("notes.md", "pending")]),
+    );
+    let s = space(&m);
+    assert!(!s.busy);
+    let said = s.said.unwrap();
+    assert_eq!(
+        said.text,
+        "Deleted 1 file from the folder. They are sent to the team, and can be restored from Deleted for 30 days. 1 file not deleted:"
+    );
+    assert_eq!(
+        said.refused,
+        ["notes.md: This file changed since you saw it. It was not deleted."]
+    );
+}
+
+#[test]
+fn a_folder_is_deleted_with_every_file_in_it() {
+    let mut m = open_team_project(&[
+        ("plans/a.md", "synced"),
+        ("plans/old/b.md", "synced"),
+        ("plansx.md", "synced"),
+    ]);
+    let tree = files_props(&m).open.unwrap().tree;
+    let plans = tree.iter().find(|r| r.full_path == "plans").unwrap();
+    assert!(plans.is_folder && plans.deletable);
+    m.update(Msg::AskDeleteFolder("plans".into()));
+    assert!(
+        space(&m)
+            .confirm
+            .unwrap()
+            .text
+            .starts_with("Delete the folder plans? That is 2 files.")
+    );
+    let out = m.update(Msg::ConfirmFreeSpace);
+    let sent = ask_for(&out, "/files/delete");
+    let ids: Vec<_> = sent.body.unwrap()["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["file"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, ["f-0", "f-1"], "plansx.md isn't in the folder");
+}
+
+#[test]
+fn old_versions_are_deleted_from_the_team_servers_newest() {
+    let mut m = open_team_project(&[("plans/a.md", "synced")]);
+    let out = m.update(Msg::OpenFileHistory {
+        project: api::ProjectId::new("p1"),
+        file: api::ProjectFileId::new("f-0"),
+        now: T0,
+    });
+    let server = asks(&out)
+        .into_iter()
+        .find(|a| a.path.ends_with("/teams/t1/projects/p1/files/f-0/versions"))
+        .expect("the team server's versions are read");
+    let mut versions = testkit::example("project_file_versions");
+    versions["file"]["id"] = "f-0".into();
+    versions["file"]["path"] = "plans/a.md".into();
+    answer(&mut m, &server, versions);
+    let button = space(&m).purge_versions.expect("allowed");
+    assert_eq!(button.label, "Delete old versions");
+    m.update(Msg::AskPurgeVersions);
+    assert_eq!(
+        space(&m).confirm.unwrap().text,
+        "Delete every version of plans/a.md but the newest (version 8)? They can't be shown or restored after this. Their space is freed now."
+    );
+    let out = m.update(Msg::ConfirmFreeSpace);
+    let sent = ask_for(&out, "/teams/t1/projects/p1/files/f-0/purge-versions");
+    assert_eq!(sent.body, Some(json!({"seen_version": 8})));
+    // Refused: said once the versions are read again, nothing else rolled back.
+    let after = m.update(Msg::Answer {
+        id: sent.id,
+        status: 409,
+        body: json!({"error": {"code": "stale", "message": "It changed."}}),
+        now: T0,
+    });
+    let again = asks(&after)
+        .into_iter()
+        .find(|a| a.path.ends_with("/teams/t1/projects/p1/files/f-0/versions"))
+        .expect("read again");
+    let mut versions = testkit::example("project_file_versions");
+    versions["file"]["id"] = "f-0".into();
+    answer(&mut m, &again, versions);
+    assert_eq!(
+        space(&m).said.unwrap().text,
+        "plans/a.md changed since you read it. No version was deleted."
+    );
+}
+
+#[test]
+fn a_project_only_here_offers_no_deleted_files() {
+    let mut local = project("p2", "notes", &[], "ok");
+    local["team"] = Value::Null;
+    let mut m = with_projects(&[], &[local]);
+    let out = m.update(Msg::OpenProject {
+        project: api::ProjectId::new("p2"),
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/projects/p2/files"),
+        files_of("p2", &[]),
+    );
+    let out = m.update(Msg::SetFilesViewMode(FilesViewMode::Deleted));
+    assert!(asks(&out).is_empty(), "nothing to ask the team server");
+    assert!(!files_props(&m).open.unwrap().space.team);
+}
+
+#[test]
+fn every_page_of_the_deleted_files_is_read_before_the_list_shows() {
+    let mut m = open_team_project(&[]);
+    let out = m.update(Msg::SetFilesViewMode(FilesViewMode::Deleted));
+    let mut first = deleted_list(&[("d1", "a b.png")], Ok(()));
+    first["more"] = true.into();
+    let next = answer(&mut m, &ask_for(&out, "files?deleted=true"), first);
+    let page = ask_for(&next, "files?deleted=true&after_path=a%20b.png");
+    assert!(space(&m).deleted.is_empty(), "no half list on screen");
+    answer(&mut m, &page, deleted_list(&[("d2", "z.png")], Ok(())));
+    let paths: Vec<_> = space(&m).deleted.into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, ["a b.png", "z.png"]);
+}

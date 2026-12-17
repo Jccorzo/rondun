@@ -15,6 +15,7 @@ pub mod cards;
 pub mod clock;
 pub mod connection;
 pub mod files;
+pub mod free_space;
 pub mod load;
 pub mod login;
 pub mod menu;

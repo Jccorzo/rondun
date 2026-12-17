@@ -195,6 +195,40 @@ impl FakeFiles {
             b["repository"] = r["repository"].clone();
             return Some((200, b));
         }
+        // The team server's deleted files of a project, through the core.
+        if method == api::Method::Get
+            && let Some(rest) = path.strip_prefix("/v0/teams/")
+            && let Some((head, _)) = rest.split_once("/files?deleted=true")
+            && let [_, "projects", project] = head.split('/').collect::<Vec<_>>()[..]
+        {
+            let mut l = testkit::example("project_files");
+            l["project"]["id"] = project.into();
+            l["project"]["actions"] = json!([{"action": "empty_deleted", "allowed": true}]);
+            let one = testkit::example("project_file.deleted");
+            l["files"] = ["design/old-logo.png", "notes/draft.md"]
+                .iter()
+                .enumerate()
+                .map(|(i, path)| {
+                    let mut f = one.clone();
+                    f.as_object_mut().unwrap().remove("server_time");
+                    f["id"] = format!("de1e0000-0000-4000-8000-00000000000{i}").into();
+                    f["path"] = (*path).into();
+                    f
+                })
+                .collect();
+            l["more"] = false.into();
+            return Some((200, l));
+        }
+        // A file of a project as the team server has it, with its versions.
+        if method == api::Method::Get
+            && let Some(rest) = path.strip_prefix("/v0/teams/")
+            && let [_, "projects", _, "files", file, "versions"] =
+                rest.split('/').collect::<Vec<_>>()[..]
+        {
+            let mut v = testkit::example("project_file_versions");
+            v["file"]["id"] = file.into();
+            return Some((200, v));
+        }
         if method == api::Method::Get && path == "/v0/local/stops" {
             return Some((200, json!({"server_time": now, "stops": []})));
         }
@@ -1291,6 +1325,39 @@ pub fn files_history() -> Scene {
         file: api::ProjectFileId::new("f11e0000-0000-4000-8000-000000000000"),
         now,
     });
+    s
+}
+
+/// The deleted files of `shop`, as the team server keeps them.
+pub fn files_deleted() -> Scene {
+    let mut s = files_with(vec![project("ok")], synced_files(), true);
+    s.send(Msg::SetFilesViewMode(
+        desktop_model::files::FilesViewMode::Deleted,
+    ));
+    s.send(Msg::AskPurgeFile(api::ProjectFileId::new(
+        "de1e0000-0000-4000-8000-000000000000",
+    )));
+    s
+}
+
+/// Two files ticked in `shop`, and the folder `notes` asked to be deleted.
+pub fn files_selected() -> Scene {
+    let mut s = files_with(vec![project("ok")], synced_files(), true);
+    for i in [0, 1] {
+        s.send(Msg::ToggleFileSelected(api::ProjectFileId::new(format!(
+            "f11e0000-0000-4000-8000-{i:012}"
+        ))));
+    }
+    s.send(Msg::AskDeleteFolder("notes".into()));
+    s
+}
+
+/// A team file's versions, with "Delete old versions" under them.
+pub fn files_versions() -> Scene {
+    let mut s = files_history();
+    s.send(Msg::SetInspectorTab(
+        desktop_model::files::InspectorTab::Versions,
+    ));
     s
 }
 

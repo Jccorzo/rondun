@@ -9,6 +9,7 @@ use desktop_model::files::{
     HistoryProps, InspectorTab, NeedProps, OpenProjectProps, ProjectRepoProps, ProjectRowProps,
     ProjectTab,
 };
+use desktop_model::free_space::{GatedProps, SpaceProps};
 use desktop_model::props::Action;
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -396,9 +397,42 @@ fn flat_file_row(
 }
 
 /// One indented folder or file row in the collapsible Folder Tree.
+/// The tick before a file that may be deleted with others.
+fn select_box(f: &FileRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let cb = on_action.clone();
+    let id = f.id.clone();
+    div()
+        .id(SharedString::from(format!("select-{}", f.id)))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!(
+            "{} {}",
+            if f.selected { "Untick" } else { "Tick" },
+            f.path
+        )))
+        .w(px(14.))
+        .h(px(14.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(c(if f.selected { pal.ink } else { pal.line }))
+        .when(f.selected, |el| el.bg(c(pal.ink)))
+        .cursor_pointer()
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            cb.emit(Action::ToggleFileSelected(id.clone()), window, cx)
+        })
+        .when(f.selected, |el| el.child(UiIcon::new("check", 10.)))
+        .into_any_element()
+}
+
 fn tree_row(
     r: &FileTreeRowProps,
     project: &str,
+    select: bool,
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
@@ -407,6 +441,7 @@ fn tree_row(
         let cb = on_action.clone();
         let dir = r.full_path.clone();
         let warn = pal.signal(Tone::Warn);
+        let delete_dir = r.full_path.clone();
         return h_flex()
             .id(SharedString::from(format!("dir-{}", r.full_path)))
             .test_support()
@@ -470,6 +505,18 @@ fn tree_row(
                     .text_color(c(pal.ink_3))
                     .child(r.file_count.to_string()),
             )
+            .when(select && r.deletable, |el| {
+                el.child(
+                    parts::ghost(
+                        SharedString::from(format!("delete-dir-{}", r.full_path)),
+                        "Delete folder",
+                        Action::AskDeleteFolder(delete_dir),
+                        on_action,
+                    )
+                    .accessibility_label(format!("Delete folder {}", r.full_path))
+                    .xsmall(),
+                )
+            })
             .into_any_element();
     }
 
@@ -496,6 +543,9 @@ fn tree_row(
         .cursor_pointer()
         .when(f.open, |el| el.bg(c(pal.surface_2)))
         .hover(|st| st.bg(c(pal.surface)))
+        .when(select && f.selectable, |el| {
+            el.child(select_box(f, pal, on_action))
+        })
         .on_click(move |ev, window, cx| {
             if ev.click_count() >= 2 {
                 cb.emit(
@@ -537,6 +587,185 @@ fn tree_row(
                 .text_color(c(pal.ink_3))
                 .child(f.when.clone()),
         )
+        .into_any_element()
+}
+
+/// A button the server may refuse, with why beside it.
+fn gated(
+    id: &'static str,
+    g: &GatedProps,
+    action: Action,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    h_flex()
+        .gap_2()
+        .items_center()
+        .flex_wrap()
+        .child(parts::plain(id, g.label.clone(), action, on_action).disabled(!g.enabled))
+        .when_some(g.reason.clone(), |el, why| el.child(parts::quiet(why, pal)))
+        .into_any_element()
+}
+
+/// What waits for the person's yes, and what was said after: above the list.
+fn space_panel(sp: &SpaceProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let stop = pal.signal(Tone::Stop);
+    v_flex()
+        .w_full()
+        .gap_2()
+        .when(sp.team && sp.selected > 0, |el| {
+            el.child(
+                h_flex()
+                    .mx_4()
+                    .mt_2()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        parts::plain(
+                            "delete-selected",
+                            format!("Delete selected ({})", sp.selected),
+                            Action::AskDeleteSelected,
+                            on_action,
+                        )
+                        .disabled(sp.busy),
+                    )
+                    .child(
+                        parts::ghost(
+                            "clear-selection",
+                            "Clear selection",
+                            Action::ClearFileSelection,
+                            on_action,
+                        )
+                        .disabled(sp.busy),
+                    ),
+            )
+        })
+        .when_some(sp.confirm.clone(), |el, q| {
+            el.child(
+                v_flex()
+                    .id("free-space-confirm")
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(SharedString::from(q.text.clone()))
+                    .mx_4()
+                    .mt_2()
+                    .p(px(12.))
+                    .gap_2()
+                    .rounded(brand::RADIUS_PANEL)
+                    .bg(c(stop.wash))
+                    .child(
+                        div()
+                            .text_size(brand::TEXT_13)
+                            .text_color(c(stop.text))
+                            .child(q.text.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                parts::primary(
+                                    "free-space-yes",
+                                    q.yes.clone(),
+                                    Action::ConfirmFreeSpace,
+                                    on_action,
+                                )
+                                .loading(q.busy)
+                                .disabled(q.busy),
+                            )
+                            .child(
+                                parts::ghost(
+                                    "free-space-cancel",
+                                    "Cancel",
+                                    Action::CancelFreeSpace,
+                                    on_action,
+                                )
+                                .disabled(q.busy),
+                            ),
+                    ),
+            )
+        })
+        .when_some(sp.said.clone(), |el, said| {
+            el.child(
+                v_flex()
+                    .mx_4()
+                    .mt_2()
+                    .gap_1()
+                    .child(parts::banner("free-space-said", &said.text, said.tone, pal))
+                    .when(!said.refused.is_empty(), |el| {
+                        el.child(parts::list(&said.refused, "·", pal))
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+/// The deleted files the team server keeps, each deleted permanently on a yes.
+fn deleted_files(sp: &SpaceProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    if sp.deleted_loading {
+        return parts::loading_rows(3, pal);
+    }
+    if let Some(failed) = &sp.deleted_failed {
+        return div()
+            .p_4()
+            .child(parts::banner("deleted-failed", failed, Tone::Stop, pal))
+            .into_any_element();
+    }
+    v_flex()
+        .w_full()
+        .p_4()
+        .gap_2()
+        .child(parts::quiet(sp.deleted_note.clone(), pal))
+        .when_some(sp.empty_button.clone(), |el, g| {
+            el.child(gated(
+                "empty-deleted",
+                &g,
+                Action::AskEmptyDeleted,
+                pal,
+                on_action,
+            ))
+        })
+        .when_some(sp.deleted_empty.clone(), |el, empty| {
+            el.child(parts::quiet(empty, pal))
+        })
+        .children(sp.deleted.iter().map(|r| {
+            h_flex()
+                .id(SharedString::from(format!("deleted-{}", r.id)))
+                .test_support()
+                .role(Role::Group)
+                .aria_label(SharedString::from(r.path.clone()))
+                .w_full()
+                .min_h(px(30.))
+                .gap_2()
+                .items_center()
+                .child(UiIcon::muted("file", 13.))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(brand::TEXT_13)
+                                .text_color(c(pal.ink))
+                                .truncate()
+                                .child(r.path.clone()),
+                        )
+                        .child(parts::quiet(r.meta.clone(), pal).truncate()),
+                )
+                .when(r.purge, |el| {
+                    el.child(
+                        parts::plain(
+                            SharedString::from(format!("purge-{}", r.id)),
+                            "Delete permanently",
+                            Action::AskPurgeFile(r.id.clone()),
+                            on_action,
+                        )
+                        .accessibility_label(format!("Delete {} permanently", r.path))
+                        .flex_none()
+                        .disabled(sp.busy),
+                    )
+                })
+        }))
         .into_any_element()
 }
 
@@ -825,7 +1054,19 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
     let version_count = hist.map_or(0, |h| h.versions.len());
     let copy_text = hist.and_then(|h| h.content.text.clone());
 
-    let versions_body = versions_list(hist, &project.id, false, pal, on_action);
+    let versions_body = v_flex()
+        .gap_2()
+        .when_some(o.space.purge_versions.clone(), |el, g| {
+            el.child(div().pt_2().child(gated(
+                "purge-versions",
+                &g,
+                Action::AskPurgeVersions,
+                pal,
+                on_action,
+            )))
+        })
+        .child(versions_list(hist, &project.id, false, pal, on_action))
+        .into_any_element();
 
     let tab_btn = |id: &'static str, label: String, tab: InspectorTab| {
         let selected = active_tab == tab;
@@ -1787,7 +2028,11 @@ fn opened(
             FilesViewMode::Tree => v_flex()
                 .w_full()
                 .py_1()
-                .children(o.tree.iter().map(|r| tree_row(r, &id, pal, on_action)))
+                .children(
+                    o.tree
+                        .iter()
+                        .map(|r| tree_row(r, &id, o.space.team, pal, on_action)),
+                )
                 .into_any_element(),
             FilesViewMode::Attention => {
                 if o.attention.is_empty() {
@@ -1814,8 +2059,14 @@ fn opened(
                         .map(|f| flat_file_row(f, &id, pal, on_action)),
                 )
                 .into_any_element(),
+            FilesViewMode::Deleted => deleted_files(&o.space, pal, on_action),
         }
     };
+    let list_body = v_flex()
+        .w_full()
+        .child(space_panel(&o.space, pal, on_action))
+        .child(list_body)
+        .into_any_element();
 
     let tab_body: AnyElement = match o.tab {
         ProjectTab::Docs => div()
@@ -1854,7 +2105,13 @@ fn opened(
                                                     .child(mode_btn(
                                                         "Recent",
                                                         FilesViewMode::Recent,
-                                                    )),
+                                                    ))
+                                                    .when(o.space.team, |el| {
+                                                        el.child(mode_btn(
+                                                            "Deleted",
+                                                            FilesViewMode::Deleted,
+                                                        ))
+                                                    }),
                                             )
                                             .child(div().flex_1())
                                             .child(search_slot)
