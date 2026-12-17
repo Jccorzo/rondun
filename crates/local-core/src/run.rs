@@ -92,6 +92,9 @@ pub struct Core<L: Local + LocalApi + 'static> {
     /// The teams whose cloud ended (402): what this machine has for them waits, team by team
     /// (`crate::cloud_wait`).
     pub cloud_waits: Arc<crate::cloud_wait::CloudWaits>,
+    /// The person's live feed, held open while a desktop app is connected
+    /// ([`Core::me_feed_loop`]).
+    pub me_feed: Arc<crate::me_feed::MeFeed>,
 }
 
 /// What the core's passes over project files use: their own connection to the store, held
@@ -155,6 +158,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
             shelf: std::sync::OnceLock::new(),
             files: std::sync::OnceLock::new(),
             cloud_waits: Arc::default(),
+            me_feed: crate::me_feed::MeFeed::new(),
         })
     }
 
@@ -404,6 +408,13 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         }
     }
 
+    /// Holds the person's live feed open while a desktop app is connected, until `stop`
+    /// resolves (`crate::me_feed`).
+    pub async fn me_feed_loop(self: Arc<Self>, stop: impl Future<Output = ()>) {
+        let feed = self.me_feed.clone();
+        crate::me_feed::run(feed, self, stop).await;
+    }
+
     /// Serves clients until `stop` resolves; each connection runs on its own.
     pub async fn serve_loop<A: Accept>(
         self: Arc<Self>,
@@ -425,6 +436,7 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                         poke: Some(self.poke.clone()),
                         routes: self.routes.clone(),
                         files: Some(self.files_changed.subscribe()),
+                        me: Some(self.me_feed.clone()),
                     };
                     tokio::spawn(async move {
                         let _ = serve(stream, c).await;

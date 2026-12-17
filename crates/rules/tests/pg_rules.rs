@@ -110,8 +110,8 @@ fn postgres_agrees_with_rust_on_every_combination() {
 #[test]
 fn the_people_and_email_checks_hold_in_postgres() {
     use rules::sql::{
-        email_code_checks, email_outbox_checks, invitation_email_checks, rate_counter_checks,
-        sign_in_device_check, user_checks,
+        email_code_checks, email_outbox_checks, invitation_email_checks, invitation_opened_checks,
+        rate_counter_checks, sign_in_device_check, user_checks,
     };
     let table = |name: &str, columns: &str, checks: Vec<String>| {
         format!(
@@ -137,6 +137,12 @@ fn the_people_and_email_checks_hold_in_postgres() {
         "invitations",
         "state text, email_folded text, email_display text, sent_count int NOT NULL DEFAULT 0, last_sent_at timestamptz",
         invitation_email_checks(),
+    ));
+    sql.push_str(&table(
+        "invitation_openings",
+        "state text, created_at timestamptz, expires_at timestamptz, settled_at timestamptz, \
+         opened_at timestamptz",
+        invitation_opened_checks(),
     ));
     sql.push_str(&table(
         "sign_ins",
@@ -178,6 +184,18 @@ fn the_people_and_email_checks_hold_in_postgres() {
         // A link invitation (every row before this change) and one by email.
         "INSERT INTO invitations (state) VALUES ('open')".to_owned(),
         "INSERT INTO invitations VALUES ('open', 'a@b.co', 'A@b.co', 6, now())".to_owned(),
+        // Not opened, opened, opened then revoked, accepted (which opens it), opened at the
+        // acceptance (a row accepted before the column, as the migration fills it).
+        "INSERT INTO invitation_openings VALUES ('open', now(), now() + interval '7 days', NULL, NULL)"
+            .to_owned(),
+        "INSERT INTO invitation_openings VALUES ('open', now(), now() + interval '7 days', NULL, now() + interval '1 hour')"
+            .to_owned(),
+        "INSERT INTO invitation_openings VALUES ('revoked', now(), now() + interval '7 days', now() + interval '2 hours', now() + interval '1 hour')"
+            .to_owned(),
+        "INSERT INTO invitation_openings VALUES ('revoked', now(), now() + interval '7 days', now() + interval '2 hours', NULL)"
+            .to_owned(),
+        "INSERT INTO invitation_openings VALUES ('accepted', now(), now() + interval '7 days', now() + interval '2 hours', now() + interval '2 hours')"
+            .to_owned(),
         format!("INSERT INTO sign_ins VALUES ('waiting', {h})"),
         "INSERT INTO sign_ins VALUES ('waiting', NULL)".to_owned(),
         "INSERT INTO sign_ins VALUES ('used', NULL)".to_owned(),
@@ -230,6 +248,16 @@ fn the_people_and_email_checks_hold_in_postgres() {
         "INSERT INTO invitations VALUES ('open', 'a@b.co', 'a@b.co', 1, NULL)".to_owned(),
         "INSERT INTO invitations VALUES ('open', NULL, NULL, 1, NULL)".to_owned(),
         "INSERT INTO invitations VALUES ('open', 'a@b.co', 'a@b.co', 7, now())".to_owned(),
+        // Accepted without being opened; opened before it was made, after it ran out, after
+        // it was settled.
+        "INSERT INTO invitation_openings VALUES ('accepted', now(), now() + interval '7 days', now(), NULL)"
+            .to_owned(),
+        "INSERT INTO invitation_openings VALUES ('open', now(), now() + interval '7 days', NULL, now() - interval '1 hour')"
+            .to_owned(),
+        "INSERT INTO invitation_openings VALUES ('open', now(), now() + interval '7 days', NULL, now() + interval '8 days')"
+            .to_owned(),
+        "INSERT INTO invitation_openings VALUES ('revoked', now(), now() + interval '7 days', now(), now() + interval '1 hour')"
+            .to_owned(),
         format!("INSERT INTO sign_ins VALUES ('approved', {h})"),
         "INSERT INTO email_outbox VALUES ('sign_in_code', 'pending', 0, NULL, now(), NULL, NULL)"
             .to_owned(),

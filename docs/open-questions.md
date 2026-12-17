@@ -1649,3 +1649,27 @@ BF6. **Decided (contract): the core's new routes are listed apart.** `LOCAL_BIG_
 BF7. **Open: a team server with no bucket.** Self-hosted or test servers may have none. The
     contract has no word for it; the upload, link and preview routes would answer
     `unavailable`, and the core would keep a file over 1 MiB held back as `too_large`.
+
+22. **Who accepted an invitation, told to whoever holds its link.** A 409 from
+    `invitation_accept` carries the invitation (`Current::Invitation`), and with it
+    `accepted_by`, so the invitation page can say "Ana accepted this invitation already." Anyone
+    signed in with the link sees that name; the page already shows the inviter's name to anyone
+    with the link, signed in or not. `InvitationPreview` does not carry `accepted_by`. If the
+    name should stay inside the team, the server leaves `accepted_by` out for a reader outside
+    it and the words fall back to "This invitation was accepted already."
+23. **How long a person's feed stream lives.** `api::me_feed::STREAM_MAX_MS` is 4 minutes, under
+    the 5-minute request timeout of a default Cloud Run service, so the server, not the proxy,
+    ends each stream. A longer stream needs a longer timeout on the service.
+24. **The desktop app's feed comes through the core.** The core holds the person's
+    `GET /v0/me/feed` open while a desktop app is connected to its socket, and says it to the
+    app as `me_ready`, `me_team` and `me_down` (`api::socket::SocketMessage`): the core already
+    holds the sign-in and the server's address, so the app keeps no token and a machine opens
+    one stream, not one per window. The app's `Hello.client` is `desktop`, while the socket's
+    docs said `app`; the core takes both. While the feed is down the People screen is read every
+    10 seconds (`desktop_model::people::PEOPLE_POLL_MS`), while it is live every minute.
+25. **Accepted invitations stay on the desktop People screen.** The server's `members` lists
+    every invitation of the team, and the desktop now shows an accepted one with "Ana accepted
+    this invitation already." (`rules::people::invitation_outcome`) and no buttons, as the web
+    People page does; a revoked one is not shown. A long-lived team collects many such rows. If
+    that is too many, the server (or both clients) could stop listing accepted ones after a
+    while.

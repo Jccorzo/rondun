@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Hello {
     pub client_version: Version,
-    /// `app`, `ide` or `command`.
+    /// `desktop` (the desktop app; `app` from its tests), `ide` or `command`.
     pub client: String,
 }
 
@@ -51,6 +51,11 @@ pub struct SocketRequest {
 }
 
 /// What the core sends: an answer to a request, or a live feed event.
+///
+/// The three `me_*` messages are the person's live feed (`crate::me_feed`) as the core hears it.
+/// The core sends them only to the desktop app (`Hello.client` is `desktop` or `app`), and holds the stream to
+/// the server open only while one is connected. A client that doesn't know a message skips it,
+/// and a core older than these never sends them: the app then polls as it did before.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SocketMessage {
@@ -58,6 +63,16 @@ pub enum SocketMessage {
     Event(SocketEvent),
     /// Something changed for a project on this machine: reload its files.
     Files(crate::project::FilesEvent),
+    /// The person's stream is open: its `ready` came, or the app connected while it was. The
+    /// app reads the account again, and the people of a team it shows, and polls only every
+    /// `crate::me_feed::POLL_WHILE_LIVE_MS`.
+    MeReady,
+    /// Something about this team changed for the person (a `team` event of the stream): the
+    /// app reads the account again, and the team's people if it shows them.
+    MeTeam(crate::me_feed::MeFeedEvent),
+    /// The stream ended, or can't be opened now (signed out, refused, an older server, no
+    /// network): the app polls as before until the next [`SocketMessage::MeReady`].
+    MeDown,
 }
 
 /// The answer to one request: its HTTP status and the same JSON the server would send.
@@ -95,5 +110,19 @@ mod tests {
         let line = serde_json::to_string(&f).unwrap();
         assert_eq!(line, r#"{"type":"files","project":"p1"}"#);
         assert_eq!(serde_json::from_str::<SocketMessage>(&line).unwrap(), f);
+        for (m, want) in [
+            (SocketMessage::MeReady, r#"{"type":"me_ready"}"#),
+            (SocketMessage::MeDown, r#"{"type":"me_down"}"#),
+            (
+                SocketMessage::MeTeam(crate::me_feed::MeFeedEvent {
+                    team: crate::common::TeamId::new("t1"),
+                }),
+                r#"{"type":"me_team","team":"t1"}"#,
+            ),
+        ] {
+            let line = serde_json::to_string(&m).unwrap();
+            assert_eq!(line, want);
+            assert_eq!(serde_json::from_str::<SocketMessage>(&line).unwrap(), m);
+        }
     }
 }

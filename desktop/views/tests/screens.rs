@@ -1258,6 +1258,9 @@ const TESTS: &[(&str, fn())] = &[
     ("people_link_made", people_link_made),
     ("people_rate_limited", people_rate_limited),
     ("people_revoke_conflict", people_revoke_conflict),
+    ("people_accepted_conflict", people_accepted_conflict),
+    ("team_menu_choose", team_menu_choose),
+    ("team_menu_no_invite", team_menu_no_invite),
     ("team_menu_invite", team_menu_invite),
     ("welcome", welcome),
     ("tools_found", tools_found),
@@ -1496,15 +1499,16 @@ fn people_list() {
             "Create an invitation link",
             "Manage on the web ↗",
             "It was sent a moment ago. You can send it again in 8 minutes.",
+            "Opened 10 min ago",
         ],
     );
 }
 
-/// No open invitation.
+/// No invitation.
 fn people_empty() {
     let scene = scenes::people_empty();
     assert!(people(&scene).invitations.is_empty());
-    check("people-empty", scene, &["No open invitations."]);
+    check("people-empty", scene, &["No invitations."]);
 }
 
 /// A member: every write is off, each with the server's reason.
@@ -1583,11 +1587,55 @@ fn people_revoke_conflict() {
     check("people-revoke-conflict", scene, &[&said]);
 }
 
-/// The team menu offers "Invite people…".
+/// Revoke refused because Erin accepted: her row and the server's sentence say so.
+fn people_accepted_conflict() {
+    let scene = scenes::people_accepted_conflict();
+    let p = people(&scene);
+    assert!(!p.busy);
+    let said = p.said.unwrap().1;
+    assert_eq!(said, "Erin accepted this invitation already.");
+    let erin = p
+        .invitations
+        .iter()
+        .find(|r| r.who == "erin@example.com")
+        .unwrap();
+    assert!(erin.revoke.is_none() && erin.resend.is_none());
+    assert_eq!(erin.outcome.as_deref(), Some(said.as_str()));
+    // Said twice, above and on her row; neither "Opened" nor a button on the row.
+    check_without(
+        "people-accepted-conflict",
+        scene,
+        &[],
+        &["Opened 10 min ago"],
+    );
+}
+
+/// The team menu, Ana owning one team that takes invitations: "Invite people…" opens it.
 fn team_menu_invite() {
     let scene = scenes::team_menu_invite();
-    assert!(scene.model.shell_props().invite_team.is_some());
-    check("team-menu-invite", scene, &[]);
+    let invite = scene.model.shell_props().invite.unwrap();
+    assert!(invite.team.is_some());
+    check("team-menu-invite", scene, &["Invite people…"]);
+}
+
+/// "Invite people…" in All workspaces with two teams: which one?
+fn team_menu_choose() {
+    let scene = scenes::team_menu_choose();
+    let invite = scene.model.shell_props().invite.unwrap();
+    assert!(invite.asking && invite.team.is_none());
+    check_without(
+        "team-menu-choose",
+        scene,
+        &["Invite people to which team?", "Lab"],
+        &["Invite people…"],
+    );
+}
+
+/// "Invite people…" where Ana invites nowhere: off, with the server's reason.
+fn team_menu_no_invite() {
+    let scene = scenes::team_menu_no_invite();
+    let why = scene.model.shell_props().invite.unwrap().reason.unwrap();
+    check("team-menu-no-invite", scene, &["Invite people…", &why]);
 }
 
 /// Why the screens can't be drawn here, if they can't: GPUI found no renderer. On Linux it

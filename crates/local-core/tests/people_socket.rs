@@ -44,6 +44,7 @@ async fn app(fake: &FakeServer, token: String) -> Client {
             poke: None,
             routes: None,
             files: None,
+            me: None,
         },
     ));
     let (read, mut w) = tokio::io::split(client);
@@ -187,6 +188,39 @@ async fn a_refusal_comes_back_with_its_body() {
     assert_eq!(body["error"]["code"], "wrong_state");
     assert_eq!(body["current"]["about"], "invitation");
     assert_eq!(body["current"]["status"], "revoked");
+    assert_eq!(body["error"]["message"], "This invitation was revoked.");
+
+    // Opened, then accepted by Bob elsewhere: a revoke here says so, with who and when.
+    let other = new_id();
+    let (status, _) = ask(
+        &mut c,
+        3,
+        "invitation_create",
+        &[team.as_str()],
+        Some(json!({"id": other, "role": "member"})),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let other_id = api::InvitationId::new(other.clone());
+    fake.open_invitation(&other_id);
+    let (_, body) = ask(&mut c, 4, "members", &[team.as_str()], None).await;
+    let listed = body["invitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == other.as_str())
+        .unwrap();
+    assert!(listed["opened_at"].is_i64(), "{listed}");
+    let cy = fake.add_person("Cy");
+    fake.accept_invitation(&other_id, &cy);
+    let (status, body) = ask(&mut c, 5, "invitation_revoke", &[other.as_str()], None).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"]["message"],
+        "Cy accepted this invitation already."
+    );
+    assert_eq!(body["current"]["accepted_by"]["name"], "Cy");
+    assert!(body["current"]["opened_at"].is_i64());
 
     // A member is not an admin: the server's reason comes back.
     let mut b = app(&fake, bobs).await;

@@ -63,9 +63,18 @@ pub enum Current {
     Shortcut(crate::project::ShortcutView),
     /// For a local folder decision refused as `stale`: the project on this machine now.
     LocalProject(Box<crate::project::LocalProjectView>),
-    /// For an invitation by email refused as `wrong_state` because the address has an open
-    /// invitation already: that invitation, to send again or revoke. Only `invitation_create`
-    /// answers it, which clients before it never call.
+    /// The invitation as it is now, in every 409 of the invitation routes:
+    ///
+    /// - `invitation_create` by email, `wrong_state` because the address has an open invitation
+    ///   already: that invitation, to send again or revoke;
+    /// - `invitation_accept`, `invitation_revoke` and `invitation_resend`, refused `wrong_state`,
+    ///   `expired` or `stale`: the invitation the request was about. The message says what
+    ///   happened to it (`rules::people::invitation_refusal`), and `status` with `accepted_by`
+    ///   lets a screen say it again (`rules::people::invitation_outcome`). Its `actions` are the
+    ///   reader's: on the invitation page, someone outside the team has none allowed.
+    ///
+    /// Only clients that know this `current` call these routes: the web app, and the desktop app
+    /// since it has a People screen.
     Invitation(InvitationView),
 }
 

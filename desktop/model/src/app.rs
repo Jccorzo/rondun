@@ -48,6 +48,7 @@ use crate::files::{
 use crate::load::{Failure, Load};
 use crate::login::StartAtLogin;
 use crate::now::{Filter, Order, ProjectNames, Row, Whose, rows_for};
+use crate::people::MeLink;
 use crate::review::{Folder, Refused, Review, ReviewMove};
 use crate::tray::Tray;
 use crate::updates::{AppUpdate, Reach, UpdateOut};
@@ -352,6 +353,21 @@ pub enum Msg {
     /// The app's window came forward: the account is read again, as the web app does when its
     /// tab is shown.
     WindowActivated {
+        now: Millis,
+    },
+    /// The person's live feed is open (the core heard its `ready`): everything it would have
+    /// woken the app for is read again, and the app polls slowly.
+    MeReady {
+        now: Millis,
+    },
+    /// Something about this team changed for the person: the account is read again, and the
+    /// team's people if its People screen is open.
+    MeTeam {
+        team: TeamId,
+        now: Millis,
+    },
+    /// The person's live feed is down: the app polls as before.
+    MeDown {
         now: Millis,
     },
     LookForTools {
@@ -756,6 +772,8 @@ pub enum Msg {
         team: TeamId,
         now: Millis,
     },
+    /// "Invite people…" in All workspaces, with several teams to invite to: ask which.
+    AskInviteTeam,
     SetPeopleEmail(String),
     SetPeopleRole(rules::people::InvitedRole),
     /// "Invite by email"; `id` is a fresh one, used unless this repeats a write that got no
@@ -1028,6 +1046,10 @@ pub struct AppModel {
     /// When the last answer about the account came, for the minute's read
     /// ([`ACCOUNT_READ_EVERY_MS`]).
     last_account_read: Millis,
+    /// The person's live feed, as the core says it.
+    pub me: MeLink,
+    /// "Invite people…" asked which team; shown while the team menu is open.
+    pub invite_asking: bool,
 }
 
 impl AppModel {
@@ -1068,6 +1090,8 @@ impl AppModel {
             ob_show_cli: false,
             workspace_filter: WorkspaceFilter::All,
             team_menu_open: false,
+            me: MeLink::Down,
+            invite_asking: false,
             repo_manage_error: None,
             file_move_error: None,
             confirm_delete_project: None,
@@ -1336,6 +1360,15 @@ impl AppModel {
     pub fn read_account(&mut self, out: &mut Vec<Out>) {
         let g = self.generation();
         if self.account.read(g) {
+            out.push(Out::ReadAccount { generation: g });
+        }
+    }
+
+    /// The person's feed says one of their teams changed: the account is read again
+    /// ([`Account::wake`]).
+    fn wake_account(&mut self, out: &mut Vec<Out>) {
+        let g = self.generation();
+        if self.account.wake(g) {
             out.push(Out::ReadAccount { generation: g });
         }
     }
@@ -2293,6 +2326,8 @@ impl AppModel {
             }
             Msg::Disconnected { now } => {
                 self.now = now;
+                // The feed comes through the core.
+                self.me = MeLink::Down;
                 if !matches!(self.connection, Connection::Lost { .. }) {
                     self.connection = Connection::Lost { since: now };
                 }
@@ -2327,10 +2362,14 @@ impl AppModel {
                         Err(failure(status, body))
                     };
                     match (target, result) {
-                        (Target::PeopleWrite(team), Err((failure, _))) => {
+                        (Target::PeopleWrite(team), Err((failure, current))) => {
                             let answer = crate::people::Answer::Refused {
                                 failure,
                                 retry_after,
+                                current: match current {
+                                    Some(Current::Invitation(i)) => Some(Box::new(i)),
+                                    _ => None,
+                                },
                             };
                             self.people_answered(&mut out, id, &team, answer, now);
                         }
@@ -2436,6 +2475,22 @@ impl AppModel {
             Msg::WindowActivated { now } => {
                 self.now = now;
                 self.recheck_account(&mut out);
+            }
+            Msg::MeReady { now } => {
+                self.now = now;
+                self.me = MeLink::Live;
+                // Whatever changed while the stream was closed is read now.
+                self.wake_account(&mut out);
+                self.wake_people(&mut out, None, now);
+            }
+            Msg::MeTeam { team, now } => {
+                self.now = now;
+                self.wake_account(&mut out);
+                self.wake_people(&mut out, Some(&team), now);
+            }
+            Msg::MeDown { now } => {
+                self.now = now;
+                self.me = MeLink::Down;
             }
             Msg::LookForTools { now } => {
                 // "Look again" in the first steps reads the tools and stays there; anywhere
@@ -3161,6 +3216,9 @@ impl AppModel {
                 let was_signed_in = self.account.signed_in().is_some();
                 self.account.answered(generation, read, failed);
                 self.last_account_read = self.now;
+                if self.account.read_again() {
+                    self.recheck_account(&mut out);
+                }
                 // The filter names a team of the sign-in. After a sign-out, or once the person
                 // is no longer in that team, it would hide every row under a header that names
                 // no team: show everything again.
@@ -3446,7 +3504,10 @@ impl AppModel {
             } => {
                 self.launch_plan_in_provider(&mut out, &project, &file_path, provider, true);
             }
-            Msg::ToggleTeamMenu => self.team_menu_open = !self.team_menu_open,
+            Msg::ToggleTeamMenu => {
+                self.team_menu_open = !self.team_menu_open;
+                self.invite_asking = false;
+            }
             Msg::CloseTeamMenu => self.team_menu_open = false,
             Msg::DismissOverlay => {
                 if self.team_menu_open {
@@ -3609,6 +3670,7 @@ impl AppModel {
                 }
             }
             Msg::OpenPeople { team, now } => self.open_people(&mut out, team, now),
+            Msg::AskInviteTeam => self.invite_asking = self.team_menu_open,
             Msg::SetPeopleEmail(email) => {
                 if let Some(p) = self.people.as_mut() {
                     p.set_email(email);
@@ -4868,14 +4930,18 @@ impl AppModel {
             }
             Target::Members(team) => {
                 let r = parse::<api::requests::MembersAnswer>(result).map_err(|(f, _)| f);
-                self.members_answered(id, &team, r, now);
+                self.members_answered(out, id, &team, r, now);
             }
             Target::PeopleWrite(team) => {
                 let answer = match result {
                     Ok(body) => crate::people::Answer::Done(body),
-                    Err((failure, _)) => crate::people::Answer::Refused {
+                    Err((failure, current)) => crate::people::Answer::Refused {
                         failure,
                         retry_after: None,
+                        current: match current {
+                            Some(Current::Invitation(i)) => Some(Box::new(i)),
+                            _ => None,
+                        },
                     },
                 };
                 self.people_answered(out, id, &team, answer, now);

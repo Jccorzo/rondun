@@ -588,7 +588,10 @@ pub struct InvitationCreate {
     pub email: Option<String>,
 }
 
-/// `POST /v0/invitations/{invitation}:accept`, in the browser.
+/// `POST /v0/invitations/{invitation}/accept`, in the browser. Accepting an invitation that is
+/// no longer open is 409 `wrong_state` or `expired`, with the invitation as it is now
+/// (`Current::Invitation`) and a message that says what happened to it
+/// (`rules::people::invitation_refusal` for an invitee).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct InvitationAccept {
     pub secret: String,

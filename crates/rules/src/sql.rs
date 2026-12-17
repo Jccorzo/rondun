@@ -366,6 +366,20 @@ pub fn invitation_email_checks() -> Vec<String> {
     ]
 }
 
+/// `rondun.invitations` gains `opened_at timestamptz` (NULL until the link is first opened,
+/// `people::records_opening`). It is set while open and before the invitation ran out, never
+/// after `settled_at`, and every accepted invitation has it, because accepting opens the link.
+/// Rows accepted before the column existed get `opened_at = settled_at` before these CHECKs
+/// are added.
+pub fn invitation_opened_checks() -> Vec<String> {
+    vec![
+        "CHECK (state <> 'accepted' OR opened_at IS NOT NULL)".to_owned(),
+        "CHECK (opened_at IS NULL OR opened_at >= created_at)".to_owned(),
+        "CHECK (opened_at IS NULL OR opened_at < expires_at)".to_owned(),
+        "CHECK (opened_at IS NULL OR settled_at IS NULL OR opened_at <= settled_at)".to_owned(),
+    ]
+}
+
 /// One open invitation per team and address: `UNIQUE (team_id, email_folded) WHERE <this>`.
 /// An expired open invitation still counts, so making a new one revokes it first.
 pub fn open_email_invitation() -> String {
@@ -841,6 +855,10 @@ mod tests {
         );
         assert!(
             rate_counter_checks()[0].starts_with("CHECK (kind IN ('codes_per_address_minute',")
+        );
+        assert_eq!(
+            invitation_opened_checks()[0],
+            "CHECK (state <> 'accepted' OR opened_at IS NOT NULL)"
         );
         assert_eq!(user_checks().len(), 6);
         assert_eq!(

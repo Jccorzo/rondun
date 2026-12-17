@@ -2529,7 +2529,7 @@
         },
         {
           "$ref": "#/$defs/InvitationView",
-          "description": "For an invitation by email refused as `wrong_state` because the address has an open\ninvitation already: that invitation, to send again or revoke. Only `invitation_create`\nanswers it, which clients before it never call.",
+          "description": "The invitation as it is now, in every 409 of the invitation routes:\n\n- `invitation_create` by email, `wrong_state` because the address has an open invitation\n  already: that invitation, to send again or revoke;\n- `invitation_accept`, `invitation_revoke` and `invitation_resend`, refused `wrong_state`,\n  `expired` or `stale`: the invitation the request was about. The message says what\n  happened to it (`rules::people::invitation_refusal`), and `status` with `accepted_by`\n  lets a screen say it again (`rules::people::invitation_outcome`). Its `actions` are the\n  reader's: on the invitation page, someone outside the team has none allowed.\n\nOnly clients that know this `current` call these routes: the web app, and the desktop app\nsince it has a People screen.",
           "properties": {
             "about": {
               "const": "invitation",
@@ -4627,7 +4627,7 @@
       "description": "The first line a client sends.",
       "properties": {
         "client": {
-          "description": "`app`, `ide` or `command`.",
+          "description": "`desktop` (the desktop app; `app` from its tests), `ide` or `command`.",
           "type": "string"
         },
         "client_version": {
@@ -4911,7 +4911,7 @@
       "type": "object"
     },
     "InvitationAccept": {
-      "description": "`POST /v0/invitations/{invitation}:accept`, in the browser.",
+      "description": "`POST /v0/invitations/{invitation}/accept`, in the browser. Accepting an invitation that is\nno longer open is 409 `wrong_state` or `expired`, with the invitation as it is now\n(`Current::Invitation`) and a message that says what happened to it\n(`rules::people::invitation_refusal` for an invitee).",
       "properties": {
         "secret": {
           "type": "string"
@@ -5016,7 +5016,7 @@
       "type": "object"
     },
     "InvitationPreviewRequest": {
-      "description": "`POST /v0/invitations/{invitation}/preview`: the invitation page asks what the link is,\nsigned in or not. The secret is the link's; a wrong or replaced one is `not_found` with\n`rules::people::INVITATION_LINK_DEAD`.",
+      "description": "`POST /v0/invitations/{invitation}/preview`: the invitation page asks what the link is,\nsigned in or not. The secret is the link's; a wrong or replaced one is `not_found` with\n`rules::people::INVITATION_LINK_DEAD`. The first preview with the right secret while the\ninvitation is open records `opened_at` (`rules::people::records_opening`) and wakes the\nteam's feed (`crate::me_feed`).",
       "properties": {
         "secret": {
           "type": "string"
@@ -5028,7 +5028,7 @@
       "type": "object"
     },
     "InvitationResend": {
-      "description": "`POST /v0/invitations/{invitation}/resend`, in the browser or the desktop app: a new email\nwith a new link; the old link stops working. `sent_count` is the count the admin saw: when\nit moved, a retry of a send that went through gets the invitation as it is, anything else\n`stale` (`rules::people::InvitationMove::Resend`).",
+      "description": "`POST /v0/invitations/{invitation}/resend`, in the browser or the desktop app: a new email\nwith a new link; the old link stops working. `sent_count` is the count the admin saw: when\nit moved, a retry of a send that went through gets the invitation as it is, anything else\n`stale` (`rules::people::InvitationMove::Resend`). Every 409 (`stale`, `wrong_state`,\n`expired`) carries the invitation as it is now (`Current::Invitation`); for one no longer\nopen the message says what happened to it (`rules::people::invitation_refusal`). Revoke\nanswers the same way.",
       "properties": {
         "sent_count": {
           "format": "int32",
@@ -5069,6 +5069,17 @@
     "InvitationView": {
       "description": "An invitation. A link invitation's `secret` is sent once, in the answer that creates it; an\ninvitation by email never sends it (only the email carries the link).",
       "properties": {
+        "accepted_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who accepted it, for an accepted invitation whose account still exists. Screens say\n\"Ana accepted this invitation already.\" (`rules::people::invitation_outcome`)."
+        },
         "actions": {
           "description": "`resend_invitation` (only for one by email) and `revoke_invitation`\n(`rules::actions::invitation_actions`).",
           "items": {
@@ -5110,6 +5121,17 @@
             }
           ],
           "description": "How its last email went: `pending` (sending), `sent`, `failed` (couldn't send)."
+        },
+        "opened_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When its link was first opened while it was open (`rules::people::records_opening`);\nscreens say \"Opened 3 min ago\" or \"Not opened yet\"\n(`rules::people::invitation_opened_line`). Kept after it is accepted, revoked or sent\nagain. `None` until then, and from an older server."
         },
         "resend_after": {
           "anyOf": [
@@ -5164,6 +5186,17 @@
     "InvitationViewAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
+        "accepted_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who accepted it, for an accepted invitation whose account still exists. Screens say\n\"Ana accepted this invitation already.\" (`rules::people::invitation_outcome`)."
+        },
         "actions": {
           "description": "`resend_invitation` (only for one by email) and `revoke_invitation`\n(`rules::actions::invitation_actions`).",
           "items": {
@@ -5205,6 +5238,17 @@
             }
           ],
           "description": "How its last email went: `pending` (sending), `sent`, `failed` (couldn't send)."
+        },
+        "opened_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When its link was first opened while it was open (`rules::people::records_opening`);\nscreens say \"Opened 3 min ago\" or \"Not opened yet\"\n(`rules::people::invitation_opened_line`). Kept after it is accepted, revoked or sent\nagain. `None` until then, and from an older server."
         },
         "resend_after": {
           "anyOf": [
@@ -8111,6 +8155,30 @@
         "server_time",
         "person",
         "teams"
+      ],
+      "type": "object"
+    },
+    "MeFeedEvent": {
+      "description": "The data of an [`SSE_EVENT`]: something about this team changed for the reader. The team is\none the reader is in, or one the reader just left or was removed from.",
+      "properties": {
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        }
+      },
+      "required": [
+        "team"
+      ],
+      "type": "object"
+    },
+    "MeFeedReady": {
+      "description": "The data of the [`SSE_READY_EVENT`].",
+      "properties": {
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time"
       ],
       "type": "object"
     },
@@ -13663,7 +13731,7 @@
       "type": "object"
     },
     "SocketMessage": {
-      "description": "What the core sends: an answer to a request, or a live feed event.",
+      "description": "What the core sends: an answer to a request, or a live feed event.\n\nThe three `me_*` messages are the person's live feed (`crate::me_feed`) as the core hears it.\nThe core sends them only to the desktop app (`Hello.client` is `desktop` or `app`), and holds the stream to\nthe server open only while one is connected. A client that doesn't know a message skips it,\nand a core older than these never sends them: the app then polls as it did before.",
       "oneOf": [
         {
           "$ref": "#/$defs/SocketAnswer",
@@ -13697,6 +13765,46 @@
           "properties": {
             "type": {
               "const": "files",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The person's stream is open: its `ready` came, or the app connected while it was. The\napp reads the account again, and the people of a team it shows, and polls only every\n`crate::me_feed::POLL_WHILE_LIVE_MS`.",
+          "properties": {
+            "type": {
+              "const": "me_ready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MeFeedEvent",
+          "description": "Something about this team changed for the person (a `team` event of the stream): the\napp reads the account again, and the team's people if it shows them.",
+          "properties": {
+            "type": {
+              "const": "me_team",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The stream ended, or can't be opened now (signed out, refused, an older server, no\nnetwork): the app polls as before until the next [`SocketMessage::MeReady`].",
+          "properties": {
+            "type": {
+              "const": "me_down",
               "type": "string"
             }
           },
@@ -18098,6 +18206,14 @@
       "request": null
     },
     {
+      "answer": "MeFeedEvent",
+      "caller": "both",
+      "method": "GET",
+      "name": "me_feed",
+      "path": "/v0/me/feed",
+      "request": null
+    },
+    {
       "answer": "ConnectorGrantsAnswer",
       "caller": "browser",
       "method": "GET",
@@ -19462,6 +19578,46 @@
       "text": "Invited {email}, {role}, sent {ago}"
     },
     {
+      "doc": "people::invitation_opened_line, an open invitation whose link was opened; {ago} like 3 min ago, from opened_at",
+      "name": "invitation_opened",
+      "text": "Opened {ago}"
+    },
+    {
+      "doc": "people::invitation_opened_line, an open invitation nobody opened yet",
+      "name": "invitation_not_opened",
+      "text": "Not opened yet"
+    },
+    {
+      "doc": "people::invitation_outcome, accepted; {person} is accepted_by's name",
+      "name": "invitation_accepted_by",
+      "text": "{person} accepted this invitation already."
+    },
+    {
+      "doc": "people::invitation_outcome, accepted, by nobody known (accepted_by left out)",
+      "name": "invitation_was_accepted",
+      "text": "This invitation was accepted already."
+    },
+    {
+      "doc": "people::invitation_outcome, revoked, to an admin",
+      "name": "invitation_was_revoked",
+      "text": "This invitation was revoked."
+    },
+    {
+      "doc": "people::invitation_outcome, revoked, on the invitation page",
+      "name": "invitation_revoked_ask",
+      "text": "This invitation was revoked. Ask for a new one."
+    },
+    {
+      "doc": "people::invitation_outcome, expired, to an admin (the invitation page says invitation_expired)",
+      "name": "invitation_ran_out",
+      "text": "This invitation ran out."
+    },
+    {
+      "doc": "people::invitation_outcome, on the invitation page when the reader is in the team; {team} is its name",
+      "name": "already_in_team",
+      "text": "You are in {team} already."
+    },
+    {
       "doc": "people::CREATE_LINK_INSTEAD, beside the invite-by-email form",
       "name": "create_link_instead",
       "text": "Create a link instead"
@@ -19670,5 +19826,5 @@
       "name": "sync_file_get"
     }
   ],
-  "version": "0.2.6"
+  "version": "0.2.7"
 }

@@ -274,6 +274,14 @@ fn people_templates() -> Vec<Template> {
         "invitation_link_dead" people::INVITATION_LINK_DEAD, "people: not_found from the invitation preview or accept";
         "join_question" people::JOIN_QUESTION, "people::JOIN_QUESTION, the invitation page; {role} in small letters";
         "invited_line" people::INVITED_LINE, "people::INVITED_LINE, an invitation by email in a list; {ago} like 2 min ago";
+        "invitation_opened" people::INVITATION_OPENED, "people::invitation_opened_line, an open invitation whose link was opened; {ago} like 3 min ago, from opened_at";
+        "invitation_not_opened" people::INVITATION_NOT_OPENED, "people::invitation_opened_line, an open invitation nobody opened yet";
+        "invitation_accepted_by" people::INVITATION_ACCEPTED_BY, "people::invitation_outcome, accepted; {person} is accepted_by's name";
+        "invitation_was_accepted" people::INVITATION_WAS_ACCEPTED, "people::invitation_outcome, accepted, by nobody known (accepted_by left out)";
+        "invitation_was_revoked" people::INVITATION_WAS_REVOKED, "people::invitation_outcome, revoked, to an admin";
+        "invitation_revoked_ask" people::INVITATION_REVOKED_ASK, "people::invitation_outcome, revoked, on the invitation page";
+        "invitation_ran_out" people::INVITATION_RAN_OUT, "people::invitation_outcome, expired, to an admin (the invitation page says invitation_expired)";
+        "already_in_team" people::ALREADY_IN_TEAM, "people::invitation_outcome, on the invitation page when the reader is in the team; {team} is its name";
         "create_link_instead" people::CREATE_LINK_INSTEAD, "people::CREATE_LINK_INSTEAD, beside the invite-by-email form";
         "sign_in_question" people::SIGN_IN_QUESTION, "people::SIGN_IN_QUESTION, the machine-approval page; {machine} and {person} are names";
         "sign_in_check_code" people::SIGN_IN_CHECK_CODE, "people::SIGN_IN_CHECK_CODE, under the question; {code} like ABCD-EFGH";

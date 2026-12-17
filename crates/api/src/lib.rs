@@ -1,5 +1,5 @@
 //! The JSON of every request and answer, for the local socket and the team server alike
-//! (plan 01, 4.1), with the live feed's events (4.5), the MCP tools' shapes (4.2), the client
+//! (plan 01, 4.1), with the live feeds' events (4.5, and the person's feed in [`me_feed`]), the MCP tools' shapes (4.2), the client
 //! version check (decision 19) and one example answer per state.
 //!
 //! This crate is types only: no socket, no runtime, no I/O. Its states and words come from
@@ -15,6 +15,7 @@ pub mod examples;
 pub mod feed;
 pub mod local;
 pub mod mcp;
+pub mod me_feed;
 pub mod project;
 pub mod project_media;
 pub mod requests;

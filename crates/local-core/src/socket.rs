@@ -51,6 +51,10 @@ pub struct Connection<A: LocalApi> {
     /// Projects whose files changed on this machine: each is sent as `{"type":"files"}`, so the
     /// app reloads that project's list. `None`: no such messages.
     pub files: Option<broadcast::Receiver<api::ProjectId>>,
+    /// The person's live feed: the desktop app (`Hello.client` is `desktop` or `app`) hears it as `me_ready`,
+    /// `me_team` and `me_down`, and the stream is held open while it is connected. `None`: no
+    /// such messages.
+    pub me: Option<Arc<crate::me_feed::MeFeed>>,
 }
 
 impl<A: LocalApi> Connection<A> {
@@ -76,6 +80,14 @@ async fn next_files(
             Err(broadcast::error::RecvError::Lagged(_)) => {}
             Err(broadcast::error::RecvError::Closed) => return None,
         }
+    }
+}
+
+/// The next message of the person's feed, or never when this client doesn't hear it.
+async fn next_me(me: &mut Option<crate::me_feed::MeListener>) -> Option<SocketMessage> {
+    match me.as_mut() {
+        Some(me) => me.next().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -108,7 +120,11 @@ where
         return Ok(());
     }
 
-    // State `open`.
+    // State `open`. Only the desktop app hears the person's feed.
+    let mut me = match &c.me {
+        Some(feed) if matches!(hello.client.as_str(), "desktop" | "app") => Some(feed.listen()),
+        _ => None,
+    };
     loop {
         line.clear();
         tokio::select! {
@@ -133,6 +149,10 @@ where
                     send(&mut write, &msg).await?;
                 }
                 None => c.files = None,
+            },
+            heard = next_me(&mut me) => match heard {
+                Some(msg) => send(&mut write, &msg).await?,
+                None => me = None,
             },
             event = c.events.recv() => match event {
                 Ok(e) => send(&mut write, &SocketMessage::Event(e)).await?,

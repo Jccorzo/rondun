@@ -6,8 +6,8 @@
 use desktop_model::app::Section;
 use desktop_model::moves::{ChoiceProps, MoveListProps, MoveRepoProps};
 use desktop_model::props::{
-    Action, AddRepoModalProps, CreateTeamModalProps, NewFileModalProps, NewPlanModalProps,
-    NewProjectModalProps, ShellProps,
+    Action, AddRepoModalProps, CreateTeamModalProps, InviteMenuProps, NewFileModalProps,
+    NewPlanModalProps, NewProjectModalProps, ShellProps,
 };
 use desktop_model::sessions::AgentsNowProps;
 use desktop_model::style::Tone;
@@ -1742,6 +1742,102 @@ fn move_list_modal(m: &MoveListProps, pal: &Palette, on_action: &UiCallback<Acti
         .into_any_element()
 }
 
+/// A row of the team menu: an icon and words; `press` is what it does, `None` drawn off.
+fn menu_row(
+    id: impl Into<SharedString>,
+    label: String,
+    press: Option<Action>,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let enabled = press.is_some();
+    let cb = on_action.clone();
+    h_flex()
+        .id(id.into())
+        .test_support()
+        .aria_label(SharedString::from(label.clone()))
+        .h(px(30.))
+        .px(px(9.))
+        .gap(px(8.))
+        .items_center()
+        .rounded(brand::RADIUS_ROW)
+        .text_size(brand::TEXT_12)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c(if enabled { pal.ink_2 } else { pal.ink_3 }))
+        .when_some(press, |el, press| {
+            el.cursor_pointer()
+                .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                .on_click(move |_, window, cx| cb.emit(press.clone(), window, cx))
+        })
+        .child(UiIcon::muted("team", 13.))
+        .child(label)
+        .into_any_element()
+}
+
+/// "Invite people…" in the team menu: one team's People screen at once; in All workspaces with
+/// several teams, the question which; with none, the item drawn off with why.
+fn invite_items(
+    invite: Option<&InviteMenuProps>,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> Vec<AnyElement> {
+    const ID: &str = "popover-invite-people";
+    const LABEL: &str = "Invite people…";
+    let Some(invite) = invite else {
+        return Vec::new();
+    };
+    if let Some(team) = &invite.team {
+        let press = Some(Action::OpenPeople(team.clone()));
+        return vec![menu_row(ID, LABEL.into(), press, pal, on_action)];
+    }
+    if invite.asking {
+        let mut rows = vec![
+            div()
+                .id("popover-invite-which")
+                .test_support()
+                .aria_label("Invite people to which team?")
+                .px(px(9.))
+                .pt(px(4.))
+                .pb(px(2.))
+                .text_size(px(11.))
+                .text_color(c(pal.ink_3))
+                .child("Invite people to which team?")
+                .into_any_element(),
+        ];
+        rows.extend(invite.choices.iter().map(|t| {
+            let press = Some(Action::OpenPeople(t.id.clone()));
+            menu_row(
+                format!("popover-invite-to-{}", t.id),
+                t.name.clone(),
+                press,
+                pal,
+                on_action,
+            )
+        }));
+        return rows;
+    }
+    if !invite.choices.is_empty() {
+        let press = Some(Action::AskInviteTeam);
+        return vec![menu_row(ID, LABEL.into(), press, pal, on_action)];
+    }
+    let mut rows = vec![menu_row(ID, LABEL.into(), None, pal, on_action)];
+    if let Some(why) = &invite.reason {
+        rows.push(
+            div()
+                .id("popover-invite-why")
+                .test_support()
+                .aria_label(SharedString::from(why.clone()))
+                .px(px(9.))
+                .pb(px(4.))
+                .text_size(px(11.))
+                .text_color(c(pal.ink_3))
+                .child(why.clone())
+                .into_any_element(),
+        );
+    }
+    rows
+}
+
 fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let close_cb = on_action.clone();
     let all_cb = on_action.clone();
@@ -1990,27 +2086,7 @@ fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action
                                 .child("Sign in to sync teams…")
                                 .into_any_element()
                         })
-                        .when_some(props.invite_team.clone(), |el, team| {
-                            el.child(
-                                h_flex()
-                                    .id("popover-invite-people")
-                                    .h(px(30.))
-                                    .px(px(9.))
-                                    .gap(px(8.))
-                                    .items_center()
-                                    .rounded(brand::RADIUS_ROW)
-                                    .cursor_pointer()
-                                    .text_size(brand::TEXT_12)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(pal.ink_2))
-                                    .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
-                                    .on_click(move |_, window, cx| {
-                                        invite_cb.emit(Action::OpenPeople(team.clone()), window, cx)
-                                    })
-                                    .child(UiIcon::muted("team", 13.))
-                                    .child("Invite people…"),
-                            )
-                        })
+                        .children(invite_items(props.invite.as_ref(), pal, &invite_cb))
                         .child(
                             h_flex()
                                 .id("popover-workspace-settings")

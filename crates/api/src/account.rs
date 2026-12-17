@@ -182,7 +182,10 @@ pub struct SignInDecide {
 /// `POST /v0/invitations/{invitation}/resend`, in the browser or the desktop app: a new email
 /// with a new link; the old link stops working. `sent_count` is the count the admin saw: when
 /// it moved, a retry of a send that went through gets the invitation as it is, anything else
-/// `stale` (`rules::people::InvitationMove::Resend`).
+/// `stale` (`rules::people::InvitationMove::Resend`). Every 409 (`stale`, `wrong_state`,
+/// `expired`) carries the invitation as it is now (`Current::Invitation`); for one no longer
+/// open the message says what happened to it (`rules::people::invitation_refusal`). Revoke
+/// answers the same way.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct InvitationResend {
     pub sent_count: i32,
@@ -190,7 +193,9 @@ pub struct InvitationResend {
 
 /// `POST /v0/invitations/{invitation}/preview`: the invitation page asks what the link is,
 /// signed in or not. The secret is the link's; a wrong or replaced one is `not_found` with
-/// `rules::people::INVITATION_LINK_DEAD`.
+/// `rules::people::INVITATION_LINK_DEAD`. The first preview with the right secret while the
+/// invitation is open records `opened_at` (`rules::people::records_opening`) and wakes the
+/// team's feed (`crate::me_feed`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct InvitationPreviewRequest {
     pub secret: String,

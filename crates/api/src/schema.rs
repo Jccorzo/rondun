@@ -8,6 +8,7 @@ use crate::error::ErrorBody;
 use crate::feed::{FeedAnswer, FeedEvent};
 use crate::local::*;
 use crate::mcp::*;
+use crate::me_feed::{MeFeedEvent, MeFeedReady};
 use crate::project::*;
 use crate::project_media::*;
 use crate::requests::*;
@@ -114,6 +115,8 @@ pub fn document() -> Value {
         One<ToolView>,
         FeedAnswer,
         FeedEvent,
+        MeFeedEvent,
+        MeFeedReady,
         ErrorBody,
         Hello,
         HelloAnswer,

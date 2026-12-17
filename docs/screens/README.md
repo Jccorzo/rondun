@@ -63,9 +63,13 @@ where new repositories go and the Workspace that starts from it (the person's ow
 `people-*.png` are a team's People screen, reached from "Invite people…" in the team menu and
 from "People" beside each team in Settings, Account: `people-list-light.png` a team Ana owns,
 with invite by email, the invitation link, each open invitation's email state (Sending, Sent,
-Couldn't send) and Send again held for its 10 minutes with the countdown; `people-member-dark.png`
-the same team read by a member, every write off with the server's reason said once; and
-`people-link-made-light.png` a link invitation just made, shown in full once with Copy link.
+Couldn't send), whether its link was opened, and Send again held for its 10 minutes with the
+countdown; `people-member-dark.png` the same team read by a member, every write off with the
+server's reason said once; `people-link-made-light.png` a link invitation just made, shown in
+full once with Copy link; and `people-accepted-conflict-light.png` a Revoke the server refused
+because Erin had accepted: her row and the server's sentence say so. The screen is read again
+as soon as the person's live feed says the team changed. `team-menu-choose-light.png` is
+"Invite people…" pressed in All workspaces when Ana may invite to two teams: it asks which.
 The other pictures were drawn before the darker theme and "Agents now", and show the older
 colours until they are drawn again.
 
