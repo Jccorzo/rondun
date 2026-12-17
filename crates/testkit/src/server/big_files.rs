@@ -99,7 +99,11 @@ impl Upload {
 #[derive(Clone, Copy, Debug)]
 enum Cut {
     Put,
-    Get { after: usize },
+    Get {
+        after: usize,
+    },
+    /// The next `PUT` is answered 403, as a link that ran out.
+    Expire,
 }
 
 /// One request to the fake bucket, as a test reads it.
@@ -874,6 +878,12 @@ pub(super) async fn serve_bucket(
     }
     let cut = w.files.big.cut;
     match (method.as_str(), path.split_once('/')) {
+        ("PUT", Some(_)) if matches!(cut, Some(Cut::Expire)) => {
+            w.files.big.cut = None;
+            log.status = 403;
+            w.files.big.log.push(log);
+            Ok(answer(403, b"Request has expired.".to_vec(), &[]))
+        }
         ("PUT", Some((what, rest))) => {
             if matches!(cut, Some(Cut::Put)) {
                 w.files.big.cut = None;
@@ -982,6 +992,25 @@ impl FakeServer {
     /// The next `GET` from the bucket sends `after` bytes, then closes the connection.
     pub fn cut_next_bucket_get(&self, after: usize) {
         self.with(|w| w.files.big.cut = Some(Cut::Get { after }));
+    }
+
+    /// The next `PUT` to the bucket is answered 403, as when its link ran out.
+    pub fn expire_next_bucket_put(&self) {
+        self.with(|w| w.files.big.cut = Some(Cut::Expire));
+    }
+
+    /// Changes one byte of a file's newest version in the bucket: what a reader must find by
+    /// its SHA-256.
+    pub fn damage_file_bytes(&self, file: &ProjectFileId) {
+        self.with(|w| {
+            let o = w.files.files[file]
+                .versions
+                .last()
+                .and_then(|v| v.object.clone());
+            if let Some(b) = o.and_then(|o| w.bucket.get_mut(&o)) {
+                b[0] ^= 0xff;
+            }
+        })
     }
 
     /// Every request to the bucket so far, in order.
