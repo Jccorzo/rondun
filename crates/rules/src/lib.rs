@@ -41,6 +41,7 @@ pub mod people;
 pub mod project;
 pub mod project_file;
 pub mod project_media;
+pub mod project_upload;
 pub mod refusal;
 pub mod repository;
 pub mod session;
@@ -273,6 +274,8 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<project_file::PlanApproval>(),
         info::<project_file::VersionSource>(),
         info::<project_file::Place>(),
+        info::<project_upload::UploadState>(),
+        info::<project_upload::UploadStatus>(),
         info::<project_media::FileKind>(),
         info::<project_media::PreviewSize>(),
         info::<project_media::PreviewState>(),
