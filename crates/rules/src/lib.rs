@@ -271,6 +271,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<project_file::PlanStep>(),
         info::<project_file::PlanApproval>(),
         info::<project_file::VersionSource>(),
+        info::<project_file::Place>(),
     ]
 }
 

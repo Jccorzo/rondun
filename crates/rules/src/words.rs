@@ -62,6 +62,7 @@ pub fn screen_words() -> Vec<ListInfo> {
         info::<VersionStatus>(),
         info::<Visibility>(),
         info::<HeldBack>(),
+        info::<crate::project_file::Place>(),
         info::<ShortcutStatus>(),
         info::<FolderState>(),
     ]
@@ -332,7 +333,7 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 36);
+        assert_eq!(screen_words().len(), 37);
     }
 
     #[test]
