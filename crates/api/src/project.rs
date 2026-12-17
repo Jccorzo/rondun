@@ -181,6 +181,47 @@ pub struct ProjectFileDelete {
     pub seen_version: i64,
 }
 
+/// One file of a `POST …/projects/{project}/delete-files`: what `project_file_delete` takes,
+/// with the file's id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileDeleteOne {
+    pub file: ProjectFileId,
+    pub write: FileWriteId,
+    pub seen_version: i64,
+}
+
+/// `POST …/projects/{project}/delete-files`: delete several files at once
+/// (`rules::project_file::DELETE_MANY_MAX` at most). Each is deleted, or refused, on its own;
+/// a retry sends the same write ids and gets the same answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFilesDelete {
+    pub files: Vec<ProjectFileDeleteOne>,
+}
+
+/// `POST …/files/{file}/purge`: delete a deleted file permanently. Its content is cleared now,
+/// not after its 30 days, and it can't be restored any more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFilePurge {
+    /// The version the caller saw: the file's delete.
+    pub seen_version: i64,
+}
+
+/// `POST …/files/{file}/purge-versions`: clear the content of every version but the newest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFilePurgeVersions {
+    /// The newest version the caller saw: the one that is kept.
+    pub seen_version: i64,
+}
+
+/// `POST …/projects/{project}/empty-deleted`: delete permanently every deleted file the caller
+/// may delete, that was deleted at or before the change they saw.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectEmptyDeleted {
+    /// The project's change number the caller saw (`ProjectView::seq`). A file deleted after it
+    /// is left alone.
+    pub seen_seq: i64,
+}
+
 /// `POST …/files/{file}/restore`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectFileRestore {
@@ -284,6 +325,38 @@ pub struct ProjectFileWritten {
     pub restored: bool,
     /// True when the file already had this content and nothing was stored.
     pub unchanged: bool,
+}
+
+/// The answer for one file of a `delete-files`: the file as `project_file_delete` would answer
+/// it, or that route's refusal. Exactly one of `file` and `error` is set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFileDeleteResult {
+    pub id: ProjectFileId,
+    pub file: Option<ProjectFileView>,
+    pub error: Option<crate::error::ErrorBody>,
+}
+
+/// `POST …/projects/{project}/delete-files`: one result per file, in the order asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFilesDeleted {
+    pub results: Vec<ProjectFileDeleteResult>,
+}
+
+/// The answer to `purge` and `purge-versions`: the file now, and the bytes taken off the
+/// project's stored bytes (0 when there was nothing left to clear).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectFilePurged {
+    pub file: ProjectFileView,
+    pub freed_bytes: i64,
+}
+
+/// `POST …/projects/{project}/empty-deleted`: the project now, how many files were deleted
+/// permanently, and the bytes freed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectEmptied {
+    pub project: ProjectView,
+    pub files: i64,
+    pub freed_bytes: i64,
 }
 
 /// The `current` of a write refused as `stale`: the file now, and the copy that keeps the

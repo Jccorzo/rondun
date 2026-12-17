@@ -98,7 +98,23 @@ pub fn project_step(from: ProjectState, mv: ProjectMove) -> Result<ProjectState,
 /// The guard of who deletes a project: a member who is an admin, in the browser. Read under the
 /// team's lock.
 pub fn check_project_delete(actor: &Actor) -> Result<(), Refusal> {
-    match project_actions(ProjectState::Active, actor)[0] {
+    check_project_action(Action::DeleteProject, actor)
+}
+
+/// The guard of "Empty deleted files": the same people as deleting the project, an admin in the
+/// browser. It purges every deleted file the admin may delete (team files, and their own
+/// personal ones), so their bytes are freed now instead of after 30 days. Read under the
+/// project's lock.
+pub fn check_empty_deleted(actor: &Actor) -> Result<(), Refusal> {
+    check_project_action(Action::EmptyDeleted, actor)
+}
+
+fn check_project_action(action: Action, actor: &Actor) -> Result<(), Refusal> {
+    let verdict = project_actions(ProjectState::Active, actor)
+        .into_iter()
+        .find(|a| a.action == action)
+        .expect("project_actions lists every project action");
+    match verdict {
         Allowed { allowed: true, .. } => Ok(()),
         _ if actor.role.is_none() => refuse(Code::NotMember),
         Allowed { reason, .. } => Err(Refusal::with_message(
@@ -108,21 +124,28 @@ pub fn check_project_delete(actor: &Actor) -> Result<(), Refusal> {
     }
 }
 
-/// The buttons of a project, for this actor.
+/// The buttons of a project, for this actor: delete it, and empty its deleted files.
 pub fn project_actions(state: ProjectState, actor: &Actor) -> Vec<Allowed> {
-    let a = Action::DeleteProject;
-    let verdict = if actor.role.is_none() {
-        no(a, NOT_MEMBER)
-    } else if state != ProjectState::Active {
-        no(a, "It is being deleted already.")
-    } else if actor.surface != Surface::Browser {
-        no(a, IN_BROWSER)
-    } else if !actor.role.is_some_and(Role::is_admin) {
-        no(a, "Only an admin deletes a project.")
-    } else {
-        yes(a)
+    let verdict = |a: Action, only_admin: &'static str| {
+        if actor.role.is_none() {
+            no(a, NOT_MEMBER)
+        } else if state != ProjectState::Active {
+            no(a, "It is being deleted already.")
+        } else if actor.surface != Surface::Browser {
+            no(a, IN_BROWSER)
+        } else if !actor.role.is_some_and(Role::is_admin) {
+            no(a, only_admin)
+        } else {
+            yes(a)
+        }
     };
-    vec![verdict]
+    vec![
+        verdict(Action::DeleteProject, "Only an admin deletes a project."),
+        verdict(
+            Action::EmptyDeleted,
+            "Only an admin empties a project's deleted files.",
+        ),
+    ]
 }
 
 /// Whether a name is a project's name: 1 to 63 characters of `a-z`, `0-9` and `-`, starting with
@@ -1040,6 +1063,34 @@ mod tests {
                 .code,
             Code::NotMember
         );
+    }
+
+    #[test]
+    fn only_an_admin_in_the_browser_empties_a_projects_deleted_files() {
+        assert!(check_empty_deleted(&actor(Surface::Browser, Some(Role::Admin))).is_ok());
+        assert!(check_empty_deleted(&actor(Surface::Browser, Some(Role::Owner))).is_ok());
+        for a in [
+            actor(Surface::Browser, Some(Role::Member)),
+            actor(Surface::App, Some(Role::Owner)),
+            actor(Surface::Agent, Some(Role::Owner)),
+        ] {
+            assert_eq!(
+                check_empty_deleted(&a).unwrap_err().code,
+                Code::NotAllowed,
+                "{a:?}"
+            );
+        }
+        assert_eq!(
+            check_empty_deleted(&actor(Surface::Browser, None))
+                .unwrap_err()
+                .code,
+            Code::NotMember
+        );
+        let acts = project_actions(
+            ProjectState::Deleting,
+            &actor(Surface::Browser, Some(Role::Admin)),
+        );
+        assert!(acts.iter().all(|a| !a.allowed));
     }
 
     #[test]

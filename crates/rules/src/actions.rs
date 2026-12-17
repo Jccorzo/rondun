@@ -68,8 +68,14 @@ closed_list! {
         KeepBoth = "keep_both", "Keep both",
         UseCopy = "use_copy", "Use this version",
         ShareFile = "share_file", "Share with the team",
+        /// Clear a deleted file's content now, instead of after its 30 days.
+        PurgeFile = "purge_file", "Delete permanently",
+        /// Clear the content of every version of a file but its newest.
+        PurgeVersions = "purge_versions", "Delete old versions",
         CreateProject = "create_project", "New project",
         DeleteProject = "delete_project", "Delete project",
+        /// Delete every deleted file of a project permanently.
+        EmptyDeleted = "empty_deleted", "Empty deleted files",
         MoveRepository = "move_repository", "Move to another project",
         CreateShortcut = "create_shortcut", "Add shortcut",
         RemoveShortcut = "remove_shortcut", "Remove shortcut",

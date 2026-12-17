@@ -27,6 +27,15 @@
       "action": "share_file",
       "allowed": false,
       "reason": "The team has it already."
+    },
+    {
+      "action": "purge_file",
+      "allowed": false,
+      "reason": "Delete it first."
+    },
+    {
+      "action": "purge_versions",
+      "allowed": true
     }
   ],
   "changed_at": 1797162900000,

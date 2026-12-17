@@ -135,8 +135,11 @@
         "keep_both",
         "use_copy",
         "share_file",
+        "purge_file",
+        "purge_versions",
         "create_project",
         "delete_project",
+        "empty_deleted",
         "move_repository",
         "create_shortcut",
         "remove_shortcut",
@@ -159,12 +162,15 @@
         "delete_checkpoint": "Delete saved work",
         "delete_file": "Delete",
         "delete_project": "Delete project",
+        "empty_deleted": "Empty deleted files",
         "follow_project": "Sync on this machine",
         "hold_back": "Hold back",
         "invite": "Invite someone",
         "keep_both": "Keep both",
         "move_repository": "Move to another project",
         "override_gate": "Let it merge",
+        "purge_file": "Delete permanently",
+        "purge_versions": "Delete old versions",
         "put_back": "Put the files back",
         "reject_note": "Decline",
         "release": "Let go",
@@ -8177,6 +8183,46 @@
       ],
       "type": "object"
     },
+    "ProjectEmptiedAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "files": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "freed_bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectView"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "project",
+        "files",
+        "freed_bytes"
+      ],
+      "type": "object"
+    },
+    "ProjectEmptyDeleted": {
+      "description": "`POST …/projects/{project}/empty-deleted`: delete permanently every deleted file the caller\nmay delete, that was deleted at or before the change they saw.",
+      "properties": {
+        "seen_seq": {
+          "description": "The project's change number the caller saw (`ProjectView::seq`). A file deleted after it\nis left alone.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seen_seq"
+      ],
+      "type": "object"
+    },
     "ProjectFileContentAnswer": {
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
@@ -8216,6 +8262,59 @@
       "required": [
         "write",
         "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFileDeleteOne": {
+      "description": "One file of a `POST …/projects/{project}/delete-files`: what `project_file_delete` takes,\nwith the file's id.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "seen_version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "write": {
+          "$ref": "#/$defs/FileWriteId"
+        }
+      },
+      "required": [
+        "file",
+        "write",
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFileDeleteResult": {
+      "description": "The answer for one file of a `delete-files`: the file as `project_file_delete` would answer\nit, or that route's refusal. Exactly one of `file` and `error` is set.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorBody"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectFileView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectFileId"
+        }
+      },
+      "required": [
+        "id"
       ],
       "type": "object"
     },
@@ -8270,6 +8369,55 @@
       },
       "required": [
         "file"
+      ],
+      "type": "object"
+    },
+    "ProjectFilePurge": {
+      "description": "`POST …/files/{file}/purge`: delete a deleted file permanently. Its content is cleared now,\nnot after its 30 days, and it can't be restored any more.",
+      "properties": {
+        "seen_version": {
+          "description": "The version the caller saw: the file's delete.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFilePurgeVersions": {
+      "description": "`POST …/files/{file}/purge-versions`: clear the content of every version but the newest.",
+      "properties": {
+        "seen_version": {
+          "description": "The newest version the caller saw: the one that is kept.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seen_version"
+      ],
+      "type": "object"
+    },
+    "ProjectFilePurgedAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ProjectFileView"
+        },
+        "freed_bytes": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "file",
+        "freed_bytes"
       ],
       "type": "object"
     },
@@ -8914,6 +9062,40 @@
       ],
       "type": "object"
     },
+    "ProjectFilesDelete": {
+      "description": "`POST …/projects/{project}/delete-files`: delete several files at once\n(`rules::project_file::DELETE_MANY_MAX` at most). Each is deleted, or refused, on its own;\na retry sends the same write ids and gets the same answers.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/ProjectFileDeleteOne"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
+    "ProjectFilesDeletedAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/ProjectFileDeleteResult"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "results"
+      ],
+      "type": "object"
+    },
     "ProjectFolder": {
       "enum": [
         "ok",
@@ -9355,7 +9537,7 @@
         "not_found": "Not found.",
         "not_member": "You are not in this team any more.",
         "path_held": "Another claim holds this path.",
-        "quota_full": "This project is full (2,000 files or 200 MiB). Delete files or old versions you don't need.",
+        "quota_full": "This project is full (2,000 files or 200 MiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
         "session_busy": "This session already holds another item. Release it first.",
         "session_over": "This session is over. Stop writing; don't start a new session by itself.",
         "signed_out": "Sign in again.",
@@ -14014,12 +14196,24 @@
           "word": "share_file"
         },
         {
+          "label": "Delete permanently",
+          "word": "purge_file"
+        },
+        {
+          "label": "Delete old versions",
+          "word": "purge_versions"
+        },
+        {
           "label": "New project",
           "word": "create_project"
         },
         {
           "label": "Delete project",
           "word": "delete_project"
+        },
+        {
+          "label": "Empty deleted files",
+          "word": "empty_deleted"
         },
         {
           "label": "Move to another project",
@@ -14134,7 +14328,7 @@
           "word": "name_taken"
         },
         {
-          "label": "This project is full (2,000 files or 200 MiB). Delete files or old versions you don't need.",
+          "label": "This project is full (2,000 files or 200 MiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
           "word": "quota_full"
         },
         {
@@ -15560,6 +15754,38 @@
       "name": "project_file_share",
       "path": "/v0/teams/{team}/projects/{project}/files/{file}/share",
       "request": "ProjectFileShare"
+    },
+    {
+      "answer": "ProjectFilePurgedAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_purge",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/purge",
+      "request": "ProjectFilePurge"
+    },
+    {
+      "answer": "ProjectFilePurgedAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_file_purge_versions",
+      "path": "/v0/teams/{team}/projects/{project}/files/{file}/purge-versions",
+      "request": "ProjectFilePurgeVersions"
+    },
+    {
+      "answer": "ProjectFilesDeletedAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "project_files_delete",
+      "path": "/v0/teams/{team}/projects/{project}/delete-files",
+      "request": "ProjectFilesDelete"
+    },
+    {
+      "answer": "ProjectEmptiedAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "project_empty_deleted",
+      "path": "/v0/teams/{team}/projects/{project}/empty-deleted",
+      "request": "ProjectEmptyDeleted"
     },
     {
       "answer": "LocalProjectsAnswer",

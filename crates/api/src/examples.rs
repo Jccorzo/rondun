@@ -994,6 +994,7 @@ pub fn project_file(status: rules::project_file::FileStatus) -> ProjectFileView 
         actions: action_views(file_actions(
             status,
             false,
+            true,
             Visibility::Team,
             false,
             &file_reader(),
@@ -1023,6 +1024,7 @@ fn conflict_copy() -> ProjectFileView {
     v.actions = action_views(file_actions(
         FileStatus::Live,
         true,
+        false,
         Visibility::Team,
         false,
         &file_reader(),
@@ -1235,6 +1237,48 @@ fn project_examples(out: &mut Vec<Example>) {
         out,
         "project_file.conflict_copy".into(),
         &one(conflict_copy()),
+    );
+    push(
+        out,
+        "project_files_deleted".into(),
+        &one(ProjectFilesDeleted {
+            results: vec![
+                ProjectFileDeleteResult {
+                    id: ProjectFileId::new(FILE),
+                    file: Some(project_file(FileStatus::Deleted)),
+                    error: None,
+                },
+                ProjectFileDeleteResult {
+                    id: ProjectFileId::new(COPY),
+                    file: None,
+                    // Changed since the person saw it: the file now, as `delete` answers.
+                    error: Some(ErrorBody::from_refusal(
+                        &rules::Refusal::new(rules::Code::Stale),
+                        Some(Current::ProjectFile(Box::new(ProjectFileNow {
+                            file: project_file(FileStatus::Live),
+                            conflict_copy: None,
+                        }))),
+                    )),
+                },
+            ],
+        }),
+    );
+    push(
+        out,
+        "project_file_purged".into(),
+        &one(ProjectFilePurged {
+            file: project_file(FileStatus::Gone),
+            freed_bytes: 18_488,
+        }),
+    );
+    push(
+        out,
+        "project_emptied".into(),
+        &one(ProjectEmptied {
+            project: project_view(ProjectState::Active),
+            files: 3,
+            freed_bytes: 52_430,
+        }),
     );
     push(
         out,
