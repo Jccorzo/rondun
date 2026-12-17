@@ -77,6 +77,10 @@ uuid = { version = "1.29.3", features = ["v4"] }
 hyper = { version = "1.8", features = ["server", "http1"] }
 hyper-util = { version = "0.1.20", features = ["tokio"] }
 http-body-util = "0.1.4"
+# A file's bytes sent to the bucket as a stream with a known length (local-core), at the
+# versions already in Cargo.lock.
+http-body = "1.1.0"
+bytes = "1.12.2"
 # Tests of the HTTPS client: a certificate authority and a TLS server made in the test.
 rcgen = "0.14.12"
 tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12", "logging"] }
@@ -100,6 +104,9 @@ regex = "1.13.2"
 # form (NFC). Both at the versions already in Cargo.lock.
 base64 = "0.22.1"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# Previews of pictures in project files: decodes the five kinds of `PREVIEW_SOURCES` and writes
+# JPEG, in Rust, at the version already in Cargo.lock.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
 # The GPUI stack, pinned exactly (the owner's decision, 2026-12-13).
 gpui-kit = "=0.13.0"

@@ -4708,8 +4708,11 @@ version = "0.2.7"
 dependencies = [
  "api",
  "base64 0.22.1",
+ "bytes",
  "checkpoint",
+ "http-body",
  "icu_normalizer",
+ "image",
  "platform",
  "rcgen",
  "release",
