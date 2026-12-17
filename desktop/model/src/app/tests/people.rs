@@ -198,7 +198,7 @@ fn the_screen_loads_then_lists_members_and_open_invitations() {
     let link = row(&p, "Invitation link");
     assert!(link.resend.is_none() && link.mail.is_none());
     assert!(link.revoke.as_ref().unwrap().enabled);
-    assert_eq!(link.when, "expires in 7 d");
+    assert_eq!(link.when, "expires in 2 d");
     let bob = row(&p, "Bob@example.com");
     assert_eq!(bob.mail.as_deref(), Some("Sent"));
     assert_eq!(bob.when, "sent 30 min ago");
