@@ -207,6 +207,23 @@ pub fn team_copy_command_line(team: &str, repository: &str, argument: &str) -> S
     )
 }
 
+/// How a command line names a team the person gave as `given` (its name or its id, `id`):
+/// as given when it holds only letters, digits, `.`, `_` and `-`; in double quotes when it
+/// holds more; by its id when it holds a double quote.
+pub fn team_argument(given: &str, id: &str) -> String {
+    if !given.is_empty()
+        && given
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        given.to_owned()
+    } else if given.contains('"') {
+        id.to_owned()
+    } else {
+        format!("\"{given}\"")
+    }
+}
+
 /// The text of [`team_copy_command_line`].
 pub const TEAM_COPY_COMMAND: &str =
     "To work on {team}'s copy, run this in {repository}: rondun join {argument}";
@@ -634,6 +651,10 @@ mod tests {
             using_team_copy_line("Acme"),
             "Using Acme's copy of this repository."
         );
+        assert_eq!(team_argument("Acme", "t1"), "Acme");
+        assert_eq!(team_argument("Acme Inc", "t1"), "\"Acme Inc\"");
+        assert_eq!(team_argument("Say \"hi\"", "t1"), "t1");
+        assert_eq!(team_argument("", "t1"), "\"\"");
     }
 
     #[test]

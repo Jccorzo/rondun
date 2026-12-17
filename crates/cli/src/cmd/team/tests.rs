@@ -56,6 +56,25 @@ impl TempHome {
         (exit, String::from_utf8(out).unwrap())
     }
 
+    /// Runs a command whose questions `ask` answers; returns its exit and what it printed.
+    fn run_asking(
+        &self,
+        cmd: Command,
+        mut ask: impl FnMut(&str) -> Option<bool>,
+    ) -> (Exit, String) {
+        let mut out = Vec::new();
+        let mut env = Env {
+            folders: &self.folders,
+            secrets: &self.secrets,
+            net: NetConfig::default(),
+            cwd: &self.repo,
+            out: &mut out,
+            ask: &mut ask,
+        };
+        let exit = run_with(cmd, &mut env);
+        (exit, String::from_utf8(out).unwrap())
+    }
+
     /// Runs a command; returns its outcome, with a refusal's words, and what it printed.
     fn outcome(&self, cmd: Command, answer: Option<bool>) -> (Outcome, String) {
         let mut out = Vec::new();
@@ -993,4 +1012,87 @@ async fn a_move_into_a_team_whose_cloud_ended_is_not_kept() {
     assert_eq!(store.moving_to(&row.id, system_now()).unwrap(), None);
     assert!(store.pending_moves(system_now()).unwrap().is_empty());
     assert_eq!(fake.count("move"), 0);
+}
+
+/// A new repository waits to be placed (`machine`, `placing`). While the person reads the list
+/// of `join <team>`, the core puts it in their own workspace. After their yes, `join` looks
+/// again: it says what happened, and shows the move's own list with its own question, instead of
+/// failing with the bare label of `wrong_state`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn join_decides_again_when_the_core_placed_the_repository_during_the_question() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let workspace = fake.add_workspace(&ana);
+    let team = fake.add_team(&ana);
+    fake.name_team(&team, "Acme");
+    let home = Arc::new(TempHome::new());
+    signed_in_as(&fake, &home, &ana);
+    let id = {
+        let mut store = home.store();
+        let found = repo::find(&home.repo).unwrap();
+        let row = store
+            .ensure_repository(
+                &RepositorySpec {
+                    root_key: found.root_key,
+                    name: found.name,
+                },
+                system_now(),
+            )
+            .unwrap();
+        assert_eq!((row.home, row.placing), (Home::Machine, true));
+        row.id
+    };
+
+    let h = home.clone();
+    let ws = workspace.as_str().to_owned();
+    let (exit, printed, questions) = tokio::task::spawn_blocking(move || {
+        let mut questions = Vec::new();
+        let (exit, printed) = h.run_asking(
+            Command::Join {
+                team: "Acme".into(),
+                yes: false,
+                all: false,
+                with_history: false,
+            },
+            |question| {
+                if questions.is_empty() {
+                    // The core's pass, while the person reads the list.
+                    h.store()
+                        .place_repository(
+                            &id,
+                            rules::moves::NewRepositoryStep::JoinWorkspace,
+                            Some(&ws),
+                            None,
+                            system_now(),
+                        )
+                        .unwrap();
+                }
+                questions.push(question.to_owned());
+                Some(true)
+            },
+        );
+        (exit, printed, questions)
+    })
+    .await
+    .unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(
+        !printed.contains(rules::Code::WrongState.label()),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("rondun put shop in your own workspace while you were answering"),
+        "{printed}"
+    );
+    assert_eq!(questions, ["Share this list?", "Move these?"], "{printed}");
+    assert!(
+        printed.contains("shop: from your own workspace"),
+        "{printed}"
+    );
+    assert!(printed.contains("shop: in Acme now"), "{printed}");
+    let row = this_row(&home);
+    assert_eq!(
+        (row.home, row.team_id.as_deref()),
+        (Home::Team, Some(team.as_str()))
+    );
 }

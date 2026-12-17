@@ -593,7 +593,17 @@ fn show_window(cx: &mut App) {
         let on_action = UiCallback::new(|action, _window, cx| {
             cx.defer(move |cx| on_action(action, cx));
         });
-        cx.new(|_| Root::new(shell, screen, on_action))
+        cx.new(|cx| {
+            // The window coming forward reads the account again, so a team made on the web
+            // shows. Deferred like the actions, out of GPUI's activation callback.
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    cx.defer(|cx| send(cx, Msg::WindowActivated { now: now() }));
+                }
+            })
+            .detach();
+            Root::new(shell, screen, on_action)
+        })
     });
     cx.spawn(async move |cx| {
         if let Ok(opened) = task.await {

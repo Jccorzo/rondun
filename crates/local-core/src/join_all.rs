@@ -22,7 +22,7 @@ use api::{ErrorBody, RepositoryId};
 use rules::actions::Surface;
 use rules::moves::{JoinAllOutcome, MoveFacts, move_check, move_check_here};
 use rules::people::{CloudAccess, Role};
-use rules::repository::{Home, JoinAsk, join_ask};
+use rules::repository::{Home, JoinAsk, JoinFrom, join_ask};
 use rules::{Millis, Refusal};
 use std::collections::BTreeMap;
 use store::{RepositoryRow, Store, StoreError};
@@ -98,11 +98,11 @@ pub fn join_all(
             out.insert(id.into(), result(id, JoinAllOutcome::AlreadyThere));
             continue;
         }
-        let in_workspace = repo.home == Home::Team
-            && repo.team_id.as_deref() != Some(team)
-            && teams
-                .iter()
-                .any(|t| Some(t.id.as_str()) == repo.team_id.as_deref() && t.is_personal);
+        let own_workspace = teams
+            .iter()
+            .any(|t| Some(t.id.as_str()) == repo.team_id.as_deref() && t.is_personal);
+        let in_workspace =
+            repo.home == Home::Team && repo.team_id.as_deref() != Some(team) && own_workspace;
         if in_workspace {
             let group = match s.project_of(id) {
                 Ok(Some(p)) => format!("project:{}", p.id),
@@ -111,7 +111,9 @@ pub fn join_all(
             moving.entry(group).or_default().push(repo);
             continue;
         }
-        let ask = match join_ask(repo.home, repo.team_id.as_deref(), team) {
+        let argument = rules::moves::team_argument(&to_name, team);
+        let from = JoinFrom::of(repo.team_id.as_deref(), own_workspace, team, &argument);
+        let ask = match join_ask(repo.home, from) {
             Ok(ask) => ask,
             Err(why) => {
                 // In a real team: the words of the move's rule say what may move.

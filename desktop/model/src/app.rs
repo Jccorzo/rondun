@@ -307,6 +307,10 @@ pub enum Out {
     SetTheme(ThemeChoice),
 }
 
+/// How often the account is read again on the clock while signed in, so a team made on the web
+/// shows. Slower than the boards' poll: each read runs the command, which asks the server.
+pub const ACCOUNT_READ_EVERY_MS: i64 = 60_000;
+
 /// What comes in.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
@@ -331,6 +335,11 @@ pub enum Msg {
         now: Millis,
     },
     Tick {
+        now: Millis,
+    },
+    /// The app's window came forward: the account is read again, as the web app does when its
+    /// tab is shown.
+    WindowActivated {
         now: Millis,
     },
     LookForTools {
@@ -964,6 +973,9 @@ pub struct AppModel {
     pub now: Millis,
     /// When the boards were last asked for, for the 5-second poll.
     last_poll: Millis,
+    /// When the last answer about the account came, for the minute's read
+    /// ([`ACCOUNT_READ_EVERY_MS`]).
+    last_account_read: Millis,
 }
 
 impl AppModel {
@@ -1038,6 +1050,7 @@ impl AppModel {
             next_generation: 1,
             now: Millis::ZERO,
             last_poll: Millis::ZERO,
+            last_account_read: Millis::ZERO,
         }
     }
 
@@ -1252,6 +1265,15 @@ impl AppModel {
     pub fn read_account(&mut self, out: &mut Vec<Out>) {
         let g = self.generation();
         if self.account.read(g) {
+            out.push(Out::ReadAccount { generation: g });
+        }
+    }
+
+    /// Reads the sign-in again in the background, unless anything about it is in flight
+    /// ([`Account::recheck`]).
+    fn recheck_account(&mut self, out: &mut Vec<Out>) {
+        let g = self.generation();
+        if self.account.recheck(g) {
             out.push(Out::ReadAccount { generation: g });
         }
     }
@@ -2149,6 +2171,12 @@ impl AppModel {
                 self.update_out(&mut out, |u| u.tick(now));
                 self.step_undo(&mut out, crate::undo::UndoEvent::Tick, now);
                 self.notify_limit_resets(&mut out, now);
+                // The account doesn't go through the core, so this doesn't wait for it.
+                if self.account.has_token()
+                    && !(self.last_account_read + Millis(ACCOUNT_READ_EVERY_MS)).is_after(now)
+                {
+                    self.recheck_account(&mut out);
+                }
                 if self.connection.may_write()
                     && !(self.last_poll + Millis(POLL_EVERY_MS)).is_after(now)
                 {
@@ -2190,6 +2218,10 @@ impl AppModel {
                         }
                     }
                 }
+            }
+            Msg::WindowActivated { now } => {
+                self.now = now;
+                self.recheck_account(&mut out);
             }
             Msg::LookForTools { now } => {
                 // "Look again" in the first steps reads the tools and stays there; anywhere
@@ -2903,6 +2935,7 @@ impl AppModel {
             } => {
                 let was_signed_in = self.account.signed_in().is_some();
                 self.account.answered(generation, read, failed);
+                self.last_account_read = self.now;
                 // The filter names a team of the sign-in. After a sign-out, or once the person
                 // is no longer in that team, it would hide every row under a header that names
                 // no team: show everything again.

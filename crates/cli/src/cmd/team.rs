@@ -31,7 +31,7 @@ use rules::ClosedList;
 use rules::attention::TeamCopyAnswer;
 use rules::item::ItemStatus;
 use rules::moves::{JoinAllOutcome, MoveHistory};
-use rules::repository::Home;
+use rules::repository::{Home, JoinAsk, JoinFrom};
 use rules::settings::NewRepositories;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -690,9 +690,15 @@ fn join(env: &mut Env<'_>, team: &str, history: MoveHistory, yes: bool) -> Outco
         }
         None => {
             let ids: Vec<String> = chosen.iter().map(|i| i.id.clone()).collect();
-            store
-                .start_join_with(&repo.id, team, &ids, history, system_now())
-                .map_err(refused)?;
+            if let Err(e) = store.start_join_with(&repo.id, team, &ids, history, system_now()) {
+                let asked = Asked {
+                    given: &shown,
+                    team,
+                    history,
+                    yes,
+                };
+                return decide_again(env, store, server, &repo.id, asked, e);
+            }
         }
     }
     let local = Arc::new(StoreLocal::new(store, system_now));
@@ -747,19 +753,133 @@ fn join(env: &mut Env<'_>, team: &str, history: MoveHistory, yes: bool) -> Outco
     }
 }
 
-/// How a command line names the team the person gave: as they gave it, in double quotes when
-/// it holds more than letters, digits, `.`, `_` and `-`, or by its id when it holds a quote.
-fn command_argument(given: &str, id: &str) -> String {
-    if given
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        && !given.is_empty()
+/// What the person asked `join` for: the team as they gave it and its id, the history, and
+/// whether `--yes` answered every question.
+struct Asked<'a> {
+    given: &'a str,
+    team: &'a str,
+    history: MoveHistory,
+    yes: bool,
+}
+
+/// A send that stopped, as the command's exit and words.
+fn stopped(stop: Stop) -> (Exit, String) {
+    match stop {
+        Stop::NoAnswer(why) => (
+            Exit::ServerNotReached,
+            format!("the team server didn't answer: {why}"),
+        ),
+        Stop::SignedOut => (
+            Exit::WrongUse,
+            "the server says this machine is signed out: rondun sign-in".to_owned(),
+        ),
+        Stop::UpdateRequired(body) => (
+            Exit::for_refusal(rules::Code::UpdateRequired),
+            format!(
+                "{}: {}",
+                rules::Code::UpdateRequired.label(),
+                body.error.message
+            ),
+        ),
+        Stop::Local(e) => unexpected(e),
+    }
+}
+
+/// Whether the team the repository is in (or joining, or leaving) is the person's own
+/// workspace, as the cached teams say.
+fn own_workspace(store: &mut Store, repo: &store::RepositoryRow) -> bool {
+    store
+        .cached_teams(system_now())
+        .unwrap_or_default()
+        .iter()
+        .any(|t| t.is_personal && Some(t.id.as_str()) == repo.team_id.as_deref())
+}
+
+/// The join's write was refused after the person's yes: the repository changed while they
+/// were answering. `join` chose its way from what it read before the question, so it looks
+/// again and goes on from where the repository is now, never from that first read.
+///
+/// - Put in the person's own workspace meanwhile (the core places a new repository there): it
+///   moves instead, through `move`'s own list and question. The list and the history differ
+///   from the join's, so the first yes is not taken for the second.
+/// - Joining the workspace, not answered yet: that join is sent first; without an answer the
+///   command says what waits and what to run once it is in.
+/// - Anywhere else: the refusal, in the words of where it is now.
+fn decide_again(
+    env: &mut Env<'_>,
+    store: Store,
+    server: Server,
+    repository: &str,
+    asked: Asked<'_>,
+    refusal: store::StoreError,
+) -> Outcome {
+    if !matches!(
+        refusal.code(),
+        Some(rules::Code::WrongState | rules::Code::Stale)
+    ) {
+        return Err(refused(refusal));
+    }
+    let argument = rules::moves::team_argument(asked.given, asked.team);
+    let local = Arc::new(StoreLocal::new(store, system_now));
+    let read = |local: &StoreLocal| {
+        local
+            .with(|s, now| s.repository(repository, now))
+            .map_err(unexpected)
+    };
+    let mut row = read(&local)?;
+    if row.home == Home::Joining
+        && row.team_id.as_deref() != Some(asked.team)
+        && local.with(|s, _| own_workspace(s, &row))
     {
-        given.to_owned()
-    } else if given.contains('"') {
-        id.to_owned()
-    } else {
-        format!("\"{given}\"")
+        let sent = send_now(local.clone(), server)?;
+        row = read(&local)?;
+        if row.home == Home::Joining {
+            let _ = writeln!(
+                env.out,
+                "rondun put {} in your own workspace while you were answering. That waits for \
+                 the server; once it is in, move it: rondun move {argument}",
+                row.name
+            );
+            return Err(match sent {
+                Err(stop) => stopped(stop),
+                Ok(()) => (
+                    Exit::ServerNotReached,
+                    "the team server hasn't answered the workspace's join yet".to_owned(),
+                ),
+            });
+        }
+    }
+    let in_workspace = local.with(|s, _| in_own_workspace(s, &row));
+    if in_workspace && row.team_id.as_deref() != Some(asked.team) {
+        let _ = writeln!(
+            env.out,
+            "rondun put {} in your own workspace while you were answering, so it moves to {} \
+             instead.",
+            row.name, asked.given
+        );
+        drop(local);
+        return join_many(
+            env,
+            asked.given,
+            List::ThisProject,
+            asked.history,
+            asked.yes,
+        );
+    }
+    let own = local.with(|s, _| own_workspace(s, &row));
+    let from = JoinFrom::of(row.team_id.as_deref(), own, asked.team, &argument);
+    match rules::repository::join_ask(row.home, from) {
+        Err(why) => Err((Exit::for_refusal(why.code), why.message)),
+        Ok(JoinAsk::AlreadyThere) => {
+            let _ = writeln!(env.out, "{} is already shared with a team.", row.name);
+            Ok(Exit::Done)
+        }
+        // On this machine only again (its other join was refused): nothing was shared, and
+        // the person runs the join again from what it is now.
+        Ok(JoinAsk::Start) => Err((
+            Exit::for_refusal(rules::Code::Stale),
+            rules::Code::Stale.label().to_owned(),
+        )),
     }
 }
 
@@ -774,12 +894,7 @@ enum List {
 
 /// Whether the repository is in the person's own workspace, as the cached teams say.
 fn in_own_workspace(store: &mut Store, repo: &store::RepositoryRow) -> bool {
-    repo.home == Home::Team
-        && store
-            .cached_teams(system_now())
-            .unwrap_or_default()
-            .iter()
-            .any(|t| t.is_personal && Some(t.id.as_str()) == repo.team_id.as_deref())
+    repo.home == Home::Team && own_workspace(store, repo)
 }
 
 /// One list, one question, then a join or a move for each repository; what happened to each is
@@ -931,16 +1046,34 @@ fn join_many(
         let mut copy = r.team_copy.clone();
         let line = match r.outcome.known().unwrap_or(JoinAllOutcome::Refused) {
             JoinAllOutcome::Refused => {
-                let why = r.refused.as_ref().map(|e| e.message.clone());
-                if exit == Exit::Done
-                    && let Some(e) = &r.refused
+                let mut why = r.refused.as_ref().map(|e| {
+                    (
+                        e.code.known().unwrap_or(rules::Code::WrongState),
+                        e.message.clone(),
+                    )
+                });
+                // `stale` says only that the repository changed meanwhile: say where it is now.
+                if let Some((rules::Code::Stale, _)) = why
+                    && let Some(now) = local.with(|s, now| {
+                        let now_row = s.repository(&row.id, now).ok()?;
+                        let own = own_workspace(s, &now_row);
+                        let argument = rules::moves::team_argument(team, &team_id);
+                        let from =
+                            JoinFrom::of(now_row.team_id.as_deref(), own, &team_id, &argument);
+                        rules::repository::join_ask(now_row.home, from).err()
+                    })
                 {
-                    exit = Exit::for_refusal(e.code.known().unwrap_or(rules::Code::WrongState));
+                    why = Some((now.code, now.message));
+                }
+                if exit == Exit::Done
+                    && let Some((code, _)) = &why
+                {
+                    exit = Exit::for_refusal(*code);
                 }
                 format!(
                     "{}: {}",
                     JoinAllOutcome::Refused.label(),
-                    why.unwrap_or_default()
+                    why.map(|(_, words)| words).unwrap_or_default()
                 )
             }
             JoinAllOutcome::AlreadyThere => JoinAllOutcome::AlreadyThere.label().to_owned(),
@@ -984,7 +1117,7 @@ fn join_many(
                 rules::moves::team_copy_command_line(
                     &c.team_name,
                     &row.name,
-                    &command_argument(team, &team_id)
+                    &rules::moves::team_argument(team, &team_id)
                 )
             );
         }
