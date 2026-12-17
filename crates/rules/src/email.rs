@@ -526,8 +526,45 @@ pub const INVITATION_INTRO: &str = "{inviter} invited you to join {team} on rond
 pub const ACCEPT_BUTTON: &str = "Accept";
 /// Who may accept an invitation by email.
 pub const INVITATION_FOR: &str = "Sign in with {email} to accept it.";
-/// When an invitation runs out; `{date}` like `24 December 2026`.
-pub const INVITATION_RUNS_OUT: &str = "The invitation works for 7 days, until {date}.";
+/// When an invitation runs out ([`invitation_runs_out`]); `{date}` like `19 December 2026`
+/// and `{time}` `HH:MM`, both in UTC.
+pub const INVITATION_RUNS_OUT: &str = "The invitation works until {date} at {time} UTC.";
+
+/// The months as an invitation's email writes them, January first.
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// The line of an invitation's email that says when it runs out, from its `expires_at`:
+/// "The invitation works until 19 December 2026 at 14:00 UTC." The minute is rounded down, so
+/// the email never promises more time than the invitation has. The People screens say the same
+/// time with `people::invitation_runs_out_line`.
+pub fn invitation_runs_out(expires_at: Millis) -> String {
+    let days = expires_at.0.div_euclid(Millis::DAY.0);
+    let minute = expires_at.0.rem_euclid(Millis::DAY.0) / Millis::MINUTE.0;
+    let (year, month, day) = crate::stop::civil_from_days(days);
+    crate::words::fill(
+        INVITATION_RUNS_OUT,
+        &[
+            (
+                "date",
+                &format!("{day} {} {year}", MONTH_NAMES[month as usize - 1]),
+            ),
+            ("time", &format!("{:02}:{:02}", minute / 60, minute % 60)),
+        ],
+    )
+}
 /// The subject of the email sent when an account's sign-in methods change.
 pub const METHODS_CHANGED_SUBJECT: &str = "Your rondun sign-in methods changed";
 /// A GitHub account was connected.
@@ -612,6 +649,26 @@ pub fn mail_retry_after(attempts: i32) -> Millis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The email says the day and the minute an invitation runs out, in UTC, rounded down.
+    #[test]
+    fn an_invitation_email_says_when_it_runs_out_in_utc() {
+        // 2026-12-18 17:00 UTC, 48 hours after Wednesday 17:00.
+        let at = Millis(1_797_440_400_000) + crate::people::INVITATION_LIFETIME;
+        assert_eq!(
+            invitation_runs_out(at),
+            "The invitation works until 18 December 2026 at 17:00 UTC."
+        );
+        assert_eq!(
+            invitation_runs_out(at + Millis::minutes(7 * 60 + 5) + Millis(59_999)),
+            "The invitation works until 19 December 2026 at 00:05 UTC."
+        );
+        assert_eq!(
+            invitation_runs_out(Millis(0)),
+            "The invitation works until 1 January 1970 at 00:00 UTC."
+        );
+    }
+
     use crate::ClosedList;
 
     const NOW: Millis = Millis(1_000_000_000);

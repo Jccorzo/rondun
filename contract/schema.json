@@ -4769,7 +4769,8 @@
           ]
         },
         "expires_at": {
-          "$ref": "#/$defs/Time"
+          "$ref": "#/$defs/Time",
+          "description": "When it runs out: `rules::people::INVITATION_LIFETIME` (48 hours) after it was made;\n\"Send again\" keeps it, and an invitation stored with the old 7 days keeps its own.\nScreens show `rules::people::invitation_runs_out_line` from it and their own now (\"Runs\nout in 5 hours\", the templates `runs_out_*`), and drop a listed invitation once it is\nnot after now (`rules::people::invitation_listed`)."
         },
         "id": {
           "$ref": "#/$defs/InvitationId"
@@ -4886,7 +4887,8 @@
           ]
         },
         "expires_at": {
-          "$ref": "#/$defs/Time"
+          "$ref": "#/$defs/Time",
+          "description": "When it runs out: `rules::people::INVITATION_LIFETIME` (48 hours) after it was made;\n\"Send again\" keeps it, and an invitation stored with the old 7 days keeps its own.\nScreens show `rules::people::invitation_runs_out_line` from it and their own now (\"Runs\nout in 5 hours\", the templates `runs_out_*`), and drop a listed invitation once it is\nnot after now (`rules::people::invitation_listed`)."
         },
         "id": {
           "$ref": "#/$defs/InvitationId"
@@ -7649,6 +7651,7 @@
           "type": "array"
         },
         "invitations": {
+          "description": "The team's open invitations that have not run out, read at `server_time`\n(`rules::people::invitation_listed`, `WHERE rules::sql::invitation_listed()`).\nAccepted, revoked and ran-out invitations stay on the server but are listed to nobody;\na client drops a row as soon as its `expires_at` is not after the client's own now, and\na row missing from the next read was settled. A 409 on one still carries it as it is\nnow (`Current::Invitation`), so the client can say what happened to it.",
           "items": {
             "$ref": "#/$defs/InvitationView"
           },
@@ -17525,9 +17528,9 @@
       "text": "Sign in with {email} to accept it."
     },
     {
-      "doc": "email: when an invitation runs out; {date} like 24 December 2026",
+      "doc": "email::invitation_runs_out, the invitation email's last line; {date} like 19 December 2026 and {time} HH:MM, both in UTC",
       "name": "invitation_runs_out",
-      "text": "The invitation works for 7 days, until {date}."
+      "text": "The invitation works until {date} at {time} UTC."
     },
     {
       "doc": "email: the subject when sign-in methods change",
@@ -17663,6 +17666,36 @@
       "doc": "people::invitation_opened_line, an open invitation nobody opened yet",
       "name": "invitation_not_opened",
       "text": "Not opened yet"
+    },
+    {
+      "doc": "people::invitation_runs_out_line, an open invitation with under 2 minutes left",
+      "name": "runs_out_in_a_minute",
+      "text": "Runs out in a minute"
+    },
+    {
+      "doc": "people::invitation_runs_out_line, 2 to 59 minutes left; {n} is whole minutes, rounded down",
+      "name": "runs_out_in_minutes",
+      "text": "Runs out in {n} minutes"
+    },
+    {
+      "doc": "people::invitation_runs_out_line, 1 hour to under 2 hours left",
+      "name": "runs_out_in_an_hour",
+      "text": "Runs out in an hour"
+    },
+    {
+      "doc": "people::invitation_runs_out_line, 2 to 23 hours left; {n} is whole hours, rounded down",
+      "name": "runs_out_in_hours",
+      "text": "Runs out in {n} hours"
+    },
+    {
+      "doc": "people::invitation_runs_out_line, a day or more left and expires_at on the next UTC day; {time} is HH:MM in UTC",
+      "name": "runs_out_tomorrow",
+      "text": "Runs out tomorrow at {time} UTC"
+    },
+    {
+      "doc": "people::invitation_runs_out_line, a later UTC day; {day} is reset_day and {time} HH:MM, both in UTC",
+      "name": "runs_out_on",
+      "text": "Runs out on {day} at {time} UTC"
     },
     {
       "doc": "people::invitation_outcome, accepted; {person} is accepted_by's name",

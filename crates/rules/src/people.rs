@@ -48,8 +48,11 @@ closed_list! {
     }
 }
 
-/// How long an invitation can be accepted.
-pub const INVITATION_LIFETIME: Millis = Millis::days(7);
+/// How long an invitation can be accepted, from when it is made: `expires_at` is
+/// `now() + INVITATION_LIFETIME` at the insert, and nothing moves it after ("Send again" keeps
+/// it, [`InvitationMove::Resend`]). An invitation stored while the lifetime was 7 days keeps
+/// the `expires_at` it was stored with.
+pub const INVITATION_LIFETIME: Millis = Millis::hours(48);
 
 /// An invitation's status at `now`.
 pub fn invitation_status(
@@ -63,6 +66,68 @@ pub fn invitation_status(
         InvitationState::Open if expires_at.is_after(now) => InvitationStatus::Open,
         InvitationState::Open => InvitationStatus::Expired,
     }
+}
+
+/// Whether an invitation in this status is listed: only an open invitation that has not run
+/// out. Accepted, revoked and ran-out invitations stay in the database but are listed to
+/// nobody (`api::MembersAnswer.invitations`); a 409 still carries one as it is now
+/// (`api::Current::Invitation`), so a late move can say what happened to it. `status` is
+/// [`invitation_status`] at the time of the read, so a row leaves the list the moment its
+/// `expires_at` passes: the server's list reads `WHERE` [`crate::sql::invitation_listed`],
+/// and a client drops a listed row once its `expires_at` is not after its own `now`.
+///
+/// A ran-out invitation had no action left (`actions::invitation_actions` allows "Send again"
+/// and "Revoke" only while it is open), so hiding it takes nothing away: the address is invited
+/// again, and the new invitation replaces the ran-out one ([`may_invite_address`]).
+pub fn invitation_listed(status: InvitationStatus) -> bool {
+    status == InvitationStatus::Open
+}
+
+/// The line of an open invitation that says when it runs out, from `expires_at` and the
+/// reader's `now`, on the UTC clock so every screen and the email say the same time:
+///
+/// - under an hour: "Runs out in 25 minutes" ("Runs out in a minute" under two);
+/// - under a day: "Runs out in 5 hours" ("Runs out in an hour" under two);
+/// - from a day: "Runs out tomorrow at 14:00 UTC", or "Runs out on Sat 19 Dec at 14:00 UTC"
+///   for a later UTC day (an invitation stored with the old 7 days).
+///
+/// Minutes and hours are rounded down, so the line never promises more time than is left.
+/// `None` for any status but open, and once `expires_at` is not after `now`: the row is then no
+/// longer listed ([`invitation_listed`]). Computed when read, never stored.
+pub fn invitation_runs_out_line(
+    status: InvitationStatus,
+    expires_at: Millis,
+    now: Millis,
+) -> Option<String> {
+    use crate::words::fill;
+    if status != InvitationStatus::Open || !expires_at.is_after(now) {
+        return None;
+    }
+    let left = expires_at - now;
+    Some(if left.0 < Millis::HOUR.0 {
+        let minutes = left.0 / Millis::MINUTE.0;
+        if minutes < 2 {
+            RUNS_OUT_IN_A_MINUTE.to_owned()
+        } else {
+            fill(RUNS_OUT_IN_MINUTES, &[("n", &minutes.to_string())])
+        }
+    } else if left.0 < Millis::DAY.0 {
+        let hours = left.0 / Millis::HOUR.0;
+        if hours < 2 {
+            RUNS_OUT_IN_AN_HOUR.to_owned()
+        } else {
+            fill(RUNS_OUT_IN_HOURS, &[("n", &hours.to_string())])
+        }
+    } else {
+        use crate::stop::ResetWhen;
+        match crate::stop::reset_when(expires_at, now, 0) {
+            // A day or more ahead is never today.
+            ResetWhen::Today(time) | ResetWhen::Tomorrow(time) => {
+                fill(RUNS_OUT_TOMORROW, &[("time", &time)])
+            }
+            ResetWhen::On(day, time) => fill(RUNS_OUT_ON, &[("day", &day), ("time", &time)]),
+        }
+    })
 }
 
 /// Whether opening an invitation's link now is recorded as its first opening (`opened_at`):
@@ -207,7 +272,8 @@ pub enum InvitationMove<'a> {
         accepter: Option<&'a str>,
     },
     /// An admin sends an invitation by email again: a new secret (the old link stops working),
-    /// one more email. Its time is not extended.
+    /// one more email. Its time is not extended: `expires_at` stays [`INVITATION_LIFETIME`]
+    /// after it was made, and a ran-out invitation is never sent again (`expired`).
     ///
     /// ```sql
     /// UPDATE rondun.invitations
@@ -369,6 +435,20 @@ pub const INVITED_LINE: &str = "Invited {email}, {role}, sent {ago}";
 pub const INVITATION_OPENED: &str = "Opened {ago}";
 /// [`invitation_opened_line`] while nobody opened the link.
 pub const INVITATION_NOT_OPENED: &str = "Not opened yet";
+/// [`invitation_runs_out_line`] under two minutes.
+pub const RUNS_OUT_IN_A_MINUTE: &str = "Runs out in a minute";
+/// [`invitation_runs_out_line`] from 2 to 59 minutes; `{n}` rounded down.
+pub const RUNS_OUT_IN_MINUTES: &str = "Runs out in {n} minutes";
+/// [`invitation_runs_out_line`] from one to two hours.
+pub const RUNS_OUT_IN_AN_HOUR: &str = "Runs out in an hour";
+/// [`invitation_runs_out_line`] from 2 to 23 hours; `{n}` rounded down.
+pub const RUNS_OUT_IN_HOURS: &str = "Runs out in {n} hours";
+/// [`invitation_runs_out_line`] a day or more ahead, on the next UTC day; `{time}` is `HH:MM`
+/// in UTC.
+pub const RUNS_OUT_TOMORROW: &str = "Runs out tomorrow at {time} UTC";
+/// [`invitation_runs_out_line`] on a later UTC day; `{day}` is `stop::RESET_DAY` ("Sat 19
+/// Dec"), `{time}` is `HH:MM` in UTC.
+pub const RUNS_OUT_ON: &str = "Runs out on {day} at {time} UTC";
 /// [`invitation_outcome`]: accepted, by a person whose name is known.
 pub const INVITATION_ACCEPTED_BY: &str = "{person} accepted this invitation already.";
 /// [`invitation_outcome`]: accepted, by an account that no longer exists.
@@ -1246,6 +1326,144 @@ mod tests {
             .code,
             Code::WrongEmail
         );
+    }
+
+    /// An invitation lives 48 hours from when it is made, and "Send again" does not move it: a
+    /// resend of one with a minute left is allowed, and one a second past its time is refused.
+    #[test]
+    fn an_invitation_lives_48_hours_and_a_resend_keeps_its_time() {
+        assert_eq!(INVITATION_LIFETIME, Millis::hours(48));
+        let made = NOW;
+        let expires_at = made + INVITATION_LIFETIME;
+        let resend = |now: Millis| {
+            invitation_step(
+                InvitationState::Open,
+                InvitationMove::Resend {
+                    now,
+                    expires_at,
+                    is_email: true,
+                    sent_count: 1,
+                    last_sent_at: Some(made),
+                },
+            )
+            .map_err(|r| r.code)
+        };
+        assert_eq!(
+            resend(expires_at - Millis::MINUTE),
+            Ok(InvitationState::Open)
+        );
+        assert_eq!(resend(expires_at), Err(Code::Expired));
+        assert_eq!(
+            invitation_status(InvitationState::Open, expires_at, made + Millis::hours(47)),
+            InvitationStatus::Open
+        );
+        assert_eq!(
+            invitation_status(InvitationState::Open, expires_at, made + Millis::hours(48)),
+            InvitationStatus::Expired
+        );
+    }
+
+    /// Only an open invitation with time left is listed; the others leave the list at once.
+    #[test]
+    fn only_an_open_invitation_with_time_left_is_listed() {
+        use crate::ClosedList;
+        for status in InvitationStatus::ALL {
+            assert_eq!(
+                invitation_listed(*status),
+                *status == InvitationStatus::Open,
+                "{status}"
+            );
+        }
+        // Read at the second it runs out, it is no longer listed.
+        let at = NOW + INVITATION_LIFETIME;
+        for state in InvitationState::ALL {
+            let listed = |now| invitation_listed(invitation_status(*state, at, now));
+            assert_eq!(
+                listed(at - Millis(1)),
+                *state == InvitationState::Open,
+                "{state}"
+            );
+            assert!(!listed(at), "{state}");
+        }
+    }
+
+    /// The line that says when an open invitation runs out, at every distance a 48-hour
+    /// invitation goes through, and for one stored with the old 7 days.
+    #[test]
+    fn an_open_invitation_says_when_it_runs_out() {
+        // 2026-12-16 17:00 UTC, a Wednesday.
+        let now = Millis(1_797_440_400_000);
+        let line = |left: Millis| invitation_runs_out_line(InvitationStatus::Open, now + left, now);
+        let cases: [(Millis, &str); 14] = [
+            (Millis(30_000), "Runs out in a minute"),
+            (Millis::minutes(1), "Runs out in a minute"),
+            (Millis::minutes(2) - Millis(1), "Runs out in a minute"),
+            (Millis::minutes(2), "Runs out in 2 minutes"),
+            (Millis::minutes(45), "Runs out in 45 minutes"),
+            (Millis::HOUR - Millis(1), "Runs out in 59 minutes"),
+            (Millis::HOUR, "Runs out in an hour"),
+            (Millis::minutes(119), "Runs out in an hour"),
+            (Millis::hours(2), "Runs out in 2 hours"),
+            (
+                Millis::hours(3) + Millis::minutes(40),
+                "Runs out in 3 hours",
+            ),
+            (Millis::DAY - Millis(1), "Runs out in 23 hours"),
+            // A day ahead is the next UTC day at the same time.
+            (Millis::DAY, "Runs out tomorrow at 17:00 UTC"),
+            // 48 hours, as made: two UTC days ahead.
+            (INVITATION_LIFETIME, "Runs out on Fri 18 Dec at 17:00 UTC"),
+            // Stored with the old 7 days.
+            (Millis::days(7), "Runs out on Wed 23 Dec at 17:00 UTC"),
+        ];
+        for (left, want) in cases {
+            assert_eq!(line(left).as_deref(), Some(want), "{left:?}");
+        }
+        // Across midnight UTC: 23:30, with 30 minutes, 25 hours and 48 hours left.
+        let late = Millis(1_797_440_400_000 + 6 * 3_600_000 + 30 * 60_000);
+        let line =
+            |left: Millis| invitation_runs_out_line(InvitationStatus::Open, late + left, late);
+        assert_eq!(
+            line(Millis::minutes(30)).as_deref(),
+            Some("Runs out in 30 minutes")
+        );
+        assert_eq!(
+            line(Millis::hours(5)).as_deref(),
+            Some("Runs out in 5 hours")
+        );
+        assert_eq!(
+            line(Millis::DAY).as_deref(),
+            Some("Runs out tomorrow at 23:30 UTC")
+        );
+        // 25 hours from Wed 23:30 is Fri 00:30: not tomorrow.
+        assert_eq!(
+            line(Millis::hours(25)).as_deref(),
+            Some("Runs out on Fri 18 Dec at 00:30 UTC")
+        );
+        assert_eq!(
+            line(INVITATION_LIFETIME).as_deref(),
+            Some("Runs out on Fri 18 Dec at 23:30 UTC")
+        );
+        // No line once it ran out, nor for any other status.
+        assert_eq!(
+            invitation_runs_out_line(InvitationStatus::Open, now, now),
+            None
+        );
+        assert_eq!(
+            invitation_runs_out_line(InvitationStatus::Open, now - Millis(1), now),
+            None
+        );
+        for status in [
+            InvitationStatus::Expired,
+            InvitationStatus::Accepted,
+            InvitationStatus::Revoked,
+        ] {
+            assert_eq!(
+                invitation_runs_out_line(status, now + Millis::HOUR, now),
+                None,
+                "{status}"
+            );
+        }
     }
 
     /// Opening is recorded once, only while the invitation is open and has time left, and it is

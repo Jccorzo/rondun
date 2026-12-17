@@ -241,7 +241,7 @@ fn people_templates() -> Vec<Template> {
         "invitation_intro" email::INVITATION_INTRO, "email: an invitation's first line; {role} is the role's label in small letters";
         "accept_button" email::ACCEPT_BUTTON, "email: an invitation's button";
         "invitation_for" email::INVITATION_FOR, "email: who may accept an invitation by email; {email} as typed";
-        "invitation_runs_out" email::INVITATION_RUNS_OUT, "email: when an invitation runs out; {date} like 24 December 2026";
+        "invitation_runs_out" email::INVITATION_RUNS_OUT, "email::invitation_runs_out, the invitation email's last line; {date} like 19 December 2026 and {time} HH:MM, both in UTC";
         "methods_changed_subject" email::METHODS_CHANGED_SUBJECT, "email: the subject when sign-in methods change";
         "github_connected" email::GITHUB_CONNECTED, "email: a GitHub account was connected; {login} without @";
         "github_removed" email::GITHUB_REMOVED, "email: a GitHub account was removed";
@@ -269,6 +269,12 @@ fn people_templates() -> Vec<Template> {
         "invited_line" people::INVITED_LINE, "people::INVITED_LINE, an invitation by email in a list; {ago} like 2 min ago";
         "invitation_opened" people::INVITATION_OPENED, "people::invitation_opened_line, an open invitation whose link was opened; {ago} like 3 min ago, from opened_at";
         "invitation_not_opened" people::INVITATION_NOT_OPENED, "people::invitation_opened_line, an open invitation nobody opened yet";
+        "runs_out_in_a_minute" people::RUNS_OUT_IN_A_MINUTE, "people::invitation_runs_out_line, an open invitation with under 2 minutes left";
+        "runs_out_in_minutes" people::RUNS_OUT_IN_MINUTES, "people::invitation_runs_out_line, 2 to 59 minutes left; {n} is whole minutes, rounded down";
+        "runs_out_in_an_hour" people::RUNS_OUT_IN_AN_HOUR, "people::invitation_runs_out_line, 1 hour to under 2 hours left";
+        "runs_out_in_hours" people::RUNS_OUT_IN_HOURS, "people::invitation_runs_out_line, 2 to 23 hours left; {n} is whole hours, rounded down";
+        "runs_out_tomorrow" people::RUNS_OUT_TOMORROW, "people::invitation_runs_out_line, a day or more left and expires_at on the next UTC day; {time} is HH:MM in UTC";
+        "runs_out_on" people::RUNS_OUT_ON, "people::invitation_runs_out_line, a later UTC day; {day} is reset_day and {time} HH:MM, both in UTC";
         "invitation_accepted_by" people::INVITATION_ACCEPTED_BY, "people::invitation_outcome, accepted; {person} is accepted_by's name";
         "invitation_was_accepted" people::INVITATION_WAS_ACCEPTED, "people::invitation_outcome, accepted, by nobody known (accepted_by left out)";
         "invitation_was_revoked" people::INVITATION_WAS_REVOKED, "people::invitation_outcome, revoked, to an admin";

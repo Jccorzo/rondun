@@ -4,6 +4,7 @@ use crate::session::{PauseReason, SessionWord};
 use crate::{Code, Millis, Refusal, closed_list};
 
 mod reset;
+pub(crate) use reset::civil_from_days;
 pub use reset::{PHRASE_MAX, RESET_MAX_AHEAD, reset_at, reset_phrase};
 
 closed_list! {
@@ -90,14 +91,15 @@ pub const MONTHS: [&str; 12] = [
 ];
 
 /// When a limit resets, on the person's clock: today, tomorrow or a later day, with `HH:MM`.
-enum ResetWhen {
+/// Also when an invitation runs out, on the UTC clock (`people::invitation_runs_out_line`).
+pub(crate) enum ResetWhen {
     Today(String),
     Tomorrow(String),
     On(String, String),
 }
 
 /// `offset_minutes`: the person's offset from UTC at `now`.
-fn reset_when(resets_at: Millis, now: Millis, offset_minutes: i32) -> ResetWhen {
+pub(crate) fn reset_when(resets_at: Millis, now: Millis, offset_minutes: i32) -> ResetWhen {
     let offset = Millis::minutes(i64::from(offset_minutes));
     let day = |t: Millis| (t + offset).0.div_euclid(Millis::DAY.0);
     let local = (resets_at + offset).0.rem_euclid(Millis::DAY.0) / Millis::MINUTE.0;
