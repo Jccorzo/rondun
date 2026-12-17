@@ -1634,5 +1634,8 @@ ID2. **Fixed (contract, local-core, desktop): the link to a repository on the we
     (`INVITATION_LIFETIME`), counted from when they are made or last sent again: "Send again"
     restarts the 48 hours (`people::invitation_expires_at`, in the resend's guarded `UPDATE`),
     and a ran-out one is never sent again (it is replaced by a new invitation). Open
-    rows say when they run out (`people::invitation_runs_out_line`, UTC). Still to do: the
-    server's list query, create and email; the web and desktop People screens.
+    rows say when they run out (`people::invitation_runs_out_line`, UTC). The desktop People
+    screen does this: each row says when it runs out by the server's clock, a row leaves as soon
+    as it is not listed (on a read, at its `expires_at`, or from a 409's or an answer's
+    invitation), and a 409's sentence is said once, above the list. Still to do: the server's
+    list query, create, resend and email; the web People page.

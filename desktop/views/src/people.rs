@@ -315,7 +315,7 @@ fn invitation_row(
                                         .truncate()
                                         .text_size(brand::TEXT_13)
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(c(if r.expired { pal.ink_2 } else { pal.ink }))
+                                        .text_color(c(pal.ink))
                                         .child(r.who.clone()),
                                 )
                                 .child(pill(&r.role, pal)),
@@ -324,15 +324,15 @@ fn invitation_row(
                             h_flex()
                                 .gap_2()
                                 .items_center()
-                                .when(r.outcome.is_none(), |el| {
-                                    el.when_some(r.mail.clone().zip(r.mail_tone), |el, (m, t)| {
-                                        el.child(mail(&m, t, pal))
-                                    })
-                                    .child(
+                                .when_some(r.mail.clone().zip(r.mail_tone), |el, (m, t)| {
+                                    el.child(mail(&m, t, pal))
+                                })
+                                .when_some(r.sent.clone(), |el, sent| {
+                                    el.child(
                                         div()
                                             .text_size(px(11.))
                                             .text_color(c(pal.ink_3))
-                                            .child(r.when.clone()),
+                                            .child(sent),
                                     )
                                 })
                                 .when_some(r.opened.clone(), |el, opened| {
@@ -348,21 +348,16 @@ fn invitation_row(
                                             .text_color(c(pal.ink_3))
                                             .child(opened),
                                     )
-                                })
-                                .when_some(r.outcome.clone(), |el, outcome| {
-                                    el.child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "people-outcome-{}",
-                                                r.id
-                                            )))
-                                            .test_support()
-                                            .aria_label(SharedString::from(outcome.clone()))
-                                            .text_size(px(11.))
-                                            .text_color(c(pal.ink_2))
-                                            .child(outcome),
-                                    )
                                 }),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("people-runs-out-{}", r.id)))
+                                .test_support()
+                                .aria_label(SharedString::from(r.runs_out.clone()))
+                                .text_size(px(11.))
+                                .text_color(c(pal.ink_3))
+                                .child(r.runs_out.clone()),
                         ),
                 )
                 .when_some(r.resend.as_ref(), |el, b| {

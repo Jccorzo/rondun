@@ -2643,12 +2643,13 @@ pub fn people_revoke_conflict() -> Scene {
     s
 }
 
-/// Revoke refused: Erin accepted it a moment before. Her row says so at once, and the server's
-/// sentence is said with the list read after it.
+/// Revoke refused: Erin accepted it a moment before. Her row leaves the list at once, and the
+/// server's sentence is said once, with the list read after it, which lists only open
+/// invitations.
 pub fn people_accepted_conflict() -> Scene {
     let mut s = people_list();
     let mut after = acme_invitations(rules::people::Role::Owner);
-    let accepted = &mut after[1];
+    let mut accepted = after.remove(1);
     accepted.status = rules::people::InvitationStatus::Accepted.into();
     accepted.accepted_by = Some(person(5, "Erin"));
     accepted.actions = Vec::new();
@@ -2660,7 +2661,7 @@ pub fn people_accepted_conflict() -> Scene {
     );
     let body = serde_json::to_value(api::ErrorBody::from_refusal(
         &refused,
-        Some(api::Current::Invitation(accepted.clone())),
+        Some(api::Current::Invitation(accepted)),
     ))
     .unwrap();
     {
