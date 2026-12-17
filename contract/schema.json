@@ -5065,6 +5065,56 @@
       ],
       "type": "object"
     },
+    "LocalFileDeleteOne": {
+      "description": "One file of `local_project_files_delete`: its id, and what the person saw on disk\n(`LocalFileView::seen`; `None` for a file over 1 MiB, whose bytes are never read).",
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ProjectFileId"
+        },
+        "seen": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    },
+    "LocalFileDeleteResult": {
+      "description": "The answer for one file of `local_project_files_delete`: the file now (gone from the folder,\nits delete waiting to be sent), or why it stays. Exactly one of `file` and `error` is set.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorBody"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalFileView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectFileId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "LocalFileMove": {
       "description": "`POST /v0/local/projects/{project}/files/{file}/move`: move a plan or doc to another project.",
       "properties": {
@@ -5377,6 +5427,40 @@
         "visibility",
         "word",
         "changed_at"
+      ],
+      "type": "object"
+    },
+    "LocalFilesDelete": {
+      "description": "`POST /v0/local/projects/{project}/files/delete`: the desktop app deletes several files of a\nproject from its folder at once (`rules::project_file::DELETE_MANY_MAX` at most), as a person\ndeleting them on disk would. Each file is removed and its delete recorded, and the core sends\nit to the team: the one writer of the team's files from this machine. A file whose disk\nchanged since the person saw it is refused `stale`, and stays.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/LocalFileDeleteOne"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
+    "LocalFilesDeletedAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/LocalFileDeleteResult"
+          },
+          "type": "array"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "results"
       ],
       "type": "object"
     },
@@ -15781,7 +15865,7 @@
     },
     {
       "answer": "ProjectEmptiedAnswer",
-      "caller": "browser",
+      "caller": "both",
       "method": "POST",
       "name": "project_empty_deleted",
       "path": "/v0/teams/{team}/projects/{project}/empty-deleted",
@@ -15842,6 +15926,14 @@
       "name": "local_project_file_restore",
       "path": "/v0/local/projects/{project}/files/{file}/restore",
       "request": "LocalFileRestore"
+    },
+    {
+      "answer": "LocalFilesDeletedAnswer",
+      "caller": "local",
+      "method": "POST",
+      "name": "local_project_files_delete",
+      "path": "/v0/local/projects/{project}/files/delete",
+      "request": "LocalFilesDelete"
     },
     {
       "answer": "LocalFileViewAnswer",

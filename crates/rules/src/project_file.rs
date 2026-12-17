@@ -1252,6 +1252,11 @@ pub enum SyncMove {
     /// (plan 07, 5.5). `disk_is_what_was_sent`: the file is still gone here; else a new file
     /// was made at its path meanwhile, and it waits to be sent on its old base.
     DeleteDropped { disk_is_what_was_sent: bool },
+    /// The project's `quota_full` stop ended (a write was stored, or a person freed space): a
+    /// write the server refused `quota_full` waits to be sent again. Only such a refusal moves
+    /// back; the store checks the refusal's code in its `WHERE`. A `quota_full` refusal is
+    /// therefore never final, and no other refusal is ever sent again by it.
+    QuotaEnded,
 }
 
 /// Every [`SyncMove`] with one sample reason, for tests that go over every pair.
@@ -1279,6 +1284,7 @@ pub const SYNC_MOVES: &[SyncMove] = &[
     SyncMove::DeleteDropped {
         disk_is_what_was_sent: false,
     },
+    SyncMove::QuotaEnded,
 ];
 
 /// The one function that moves a file's sync on a machine (plan 07, 3.6). The store puts `from`
@@ -1329,6 +1335,7 @@ pub fn file_sync_step(from: FileSync, mv: SyncMove) -> Result<FileSync, Refusal>
                 disk_is_what_was_sent: false,
             },
         ) => Ok(S::Pending),
+        (S::Refused, SyncMove::QuotaEnded) => Ok(S::Pending),
         _ => refuse(Code::WrongState),
     }
 }
@@ -1965,6 +1972,7 @@ mod tests {
                         disk_is_what_was_sent: false,
                     },
                 ) => S::Pending,
+                (S::Refused, SyncMove::QuotaEnded) => S::Pending,
                 _ => return None,
             })
         };
@@ -1979,7 +1987,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(pairs, 55);
+        assert_eq!(pairs, 60);
         // A held file and a refused one get a new try with new content.
         assert_eq!(
             file_sync_step(S::HeldBack, SyncMove::Changed),

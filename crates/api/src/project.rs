@@ -6,7 +6,7 @@
 //! and word comes from `rules::project` and `rules::project_file`.
 
 use crate::common::*;
-use crate::error::ErrorDetail;
+use crate::error::{ErrorBody, ErrorDetail};
 use crate::views::{ActionView, RepositoryRef};
 use crate::word::{OpenWord, Word};
 use rules::actions::Surface;
@@ -555,6 +555,39 @@ pub struct LocalFileContent {
     /// True when the file contains NUL bytes or non-UTF-8 data.
     #[serde(default)]
     pub binary: bool,
+}
+
+/// One file of `local_project_files_delete`: its id, and what the person saw on disk
+/// (`LocalFileView::seen`; `None` for a file over 1 MiB, whose bytes are never read).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFileDeleteOne {
+    pub file: ProjectFileId,
+    pub seen: Option<String>,
+}
+
+/// `POST /v0/local/projects/{project}/files/delete`: the desktop app deletes several files of a
+/// project from its folder at once (`rules::project_file::DELETE_MANY_MAX` at most), as a person
+/// deleting them on disk would. Each file is removed and its delete recorded, and the core sends
+/// it to the team: the one writer of the team's files from this machine. A file whose disk
+/// changed since the person saw it is refused `stale`, and stays.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFilesDelete {
+    pub files: Vec<LocalFileDeleteOne>,
+}
+
+/// The answer for one file of `local_project_files_delete`: the file now (gone from the folder,
+/// its delete waiting to be sent), or why it stays. Exactly one of `file` and `error` is set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFileDeleteResult {
+    pub id: ProjectFileId,
+    pub file: Option<LocalFileView>,
+    pub error: Option<ErrorBody>,
+}
+
+/// `local_project_files_delete`: one result per file, in the order asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocalFilesDeleted {
+    pub results: Vec<LocalFileDeleteResult>,
 }
 
 /// `POST …/files/{file}/restore` on the socket: write an old content as a new edit.

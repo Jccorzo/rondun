@@ -125,6 +125,7 @@ pub(crate) fn no(action: Action, reason: &'static str) -> Allowed {
 
 pub(crate) const NOT_MEMBER: &str = "You are not in this team any more.";
 pub(crate) const IN_BROWSER: &str = "A person does this in the browser.";
+pub(crate) const IN_BROWSER_OR_APP: &str = "A person does this in the browser or the desktop app.";
 pub(crate) const NOT_FOR_AGENTS: &str = "A person does this, not an agent.";
 
 /// The facts about an item that its actions depend on.

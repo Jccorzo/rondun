@@ -181,6 +181,8 @@ pub fn document() -> Value {
         One<LocalFileView>,
         One<LocalProjectView>,
         LocalFileRestore,
+        LocalFilesDelete,
+        One<LocalFilesDeleted>,
         LocalFileResolve,
         FolderDecision,
         FollowSet,

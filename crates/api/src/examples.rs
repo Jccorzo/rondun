@@ -1385,6 +1385,31 @@ fn project_examples(out: &mut Vec<Example>) {
     );
     push(
         out,
+        "local.files_deleted".into(),
+        &one(LocalFilesDeleted {
+            results: vec![
+                LocalFileDeleteResult {
+                    id: ProjectFileId::new(FILE),
+                    file: Some(local_file(FileWord::Pending)),
+                    error: None,
+                },
+                LocalFileDeleteResult {
+                    id: ProjectFileId::new(COPY),
+                    file: None,
+                    // Edited on disk since the person saw it: it stays.
+                    error: Some(ErrorBody::from_refusal(
+                        &rules::Refusal::with_message(
+                            rules::Code::Stale,
+                            "This file changed since you saw it. It was not deleted.",
+                        ),
+                        None,
+                    )),
+                },
+            ],
+        }),
+    );
+    push(
+        out,
         "local.file_versions".into(),
         &one(LocalFileVersions {
             file: local_file(FileWord::Synced),
