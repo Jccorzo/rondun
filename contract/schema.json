@@ -4301,7 +4301,7 @@
       "description": "The first line a client sends.",
       "properties": {
         "client": {
-          "description": "`app`, `ide` or `command`.",
+          "description": "`desktop` (the desktop app; `app` from its tests), `ide` or `command`.",
           "type": "string"
         },
         "client_version": {
@@ -12204,7 +12204,7 @@
       "type": "object"
     },
     "SocketMessage": {
-      "description": "What the core sends: an answer to a request, or a live feed event.",
+      "description": "What the core sends: an answer to a request, or a live feed event.\n\nThe three `me_*` messages are the person's live feed (`crate::me_feed`) as the core hears it.\nThe core sends them only to the desktop app (`Hello.client` is `desktop` or `app`), and holds the stream to\nthe server open only while one is connected. A client that doesn't know a message skips it,\nand a core older than these never sends them: the app then polls as it did before.",
       "oneOf": [
         {
           "$ref": "#/$defs/SocketAnswer",
@@ -12238,6 +12238,46 @@
           "properties": {
             "type": {
               "const": "files",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The person's stream is open: its `ready` came, or the app connected while it was. The\napp reads the account again, and the people of a team it shows, and polls only every\n`crate::me_feed::POLL_WHILE_LIVE_MS`.",
+          "properties": {
+            "type": {
+              "const": "me_ready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/MeFeedEvent",
+          "description": "Something about this team changed for the person (a `team` event of the stream): the\napp reads the account again, and the team's people if it shows them.",
+          "properties": {
+            "type": {
+              "const": "me_team",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The stream ended, or can't be opened now (signed out, refused, an older server, no\nnetwork): the app polls as before until the next [`SocketMessage::MeReady`].",
+          "properties": {
+            "type": {
+              "const": "me_down",
               "type": "string"
             }
           },
