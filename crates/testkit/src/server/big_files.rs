@@ -11,8 +11,8 @@
 //! The bucket keeps to what the core depends on:
 //!
 //! - a link works until `rules::project_upload::LINK_LIFE` after it was given, by the fake
-//!   clock: later it answers 403, as a bucket answers an expired signature; it needs its
-//!   header (`x-fake-signature`), or 403 too;
+//!   clock: later it answers 403, as a bucket answers an expired signature; a `PUT` needs its
+//!   link's header (`x-fake-signature`), or 403 too;
 //! - a piece's `PUT` answers its tag in `ETag`; a commit with a wrong or missing tag finds no
 //!   object (`found: None`), one whose pieces add up to another size is refused and abandoned;
 //! - a `GET` takes `Range: bytes=a-b` or `bytes=a-` and answers 206;
@@ -847,7 +847,8 @@ pub(super) async fn serve_bucket(
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned)
     };
-    let signed = header(SIGNATURE_HEADER).as_deref() == Some(path.as_str());
+    // A `PUT` link is signed with its header too; a `GET` link carries everything in its URL.
+    let signed = method != "PUT" || header(SIGNATURE_HEADER).as_deref() == Some(path.as_str());
     let range = header("range");
     let body = req
         .into_body()
