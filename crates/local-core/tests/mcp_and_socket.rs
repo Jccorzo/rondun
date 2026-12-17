@@ -425,6 +425,68 @@ async fn the_socket_answers_from_the_store_and_asks_the_server_for_the_rest() {
     task.await.unwrap().unwrap();
 }
 
+/// Bob's machine made its own id for the repository; the team knows it by the id Ana's join
+/// got. The app names a repository of this machine by this machine's id, so the core puts the
+/// team's id in a path before it asks the server.
+#[tokio::test]
+async fn the_server_is_asked_by_the_teams_id_when_the_app_names_this_machines() {
+    let (_fake, team, _ana, bob) = two_machines().await;
+    let (session, _) = bob.local.start_session(&bob.repo, testkit::NOW.into());
+    bob.round().await;
+    let team_repo = bob.local.team_repository(&bob.repo).unwrap();
+    assert_ne!(team_repo, bob.repo, "the second machine has its own id");
+    let (_events_tx, events) = tokio::sync::broadcast::channel(16);
+    let (client, core_end) = tokio::io::duplex(1 << 16);
+    let task = tokio::spawn(serve(
+        core_end,
+        Connection {
+            api: bob.local.clone(),
+            server: Some(bob.server.clone()),
+            source: None,
+            events,
+            now: || testkit::NOW.into(),
+            poke: None,
+            routes: None,
+            files: None,
+        },
+    ));
+    let (read, mut w) = tokio::io::split(client);
+    let mut r = BufReader::new(read);
+    write(
+        &mut w,
+        &Hello {
+            client_version: Version::this(),
+            client: "app".into(),
+        },
+    )
+    .await;
+    let hello: HelloAnswer = serde_json::from_value(line(&mut r).await).unwrap();
+    assert!(hello.compatible);
+
+    // The briefing isn't kept here. By either id, the server answers it.
+    for (id, repo) in [(1, &bob.repo), (2, &team_repo)] {
+        write(
+            &mut w,
+            &SocketRequest {
+                id,
+                method: Method::Get,
+                path: format!("/v0/teams/{team}/repositories/{repo}/briefing?session={session}"),
+                body: None,
+            },
+        )
+        .await;
+        let SocketMessage::Answer(a) = serde_json::from_value(line(&mut r).await).unwrap() else {
+            panic!("an answer")
+        };
+        assert_eq!((a.id, a.status), (id, 200), "{}", a.body);
+        assert_eq!(a.body["session"]["id"], session.as_str());
+    }
+
+    drop(w);
+    drop(r);
+    task.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn a_client_too_old_for_the_core_is_told_and_closed() {
     let local = Arc::new(MemoryLocal::new(MachineId::new(new_id())));

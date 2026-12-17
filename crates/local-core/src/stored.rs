@@ -723,6 +723,13 @@ impl crate::local::LocalApi for StoreLocal {
         })
     }
 
+    fn server_repository(&self, team: &str, repository: &str) -> Option<RepositoryId> {
+        let repo = self.repo_for_path(team, repository)?;
+        repo.team_repository_id
+            .filter(|id| id != repository)
+            .map(RepositoryId::new)
+    }
+
     fn session_by_handle(&self, handle: &api::SessionHandle) -> LocalResult<Option<HandleRef>> {
         let found = self.with(|s, now| {
             let session = match s.session(handle.as_str(), now) {

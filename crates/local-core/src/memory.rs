@@ -529,6 +529,12 @@ impl MemoryLocal {
 }
 
 impl LocalApi for MemoryLocal {
+    fn server_repository(&self, team: &str, repository: &str) -> Option<RepositoryId> {
+        let repo = self.with(|m| MemoryLocal::repo_for_path(m, team, repository))?;
+        self.team_repository(&repo)
+            .filter(|id| id.as_str() != repository)
+    }
+
     fn answer(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
         let matched = api::routes::find(call.method, call.path)?;
         let (team, repo) = (matched.param("team")?, matched.param("repository")?);
@@ -537,6 +543,8 @@ impl LocalApi for MemoryLocal {
         if name == "board" {
             let (mut board, _, as_of) = self.copy(&repo)?;
             board.as_of = Some(as_of.into());
+            // As the store does: this machine's id for the repository.
+            board.repository.id = repo.clone();
             return Some(ApiAnswer {
                 status: 200,
                 body: serde_json::to_value(board).ok()?,
