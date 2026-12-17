@@ -8,7 +8,9 @@
 
 use crate::ClosedList;
 use crate::claim::{ClaimState, ClaimStatus, claim_status, paths_overlap};
+use crate::email::{EmailCodePurpose, EmailCodeState, MailKind, MailState};
 use crate::item::{Intake, Source, TrackerState, item_status};
+use crate::limit::RateKind;
 use crate::message::MessageState;
 use crate::moves::{PastRecord, closed_at_move, visible_to};
 use crate::project::{ShortcutState, shortcut_status};
@@ -258,6 +260,133 @@ pub fn inline(rule: &Rule, args: &[&str]) -> String {
 pub fn check_in<T: ClosedList>(column: &str) -> String {
     let words: Vec<String> = T::ALL.iter().map(|w| format!("'{}'", w.as_str())).collect();
     format!("CHECK ({column} IN ({}))", words.join(","))
+}
+
+/// `CHECK (<column> BETWEEN <lo> AND <hi>)`.
+pub fn check_between(column: &str, lo: i64, hi: i64) -> String {
+    format!("CHECK ({column} BETWEEN {lo} AND {hi})")
+}
+
+/// `<column> IN ('a','b')` for the members of a list that `keep` keeps: the predicate of a
+/// partial index or a CHECK about some states.
+pub fn in_list<T: ClosedList>(column: &str, keep: impl Fn(T) -> bool) -> String {
+    let words: Vec<String> = T::ALL
+        .iter()
+        .filter(|w| keep(**w))
+        .map(|w| format!("'{}'", w.as_str()))
+        .collect();
+    format!("{column} IN ({})", words.join(","))
+}
+
+// ---- The CHECKs of the people and email tables ----
+//
+// The server's migrations write these texts as they are, and a test there asserts the
+// migration contains each one, as it does for `check_in`.
+
+/// `rondun.users`: GitHub and a verified email are the two ways to sign in; an account has at
+/// least one. `github_id` and `login` are nullable; `email_folded` (unique), `email_display` and
+/// `email_verified_at` are new and NULL together: only a verified address is stored.
+pub fn user_checks() -> Vec<String> {
+    vec![
+        "CHECK ((github_id IS NULL) = (login IS NULL))".to_owned(),
+        "CHECK ((email_folded IS NULL) = (email_verified_at IS NULL))".to_owned(),
+        "CHECK ((email_folded IS NULL) = (email_display IS NULL))".to_owned(),
+        "CHECK (github_id IS NOT NULL OR email_folded IS NOT NULL)".to_owned(),
+        format!(
+            "CHECK (octet_length(email_folded) <= {})",
+            crate::email::MAX_ADDRESS
+        ),
+        format!(
+            "CHECK (octet_length(email_display) <= {})",
+            crate::email::MAX_ADDRESS
+        ),
+    ]
+}
+
+/// The states of an open email code: one per browser start (`UNIQUE (browser_binding_sha256)
+/// WHERE <this>`), and not settled.
+pub fn email_code_open() -> String {
+    in_list::<EmailCodeState>("state", EmailCodeState::is_open)
+}
+
+/// `rondun.email_codes (id, purpose, email_folded, email_display, code_hmac,
+/// link_secret_sha256, browser_binding_sha256, next_path, attempts, state, user_id, created_at,
+/// expires_at, settled_at)`.
+pub fn email_code_checks() -> Vec<String> {
+    let max = crate::email::MAX_ATTEMPTS;
+    vec![
+        check_in::<EmailCodePurpose>("purpose"),
+        check_in::<EmailCodeState>("state"),
+        check_between("attempts", 0, i64::from(max)),
+        format!("CHECK (({}) = (settled_at IS NULL))", email_code_open()),
+        "CHECK ((purpose = 'add_email') = (user_id IS NOT NULL))".to_owned(),
+        "CHECK (state <> 'verified' OR purpose = 'sign_in')".to_owned(),
+        format!("CHECK (state <> 'pending' OR attempts < {max})"),
+        format!("CHECK (state <> 'failed' OR attempts = {max})"),
+        format!(
+            "CHECK (octet_length(email_folded) <= {})",
+            crate::email::MAX_ADDRESS
+        ),
+        "CHECK (octet_length(code_hmac) = 32)".to_owned(),
+        "CHECK (octet_length(link_secret_sha256) = 32)".to_owned(),
+        "CHECK (octet_length(browser_binding_sha256) = 32)".to_owned(),
+        "CHECK (next_path IS NULL OR length(next_path) <= 2000)".to_owned(),
+    ]
+}
+
+/// `rondun.invitations` gains `email_folded`, `email_display` (NULL for a link invitation),
+/// `sent_count` (default 0) and `last_sent_at`. A link invitation is never sent.
+pub fn invitation_email_checks() -> Vec<String> {
+    vec![
+        "CHECK ((email_folded IS NULL) = (email_display IS NULL))".to_owned(),
+        "CHECK ((email_folded IS NULL) = (last_sent_at IS NULL))".to_owned(),
+        "CHECK ((email_folded IS NULL) = (sent_count = 0))".to_owned(),
+        check_between(
+            "sent_count",
+            0,
+            i64::from(crate::people::INVITATION_SENDS_MAX),
+        ),
+        format!(
+            "CHECK (octet_length(email_folded) <= {})",
+            crate::email::MAX_ADDRESS
+        ),
+    ]
+}
+
+/// One open invitation per team and address: `UNIQUE (team_id, email_folded) WHERE <this>`.
+/// An expired open invitation still counts, so making a new one revokes it first.
+pub fn open_email_invitation() -> String {
+    "state = 'open' AND email_folded IS NOT NULL".to_owned()
+}
+
+/// `rondun.sign_ins`: `sign_ins_device` becomes this, so a code rondun made (no GitHub device
+/// code) is valid, and the GitHub rows already there still are.
+pub fn sign_in_device_check() -> String {
+    "CHECK (state = 'waiting' OR device_sealed IS NULL)".to_owned()
+}
+
+/// `rondun.email_outbox (id, kind, to_folded, payload_sealed, state, attempts, next_try_at,
+/// provider_id, created_at, settled_at)`. The sealed payload is kept only while pending.
+pub fn email_outbox_checks() -> Vec<String> {
+    vec![
+        check_in::<MailKind>("kind"),
+        check_in::<MailState>("state"),
+        check_between("attempts", 0, i64::from(crate::email::MAIL_MAX_ATTEMPTS)),
+        "CHECK ((state = 'pending') = (payload_sealed IS NOT NULL))".to_owned(),
+        "CHECK ((state = 'pending') = (next_try_at IS NOT NULL))".to_owned(),
+        "CHECK ((state = 'pending') = (settled_at IS NULL))".to_owned(),
+        "CHECK ((state = 'sent') = (provider_id IS NOT NULL))".to_owned(),
+    ]
+}
+
+/// `rondun.rate_counters (kind, subject_sha256, window_start, count)`, primary key
+/// `(kind, subject_sha256, window_start)` (`limit`).
+pub fn rate_counter_checks() -> Vec<String> {
+    vec![
+        check_in::<RateKind>("kind"),
+        "CHECK (count >= 1)".to_owned(),
+        "CHECK (octet_length(subject_sha256) = 32)".to_owned(),
+    ]
 }
 
 /// A value in a combination: a word, a boolean or NULL.
@@ -625,6 +754,35 @@ mod tests {
         assert_eq!(
             check_in::<crate::claim::ClaimState>("state"),
             "CHECK (state IN ('held','released','expired','taken_over'))"
+        );
+        assert_eq!(email_code_open(), "state IN ('pending','verified')");
+        assert_eq!(
+            email_code_checks()[..4],
+            [
+                "CHECK (purpose IN ('sign_in','add_email'))",
+                "CHECK (state IN ('pending','verified','used','failed','replaced'))",
+                "CHECK (attempts BETWEEN 0 AND 5)",
+                "CHECK ((state IN ('pending','verified')) = (settled_at IS NULL))",
+            ]
+        );
+        assert_eq!(
+            invitation_email_checks()[3],
+            "CHECK (sent_count BETWEEN 0 AND 6)"
+        );
+        assert_eq!(
+            email_outbox_checks()[..2],
+            [
+                "CHECK (kind IN ('sign_in_code','add_email_code','invitation','methods_changed'))",
+                "CHECK (state IN ('pending','sent','failed'))",
+            ]
+        );
+        assert!(
+            rate_counter_checks()[0].starts_with("CHECK (kind IN ('codes_per_address_minute',")
+        );
+        assert_eq!(user_checks().len(), 6);
+        assert_eq!(
+            sign_in_device_check(),
+            "CHECK (state = 'waiting' OR device_sealed IS NULL)"
         );
         let f = postgres_function(&SESSION_STATUS, "sync");
         assert!(f.starts_with("CREATE OR REPLACE FUNCTION sync.r_session_status(state text, allowed boolean) RETURNS text"));

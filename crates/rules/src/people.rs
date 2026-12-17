@@ -1,6 +1,7 @@
 //! People, teams and machines on the server (plan 01, 3.2): roles, invitations, sign-in codes and
 //! machines.
 
+use crate::actions::Surface;
 use crate::refusal::{Code, Refusal, refuse};
 use crate::{Millis, closed_list};
 
@@ -64,24 +65,75 @@ pub fn invitation_status(
     }
 }
 
+/// How soon after its last email an invitation may be sent again.
+pub const INVITATION_RESEND_AFTER: Millis = Millis::minutes(10);
+/// How many times an invitation by email may be sent again after its first email.
+pub const INVITATION_RESENDS_MAX: i32 = 5;
+/// The most emails one invitation sends: the first and [`INVITATION_RESENDS_MAX`] more
+/// (`CHECK (sent_count BETWEEN 0 AND 6)`).
+pub const INVITATION_SENDS_MAX: i32 = 1 + INVITATION_RESENDS_MAX;
+
+/// When an invitation by email may be sent again, from its last email; `None` for a link
+/// invitation, which is never sent. Screens count down to it (`InvitationView.resend_after`).
+pub fn invitation_resend_after(last_sent_at: Option<Millis>) -> Option<Millis> {
+    last_sent_at.map(|at| at + INVITATION_RESEND_AFTER)
+}
+
+/// How long until an invitation may be sent again, or `None` when it may be now.
+pub fn invitation_resend_wait(last_sent_at: Option<Millis>, now: Millis) -> Option<Millis> {
+    invitation_resend_after(last_sent_at)
+        .filter(|after| after.is_after(now))
+        .map(|after| after - now)
+}
+
 /// A move of an invitation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InvitationMove {
+pub enum InvitationMove<'a> {
     /// Someone accepts it. The inviter's role is read in the same write (plan 01, 3.2): an
     /// invitation from someone who is no longer an admin can't be accepted.
     Accept {
         now: Millis,
         expires_at: Millis,
         inviter_role: Option<Role>,
+        /// The invitation's folded address (`invitations.email_folded`); `None` for a link
+        /// invitation, which anyone with the link accepts.
+        invited: Option<&'a str>,
+        /// The accepting account's verified, folded address (`users.email_folded`), if it has
+        /// one.
+        accepter: Option<&'a str>,
     },
-    /// An admin withdraws it.
+    /// An admin sends an invitation by email again: a new secret (the old link stops working),
+    /// one more email. Its time is not extended.
+    ///
+    /// ```sql
+    /// UPDATE rondun.invitations
+    ///    SET secret_sha256 = $new, sent_count = sent_count + 1, last_sent_at = now()
+    ///  WHERE id = $1 AND state = 'open' AND expires_at > now() AND email_folded IS NOT NULL
+    ///    AND sent_count = $seen AND sent_count < 6
+    ///    AND last_sent_at <= now() - interval '10 minutes'
+    /// ```
+    ///
+    /// `$seen` is the request's `sent_count`. When nothing moved and the row's count is
+    /// `$seen + 1`, the request was a retry of one that went through: it gets the same answer.
+    Resend {
+        now: Millis,
+        expires_at: Millis,
+        /// The invitation is by email (`email_folded IS NOT NULL`).
+        is_email: bool,
+        /// Emails sent so far.
+        sent_count: i32,
+        last_sent_at: Option<Millis>,
+    },
+    /// An admin withdraws it. Also how an expired open invitation for an address is cleared
+    /// before a new one for that address is made (one open invitation per team and address).
     Revoke,
 }
 
-/// The one function that moves an invitation: `open → accepted | revoked`.
+/// The one function that moves an invitation: `open → accepted | revoked`, and `open → open`
+/// when it is sent again.
 pub fn invitation_step(
     from: InvitationState,
-    mv: InvitationMove,
+    mv: InvitationMove<'_>,
 ) -> Result<InvitationState, Refusal> {
     if from != InvitationState::Open {
         return refuse(Code::WrongState);
@@ -91,21 +143,126 @@ pub fn invitation_step(
             now,
             expires_at,
             inviter_role,
+            invited,
+            accepter,
         } => {
             if !expires_at.is_after(now) {
-                return refuse(Code::Expired);
+                return Err(Refusal::with_message(Code::Expired, INVITATION_EXPIRED));
             }
-            if !inviter_role.is_some_and(Role::is_admin) {
+            if let Some(invited) = invited
+                && accepter != Some(invited)
+            {
                 return Err(Refusal::with_message(
-                    Code::NotAllowed,
-                    "The person who invited you is no longer an admin of this team.",
+                    Code::WrongEmail,
+                    crate::words::fill(WRONG_EMAIL, &[("email", invited)]),
                 ));
             }
+            if !inviter_role.is_some_and(Role::is_admin) {
+                return Err(Refusal::with_message(Code::NotAllowed, INVITER_LAPSED));
+            }
             Ok(InvitationState::Accepted)
+        }
+        InvitationMove::Resend {
+            now,
+            expires_at,
+            is_email,
+            sent_count,
+            last_sent_at,
+        } => {
+            if !is_email {
+                return Err(Refusal::with_message(Code::WrongState, LINK_NOT_SENT));
+            }
+            if !expires_at.is_after(now) {
+                return Err(Refusal::with_message(Code::Expired, INVITATION_EXPIRED));
+            }
+            if sent_count >= INVITATION_SENDS_MAX {
+                return Err(Refusal::with_message(Code::WrongState, RESENDS_USED_UP));
+            }
+            if let Some(wait) = invitation_resend_wait(last_sent_at, now) {
+                return Err(Refusal::with_message(
+                    Code::RateLimited,
+                    crate::words::fill(RESEND_WAIT, &[("wait", &crate::limit::wait_words(wait))]),
+                ));
+            }
+            Ok(InvitationState::Open)
         }
         InvitationMove::Revoke => Ok(InvitationState::Revoked),
     }
 }
+
+/// The guard for a new invitation by email, read under the team's lock: nobody already in the
+/// team, and no other open invitation for the address. `display` is the address as typed.
+/// An expired open invitation for the address is revoked first, in the same transaction
+/// ([`InvitationMove::Revoke`]), so it is not "another open invitation".
+pub fn may_invite_address(
+    display: &str,
+    already_member: bool,
+    open_invitation: bool,
+) -> Result<(), Refusal> {
+    if already_member {
+        return Err(Refusal::with_message(
+            Code::WrongState,
+            crate::words::fill(ALREADY_MEMBER, &[("email", display)]),
+        ));
+    }
+    if open_invitation {
+        return Err(Refusal::with_message(Code::WrongState, INVITATION_EXISTS));
+    }
+    Ok(())
+}
+
+/// Where invitations are made, sent again and revoked: the browser and the desktop app, never
+/// the command or an agent (`api::routes::BROWSER_AND_APP_ROUTES`).
+pub fn may_manage_people_from(surface: Surface) -> Result<(), Refusal> {
+    match surface {
+        Surface::Browser | Surface::App => Ok(()),
+        Surface::Command | Surface::Agent => Err(Refusal::with_message(
+            Code::NotAllowed,
+            crate::actions::IN_BROWSER_OR_APP,
+        )),
+    }
+}
+
+/// The web app's page of an invitation. Its link is `<web app>/invitations/<id>#<secret>`
+/// ([`invitation_url`]): the secret stays in the fragment.
+pub const INVITATION_PATH: &str = "/invitations";
+
+/// An invitation's link, as the inviter copies it or the email carries it.
+pub fn invitation_url(web_origin: &str, id: &str, secret: &str) -> String {
+    format!(
+        "{}{INVITATION_PATH}/{id}#{secret}",
+        web_origin.trim_end_matches('/')
+    )
+}
+
+/// An invitation that ran out.
+pub const INVITATION_EXPIRED: &str = "This invitation ran out. Ask for a new one.";
+/// An invitation by email, accepted by another account; `{email}` is the invitation's address.
+pub const WRONG_EMAIL: &str = "This invitation is for {email}. Sign in with that address.";
+/// The inviter's authority lapsed.
+pub const INVITER_LAPSED: &str =
+    "The person who invited you can't invite to this team any more. Ask for a new invitation.";
+/// Inviting someone who is in the team; `{email}` as typed.
+pub const ALREADY_MEMBER: &str = "{email} is in this team already.";
+/// Inviting an address with an open invitation.
+pub const INVITATION_EXISTS: &str =
+    "There is an invitation for this address already; send it again or revoke it.";
+/// Sending a link invitation again.
+pub const LINK_NOT_SENT: &str = "A link invitation isn't sent by email.";
+/// Sending an invitation again too often; `{wait}` from `limit::wait_words`.
+pub const RESEND_WAIT: &str = "It was sent a moment ago. You can send it again in {wait}.";
+/// Sending an invitation again after its last allowed email.
+pub const RESENDS_USED_UP: &str = "It was sent again 5 times already. Revoke it and invite again.";
+/// A link whose secret is not the invitation's: wrong, or replaced by "Send again", or the
+/// invitation is gone. Answered `not_found` by the preview and the accept.
+pub const INVITATION_LINK_DEAD: &str = "This invitation link doesn't work. It may have been sent again or revoked: use the newest email, or ask for a new invitation.";
+/// The question of the invitation page; `{role}` is the role's label in small letters.
+pub const JOIN_QUESTION: &str = "Join {team} as {role}?";
+/// An invitation in the list of the People screen; `{ago}` is how long ago it was last sent
+/// ("2 min ago").
+pub const INVITED_LINE: &str = "Invited {email}, {role}, sent {ago}";
+/// The People screen's choice of an invitation that anyone with the link accepts.
+pub const CREATE_LINK_INSTEAD: &str = "Create a link instead";
 
 closed_list! {
     /// A sign-in code's stored state: the code a machine shows while it waits.
@@ -173,6 +330,99 @@ pub fn sign_in_step(
     }
     Ok(to)
 }
+
+closed_list! {
+    /// What the person decides on the machine-approval page: the body of
+    /// `POST /v0/sign-ins/{code}/decide`.
+    pub enum SignInDecision("sign_in_decision") {
+        Approve = "approve", "Approve",
+        Refuse = "refuse", "Refuse",
+    }
+}
+
+impl From<SignInDecision> for SignInMove {
+    fn from(d: SignInDecision) -> SignInMove {
+        match d {
+            SignInDecision::Approve => SignInMove::Approve,
+            SignInDecision::Refuse => SignInMove::Refuse,
+        }
+    }
+}
+
+/// A signed-in person's decision on a machine's sign-in code, in the browser. rondun issues the
+/// code (`email::approve_code_from_random`) and the person approves it on rondun's page
+/// ([`device_url`]); the server asks GitHub nothing. The write:
+///
+/// ```sql
+/// UPDATE rondun.sign_ins SET state = $new, user_id = <the reader, for approve>
+///  WHERE code_sha256 = $1 AND state = 'waiting' AND expires_at > now()
+/// ```
+///
+/// A decision sent again gets the same answer: approving a code the reader approved already
+/// (`approved_by_reader`, from `user_id`) answers its state, even once used or run out, and
+/// refusing a refused code answers `refused`. Anything else is [`sign_in_step`] with words.
+pub fn sign_in_decide(
+    from: SignInState,
+    decision: SignInDecision,
+    approved_by_reader: bool,
+    expires_at: Millis,
+    now: Millis,
+) -> Result<SignInState, Refusal> {
+    match (from, decision) {
+        (SignInState::Approved | SignInState::Used, SignInDecision::Approve)
+            if approved_by_reader =>
+        {
+            return Ok(from);
+        }
+        (SignInState::Refused, SignInDecision::Refuse) => return Ok(from),
+        _ => {}
+    }
+    sign_in_step(from, decision.into(), expires_at, now).map_err(|r| {
+        let message = match (r.code, from) {
+            (Code::Expired, _) => SIGN_IN_CODE_EXPIRED,
+            (_, SignInState::Refused) => SIGN_IN_WAS_REFUSED,
+            (_, SignInState::Approved | SignInState::Used) => SIGN_IN_WAS_APPROVED,
+            _ => return r,
+        };
+        Refusal::with_message(r.code, message)
+    })
+}
+
+/// The path of the web app's machine-approval page.
+pub const DEVICE_PATH: &str = "/device";
+
+/// `SignInAnswer.approve_url`: the approval page with the code, such as
+/// `https://app.rondun.com/device?code=ABCD-EFGH`. The code is `email::normalize_approve_code`'s
+/// form, which needs no escaping.
+pub fn device_url(web_origin: &str, code: &str) -> String {
+    format!(
+        "{}{DEVICE_PATH}?code={code}",
+        web_origin.trim_end_matches('/')
+    )
+}
+
+/// The approval page's question; `{machine}` is the machine's name, `{person}` the reader's.
+pub const SIGN_IN_QUESTION: &str = "Sign in {machine} to rondun as {person}?";
+/// Under the question: the code to compare with the machine's.
+pub const SIGN_IN_CHECK_CODE: &str = "Check that the machine shows {code}.";
+/// After approving.
+pub const SIGN_IN_APPROVED: &str = "Approved. {machine} finishes signing in by itself.";
+/// After refusing.
+pub const SIGN_IN_REFUSED: &str = "Refused. {machine} is not signed in.";
+/// Deciding on a code that ran out.
+pub const SIGN_IN_CODE_EXPIRED: &str = "This code ran out. Start the sign-in again on the machine.";
+/// Deciding on a code that was approved (by someone else) already.
+pub const SIGN_IN_WAS_APPROVED: &str = "This code was approved already.";
+/// Approving a refused code.
+pub const SIGN_IN_WAS_REFUSED: &str = "This sign-in was refused. Start it again on the machine.";
+/// What the command prints while it waits; `{url}` is `approve_url`.
+pub const SIGN_IN_OPEN_PAGE: &str = "Open {url} and approve the code {code}";
+/// What the desktop app shows above the code.
+pub const SIGN_IN_APPROVE_ON_PAGE: &str = "Approve this computer on the page, {url}:";
+/// Under the code, in the command and the desktop app.
+pub const SIGN_IN_CODE_WORKS: &str = "The code works for 10 minutes.";
+/// The desktop app's line while signed out.
+pub const SIGNED_OUT_HINT: &str = "Sign in to share work with your team. It shows a code to approve in your browser; your first sign-in makes your account.";
 
 closed_list! {
     /// A machine's stored state.
@@ -325,6 +575,138 @@ pub fn membership_step(
         MembershipMove::Remove => None,
     })
 }
+
+// ---- A person and their ways to sign in ----
+
+/// The longest name, in characters (`CHECK (length(name) BETWEEN 1 AND 200)`).
+pub const NAME_MAX: usize = 200;
+
+/// A person's name as they typed it: trimmed, control characters dropped, 1 to [`NAME_MAX`]
+/// characters, else `bad_input` with [`NAME_LENGTH`].
+pub fn person_name(input: &str) -> Result<String, Refusal> {
+    let name: String = input.trim().chars().filter(|c| !c.is_control()).collect();
+    let count = name.chars().count();
+    if count == 0 || count > NAME_MAX {
+        return Err(Refusal::with_message(Code::BadInput, NAME_LENGTH));
+    }
+    Ok(name)
+}
+
+/// [`person_name`] refused.
+pub const NAME_LENGTH: &str = "A name has 1 to 200 characters.";
+
+closed_list! {
+    /// A way a person signs in. An account has GitHub, a verified email address, or both
+    /// (`users`: `CHECK (github_id IS NOT NULL OR email_folded IS NOT NULL)`). Two accounts are
+    /// never merged: each method belongs to one account.
+    pub enum SignInMethod("sign_in_method") {
+        Email = "email", "Email",
+        Github = "github", "GitHub",
+    }
+}
+
+/// The methods an account has now, read under the account's row lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Methods {
+    pub email: bool,
+    pub github: bool,
+}
+
+impl Methods {
+    pub fn has(self, method: SignInMethod) -> bool {
+        match method {
+            SignInMethod::Email => self.email,
+            SignInMethod::Github => self.github,
+        }
+    }
+}
+
+/// The guard for removing a sign-in method: it must be connected, and another must stay.
+/// Returns the methods after. The write repeats it:
+/// `UPDATE users SET email_folded = NULL, … WHERE id = $1 AND email_folded = $seen AND github_id IS NOT NULL`.
+pub fn may_remove_method(methods: Methods, method: SignInMethod) -> Result<Methods, Refusal> {
+    if !methods.has(method) {
+        return Err(Refusal::with_message(
+            Code::WrongState,
+            match method {
+                SignInMethod::Email => NO_EMAIL,
+                SignInMethod::Github => NO_GITHUB,
+            },
+        ));
+    }
+    let after = match method {
+        SignInMethod::Email => Methods {
+            email: false,
+            ..methods
+        },
+        SignInMethod::Github => Methods {
+            github: false,
+            ..methods
+        },
+    };
+    if !after.email && !after.github {
+        return refuse(Code::LastMethod);
+    }
+    Ok(after)
+}
+
+/// The guard for adding a verified address to an account: no other account has it verified.
+/// An account has one address; adding one replaces the one it had (the old address is told).
+pub fn may_add_email(taken_by_another: bool) -> Result<(), Refusal> {
+    if taken_by_another {
+        return Err(Refusal::with_message(Code::MethodTaken, EMAIL_TAKEN));
+    }
+    Ok(())
+}
+
+/// The account's GitHub connection, as read for connecting one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GithubNow {
+    /// No GitHub account is connected.
+    None,
+    /// The same GitHub account is connected already.
+    Same,
+    /// Another GitHub account is connected.
+    Other,
+}
+
+/// The guard for connecting a GitHub account (the OAuth web flow in connect mode): not another
+/// rondun account's, and not in place of another GitHub account. Connecting the one already
+/// connected changes nothing and succeeds.
+pub fn may_connect_github(taken_by_another: bool, now: GithubNow) -> Result<(), Refusal> {
+    if taken_by_another {
+        return Err(Refusal::with_message(Code::MethodTaken, GITHUB_TAKEN));
+    }
+    match now {
+        GithubNow::None | GithubNow::Same => Ok(()),
+        GithubNow::Other => Err(Refusal::with_message(Code::WrongState, OTHER_GITHUB)),
+    }
+}
+
+/// The server's own page that connects GitHub to the signed-in account: a redirect to GitHub,
+/// like `GET /v0/auth/github` but in connect mode, back to `?return_to=` (a path, as
+/// `email::next_ok`). Not a JSON route. A refusal returns to that path with
+/// `?github=<code>` (`method_taken`, `wrong_state`, `expired`, `unavailable`).
+pub const GITHUB_CONNECT_PATH: &str = "/v0/auth/github/connect";
+
+/// Adding an address another account has.
+pub const EMAIL_TAKEN: &str = "This address belongs to another account.";
+/// Connecting a GitHub account another rondun account has.
+pub const GITHUB_TAKEN: &str = "This GitHub account belongs to another rondun account.";
+/// Connecting a GitHub account while another is connected.
+pub const OTHER_GITHUB: &str = "Another GitHub account is connected. Remove it first.";
+/// Removing an address the account doesn't have.
+pub const NO_EMAIL: &str = "No email address is connected.";
+/// Removing GitHub from an account without it.
+pub const NO_GITHUB: &str = "No GitHub account is connected.";
+/// The account screen's line of a verified address.
+pub const EMAIL_METHOD_LINE: &str = "Email: {email} (verified)";
+/// The account screen's line of GitHub.
+pub const GITHUB_METHOD_LINE: &str = "GitHub: @{login}";
+/// The account screen's heading.
+pub const METHODS_HEADING: &str = "Sign-in methods";
+/// Tying a GitHub App installation needs the person's GitHub account.
+pub const CONNECT_GITHUB_FIRST: &str = "Connect GitHub in settings to do this.";
 
 // ---- A personal workspace ----
 
@@ -519,6 +901,8 @@ mod tests {
             now: NOW,
             expires_at: later,
             inviter_role: Some(Role::Admin),
+            invited: None,
+            accepter: None,
         };
         assert_eq!(
             invitation_step(InvitationState::Open, ok),
@@ -528,6 +912,8 @@ mod tests {
             now: NOW,
             expires_at: later,
             inviter_role: Some(Role::Member),
+            invited: None,
+            accepter: None,
         };
         assert_eq!(
             invitation_step(InvitationState::Open, lapsed)
@@ -539,6 +925,8 @@ mod tests {
             now: NOW,
             expires_at: later,
             inviter_role: None,
+            invited: None,
+            accepter: None,
         };
         assert_eq!(
             invitation_step(InvitationState::Open, gone)
@@ -550,6 +938,8 @@ mod tests {
             now: NOW,
             expires_at: NOW,
             inviter_role: Some(Role::Owner),
+            invited: None,
+            accepter: None,
         };
         assert_eq!(
             invitation_step(InvitationState::Open, late)
@@ -566,6 +956,364 @@ mod tests {
         assert_eq!(
             invitation_status(InvitationState::Open, NOW, NOW),
             InvitationStatus::Expired
+        );
+    }
+
+    fn accept<'a>(
+        expires_at: Millis,
+        inviter_role: Option<Role>,
+        invited: Option<&'a str>,
+        accepter: Option<&'a str>,
+    ) -> InvitationMove<'a> {
+        InvitationMove::Accept {
+            now: NOW,
+            expires_at,
+            inviter_role,
+            invited,
+            accepter,
+        }
+    }
+
+    fn resend(
+        sent_count: i32,
+        last_sent_at: Option<Millis>,
+        is_email: bool,
+    ) -> InvitationMove<'static> {
+        InvitationMove::Resend {
+            now: NOW,
+            expires_at: NOW + Millis::DAY,
+            is_email,
+            sent_count,
+            last_sent_at,
+        }
+    }
+
+    /// Every stored state with every kind of move.
+    #[test]
+    fn every_invitation_move_from_every_state() {
+        let later = NOW + Millis::HOUR;
+        let ana = Some("ana@example.com");
+        let moves: [(&str, InvitationMove<'_>, Result<InvitationState, Code>); 12] = [
+            (
+                "accept link",
+                accept(later, Some(Role::Admin), None, None),
+                Ok(InvitationState::Accepted),
+            ),
+            (
+                "accept link, inviter owner",
+                accept(later, Some(Role::Owner), None, ana),
+                Ok(InvitationState::Accepted),
+            ),
+            (
+                "accept email, same",
+                accept(later, Some(Role::Admin), ana, ana),
+                Ok(InvitationState::Accepted),
+            ),
+            (
+                "accept email, other",
+                accept(later, Some(Role::Admin), ana, Some("bob@example.com")),
+                Err(Code::WrongEmail),
+            ),
+            (
+                "accept email, none",
+                accept(later, Some(Role::Admin), ana, None),
+                Err(Code::WrongEmail),
+            ),
+            (
+                "accept, lapsed",
+                accept(later, Some(Role::Member), None, None),
+                Err(Code::NotAllowed),
+            ),
+            (
+                "accept, inviter gone",
+                accept(later, None, ana, ana),
+                Err(Code::NotAllowed),
+            ),
+            (
+                "accept, late",
+                accept(NOW, Some(Role::Admin), ana, ana),
+                Err(Code::Expired),
+            ),
+            (
+                "resend",
+                resend(1, Some(NOW - INVITATION_RESEND_AFTER), true),
+                Ok(InvitationState::Open),
+            ),
+            (
+                "resend, soon",
+                resend(1, Some(NOW - Millis::minutes(9)), true),
+                Err(Code::RateLimited),
+            ),
+            (
+                "resend, used up",
+                resend(6, Some(NOW - Millis::HOUR), true),
+                Err(Code::WrongState),
+            ),
+            (
+                "resend a link",
+                resend(0, None, false),
+                Err(Code::WrongState),
+            ),
+        ];
+        for from in <InvitationState as crate::ClosedList>::ALL {
+            for (name, mv, open_answer) in moves {
+                let got = invitation_step(*from, mv).map_err(|r| r.code);
+                let want = if *from == InvitationState::Open {
+                    open_answer
+                } else {
+                    Err(Code::WrongState)
+                };
+                assert_eq!(got, want, "{from} {name}");
+            }
+            let revoke = invitation_step(*from, InvitationMove::Revoke).map_err(|r| r.code);
+            let want = if *from == InvitationState::Open {
+                Ok(InvitationState::Revoked)
+            } else {
+                Err(Code::WrongState)
+            };
+            assert_eq!(revoke, want, "{from} revoke");
+        }
+        let late = InvitationMove::Resend {
+            now: NOW,
+            expires_at: NOW,
+            is_email: true,
+            sent_count: 1,
+            last_sent_at: Some(NOW - Millis::HOUR),
+        };
+        assert_eq!(
+            invitation_step(InvitationState::Open, late)
+                .unwrap_err()
+                .code,
+            Code::Expired
+        );
+    }
+
+    #[test]
+    fn invitation_refusals_say_why_in_the_plans_words() {
+        let later = NOW + Millis::HOUR;
+        let r = |mv| {
+            invitation_step(InvitationState::Open, mv)
+                .unwrap_err()
+                .message
+        };
+        assert_eq!(
+            r(accept(
+                later,
+                Some(Role::Admin),
+                Some("ana@example.com"),
+                Some("bob@example.com")
+            )),
+            "This invitation is for ana@example.com. Sign in with that address."
+        );
+        assert_eq!(
+            r(accept(later, Some(Role::Member), None, None)),
+            "The person who invited you can't invite to this team any more. Ask for a new invitation."
+        );
+        assert_eq!(
+            r(resend(1, Some(NOW - Millis::minutes(2)), true)),
+            "It was sent a moment ago. You can send it again in 8 minutes."
+        );
+        assert_eq!(r(resend(6, None, true)), RESENDS_USED_UP);
+        assert_eq!(r(resend(0, None, false)), LINK_NOT_SENT);
+        // The address rule comes before the inviter's: someone else learns nothing about it.
+        assert_eq!(
+            invitation_step(
+                InvitationState::Open,
+                accept(later, None, Some("ana@example.com"), None)
+            )
+            .unwrap_err()
+            .code,
+            Code::WrongEmail
+        );
+    }
+
+    #[test]
+    fn an_invitation_is_sent_again_ten_minutes_after_the_last_email() {
+        let sent = NOW - Millis::minutes(4);
+        assert_eq!(
+            invitation_resend_after(Some(sent)),
+            Some(NOW + Millis::minutes(6))
+        );
+        assert_eq!(
+            invitation_resend_wait(Some(sent), NOW),
+            Some(Millis::minutes(6))
+        );
+        assert_eq!(
+            invitation_resend_wait(Some(NOW - INVITATION_RESEND_AFTER), NOW),
+            None
+        );
+        assert_eq!(invitation_resend_wait(None, NOW), None);
+        assert_eq!(invitation_resend_after(None), None);
+        assert_eq!(INVITATION_SENDS_MAX, 6);
+    }
+
+    #[test]
+    fn an_address_is_invited_once_and_never_twice_into_the_team() {
+        assert!(may_invite_address("ana@example.com", false, false).is_ok());
+        let r = may_invite_address("Ana@Example.com", true, false).unwrap_err();
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (Code::WrongState, "Ana@Example.com is in this team already.")
+        );
+        let r = may_invite_address("ana@example.com", false, true).unwrap_err();
+        assert_eq!(
+            r.message,
+            "There is an invitation for this address already; send it again or revoke it."
+        );
+        for s in [Surface::Browser, Surface::App] {
+            assert!(may_manage_people_from(s).is_ok());
+        }
+        for s in [Surface::Command, Surface::Agent] {
+            assert_eq!(
+                may_manage_people_from(s).unwrap_err().code,
+                Code::NotAllowed
+            );
+        }
+        assert_eq!(
+            invitation_url("https://app.rondun.com/", "i1", "s3"),
+            "https://app.rondun.com/invitations/i1#s3"
+        );
+    }
+
+    #[test]
+    fn a_person_keeps_one_way_to_sign_in() {
+        let both = Methods {
+            email: true,
+            github: true,
+        };
+        assert_eq!(
+            may_remove_method(both, SignInMethod::Email),
+            Ok(Methods {
+                email: false,
+                github: true
+            })
+        );
+        assert_eq!(
+            may_remove_method(both, SignInMethod::Github),
+            Ok(Methods {
+                email: true,
+                github: false
+            })
+        );
+        let email_only = Methods {
+            email: true,
+            github: false,
+        };
+        assert_eq!(
+            may_remove_method(email_only, SignInMethod::Email)
+                .unwrap_err()
+                .code,
+            Code::LastMethod
+        );
+        let r = may_remove_method(email_only, SignInMethod::Github).unwrap_err();
+        assert_eq!((r.code, r.message.as_str()), (Code::WrongState, NO_GITHUB));
+        let github_only = Methods {
+            email: false,
+            github: true,
+        };
+        assert_eq!(
+            may_remove_method(github_only, SignInMethod::Github)
+                .unwrap_err()
+                .code,
+            Code::LastMethod
+        );
+        assert_eq!(
+            may_remove_method(github_only, SignInMethod::Email)
+                .unwrap_err()
+                .message,
+            NO_EMAIL
+        );
+        assert!(may_add_email(false).is_ok());
+        let r = may_add_email(true).unwrap_err();
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (
+                Code::MethodTaken,
+                "This address belongs to another account."
+            )
+        );
+        assert!(may_connect_github(false, GithubNow::None).is_ok());
+        assert!(may_connect_github(false, GithubNow::Same).is_ok());
+        assert_eq!(
+            may_connect_github(false, GithubNow::Other)
+                .unwrap_err()
+                .code,
+            Code::WrongState
+        );
+        let r = may_connect_github(true, GithubNow::None).unwrap_err();
+        assert_eq!(
+            (r.code, r.message.as_str()),
+            (
+                Code::MethodTaken,
+                "This GitHub account belongs to another rondun account."
+            )
+        );
+    }
+
+    #[test]
+    fn a_name_has_1_to_200_characters() {
+        assert_eq!(person_name("  Ana Díaz ").as_deref(), Ok("Ana Díaz"));
+        assert_eq!(person_name("A\u{7}na").as_deref(), Ok("Ana"));
+        assert_eq!(
+            person_name(&"é".repeat(200)).map(|n| n.chars().count()),
+            Ok(200)
+        );
+        for bad in ["", "   ", "\u{7}", &"é".repeat(201)] {
+            assert_eq!(
+                person_name(bad).unwrap_err().message,
+                NAME_LENGTH,
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// Every stored state with each decision, by the reader who approved it or by another
+    /// person, alive and run out.
+    #[test]
+    fn a_decision_on_a_machine_code_from_every_state() {
+        use SignInDecision as D;
+        use SignInState as S;
+        let live = NOW + Millis::MINUTE;
+        let expect = |from: S, d: D, mine: bool, alive: bool| -> Result<S, Code> {
+            match (from, d) {
+                (S::Approved | S::Used, D::Approve) if mine => Ok(from),
+                (S::Refused, D::Refuse) => Ok(S::Refused),
+                (S::Waiting, _) if !alive => Err(Code::Expired),
+                (S::Waiting, D::Approve) => Ok(S::Approved),
+                (S::Waiting, D::Refuse) => Ok(S::Refused),
+                _ => Err(Code::WrongState),
+            }
+        };
+        for from in <S as crate::ClosedList>::ALL {
+            for d in <D as crate::ClosedList>::ALL {
+                for mine in [true, false] {
+                    for (alive, expires) in [(true, live), (false, NOW)] {
+                        let got = sign_in_decide(*from, *d, mine, expires, NOW).map_err(|r| r.code);
+                        assert_eq!(
+                            got,
+                            expect(*from, *d, mine, alive),
+                            "{from} {d} mine={mine} alive={alive}"
+                        );
+                    }
+                }
+            }
+        }
+        let r = |from, d| {
+            sign_in_decide(from, d, false, live, NOW)
+                .unwrap_err()
+                .message
+        };
+        assert_eq!(r(S::Approved, D::Approve), SIGN_IN_WAS_APPROVED);
+        assert_eq!(r(S::Refused, D::Approve), SIGN_IN_WAS_REFUSED);
+        assert_eq!(
+            sign_in_decide(S::Waiting, D::Approve, false, NOW, NOW)
+                .unwrap_err()
+                .message,
+            SIGN_IN_CODE_EXPIRED
+        );
+        assert_eq!(
+            device_url("https://app.rondun.com", "ABCD-EFGH"),
+            "https://app.rondun.com/device?code=ABCD-EFGH"
         );
     }
 

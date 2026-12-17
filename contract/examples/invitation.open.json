@@ -2,8 +2,7 @@
   "actions": [
     {
       "action": "revoke_invitation",
-      "allowed": false,
-      "reason": "A person does this in the browser."
+      "allowed": true
     }
   ],
   "expires_at": 1797768000000,

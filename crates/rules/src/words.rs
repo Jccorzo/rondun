@@ -49,6 +49,8 @@ pub fn screen_words() -> Vec<ListInfo> {
         info::<crate::moves::MoveHistory>(),
         info::<crate::moves::JoinAllOutcome>(),
         info::<crate::people::CloudAccess>(),
+        info::<crate::people::SignInMethod>(),
+        info::<crate::email::MailState>(),
         info::<ItemStatus>(),
         info::<ClaimStatus>(),
         info::<ShareStatus>(),
@@ -91,7 +93,7 @@ pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
 /// [`calendar_words`].
 pub fn templates() -> Vec<Template> {
     use crate::{attention, moves, people, settings, stop};
-    vec![
+    let mut out = vec![
         Template {
             name: "limit_has_reset",
             text: stop::LIMIT_HAS_RESET,
@@ -187,7 +189,107 @@ pub fn templates() -> Vec<Template> {
             text: attention::WORK_IN_TEAM,
             doc: "attention::work_in_team_label, the button of the answer team",
         },
-    ]
+    ];
+    out.extend(people_templates());
+    out
+}
+
+/// The sentences of email sign-in, invitations, sign-in methods and machine approval
+/// (`email`, `people`, `limit`). Sentences without a placeholder are here too, so the web app
+/// shows the same words as the server and the desktop app.
+fn people_templates() -> Vec<Template> {
+    use crate::{email, limit, people};
+    macro_rules! t {
+        ($($name:literal $text:expr, $doc:literal;)+) => {
+            vec![$(Template { name: $name, text: $text, doc: $doc }),+]
+        };
+    }
+    t! {
+        "email_label" email::EMAIL_LABEL, "email::EMAIL_LABEL, the address field's label";
+        "continue_with_email" email::CONTINUE_WITH_EMAIL, "email::CONTINUE_WITH_EMAIL, the sign-in page's first button";
+        "continue_with_github" email::CONTINUE_WITH_GITHUB, "email::CONTINUE_WITH_GITHUB, the sign-in page's GitHub button";
+        "code_sent" email::CODE_SENT, "email::CODE_SENT after a code was asked for; {email} is sent_to_display";
+        "code_label" email::CODE_LABEL, "email::CODE_LABEL, the code field's label";
+        "send_new_code" email::SEND_NEW_CODE, "email::SEND_NEW_CODE, enabled at resend_after";
+        "use_another_address" email::USE_ANOTHER_ADDRESS, "email::USE_ANOTHER_ADDRESS, back to the address";
+        "name_question" email::NAME_QUESTION, "email::NAME_QUESTION, the registration step; the field is filled with name_suggestion";
+        "wrong_browser" email::WRONG_BROWSER, "email::email_code_step, a code or link used in another browser";
+        "start_again" email::START_AGAIN, "email::no_code_here, no live code in this browser";
+        "wrong_code" email::WRONG_CODE, "email::verify_answer, two or more tries left; {tries} is the number";
+        "wrong_code_one_left" email::WRONG_CODE_ONE_LEFT, "email::verify_answer, one try left";
+        "code_failed" email::CODE_FAILED, "email::verify_answer, the fifth wrong code";
+        "code_expired" email::CODE_EXPIRED, "email::email_code_step, a code past its 10 minutes";
+        "code_replaced" email::CODE_REPLACED, "email::email_code_step, a code a newer one replaced";
+        "code_used" email::CODE_USED, "email::email_code_step, a code used already";
+        "email_invalid" email::EMAIL_INVALID, "email::fold, not an address";
+        "email_too_long" email::EMAIL_TOO_LONG, "email::fold, more than 254 bytes";
+        "email_off_sign_in" email::EMAIL_OFF_SIGN_IN, "email::email_available, sign-in while email is off (auth_methods.email_note)";
+        "email_paused_sign_in" email::EMAIL_PAUSED_SIGN_IN, "email::email_available, sign-in past the daily ceiling (auth_methods.email_note)";
+        "email_off" email::EMAIL_OFF, "email::email_available, adding an address while email is off";
+        "email_paused" email::EMAIL_PAUSED, "email::email_available, any email past the daily ceiling";
+        "email_off_invitation" email::EMAIL_OFF_INVITATION, "email::email_available, an invitation by email while email is off";
+        "email_paused_invitation" email::EMAIL_PAUSED_INVITATION, "email::email_available, an invitation by email past the daily ceiling";
+        "mail_failed" email::MAIL_FAILED, "email::MAIL_FAILED, an email whose mail_state is failed";
+        "code_subject" email::CODE_SUBJECT, "email: a code's subject; {code} is the six digits";
+        "sign_in_code_intro" email::SIGN_IN_CODE_INTRO, "email: a sign-in code's first line";
+        "add_email_code_intro" email::ADD_EMAIL_CODE_INTRO, "email: an add-email code's first line";
+        "sign_in_button" email::SIGN_IN_BUTTON, "email: the sign-in email's button";
+        "add_email_button" email::ADD_EMAIL_BUTTON, "email: the add-email email's button";
+        "code_runs_out" email::CODE_RUNS_OUT, "email: when a code runs out; {time} is HH:MM UTC";
+        "ignore_if_not_you" email::IGNORE_IF_NOT_YOU, "email: the last line of a code's email";
+        "invitation_subject" email::INVITATION_SUBJECT, "email: an invitation's subject; {inviter} and {team} are names";
+        "invitation_intro" email::INVITATION_INTRO, "email: an invitation's first line; {role} is the role's label in small letters";
+        "accept_button" email::ACCEPT_BUTTON, "email: an invitation's button";
+        "invitation_for" email::INVITATION_FOR, "email: who may accept an invitation by email; {email} as typed";
+        "invitation_runs_out" email::INVITATION_RUNS_OUT, "email: when an invitation runs out; {date} like 24 December 2026";
+        "methods_changed_subject" email::METHODS_CHANGED_SUBJECT, "email: the subject when sign-in methods change";
+        "github_connected" email::GITHUB_CONNECTED, "email: a GitHub account was connected; {login} without @";
+        "github_removed" email::GITHUB_REMOVED, "email: a GitHub account was removed";
+        "email_added" email::EMAIL_ADDED, "email: an address was added (to the old and the new address)";
+        "email_removed" email::EMAIL_REMOVED, "email: an address was removed or replaced";
+        "not_you" email::NOT_YOU, "email: the last line of a methods-changed email; {url} is the account page";
+        "wait_a_minute" limit::WAIT_A_MINUTE, "limit::wait_words, up to a minute";
+        "wait_minutes" limit::WAIT_MINUTES, "limit::wait_words, 2 to 119 minutes; {n} rounded up";
+        "wait_hours" limit::WAIT_HOURS, "limit::wait_words, from 2 hours; {n} rounded up";
+        "too_many_codes_address" limit::TOO_MANY_CODES_ADDRESS, "limit::refusal, codes for one address; {wait} from wait_words";
+        "too_many_codes_network" limit::TOO_MANY_CODES_NETWORK, "limit::refusal, codes from one network";
+        "too_many_codes_start" limit::TOO_MANY_CODES_START, "limit::refusal, codes for one start in this browser";
+        "too_many_invitations" limit::TOO_MANY_INVITATIONS, "limit::refusal, a team's invitations of the day";
+        "too_many_sign_ins" limit::TOO_MANY_SIGN_INS, "limit::refusal, machine sign-ins or approvals from one network";
+        "invitation_expired" people::INVITATION_EXPIRED, "people::invitation_step, an invitation that ran out";
+        "wrong_email" people::WRONG_EMAIL, "people::invitation_step, accepted by another account; {email} is the invitation's address";
+        "inviter_lapsed" people::INVITER_LAPSED, "people::invitation_step, the inviter can't invite any more";
+        "already_member" people::ALREADY_MEMBER, "people::may_invite_address; {email} as typed";
+        "invitation_exists" people::INVITATION_EXISTS, "people::may_invite_address, an open invitation for the address";
+        "link_not_sent" people::LINK_NOT_SENT, "people::invitation_step, sending a link invitation again";
+        "resend_wait" people::RESEND_WAIT, "people::invitation_step, sent again too soon; {wait} from wait_words";
+        "resends_used_up" people::RESENDS_USED_UP, "people::invitation_step, sent again 5 times";
+        "invitation_link_dead" people::INVITATION_LINK_DEAD, "people: not_found from the invitation preview or accept";
+        "join_question" people::JOIN_QUESTION, "people::JOIN_QUESTION, the invitation page; {role} in small letters";
+        "invited_line" people::INVITED_LINE, "people::INVITED_LINE, an invitation by email in a list; {ago} like 2 min ago";
+        "create_link_instead" people::CREATE_LINK_INSTEAD, "people::CREATE_LINK_INSTEAD, beside the invite-by-email form";
+        "sign_in_question" people::SIGN_IN_QUESTION, "people::SIGN_IN_QUESTION, the machine-approval page; {machine} and {person} are names";
+        "sign_in_check_code" people::SIGN_IN_CHECK_CODE, "people::SIGN_IN_CHECK_CODE, under the question; {code} like ABCD-EFGH";
+        "sign_in_approved" people::SIGN_IN_APPROVED, "people::SIGN_IN_APPROVED, after approving";
+        "sign_in_refused" people::SIGN_IN_REFUSED, "people::SIGN_IN_REFUSED, after refusing";
+        "sign_in_code_expired" people::SIGN_IN_CODE_EXPIRED, "people::sign_in_decide, a code that ran out";
+        "sign_in_was_approved" people::SIGN_IN_WAS_APPROVED, "people::sign_in_decide, approved already";
+        "sign_in_was_refused" people::SIGN_IN_WAS_REFUSED, "people::sign_in_decide, refused already";
+        "sign_in_open_page" people::SIGN_IN_OPEN_PAGE, "people::SIGN_IN_OPEN_PAGE, the command while it waits; {url} is approve_url";
+        "sign_in_approve_on_page" people::SIGN_IN_APPROVE_ON_PAGE, "people::SIGN_IN_APPROVE_ON_PAGE, the desktop app above the code";
+        "sign_in_code_works" people::SIGN_IN_CODE_WORKS, "people::SIGN_IN_CODE_WORKS, under the code";
+        "signed_out_hint" people::SIGNED_OUT_HINT, "people::SIGNED_OUT_HINT, the desktop app while signed out";
+        "name_length" people::NAME_LENGTH, "people::person_name refused";
+        "email_taken" people::EMAIL_TAKEN, "people::may_add_email, the address is another account's";
+        "github_taken" people::GITHUB_TAKEN, "people::may_connect_github, the GitHub account is another rondun account's";
+        "other_github" people::OTHER_GITHUB, "people::may_connect_github, another GitHub account is connected";
+        "no_email" people::NO_EMAIL, "people::may_remove_method, no address";
+        "no_github" people::NO_GITHUB, "people::may_remove_method, no GitHub account";
+        "email_method_line" people::EMAIL_METHOD_LINE, "people::EMAIL_METHOD_LINE, the account screen; {email} as typed";
+        "github_method_line" people::GITHUB_METHOD_LINE, "people::GITHUB_METHOD_LINE, the account screen; {login} without @";
+        "methods_heading" people::METHODS_HEADING, "people::METHODS_HEADING, the account screen's heading";
+        "connect_github_first" people::CONNECT_GITHUB_FIRST, "people::CONNECT_GITHUB_FIRST, an email-only person and GitHub-only features";
+    }
 }
 
 /// The lists of words templates use: `weekdays` (Monday first) and `months` (January first).
@@ -230,7 +332,7 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 34);
+        assert_eq!(screen_words().len(), 36);
     }
 
     #[test]

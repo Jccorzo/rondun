@@ -3,6 +3,10 @@
     {
       "action": "invite",
       "allowed": true
+    },
+    {
+      "action": "invite_by_email",
+      "allowed": true
     }
   ],
   "invitations": [

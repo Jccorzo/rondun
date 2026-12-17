@@ -120,10 +120,19 @@
         "delete_checkpoint",
         "change_settings",
         "invite",
+        "invite_by_email",
+        "resend_invitation",
         "change_role",
         "remove_member",
         "remove_machine",
         "revoke_invitation",
+        "accept_invitation",
+        "add_email",
+        "remove_email",
+        "connect_github",
+        "remove_github",
+        "approve_sign_in",
+        "refuse_sign_in",
         "revoke_cloud_key",
         "revoke_connector_grant",
         "override_gate",
@@ -150,13 +159,17 @@
       ],
       "type": "string",
       "x-labels": {
+        "accept_invitation": "Join",
         "accept_note": "Accept",
+        "add_email": "Add email",
         "answer": "Answer",
+        "approve_sign_in": "Approve",
         "change_role": "Change role",
         "change_settings": "Change settings",
         "claim": "Take",
         "close": "Close",
         "confirm_deletes": "Yes, they are deleted",
+        "connect_github": "Connect GitHub",
         "create_project": "New project",
         "create_shortcut": "Add shortcut",
         "delete_checkpoint": "Delete saved work",
@@ -165,19 +178,24 @@
         "empty_deleted": "Empty deleted files",
         "follow_project": "Sync on this machine",
         "hold_back": "Hold back",
-        "invite": "Invite someone",
+        "invite": "Create an invitation link",
+        "invite_by_email": "Invite by email",
         "keep_both": "Keep both",
         "move_repository": "Move to another project",
         "override_gate": "Let it merge",
         "purge_file": "Delete permanently",
         "purge_versions": "Delete old versions",
         "put_back": "Put the files back",
+        "refuse_sign_in": "Refuse",
         "reject_note": "Decline",
         "release": "Let go",
+        "remove_email": "Remove email",
+        "remove_github": "Remove GitHub",
         "remove_machine": "Remove this machine",
         "remove_member": "Remove from the team",
         "remove_shortcut": "Remove shortcut",
         "reopen": "Allow taking again",
+        "resend_invitation": "Send again",
         "restore_file": "Restore",
         "restore_version": "Restore this version",
         "retire_note": "Retire",
@@ -9625,12 +9643,17 @@
         "wrong_state",
         "expired",
         "last_owner",
+        "method_taken",
+        "last_method",
         "name_taken",
         "quota_full",
         "not_allowed",
         "not_member",
+        "wrong_email",
+        "email_off",
         "signed_out",
         "cloud_ended",
+        "rate_limited",
         "not_found",
         "bad_input",
         "update_required",
@@ -9644,13 +9667,16 @@
         "already_answered": "This question was already answered.",
         "bad_input": "This request isn't valid.",
         "cloud_ended": "Your cloud trial ended. Your work stays on this machine.",
+        "email_off": "Email is off on this server. Continue with GitHub.",
         "expired": "This ran out.",
         "id_reused": "This id was used before with other content.",
         "internal": "Something failed on the server. Try again.",
         "item_closed": "This item is closed.",
         "item_taken": "Someone else holds this item.",
+        "last_method": "This is your only way to sign in. Add another one first.",
         "last_owner": "A team needs an owner. Make someone else owner first.",
         "local_store": "rondun's store on this machine failed. Try again.",
+        "method_taken": "This belongs to another rondun account.",
         "name_taken": "Another project of this team has that name.",
         "no_answer": "The team server didn't answer. Try again when it can be reached.",
         "not_allowed": "You can't do this.",
@@ -9658,6 +9684,7 @@
         "not_member": "You are not in this team any more.",
         "path_held": "Another claim holds this path.",
         "quota_full": "This project is full (2,000 files or 200 MiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
+        "rate_limited": "Too many tries. Wait a little and try again.",
         "session_busy": "This session already holds another item. Release it first.",
         "session_over": "This session is over. Stop writing; don't start a new session by itself.",
         "signed_out": "Sign in again.",
@@ -9666,6 +9693,7 @@
         "takeover_open": "A takeover of this item is already offered.",
         "unavailable": "The team server can't do this right now. Try again later.",
         "update_required": "update rondun",
+        "wrong_email": "This invitation is for another email address. Sign in with that address.",
         "wrong_state": "This can't be done in its current state."
       }
     },
@@ -12674,6 +12702,222 @@
       ]
     },
     {
+      "list": "sign_in_decision",
+      "type": "SignInDecision",
+      "words": [
+        {
+          "label": "Approve",
+          "word": "approve"
+        },
+        {
+          "label": "Refuse",
+          "word": "refuse"
+        }
+      ]
+    },
+    {
+      "list": "sign_in_method",
+      "type": "SignInMethod",
+      "words": [
+        {
+          "label": "Email",
+          "word": "email"
+        },
+        {
+          "label": "GitHub",
+          "word": "github"
+        }
+      ]
+    },
+    {
+      "list": "email_service",
+      "type": "EmailService",
+      "words": [
+        {
+          "label": "On",
+          "word": "on"
+        },
+        {
+          "label": "Off",
+          "word": "off"
+        },
+        {
+          "label": "Paused for today",
+          "word": "paused"
+        }
+      ]
+    },
+    {
+      "list": "email_code_purpose",
+      "type": "EmailCodePurpose",
+      "words": [
+        {
+          "label": "Sign in",
+          "word": "sign_in"
+        },
+        {
+          "label": "Add an email address",
+          "word": "add_email"
+        }
+      ]
+    },
+    {
+      "list": "email_code_state",
+      "type": "EmailCodeState",
+      "words": [
+        {
+          "label": "Waiting for the code",
+          "word": "pending"
+        },
+        {
+          "label": "Waiting for a name",
+          "word": "verified"
+        },
+        {
+          "label": "Used",
+          "word": "used"
+        },
+        {
+          "label": "Wrong too many times",
+          "word": "failed"
+        },
+        {
+          "label": "Replaced by a newer code",
+          "word": "replaced"
+        }
+      ]
+    },
+    {
+      "list": "email_code_status",
+      "type": "EmailCodeStatus",
+      "words": [
+        {
+          "label": "Waiting for the code",
+          "word": "pending"
+        },
+        {
+          "label": "Waiting for a name",
+          "word": "verified"
+        },
+        {
+          "label": "Used",
+          "word": "used"
+        },
+        {
+          "label": "Wrong too many times",
+          "word": "failed"
+        },
+        {
+          "label": "Replaced by a newer code",
+          "word": "replaced"
+        },
+        {
+          "label": "Ran out",
+          "word": "expired"
+        }
+      ]
+    },
+    {
+      "list": "email_outcome",
+      "type": "EmailOutcome",
+      "words": [
+        {
+          "label": "Signed in",
+          "word": "signed_in"
+        },
+        {
+          "label": "Choose a name",
+          "word": "needs_name"
+        },
+        {
+          "label": "Email added",
+          "word": "email_added"
+        }
+      ]
+    },
+    {
+      "list": "mail_kind",
+      "type": "MailKind",
+      "words": [
+        {
+          "label": "Sign-in code",
+          "word": "sign_in_code"
+        },
+        {
+          "label": "Code to add an address",
+          "word": "add_email_code"
+        },
+        {
+          "label": "Invitation",
+          "word": "invitation"
+        },
+        {
+          "label": "Sign-in methods changed",
+          "word": "methods_changed"
+        }
+      ]
+    },
+    {
+      "list": "mail_state",
+      "type": "MailState",
+      "words": [
+        {
+          "label": "Sending",
+          "word": "pending"
+        },
+        {
+          "label": "Sent",
+          "word": "sent"
+        },
+        {
+          "label": "Couldn't send",
+          "word": "failed"
+        }
+      ]
+    },
+    {
+      "list": "rate_kind",
+      "type": "RateKind",
+      "words": [
+        {
+          "label": "Codes for one address in a minute",
+          "word": "codes_per_address_minute"
+        },
+        {
+          "label": "Codes for one address in an hour",
+          "word": "codes_per_address_hour"
+        },
+        {
+          "label": "Codes for one address in a day",
+          "word": "codes_per_address_day"
+        },
+        {
+          "label": "Codes asked for from one network in an hour",
+          "word": "codes_per_ip_hour"
+        },
+        {
+          "label": "Codes for one sign-in in a browser",
+          "word": "codes_per_start"
+        },
+        {
+          "label": "Invitations of one team in a day",
+          "word": "invitations_per_team_day"
+        },
+        {
+          "label": "Machine sign-ins started from one network in an hour",
+          "word": "sign_in_starts_per_ip_hour"
+        },
+        {
+          "label": "Machine approvals asked from one network in an hour",
+          "word": "sign_in_page_per_ip_hour"
+        },
+        {
+          "label": "Emails sent in a day",
+          "word": "mail_per_day"
+        }
+      ]
+    },
+    {
       "list": "connector_grant_state",
       "type": "ConnectorGrantState",
       "words": [
@@ -14252,8 +14496,16 @@
           "word": "change_settings"
         },
         {
-          "label": "Invite someone",
+          "label": "Create an invitation link",
           "word": "invite"
+        },
+        {
+          "label": "Invite by email",
+          "word": "invite_by_email"
+        },
+        {
+          "label": "Send again",
+          "word": "resend_invitation"
         },
         {
           "label": "Change role",
@@ -14270,6 +14522,34 @@
         {
           "label": "Revoke",
           "word": "revoke_invitation"
+        },
+        {
+          "label": "Join",
+          "word": "accept_invitation"
+        },
+        {
+          "label": "Add email",
+          "word": "add_email"
+        },
+        {
+          "label": "Remove email",
+          "word": "remove_email"
+        },
+        {
+          "label": "Connect GitHub",
+          "word": "connect_github"
+        },
+        {
+          "label": "Remove GitHub",
+          "word": "remove_github"
+        },
+        {
+          "label": "Approve",
+          "word": "approve_sign_in"
+        },
+        {
+          "label": "Refuse",
+          "word": "refuse_sign_in"
         },
         {
           "label": "Revoke this key",
@@ -14444,6 +14724,14 @@
           "word": "last_owner"
         },
         {
+          "label": "This belongs to another rondun account.",
+          "word": "method_taken"
+        },
+        {
+          "label": "This is your only way to sign in. Add another one first.",
+          "word": "last_method"
+        },
+        {
           "label": "Another project of this team has that name.",
           "word": "name_taken"
         },
@@ -14460,12 +14748,24 @@
           "word": "not_member"
         },
         {
+          "label": "This invitation is for another email address. Sign in with that address.",
+          "word": "wrong_email"
+        },
+        {
+          "label": "Email is off on this server. Continue with GitHub.",
+          "word": "email_off"
+        },
+        {
           "label": "Sign in again.",
           "word": "signed_out"
         },
         {
           "label": "Your cloud trial ended. Your work stays on this machine.",
           "word": "cloud_ended"
+        },
+        {
+          "label": "Too many tries. Wait a little and try again.",
+          "word": "rate_limited"
         },
         {
           "label": "Not found.",
@@ -16074,6 +16374,8 @@
     "move_history",
     "join_all_outcome",
     "cloud_access",
+    "sign_in_method",
+    "mail_state",
     "item_status",
     "claim_status",
     "share_status",
@@ -16183,6 +16485,426 @@
       "doc": "attention::work_in_team_label, the button of the answer team",
       "name": "work_in_team",
       "text": "Work on it in {team}"
+    },
+    {
+      "doc": "email::EMAIL_LABEL, the address field's label",
+      "name": "email_label",
+      "text": "Email"
+    },
+    {
+      "doc": "email::CONTINUE_WITH_EMAIL, the sign-in page's first button",
+      "name": "continue_with_email",
+      "text": "Continue with email"
+    },
+    {
+      "doc": "email::CONTINUE_WITH_GITHUB, the sign-in page's GitHub button",
+      "name": "continue_with_github",
+      "text": "Continue with GitHub"
+    },
+    {
+      "doc": "email::CODE_SENT after a code was asked for; {email} is sent_to_display",
+      "name": "code_sent",
+      "text": "We sent a code to {email}. It works for 10 minutes."
+    },
+    {
+      "doc": "email::CODE_LABEL, the code field's label",
+      "name": "code_label",
+      "text": "Code"
+    },
+    {
+      "doc": "email::SEND_NEW_CODE, enabled at resend_after",
+      "name": "send_new_code",
+      "text": "Send a new code"
+    },
+    {
+      "doc": "email::USE_ANOTHER_ADDRESS, back to the address",
+      "name": "use_another_address",
+      "text": "Use another address"
+    },
+    {
+      "doc": "email::NAME_QUESTION, the registration step; the field is filled with name_suggestion",
+      "name": "name_question",
+      "text": "What should your team call you?"
+    },
+    {
+      "doc": "email::email_code_step, a code or link used in another browser",
+      "name": "wrong_browser",
+      "text": "Open this link in the browser where you asked for the code, or type the code there."
+    },
+    {
+      "doc": "email::no_code_here, no live code in this browser",
+      "name": "start_again",
+      "text": "This code isn't waiting in this browser. Ask for a new code."
+    },
+    {
+      "doc": "email::verify_answer, two or more tries left; {tries} is the number",
+      "name": "wrong_code",
+      "text": "That code isn't right. {tries} tries left."
+    },
+    {
+      "doc": "email::verify_answer, one try left",
+      "name": "wrong_code_one_left",
+      "text": "That code isn't right. One try left."
+    },
+    {
+      "doc": "email::verify_answer, the fifth wrong code",
+      "name": "code_failed",
+      "text": "That code was wrong too many times. Ask for a new code."
+    },
+    {
+      "doc": "email::email_code_step, a code past its 10 minutes",
+      "name": "code_expired",
+      "text": "This code ran out. Ask for a new one."
+    },
+    {
+      "doc": "email::email_code_step, a code a newer one replaced",
+      "name": "code_replaced",
+      "text": "A newer code was sent. Use the code in the newest email."
+    },
+    {
+      "doc": "email::email_code_step, a code used already",
+      "name": "code_used",
+      "text": "This code was used already."
+    },
+    {
+      "doc": "email::fold, not an address",
+      "name": "email_invalid",
+      "text": "Enter an email address, such as ana@example.com."
+    },
+    {
+      "doc": "email::fold, more than 254 bytes",
+      "name": "email_too_long",
+      "text": "An email address has at most 254 characters."
+    },
+    {
+      "doc": "email::email_available, sign-in while email is off (auth_methods.email_note)",
+      "name": "email_off_sign_in",
+      "text": "Email sign-in is off on this server. Continue with GitHub."
+    },
+    {
+      "doc": "email::email_available, sign-in past the daily ceiling (auth_methods.email_note)",
+      "name": "email_paused_sign_in",
+      "text": "Email sign-in is paused for today; continue with GitHub."
+    },
+    {
+      "doc": "email::email_available, adding an address while email is off",
+      "name": "email_off",
+      "text": "Email is off on this server."
+    },
+    {
+      "doc": "email::email_available, any email past the daily ceiling",
+      "name": "email_paused",
+      "text": "Email is paused for today. Try again tomorrow."
+    },
+    {
+      "doc": "email::email_available, an invitation by email while email is off",
+      "name": "email_off_invitation",
+      "text": "Email is off on this server. Create an invitation link instead."
+    },
+    {
+      "doc": "email::email_available, an invitation by email past the daily ceiling",
+      "name": "email_paused_invitation",
+      "text": "Email is paused for today. Create an invitation link instead."
+    },
+    {
+      "doc": "email::MAIL_FAILED, an email whose mail_state is failed",
+      "name": "mail_failed",
+      "text": "We couldn't send the email. Try again."
+    },
+    {
+      "doc": "email: a code's subject; {code} is the six digits",
+      "name": "code_subject",
+      "text": "Your rondun code: {code}"
+    },
+    {
+      "doc": "email: a sign-in code's first line",
+      "name": "sign_in_code_intro",
+      "text": "Your code to sign in to rondun:"
+    },
+    {
+      "doc": "email: an add-email code's first line",
+      "name": "add_email_code_intro",
+      "text": "Your code to add this address to your rondun account:"
+    },
+    {
+      "doc": "email: the sign-in email's button",
+      "name": "sign_in_button",
+      "text": "Sign in"
+    },
+    {
+      "doc": "email: the add-email email's button",
+      "name": "add_email_button",
+      "text": "Add this address"
+    },
+    {
+      "doc": "email: when a code runs out; {time} is HH:MM UTC",
+      "name": "code_runs_out",
+      "text": "The code and the button work for 10 minutes, until {time} UTC."
+    },
+    {
+      "doc": "email: the last line of a code's email",
+      "name": "ignore_if_not_you",
+      "text": "If you didn't ask for this, ignore this email."
+    },
+    {
+      "doc": "email: an invitation's subject; {inviter} and {team} are names",
+      "name": "invitation_subject",
+      "text": "{inviter} invited you to join {team} on rondun"
+    },
+    {
+      "doc": "email: an invitation's first line; {role} is the role's label in small letters",
+      "name": "invitation_intro",
+      "text": "{inviter} invited you to join {team} on rondun as {role}."
+    },
+    {
+      "doc": "email: an invitation's button",
+      "name": "accept_button",
+      "text": "Accept"
+    },
+    {
+      "doc": "email: who may accept an invitation by email; {email} as typed",
+      "name": "invitation_for",
+      "text": "Sign in with {email} to accept it."
+    },
+    {
+      "doc": "email: when an invitation runs out; {date} like 24 December 2026",
+      "name": "invitation_runs_out",
+      "text": "The invitation works for 7 days, until {date}."
+    },
+    {
+      "doc": "email: the subject when sign-in methods change",
+      "name": "methods_changed_subject",
+      "text": "Your rondun sign-in methods changed"
+    },
+    {
+      "doc": "email: a GitHub account was connected; {login} without @",
+      "name": "github_connected",
+      "text": "GitHub @{login} was connected to your rondun account."
+    },
+    {
+      "doc": "email: a GitHub account was removed",
+      "name": "github_removed",
+      "text": "GitHub @{login} was removed from your rondun account."
+    },
+    {
+      "doc": "email: an address was added (to the old and the new address)",
+      "name": "email_added",
+      "text": "{email} was added to your rondun account."
+    },
+    {
+      "doc": "email: an address was removed or replaced",
+      "name": "email_removed",
+      "text": "{email} was removed from your rondun account."
+    },
+    {
+      "doc": "email: the last line of a methods-changed email; {url} is the account page",
+      "name": "not_you",
+      "text": "If you didn't do this, check your sign-in methods: {url}"
+    },
+    {
+      "doc": "limit::wait_words, up to a minute",
+      "name": "wait_a_minute",
+      "text": "a minute"
+    },
+    {
+      "doc": "limit::wait_words, 2 to 119 minutes; {n} rounded up",
+      "name": "wait_minutes",
+      "text": "{n} minutes"
+    },
+    {
+      "doc": "limit::wait_words, from 2 hours; {n} rounded up",
+      "name": "wait_hours",
+      "text": "{n} hours"
+    },
+    {
+      "doc": "limit::refusal, codes for one address; {wait} from wait_words",
+      "name": "too_many_codes_address",
+      "text": "Too many codes were sent to this address. Try again in {wait}."
+    },
+    {
+      "doc": "limit::refusal, codes from one network",
+      "name": "too_many_codes_network",
+      "text": "Too many codes were asked for from your network. Try again in {wait}."
+    },
+    {
+      "doc": "limit::refusal, codes for one start in this browser",
+      "name": "too_many_codes_start",
+      "text": "You asked for too many codes. Start again in {wait}."
+    },
+    {
+      "doc": "limit::refusal, a team's invitations of the day",
+      "name": "too_many_invitations",
+      "text": "This team made 50 invitations today. Try again in {wait}."
+    },
+    {
+      "doc": "limit::refusal, machine sign-ins or approvals from one network",
+      "name": "too_many_sign_ins",
+      "text": "Too many sign-ins from your network. Try again in {wait}."
+    },
+    {
+      "doc": "people::invitation_step, an invitation that ran out",
+      "name": "invitation_expired",
+      "text": "This invitation ran out. Ask for a new one."
+    },
+    {
+      "doc": "people::invitation_step, accepted by another account; {email} is the invitation's address",
+      "name": "wrong_email",
+      "text": "This invitation is for {email}. Sign in with that address."
+    },
+    {
+      "doc": "people::invitation_step, the inviter can't invite any more",
+      "name": "inviter_lapsed",
+      "text": "The person who invited you can't invite to this team any more. Ask for a new invitation."
+    },
+    {
+      "doc": "people::may_invite_address; {email} as typed",
+      "name": "already_member",
+      "text": "{email} is in this team already."
+    },
+    {
+      "doc": "people::may_invite_address, an open invitation for the address",
+      "name": "invitation_exists",
+      "text": "There is an invitation for this address already; send it again or revoke it."
+    },
+    {
+      "doc": "people::invitation_step, sending a link invitation again",
+      "name": "link_not_sent",
+      "text": "A link invitation isn't sent by email."
+    },
+    {
+      "doc": "people::invitation_step, sent again too soon; {wait} from wait_words",
+      "name": "resend_wait",
+      "text": "It was sent a moment ago. You can send it again in {wait}."
+    },
+    {
+      "doc": "people::invitation_step, sent again 5 times",
+      "name": "resends_used_up",
+      "text": "It was sent again 5 times already. Revoke it and invite again."
+    },
+    {
+      "doc": "people: not_found from the invitation preview or accept",
+      "name": "invitation_link_dead",
+      "text": "This invitation link doesn't work. It may have been sent again or revoked: use the newest email, or ask for a new invitation."
+    },
+    {
+      "doc": "people::JOIN_QUESTION, the invitation page; {role} in small letters",
+      "name": "join_question",
+      "text": "Join {team} as {role}?"
+    },
+    {
+      "doc": "people::INVITED_LINE, an invitation by email in a list; {ago} like 2 min ago",
+      "name": "invited_line",
+      "text": "Invited {email}, {role}, sent {ago}"
+    },
+    {
+      "doc": "people::CREATE_LINK_INSTEAD, beside the invite-by-email form",
+      "name": "create_link_instead",
+      "text": "Create a link instead"
+    },
+    {
+      "doc": "people::SIGN_IN_QUESTION, the machine-approval page; {machine} and {person} are names",
+      "name": "sign_in_question",
+      "text": "Sign in {machine} to rondun as {person}?"
+    },
+    {
+      "doc": "people::SIGN_IN_CHECK_CODE, under the question; {code} like ABCD-EFGH",
+      "name": "sign_in_check_code",
+      "text": "Check that the machine shows {code}."
+    },
+    {
+      "doc": "people::SIGN_IN_APPROVED, after approving",
+      "name": "sign_in_approved",
+      "text": "Approved. {machine} finishes signing in by itself."
+    },
+    {
+      "doc": "people::SIGN_IN_REFUSED, after refusing",
+      "name": "sign_in_refused",
+      "text": "Refused. {machine} is not signed in."
+    },
+    {
+      "doc": "people::sign_in_decide, a code that ran out",
+      "name": "sign_in_code_expired",
+      "text": "This code ran out. Start the sign-in again on the machine."
+    },
+    {
+      "doc": "people::sign_in_decide, approved already",
+      "name": "sign_in_was_approved",
+      "text": "This code was approved already."
+    },
+    {
+      "doc": "people::sign_in_decide, refused already",
+      "name": "sign_in_was_refused",
+      "text": "This sign-in was refused. Start it again on the machine."
+    },
+    {
+      "doc": "people::SIGN_IN_OPEN_PAGE, the command while it waits; {url} is approve_url",
+      "name": "sign_in_open_page",
+      "text": "Open {url} and approve the code {code}"
+    },
+    {
+      "doc": "people::SIGN_IN_APPROVE_ON_PAGE, the desktop app above the code",
+      "name": "sign_in_approve_on_page",
+      "text": "Approve this computer on the page, {url}:"
+    },
+    {
+      "doc": "people::SIGN_IN_CODE_WORKS, under the code",
+      "name": "sign_in_code_works",
+      "text": "The code works for 10 minutes."
+    },
+    {
+      "doc": "people::SIGNED_OUT_HINT, the desktop app while signed out",
+      "name": "signed_out_hint",
+      "text": "Sign in to share work with your team. It shows a code to approve in your browser; your first sign-in makes your account."
+    },
+    {
+      "doc": "people::person_name refused",
+      "name": "name_length",
+      "text": "A name has 1 to 200 characters."
+    },
+    {
+      "doc": "people::may_add_email, the address is another account's",
+      "name": "email_taken",
+      "text": "This address belongs to another account."
+    },
+    {
+      "doc": "people::may_connect_github, the GitHub account is another rondun account's",
+      "name": "github_taken",
+      "text": "This GitHub account belongs to another rondun account."
+    },
+    {
+      "doc": "people::may_connect_github, another GitHub account is connected",
+      "name": "other_github",
+      "text": "Another GitHub account is connected. Remove it first."
+    },
+    {
+      "doc": "people::may_remove_method, no address",
+      "name": "no_email",
+      "text": "No email address is connected."
+    },
+    {
+      "doc": "people::may_remove_method, no GitHub account",
+      "name": "no_github",
+      "text": "No GitHub account is connected."
+    },
+    {
+      "doc": "people::EMAIL_METHOD_LINE, the account screen; {email} as typed",
+      "name": "email_method_line",
+      "text": "Email: {email} (verified)"
+    },
+    {
+      "doc": "people::GITHUB_METHOD_LINE, the account screen; {login} without @",
+      "name": "github_method_line",
+      "text": "GitHub: @{login}"
+    },
+    {
+      "doc": "people::METHODS_HEADING, the account screen's heading",
+      "name": "methods_heading",
+      "text": "Sign-in methods"
+    },
+    {
+      "doc": "people::CONNECT_GITHUB_FIRST, an email-only person and GitHub-only features",
+      "name": "connect_github_first",
+      "text": "Connect GitHub in settings to do this."
     }
   ],
   "tools": [

@@ -104,3 +104,158 @@ fn postgres_agrees_with_rust_on_every_combination() {
         );
     }
 }
+
+/// The CHECKs of the people and email tables (`rules::sql::*_checks`) are valid in Postgres,
+/// take the rows the rules make, and refuse the combinations the rules call impossible.
+#[test]
+fn the_people_and_email_checks_hold_in_postgres() {
+    use rules::sql::{
+        email_code_checks, email_outbox_checks, invitation_email_checks, rate_counter_checks,
+        sign_in_device_check, user_checks,
+    };
+    let table = |name: &str, columns: &str, checks: Vec<String>| {
+        format!(
+            "CREATE TEMP TABLE {name} ({columns}, {});\n",
+            checks.join(", ")
+        )
+    };
+    let h = "'\\x0000000000000000000000000000000000000000000000000000000000000000'::bytea";
+    let mut sql = String::from("BEGIN;\n");
+    sql.push_str(&table(
+        "users",
+        "github_id bigint, login text, email_folded text, email_display text, email_verified_at timestamptz",
+        user_checks(),
+    ));
+    sql.push_str(&table(
+        "email_codes",
+        "purpose text, email_folded text, email_display text, code_hmac bytea, link_secret_sha256 bytea, \
+         browser_binding_sha256 bytea, next_path text, attempts int, state text, user_id uuid, \
+         settled_at timestamptz",
+        email_code_checks(),
+    ));
+    sql.push_str(&table(
+        "invitations",
+        "state text, email_folded text, email_display text, sent_count int NOT NULL DEFAULT 0, last_sent_at timestamptz",
+        invitation_email_checks(),
+    ));
+    sql.push_str(&table(
+        "sign_ins",
+        "state text, device_sealed bytea",
+        vec![sign_in_device_check()],
+    ));
+    sql.push_str(&table(
+        "email_outbox",
+        "kind text, state text, attempts int, payload_sealed bytea, next_try_at timestamptz, \
+         settled_at timestamptz, provider_id text",
+        email_outbox_checks(),
+    ));
+    sql.push_str(&table(
+        "rate_counters",
+        "kind text, subject_sha256 bytea, count int",
+        rate_counter_checks(),
+    ));
+    let u = "00000000-0000-4000-8000-000000000001";
+    let good = [
+        // A GitHub person (every row before this change), an email person, both.
+        "INSERT INTO users VALUES (1, 'ana', NULL, NULL, NULL)".to_owned(),
+        "INSERT INTO users VALUES (NULL, NULL, 'bo@x.co', 'Bo@x.co', now())".to_owned(),
+        "INSERT INTO users VALUES (2, 'cy', 'cy@x.co', 'cy@x.co', now())".to_owned(),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, '/', 0, 'pending', NULL, NULL)"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 1, 'verified', NULL, NULL)"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('add_email', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 5, 'used', '{u}', now())"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 5, 'failed', NULL, now())"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 2, 'replaced', NULL, now())"
+        ),
+        // A link invitation (every row before this change) and one by email.
+        "INSERT INTO invitations (state) VALUES ('open')".to_owned(),
+        "INSERT INTO invitations VALUES ('open', 'a@b.co', 'A@b.co', 6, now())".to_owned(),
+        format!("INSERT INTO sign_ins VALUES ('waiting', {h})"),
+        "INSERT INTO sign_ins VALUES ('waiting', NULL)".to_owned(),
+        "INSERT INTO sign_ins VALUES ('used', NULL)".to_owned(),
+        format!(
+            "INSERT INTO email_outbox VALUES ('sign_in_code', 'pending', 0, {h}, now(), NULL, NULL)"
+        ),
+        "INSERT INTO email_outbox VALUES ('invitation', 'sent', 1, NULL, NULL, now(), 'p1')"
+            .to_owned(),
+        "INSERT INTO email_outbox VALUES ('methods_changed', 'failed', 2, NULL, NULL, now(), NULL)"
+            .to_owned(),
+        format!("INSERT INTO rate_counters VALUES ('mail_per_day', {h}, 1)"),
+    ];
+    let bad = [
+        "INSERT INTO users VALUES (NULL, NULL, NULL, NULL, NULL)".to_owned(),
+        "INSERT INTO users VALUES (1, NULL, NULL, NULL, NULL)".to_owned(),
+        "INSERT INTO users VALUES (NULL, NULL, 'bo@x.co', 'bo@x.co', NULL)".to_owned(),
+        "INSERT INTO users VALUES (NULL, NULL, 'bo@x.co', NULL, now())".to_owned(),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 0, 'pending', NULL, now())"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 0, 'used', NULL, NULL)"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('add_email', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 0, 'pending', NULL, NULL)"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 0, 'pending', '{u}', NULL)"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('add_email', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 0, 'verified', '{u}', NULL)"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 5, 'pending', NULL, NULL)"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 4, 'failed', NULL, now())"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 6, 'used', NULL, now())"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('login', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 0, 'pending', NULL, NULL)"
+        ),
+        format!(
+            "INSERT INTO email_codes VALUES ('sign_in', 'a@b.co', 'a@b.co', {h}, {h}, {h}, NULL, 0, 'expired', NULL, now())"
+        ),
+        "INSERT INTO invitations VALUES ('open', 'a@b.co', NULL, 1, now())".to_owned(),
+        "INSERT INTO invitations VALUES ('open', 'a@b.co', 'a@b.co', 0, now())".to_owned(),
+        "INSERT INTO invitations VALUES ('open', 'a@b.co', 'a@b.co', 1, NULL)".to_owned(),
+        "INSERT INTO invitations VALUES ('open', NULL, NULL, 1, NULL)".to_owned(),
+        "INSERT INTO invitations VALUES ('open', 'a@b.co', 'a@b.co', 7, now())".to_owned(),
+        format!("INSERT INTO sign_ins VALUES ('approved', {h})"),
+        "INSERT INTO email_outbox VALUES ('sign_in_code', 'pending', 0, NULL, now(), NULL, NULL)"
+            .to_owned(),
+        format!(
+            "INSERT INTO email_outbox VALUES ('sign_in_code', 'sent', 1, {h}, NULL, now(), 'p1')"
+        ),
+        "INSERT INTO email_outbox VALUES ('sign_in_code', 'sent', 1, NULL, NULL, now(), NULL)"
+            .to_owned(),
+        "INSERT INTO email_outbox VALUES ('sign_in_code', 'failed', 6, NULL, NULL, now(), NULL)"
+            .to_owned(),
+        format!(
+            "INSERT INTO email_outbox VALUES ('postcard', 'pending', 0, {h}, now(), NULL, NULL)"
+        ),
+        format!("INSERT INTO rate_counters VALUES ('mail_per_day', {h}, 0)"),
+        format!("INSERT INTO rate_counters VALUES ('per_moon', {h}, 1)"),
+    ];
+    for g in &good {
+        sql.push_str(g);
+        sql.push_str(";\n");
+    }
+    for (i, b) in bad.iter().enumerate() {
+        sql.push_str(&format!(
+            "DO $do$ BEGIN {b}; RAISE EXCEPTION 'bad row {i} was accepted'; \
+             EXCEPTION WHEN check_violation THEN NULL; END $do$;\n"
+        ));
+    }
+    sql.push_str("ROLLBACK;\n");
+    psql(&url(), &sql);
+}

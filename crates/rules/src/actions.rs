@@ -5,14 +5,17 @@
 use crate::checkpoint::CheckpointState;
 use crate::claim::ClaimStatus;
 use crate::closed_list;
+use crate::email::EmailService;
 use crate::github::{GateVerdict, InstallationState, Tied};
 use crate::item::{Intake, ItemStatus, Source};
 use crate::message::{MessageKind, MessageState};
 use crate::note::NoteState;
 use crate::people::{
-    CloudKeyStatus, InvitationStatus, MachineState, MembershipFacts, MembershipMove, Role,
+    CloudKeyStatus, InvitationMove, InvitationState, InvitationStatus, MachineState,
+    MembershipFacts, MembershipMove, Methods, Role, SignInMethod, SignInStatus,
 };
 use crate::session::SessionStatus;
+use crate::{ClosedList, Millis};
 
 closed_list! {
     /// Where a request comes from.
@@ -52,11 +55,26 @@ closed_list! {
         RetireNote = "retire_note", "Retire",
         DeleteCheckpoint = "delete_checkpoint", "Delete saved work",
         ChangeSettings = "change_settings", "Change settings",
-        Invite = "invite", "Invite someone",
+        /// Make an invitation link that anyone who holds it accepts.
+        Invite = "invite", "Create an invitation link",
+        /// Invite an address: the server sends the email, and only that address accepts.
+        InviteByEmail = "invite_by_email", "Invite by email",
+        /// Send an invitation by email again, with a new link.
+        ResendInvitation = "resend_invitation", "Send again",
         ChangeRole = "change_role", "Change role",
         RemoveMember = "remove_member", "Remove from the team",
         RemoveMachine = "remove_machine", "Remove this machine",
         RevokeInvitation = "revoke_invitation", "Revoke",
+        /// Join the team of an invitation (the invitation page).
+        AcceptInvitation = "accept_invitation", "Join",
+        /// Add an email address to the account, or replace the one it has.
+        AddEmail = "add_email", "Add email",
+        RemoveEmail = "remove_email", "Remove email",
+        ConnectGithub = "connect_github", "Connect GitHub",
+        RemoveGithub = "remove_github", "Remove GitHub",
+        /// Sign a machine in as the reader (the machine-approval page).
+        ApproveSignIn = "approve_sign_in", "Approve",
+        RefuseSignIn = "refuse_sign_in", "Refuse",
         RevokeCloudKey = "revoke_cloud_key", "Revoke this key",
         RevokeConnectorGrant = "revoke_connector_grant", "Disconnect",
         OverrideGate = "override_gate", "Let it merge",
@@ -126,6 +144,7 @@ pub(crate) fn no(action: Action, reason: &'static str) -> Allowed {
 pub(crate) const NOT_MEMBER: &str = "You are not in this team any more.";
 pub(crate) const IN_BROWSER: &str = "A person does this in the browser.";
 pub(crate) const IN_BROWSER_OR_APP: &str = "A person does this in the browser or the desktop app.";
+pub(crate) const NOT_OPEN: &str = "It is not open.";
 pub(crate) const NOT_FOR_AGENTS: &str = "A person does this, not an agent.";
 
 /// The facts about an item that its actions depend on.
@@ -342,13 +361,78 @@ pub fn settings_actions(actor: &Actor) -> Vec<Allowed> {
     )]
 }
 
-/// The actions on a team as a whole, for this actor: inviting people.
-pub fn team_actions(actor: &Actor) -> Vec<Allowed> {
-    vec![admin_gate(
+/// The facts about a team that inviting depends on, read in the same transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TeamFacts {
+    /// A person's own workspace takes no invitation (`people::may_invite`).
+    pub is_personal: bool,
+    /// Whether the server sends email now.
+    pub email: EmailService,
+}
+
+/// The gate of inviting: a member, in the browser or the desktop app, an admin, not in a
+/// person's own workspace.
+fn invite_gate(
+    action: Action,
+    actor: &Actor,
+    is_personal: bool,
+    not_admin: &'static str,
+) -> Allowed {
+    if actor.role.is_none() {
+        no(action, NOT_MEMBER)
+    } else if crate::people::may_manage_people_from(actor.surface).is_err() {
+        no(action, IN_BROWSER_OR_APP)
+    } else if !actor.role.is_some_and(Role::is_admin) {
+        no(action, not_admin)
+    } else if is_personal {
+        no(action, OWN_WORKSPACE)
+    } else {
+        yes(action)
+    }
+}
+
+/// [`invite_gate`] in a person's own workspace: `people::may_invite`'s sentence.
+const OWN_WORKSPACE: &str =
+    "A workspace of your own has no other members. Make a team to work with others.";
+
+/// The actions on a team as a whole, for this actor: `invite` (a link) and `invite_by_email`.
+/// Both in the browser and the desktop app.
+pub fn team_actions(actor: &Actor, team: TeamFacts) -> Vec<Allowed> {
+    let link = invite_gate(
         Action::Invite,
         actor,
+        team.is_personal,
         "Only an admin invites people.",
-    )]
+    );
+    let mut email = invite_gate(
+        Action::InviteByEmail,
+        actor,
+        team.is_personal,
+        "Only an admin invites people.",
+    );
+    if email.allowed
+        && let Err(r) =
+            crate::email::email_available(team.email, crate::email::EmailUse::Invitation)
+    {
+        email = no(Action::InviteByEmail, email_reason(&r));
+    }
+    vec![link, email]
+}
+
+/// The static sentence of an `email_off` refusal from `email::email_available`.
+fn email_reason(r: &crate::Refusal) -> &'static str {
+    use crate::email::*;
+    [
+        EMAIL_OFF_SIGN_IN,
+        EMAIL_PAUSED_SIGN_IN,
+        EMAIL_OFF,
+        EMAIL_PAUSED,
+        EMAIL_OFF_INVITATION,
+        EMAIL_PAUSED_INVITATION,
+    ]
+    .into_iter()
+    .find(|s| *s == r.message)
+    .unwrap_or(EMAIL_OFF)
 }
 
 fn membership_reason(code: crate::Code) -> &'static str {
@@ -429,21 +513,208 @@ pub fn machine_actions(
     vec![verdict]
 }
 
-/// The actions on an invitation, for this actor: an admin revokes an open one.
-pub fn invitation_actions(status: InvitationStatus, actor: &Actor) -> Vec<Allowed> {
-    if status != InvitationStatus::Open {
-        let verdict = if actor.role.is_none() {
-            no(Action::RevokeInvitation, NOT_MEMBER)
+/// The facts about an invitation that its actions depend on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvitationFacts {
+    pub status: InvitationStatus,
+    /// An invitation by email; a link invitation is never sent again.
+    pub is_email: bool,
+    pub sent_count: i32,
+    pub last_sent_at: Option<Millis>,
+    pub expires_at: Millis,
+    pub now: Millis,
+    /// Whether the server sends email now.
+    pub email: EmailService,
+}
+
+/// The actions on an invitation, for this actor, in the browser or the desktop app: an admin
+/// sends an invitation by email again (`resend_invitation`, only listed for one by email) and
+/// revokes an open one (`revoke_invitation`).
+pub fn invitation_actions(inv: &InvitationFacts, actor: &Actor) -> Vec<Allowed> {
+    let gate = |action: Action, not_admin: &'static str| {
+        if actor.role.is_none() {
+            no(action, NOT_MEMBER)
+        } else if inv.status != InvitationStatus::Open {
+            no(action, NOT_OPEN)
+        } else if crate::people::may_manage_people_from(actor.surface).is_err() {
+            no(action, IN_BROWSER_OR_APP)
+        } else if !actor.role.is_some_and(Role::is_admin) {
+            no(action, not_admin)
         } else {
-            no(Action::RevokeInvitation, "It is not open.")
-        };
-        return vec![verdict];
+            yes(action)
+        }
+    };
+    let mut out = Vec::new();
+    if inv.is_email {
+        let mut resend = gate(
+            Action::ResendInvitation,
+            "Only an admin sends invitations again.",
+        );
+        if resend.allowed {
+            let step = crate::people::invitation_step(
+                InvitationState::Open,
+                InvitationMove::Resend {
+                    now: inv.now,
+                    expires_at: inv.expires_at,
+                    is_email: true,
+                    sent_count: inv.sent_count,
+                    last_sent_at: inv.last_sent_at,
+                },
+            )
+            .and_then(|_| {
+                crate::email::email_available(inv.email, crate::email::EmailUse::Invitation)
+            });
+            if let Err(r) = step {
+                resend = no(
+                    Action::ResendInvitation,
+                    match r.code {
+                        crate::Code::RateLimited => RESEND_SOON,
+                        crate::Code::EmailOff => email_reason(&r),
+                        crate::Code::Expired => crate::people::INVITATION_EXPIRED,
+                        _ => crate::people::RESENDS_USED_UP,
+                    },
+                );
+            }
+        }
+        out.push(resend);
     }
-    vec![admin_gate(
+    out.push(gate(
         Action::RevokeInvitation,
-        actor,
         "Only an admin revokes invitations.",
-    )]
+    ));
+    out
+}
+
+/// `resend_invitation` within its 10 minutes; screens count down to `resend_after`.
+const RESEND_SOON: &str = "It was sent less than 10 minutes ago.";
+
+/// The facts the invitation page reads, under the team's lock when it accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcceptFacts<'a> {
+    pub state: InvitationState,
+    pub expires_at: Millis,
+    pub now: Millis,
+    /// The reader is signed in.
+    pub signed_in: bool,
+    /// The invitation's folded address; `None` for a link invitation.
+    pub invited: Option<&'a str>,
+    /// The reader's verified, folded address.
+    pub reader_email: Option<&'a str>,
+    /// The inviter's role in the team now.
+    pub inviter_role: Option<Role>,
+    pub team_is_personal: bool,
+}
+
+/// The action of the invitation page, for its reader: `accept_invitation`, refused with the
+/// reason `invitation_accept` would give (`people::invitation_step`).
+pub fn accept_actions(facts: &AcceptFacts<'_>, surface: Surface) -> Vec<Allowed> {
+    let a = Action::AcceptInvitation;
+    let verdict = if surface != Surface::Browser {
+        no(a, IN_BROWSER)
+    } else if facts.state == InvitationState::Accepted {
+        no(a, "This invitation was used already.")
+    } else if facts.state == InvitationState::Revoked {
+        no(a, "This invitation was revoked.")
+    } else if !facts.signed_in {
+        no(a, "Sign in to join.")
+    } else if facts.team_is_personal {
+        no(a, OWN_WORKSPACE)
+    } else {
+        match crate::people::invitation_step(
+            facts.state,
+            InvitationMove::Accept {
+                now: facts.now,
+                expires_at: facts.expires_at,
+                inviter_role: facts.inviter_role,
+                invited: facts.invited,
+                accepter: facts.reader_email,
+            },
+        ) {
+            Ok(_) => yes(a),
+            Err(r) => no(
+                a,
+                match r.code {
+                    crate::Code::Expired => crate::people::INVITATION_EXPIRED,
+                    crate::Code::WrongEmail => crate::Code::WrongEmail.label(),
+                    crate::Code::NotAllowed => crate::people::INVITER_LAPSED,
+                    _ => NOT_OPEN,
+                },
+            ),
+        }
+    };
+    vec![verdict]
+}
+
+/// The facts the account screen reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountFacts {
+    pub methods: Methods,
+    /// Whether the server sends email now (adding an address sends a code).
+    pub email: EmailService,
+    /// Whether the server has GitHub sign-in.
+    pub github_on: bool,
+}
+
+/// The actions of the account screen, in the browser: `add_email` (adds or replaces the
+/// address), `remove_email`, `connect_github`, `remove_github`. The desktop app links there.
+pub fn account_actions(facts: &AccountFacts, surface: Surface) -> Vec<Allowed> {
+    let all = [
+        Action::AddEmail,
+        Action::RemoveEmail,
+        Action::ConnectGithub,
+        Action::RemoveGithub,
+    ];
+    if surface != Surface::Browser {
+        return all.into_iter().map(|a| no(a, IN_BROWSER)).collect();
+    }
+    let remove = |a: Action, method: SignInMethod| match crate::people::may_remove_method(
+        facts.methods,
+        method,
+    ) {
+        Ok(_) => yes(a),
+        Err(r) if r.code == crate::Code::LastMethod => no(a, crate::Code::LastMethod.label()),
+        Err(_) if method == SignInMethod::Email => no(a, crate::people::NO_EMAIL),
+        Err(_) => no(a, crate::people::NO_GITHUB),
+    };
+    let add = match crate::email::email_available(facts.email, crate::email::EmailUse::AddEmail) {
+        Ok(()) => yes(Action::AddEmail),
+        Err(r) => no(Action::AddEmail, email_reason(&r)),
+    };
+    let connect = if !facts.github_on {
+        no(
+            Action::ConnectGithub,
+            "GitHub sign-in is off on this server.",
+        )
+    } else if facts.methods.github {
+        no(Action::ConnectGithub, crate::people::OTHER_GITHUB)
+    } else {
+        yes(Action::ConnectGithub)
+    };
+    vec![
+        add,
+        remove(Action::RemoveEmail, SignInMethod::Email),
+        connect,
+        remove(Action::RemoveGithub, SignInMethod::Github),
+    ]
+}
+
+/// The actions of the machine-approval page, for its signed-in reader: approve or refuse a
+/// waiting code, in the browser.
+pub fn sign_in_actions(status: SignInStatus, surface: Surface) -> Vec<Allowed> {
+    let gate = |action: Action| {
+        if surface != Surface::Browser {
+            return no(action, IN_BROWSER);
+        }
+        match status {
+            SignInStatus::Waiting => yes(action),
+            SignInStatus::Expired => no(action, crate::people::SIGN_IN_CODE_EXPIRED),
+            SignInStatus::Refused => no(action, "This sign-in was refused."),
+            SignInStatus::Approved | SignInStatus::Used => {
+                no(action, crate::people::SIGN_IN_WAS_APPROVED)
+            }
+        }
+    };
+    vec![gate(Action::ApproveSignIn), gate(Action::RefuseSignIn)]
 }
 
 /// The actions on a cloud key, for this actor: its maker or an admin revokes it, in the browser.
@@ -502,11 +773,14 @@ pub fn gate_actions(verdict: Option<GateVerdict>, actor: &Actor) -> Vec<Allowed>
 
 /// The actions on a GitHub App installation, for this actor in this team (plan 01, 7: tied "by a
 /// person who is an admin on both sides"). `is_installer`: the actor's GitHub account installed
-/// the App on that account, which GitHub allows only its admins. `tied`: which team it is tied to.
+/// the App on that account, which GitHub allows only its admins. `has_github`: the actor's
+/// account has GitHub connected (an email-only person can't be the installer). `tied`: which
+/// team it is tied to.
 pub fn installation_actions(
     state: InstallationState,
     tied: Tied,
     is_installer: bool,
+    has_github: bool,
     actor: &Actor,
 ) -> Vec<Allowed> {
     let a = Action::TieInstallation;
@@ -522,6 +796,8 @@ pub fn installation_actions(
         no(a, IN_BROWSER)
     } else if !actor.role.is_some_and(Role::is_admin) {
         no(a, "Only an admin of this team connects it.")
+    } else if !has_github {
+        no(a, crate::people::CONNECT_GITHUB_FIRST)
     } else if !is_installer {
         no(
             a,
@@ -680,7 +956,7 @@ mod tests {
             is_sender: false,
         };
         assert!(settings_actions(&admin)[0].allowed);
-        assert!(team_actions(&admin)[0].allowed);
+        assert!(team_actions(&admin, team_on())[0].allowed);
         let member = member(Surface::Browser);
         let s = settings_actions(&member)[0];
         assert!(!s.allowed);
@@ -690,9 +966,9 @@ mod tests {
             ..admin
         };
         assert!(!settings_actions(&app)[0].allowed);
-        assert!(invitation_actions(InvitationStatus::Open, &admin)[0].allowed);
-        assert!(!invitation_actions(InvitationStatus::Expired, &admin)[0].allowed);
-        assert!(!invitation_actions(InvitationStatus::Open, &member)[0].allowed);
+        assert!(invitation_actions(&link(InvitationStatus::Open), &admin)[0].allowed);
+        assert!(!invitation_actions(&link(InvitationStatus::Expired), &admin)[0].allowed);
+        assert!(!invitation_actions(&link(InvitationStatus::Open), &member)[0].allowed);
         assert!(machine_actions(MachineState::Active, true, &member)[0].allowed);
         assert!(!machine_actions(MachineState::Active, false, &member)[0].allowed);
         assert!(machine_actions(MachineState::Active, false, &admin)[0].allowed);
@@ -799,22 +1075,348 @@ mod tests {
             is_sender: false,
         };
         let active = InstallationState::Active;
-        assert!(installation_actions(active, Tied::No, true, &admin)[0].allowed);
-        assert!(!installation_actions(active, Tied::No, false, &admin)[0].allowed);
-        assert!(!installation_actions(active, Tied::Here, true, &admin)[0].allowed);
-        assert!(!installation_actions(active, Tied::Elsewhere, true, &admin)[0].allowed);
+        assert!(installation_actions(active, Tied::No, true, true, &admin)[0].allowed);
+        assert!(!installation_actions(active, Tied::No, false, true, &admin)[0].allowed);
+        assert!(!installation_actions(active, Tied::Here, true, true, &admin)[0].allowed);
+        assert!(!installation_actions(active, Tied::Elsewhere, true, true, &admin)[0].allowed);
         assert!(
-            !installation_actions(InstallationState::Suspended, Tied::No, true, &admin)[0].allowed
+            !installation_actions(InstallationState::Suspended, Tied::No, true, true, &admin)[0]
+                .allowed
         );
         let member = Actor {
             role: Some(Role::Member),
             ..admin
         };
-        assert!(!installation_actions(active, Tied::No, true, &member)[0].allowed);
+        assert!(!installation_actions(active, Tied::No, true, true, &member)[0].allowed);
         let command = Actor {
             surface: Surface::Command,
             ..admin
         };
-        assert!(!installation_actions(active, Tied::No, true, &command)[0].allowed);
+        assert!(!installation_actions(active, Tied::No, true, true, &command)[0].allowed);
+    }
+
+    fn team_on() -> TeamFacts {
+        TeamFacts {
+            is_personal: false,
+            email: EmailService::On,
+        }
+    }
+
+    const T: Millis = Millis(10_000_000);
+
+    fn link(status: InvitationStatus) -> InvitationFacts {
+        InvitationFacts {
+            status,
+            is_email: false,
+            sent_count: 0,
+            last_sent_at: None,
+            expires_at: T + Millis::days(7),
+            now: T,
+            email: EmailService::On,
+        }
+    }
+
+    fn by_email(sent_count: i32, sent_ago: Millis) -> InvitationFacts {
+        InvitationFacts {
+            is_email: true,
+            sent_count,
+            last_sent_at: Some(T - sent_ago),
+            ..link(InvitationStatus::Open)
+        }
+    }
+
+    fn admin(surface: Surface) -> Actor {
+        Actor {
+            surface,
+            role: Some(Role::Admin),
+            is_holders_person: false,
+            is_sender: false,
+        }
+    }
+
+    #[test]
+    fn admins_invite_in_the_browser_and_the_app() {
+        for surface in [Surface::Browser, Surface::App] {
+            let acts = team_actions(&admin(surface), team_on());
+            assert_eq!(
+                acts.iter().map(|a| a.action).collect::<Vec<_>>(),
+                [Action::Invite, Action::InviteByEmail]
+            );
+            assert!(acts.iter().all(|a| a.allowed), "{surface}");
+        }
+        for surface in [Surface::Command, Surface::Agent] {
+            for a in team_actions(&admin(surface), team_on()) {
+                assert_eq!(a.reason, Some(IN_BROWSER_OR_APP), "{surface}");
+            }
+        }
+        for a in team_actions(&member(Surface::App), team_on()) {
+            assert_eq!(a.reason, Some("Only an admin invites people."));
+        }
+        let personal = TeamFacts {
+            is_personal: true,
+            ..team_on()
+        };
+        for a in team_actions(&admin(Surface::App), personal) {
+            assert_eq!(a.reason, Some(OWN_WORKSPACE));
+            assert_eq!(
+                Some(
+                    crate::people::may_invite(true)
+                        .unwrap_err()
+                        .message
+                        .as_str()
+                ),
+                a.reason
+            );
+        }
+        for (service, reason) in [
+            (EmailService::Off, crate::email::EMAIL_OFF_INVITATION),
+            (EmailService::Paused, crate::email::EMAIL_PAUSED_INVITATION),
+        ] {
+            let acts = team_actions(
+                &admin(Surface::Browser),
+                TeamFacts {
+                    email: service,
+                    ..team_on()
+                },
+            );
+            assert!(find(&acts, Action::Invite).allowed);
+            assert_eq!(find(&acts, Action::InviteByEmail).reason, Some(reason));
+        }
+    }
+
+    #[test]
+    fn an_invitation_by_email_is_sent_again_after_10_minutes_and_5_times_at_most() {
+        let a = admin(Surface::App);
+        let resend =
+            |f: &InvitationFacts| find(&invitation_actions(f, &a), Action::ResendInvitation);
+        assert!(resend(&by_email(1, Millis::minutes(10))).allowed);
+        assert_eq!(
+            resend(&by_email(1, Millis::minutes(9))).reason,
+            Some(RESEND_SOON)
+        );
+        assert!(resend(&by_email(5, Millis::minutes(10))).allowed);
+        assert_eq!(
+            resend(&by_email(6, Millis::minutes(10))).reason,
+            Some(crate::people::RESENDS_USED_UP)
+        );
+        let off = InvitationFacts {
+            email: EmailService::Off,
+            ..by_email(1, Millis::HOUR)
+        };
+        assert_eq!(
+            resend(&off).reason,
+            Some(crate::email::EMAIL_OFF_INVITATION)
+        );
+        let expired = InvitationFacts {
+            status: InvitationStatus::Expired,
+            ..by_email(1, Millis::HOUR)
+        };
+        assert_eq!(resend(&expired).reason, Some(NOT_OPEN));
+        // A link invitation lists only revoke.
+        let acts = invitation_actions(&link(InvitationStatus::Open), &a);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].action, Action::RevokeInvitation);
+        assert!(acts[0].allowed);
+        // The command and agents don't manage invitations; members don't either.
+        for f in [by_email(1, Millis::HOUR), link(InvitationStatus::Open)] {
+            for x in invitation_actions(&f, &admin(Surface::Command)) {
+                assert_eq!(x.reason, Some(IN_BROWSER_OR_APP));
+            }
+            for x in invitation_actions(&f, &member(Surface::Browser)) {
+                assert!(!x.allowed && x.reason.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn the_invitation_page_says_why_it_cannot_join() {
+        let open = AcceptFacts {
+            state: InvitationState::Open,
+            expires_at: T + Millis::DAY,
+            now: T,
+            signed_in: true,
+            invited: Some("ana@example.com"),
+            reader_email: Some("ana@example.com"),
+            inviter_role: Some(Role::Admin),
+            team_is_personal: false,
+        };
+        let one = |f: AcceptFacts<'_>| accept_actions(&f, Surface::Browser)[0];
+        assert!(one(open).allowed);
+        assert!(
+            one(AcceptFacts {
+                invited: None,
+                reader_email: None,
+                ..open
+            })
+            .allowed
+        );
+        let cases: [(AcceptFacts<'_>, &str); 8] = [
+            (
+                AcceptFacts {
+                    signed_in: false,
+                    ..open
+                },
+                "Sign in to join.",
+            ),
+            (
+                AcceptFacts {
+                    reader_email: Some("bob@example.com"),
+                    ..open
+                },
+                crate::Code::WrongEmail.label(),
+            ),
+            (
+                AcceptFacts {
+                    reader_email: None,
+                    ..open
+                },
+                crate::Code::WrongEmail.label(),
+            ),
+            (
+                AcceptFacts {
+                    expires_at: T,
+                    ..open
+                },
+                crate::people::INVITATION_EXPIRED,
+            ),
+            (
+                AcceptFacts {
+                    inviter_role: Some(Role::Member),
+                    ..open
+                },
+                crate::people::INVITER_LAPSED,
+            ),
+            (
+                AcceptFacts {
+                    team_is_personal: true,
+                    ..open
+                },
+                OWN_WORKSPACE,
+            ),
+            (
+                AcceptFacts {
+                    state: InvitationState::Revoked,
+                    ..open
+                },
+                "This invitation was revoked.",
+            ),
+            (
+                AcceptFacts {
+                    state: InvitationState::Accepted,
+                    ..open
+                },
+                "This invitation was used already.",
+            ),
+        ];
+        for (facts, reason) in cases {
+            assert_eq!(one(facts).reason, Some(reason), "{facts:?}");
+        }
+        assert_eq!(
+            accept_actions(&open, Surface::App)[0].reason,
+            Some(IN_BROWSER)
+        );
+    }
+
+    #[test]
+    fn the_account_keeps_one_way_to_sign_in() {
+        let both = AccountFacts {
+            methods: Methods {
+                email: true,
+                github: true,
+            },
+            email: EmailService::On,
+            github_on: true,
+        };
+        let acts = account_actions(&both, Surface::Browser);
+        assert_eq!(
+            acts.iter().map(|a| a.action).collect::<Vec<_>>(),
+            [
+                Action::AddEmail,
+                Action::RemoveEmail,
+                Action::ConnectGithub,
+                Action::RemoveGithub
+            ]
+        );
+        assert!(find(&acts, Action::AddEmail).allowed);
+        assert!(find(&acts, Action::RemoveEmail).allowed);
+        assert!(find(&acts, Action::RemoveGithub).allowed);
+        assert_eq!(
+            find(&acts, Action::ConnectGithub).reason,
+            Some(crate::people::OTHER_GITHUB)
+        );
+        let email_only = AccountFacts {
+            methods: Methods {
+                email: true,
+                github: false,
+            },
+            ..both
+        };
+        let acts = account_actions(&email_only, Surface::Browser);
+        assert_eq!(
+            find(&acts, Action::RemoveEmail).reason,
+            Some(crate::Code::LastMethod.label())
+        );
+        assert_eq!(
+            find(&acts, Action::RemoveGithub).reason,
+            Some(crate::people::NO_GITHUB)
+        );
+        assert!(find(&acts, Action::ConnectGithub).allowed);
+        let github_only = AccountFacts {
+            methods: Methods {
+                email: false,
+                github: true,
+            },
+            email: EmailService::Off,
+            github_on: true,
+        };
+        let acts = account_actions(&github_only, Surface::Browser);
+        assert_eq!(
+            find(&acts, Action::AddEmail).reason,
+            Some(crate::email::EMAIL_OFF)
+        );
+        assert_eq!(
+            find(&acts, Action::RemoveEmail).reason,
+            Some(crate::people::NO_EMAIL)
+        );
+        assert_eq!(
+            find(&acts, Action::RemoveGithub).reason,
+            Some(crate::Code::LastMethod.label())
+        );
+        let no_github_server = AccountFacts {
+            github_on: false,
+            ..email_only
+        };
+        assert!(
+            !find(
+                &account_actions(&no_github_server, Surface::Browser),
+                Action::ConnectGithub
+            )
+            .allowed
+        );
+        for a in account_actions(&both, Surface::App) {
+            assert_eq!(a.reason, Some(IN_BROWSER));
+        }
+    }
+
+    #[test]
+    fn a_machine_is_approved_while_its_code_waits() {
+        for status in SignInStatus::ALL {
+            let acts = sign_in_actions(*status, Surface::Browser);
+            assert_eq!(acts.len(), 2);
+            for a in &acts {
+                assert_eq!(a.allowed, *status == SignInStatus::Waiting, "{status}");
+                assert_eq!(a.allowed, a.reason.is_none());
+            }
+        }
+        for a in sign_in_actions(SignInStatus::Waiting, Surface::App) {
+            assert_eq!(a.reason, Some(IN_BROWSER));
+        }
+    }
+
+    #[test]
+    fn an_email_only_admin_connects_github_before_tying_an_installation() {
+        let admin = admin(Surface::Browser);
+        let a = installation_actions(InstallationState::Active, Tied::No, false, false, &admin)[0];
+        assert_eq!(a.reason, Some(crate::people::CONNECT_GITHUB_FIRST));
     }
 }

@@ -442,7 +442,35 @@ fn invitation(status: InvitationStatus) -> InvitationView {
             at(60 * 24 * 7)
         },
         secret: None,
-        actions: action_views(actions::invitation_actions(status, &reader())),
+        actions: action_views(actions::invitation_actions(
+            &link_invitation_facts(status),
+            &reader(),
+        )),
+    }
+}
+
+/// The facts of a link invitation of this status, read at [`NOW`].
+fn link_invitation_facts(status: InvitationStatus) -> actions::InvitationFacts {
+    actions::InvitationFacts {
+        status,
+        is_email: false,
+        sent_count: 0,
+        last_sent_at: None,
+        expires_at: if status == InvitationStatus::Expired {
+            at(-60).into()
+        } else {
+            at(60 * 24 * 7).into()
+        },
+        now: NOW.into(),
+        email: rules::email::EmailService::On,
+    }
+}
+
+/// The team facts of the examples' team: not a personal workspace, email on.
+fn team_facts() -> actions::TeamFacts {
+    actions::TeamFacts {
+        is_personal: false,
+        email: rules::email::EmailService::On,
     }
 }
 
@@ -744,7 +772,7 @@ fn members() -> MembersAnswer {
     };
     let mut open = invitation(InvitationStatus::Open);
     open.actions = action_views(actions::invitation_actions(
-        InvitationStatus::Open,
+        &link_invitation_facts(InvitationStatus::Open),
         &browser_reader(),
     ));
     let mut laptop = machine(MachineState::Active);
@@ -761,7 +789,7 @@ fn members() -> MembersAnswer {
         ],
         machines: vec![laptop],
         invitations: vec![open],
-        actions: action_views(actions::team_actions(&browser_reader())),
+        actions: action_views(actions::team_actions(&browser_reader(), team_facts())),
     }
 }
 
@@ -857,6 +885,7 @@ fn installations() -> InstallationsAnswer {
             actions: action_views(actions::installation_actions(
                 InstallationState::Active,
                 rules::github::Tied::No,
+                true,
                 true,
                 &browser,
             )),

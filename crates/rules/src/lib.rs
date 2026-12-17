@@ -25,6 +25,7 @@ pub mod checkpoint;
 pub mod claim;
 pub mod cloud_pair;
 pub mod connector;
+pub mod email;
 pub mod fence;
 pub mod github;
 pub mod handoff;
@@ -32,6 +33,7 @@ pub mod item;
 pub mod job;
 pub mod launch;
 pub mod ledger;
+pub mod limit;
 pub mod message;
 pub mod moves;
 pub mod note;
@@ -165,6 +167,16 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<people::CloudKeyState>(),
         info::<people::CloudKeyStatus>(),
         info::<people::CloudAccess>(),
+        info::<people::SignInDecision>(),
+        info::<people::SignInMethod>(),
+        info::<email::EmailService>(),
+        info::<email::EmailCodePurpose>(),
+        info::<email::EmailCodeState>(),
+        info::<email::EmailCodeStatus>(),
+        info::<email::EmailOutcome>(),
+        info::<email::MailKind>(),
+        info::<email::MailState>(),
+        info::<limit::RateKind>(),
         info::<connector::GrantState>(),
         info::<connector::RevokedWhy>(),
         info::<connector::GrantStatus>(),

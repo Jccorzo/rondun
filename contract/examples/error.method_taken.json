@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "method_taken",
+    "message": "This belongs to another rondun account."
+  }
+}

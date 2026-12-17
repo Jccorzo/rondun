@@ -34,6 +34,11 @@ closed_list! {
         Expired = "expired", "This ran out.",
         /// The team would have no owner left.
         LastOwner = "last_owner", "A team needs an owner. Make someone else owner first.",
+        /// The email address or GitHub account is another rondun account's
+        /// (`people::may_add_email`, `people::may_connect_github`). Accounts are never merged.
+        MethodTaken = "method_taken", "This belongs to another rondun account.",
+        /// The sign-in method is the account's only one (`people::may_remove_method`).
+        LastMethod = "last_method", "This is your only way to sign in. Add another one first.",
         /// Another active project of the team has that name.
         NameTaken = "name_taken", "Another project of this team has that name.",
         /// A project file write would pass a limit of the project or the team.
@@ -42,6 +47,12 @@ closed_list! {
         NotAllowed = "not_allowed", "You can't do this.",
         /// The caller is not a member of the team any more.
         NotMember = "not_member", "You are not in this team any more.",
+        /// An invitation by email is accepted only by the account with that verified address
+        /// (`people::invitation_step`). The invitation stays open.
+        WrongEmail = "wrong_email", "This invitation is for another email address. Sign in with that address.",
+        /// The server sends no email: it is off, or its daily ceiling was reached
+        /// (`email::email_available`). Link invitations and GitHub sign-in still work.
+        EmailOff = "email_off", "Email is off on this server. Continue with GitHub.",
         /// This machine must sign in again.
         SignedOut = "signed_out", "Sign in again.",
         /// The cloud may not be used: the trial of the person (or of every owner of the team)
@@ -57,6 +68,10 @@ closed_list! {
         /// way is to raise the server's minimum client version to that one before the cloud
         /// check is turned on.
         CloudEnded = "cloud_ended", "Your cloud trial ended. Your work stays on this machine.",
+        /// Too many requests of one kind (`limit::RateKind`): the answer carries
+        /// `retry_after_ms` and the HTTP header `Retry-After` (`limit::retry_after_seconds`).
+        /// Sent again after that wait, the same request may succeed.
+        RateLimited = "rate_limited", "Too many tries. Wait a little and try again.",
         /// Nothing has this id.
         NotFound = "not_found", "Not found.",
         /// The request is malformed or a value is out of range.
@@ -92,9 +107,12 @@ impl Code {
             | Code::WrongState
             | Code::Expired
             | Code::LastOwner
+            | Code::MethodTaken
+            | Code::LastMethod
             | Code::NameTaken
             | Code::QuotaFull => 409,
-            Code::NotAllowed | Code::NotMember => 403,
+            Code::NotAllowed | Code::NotMember | Code::WrongEmail | Code::EmailOff => 403,
+            Code::RateLimited => 429,
             Code::SignedOut => 401,
             Code::CloudEnded => 402,
             Code::NotFound => 404,
@@ -197,6 +215,16 @@ mod tests {
         assert_eq!(Code::CloudEnded.http_status(), 402);
         assert_eq!(Code::CloudEnded.exit_code(), 2);
         assert!(!Code::CloudEnded.is_retryable());
+        assert_eq!(Code::RateLimited.http_status(), 429);
+        assert_eq!(Code::RateLimited.exit_code(), 2);
+        assert!(!Code::RateLimited.is_retryable());
+        for c in [Code::WrongEmail, Code::EmailOff] {
+            assert_eq!(c.http_status(), 403, "{c}");
+        }
+        for c in [Code::MethodTaken, Code::LastMethod] {
+            assert_eq!(c.http_status(), 409, "{c}");
+            assert_eq!(c.exit_code(), 3, "{c}");
+        }
     }
 
     #[test]

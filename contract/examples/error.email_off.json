@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "email_off",
+    "message": "Email is off on this server. Continue with GitHub."
+  }
+}
