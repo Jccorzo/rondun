@@ -159,6 +159,67 @@ pub fn move_check(f: &MoveFacts<'_>) -> Result<(), Refusal> {
     crate::people::may_use_cloud(f.target_cloud, Some(f.to_name))
 }
 
+/// [`move_check`] as a machine runs it before it keeps a move (the one list, `rondun move`):
+/// the same refusals in the same order, but a target whose cloud ended is refused in the words
+/// of [`not_moved_cloud_ended`]. Nothing is kept then, so nothing is sent later; the server's
+/// own `cloud_ended` for a move that was kept makes that move wait instead.
+pub fn move_check_here(f: &MoveFacts<'_>) -> Result<(), Refusal> {
+    move_check(f).map_err(|r| {
+        if r.code == Code::CloudEnded {
+            not_moved_cloud_ended(f.to_name)
+        } else {
+            r
+        }
+    })
+}
+
+/// The cloud check of a join a machine starts from the one list: like
+/// `people::may_use_cloud` for the team, in the words of [`not_moved_cloud_ended`].
+pub fn may_join_here(target_cloud: CloudAccess, team: &str) -> Result<(), Refusal> {
+    crate::people::may_use_cloud(target_cloud, Some(team)).map_err(|_| not_moved_cloud_ended(team))
+}
+
+/// `cloud_ended` for a join or a move a machine refuses before it keeps anything:
+/// "The cloud trial ended for Acme. It was not moved; try again when the cloud is on."
+pub fn not_moved_cloud_ended(team: &str) -> Refusal {
+    Refusal::with_message(
+        Code::CloudEnded,
+        crate::words::fill(NOT_MOVED_CLOUD_ENDED, &[("team", team)]),
+    )
+}
+
+/// The text of [`not_moved_cloud_ended`].
+pub const NOT_MOVED_CLOUD_ENDED: &str =
+    "The cloud trial ended for {team}. It was not moved; try again when the cloud is on.";
+
+/// What a person is told after a move refused because the team has the repository already
+/// ([`move_check`]'s `target_has_it`), to use the team's copy from the command line:
+/// "To work on Acme's copy, run this in shop: rondun join Acme". `argument` is how the command
+/// names the team (its name, quoted when it needs to be, or its id).
+pub fn team_copy_command_line(team: &str, repository: &str, argument: &str) -> String {
+    crate::words::fill(
+        TEAM_COPY_COMMAND,
+        &[
+            ("team", team),
+            ("repository", repository),
+            ("argument", argument),
+        ],
+    )
+}
+
+/// The text of [`team_copy_command_line`].
+pub const TEAM_COPY_COMMAND: &str =
+    "To work on {team}'s copy, run this in {repository}: rondun join {argument}";
+
+/// What a join says when it uses the team's copy of the repository
+/// (`attention::TeamCopyAnswer::Team`): "Using Acme's copy of this repository."
+pub fn using_team_copy_line(team: &str) -> String {
+    crate::words::fill(USING_TEAM_COPY, &[("team", team)])
+}
+
+/// The text of [`using_team_copy_line`].
+pub const USING_TEAM_COPY: &str = "Using {team}'s copy of this repository.";
+
 /// The line a repository shows while its move waits for the server (its move row is
 /// `UploadState::Pending`): "Moving to Acme". Derived from the row; there is no `Home` for it.
 pub fn moving_line(team: &str) -> String {
@@ -541,6 +602,38 @@ mod tests {
         assert_eq!(MoveHistory::FromNow.label(), "Only from now on");
         assert_eq!(MoveHistory::All.label(), "Past sessions too");
         assert_eq!(JoinAllOutcome::Refused.label(), "Not moved");
+    }
+
+    #[test]
+    fn a_machine_that_refuses_before_keeping_says_nothing_was_moved() {
+        let f = facts();
+        let ended = MoveFacts {
+            target_cloud: CloudAccess::Ended,
+            ..f
+        };
+        let r = move_check_here(&ended).unwrap_err();
+        assert_eq!(r.code, Code::CloudEnded);
+        assert_eq!(
+            r.message,
+            "The cloud trial ended for Acme. It was not moved; try again when the cloud is on."
+        );
+        assert_eq!(may_join_here(CloudAccess::Ended, "Acme").unwrap_err(), r);
+        assert!(may_join_here(CloudAccess::Trial, "Acme").is_ok());
+        assert!(move_check_here(&f).is_ok());
+        // Every other refusal keeps its words, in the same order.
+        let has_it = MoveFacts {
+            target_has_it: true,
+            ..ended
+        };
+        assert_eq!(move_check_here(&has_it), move_check(&has_it));
+        assert_eq!(
+            team_copy_command_line("Acme", "shop", "Acme"),
+            "To work on Acme's copy, run this in shop: rondun join Acme"
+        );
+        assert_eq!(
+            using_team_copy_line("Acme"),
+            "Using Acme's copy of this repository."
+        );
     }
 
     #[test]
