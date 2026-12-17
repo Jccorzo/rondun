@@ -62,6 +62,19 @@ pub fn hold_back(path: &str, bytes: &[u8], read_only: bool) -> Option<HeldBack> 
     None
 }
 
+/// Why a big file isn't sent, from its name only: its bytes are not read for secrets (a scan of
+/// gigabytes per change would be slow; a big file is a picture, a video, an archive). `None`: it
+/// may go.
+pub fn hold_back_by_name(path: &str) -> Option<HeldBack> {
+    if checkpoint::redact::always_left_out(path).is_some() {
+        return Some(HeldBack::SecretFile);
+    }
+    if pf::check_path(path).is_err() {
+        return Some(HeldBack::BadName);
+    }
+    None
+}
+
 /// Which rule of the secret scan matched, for the app and the command: never the secret.
 pub fn secret_kind(path: &str, bytes: &[u8]) -> Option<String> {
     if let Some(why) = checkpoint::redact::always_left_out(path) {

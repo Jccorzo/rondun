@@ -1,0 +1,679 @@
+//! Big project files against the test team server and its fake bucket: a file over 1 MiB is sent
+//! straight to the bucket (in one request, or in pieces, resumed after a break), fetched by
+//! itself only up to this machine's setting and never in a sandbox, and a file not on this
+//! machine is never taken for a deleted one.
+
+use api::project::Projects;
+use api::requests::One;
+use api::{MachineId, ProjectId, TeamId};
+use local_core::files::blobs::{Blobs, sha256_hex};
+use local_core::files::{PassOptions, PassReport, folder_of, pass};
+use local_core::net::{NetConfig, Reply, Server, http_client};
+use rules::project_file::{FileSync, HeldBack, MAX_FILE_BYTES, Place};
+use rules::project_media::{FileKind, PreviewSize, PreviewState};
+use rules::project_presence::{Presence, UNSENT_NOT_FREED};
+use rules::project_upload::{
+    MAX_TEAM_BUCKET_BYTES, ONE_REQUEST_MAX_BYTES, TEAM_BUCKET_FULL, UploadState,
+};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+use store::Store;
+use testkit::server::{FakeServer, TestPerson, new_id};
+
+/// A temporary folder, removed at the end.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Temp {
+        let p = std::env::temp_dir().join(format!("as-files-big-{}", new_id()));
+        std::fs::create_dir_all(&p).unwrap();
+        Temp(p)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Machine {
+    _home: Temp,
+    folders: platform::Folders,
+    store: Store,
+    server: Server,
+    project: String,
+}
+
+fn folders(root: &Path) -> platform::Folders {
+    let vars = platform::Vars {
+        rondun_home: Some(root.to_path_buf()),
+        user_id: Some("test".into()),
+        ..platform::Vars::default()
+    };
+    platform::Folders::resolve(platform::Os::current(), &vars).unwrap()
+}
+
+fn open_store(folders: &platform::Folders) -> Store {
+    std::fs::create_dir_all(folders.data()).unwrap();
+    Store::open(&folders.data().join(store::FILE_NAME)).unwrap()
+}
+
+impl Machine {
+    async fn of(
+        fake: &FakeServer,
+        person: &TestPerson,
+        team: &TeamId,
+        project: &ProjectId,
+    ) -> Machine {
+        let home = Temp::new();
+        let folders = folders(&home.0);
+        let mut store = open_store(&folders);
+        let token = fake.add_machine(person, &MachineId::new(new_id()), "anas-mac");
+        let server = Server::new(
+            http_client(&NetConfig::default()).unwrap(),
+            &fake.url,
+            Some(token),
+        );
+        let Reply::Done { answer, .. } = server
+            .route::<(), One<Projects>>("projects", &[team.as_str()], None, None)
+            .await
+        else {
+            panic!("the team's projects are listed");
+        };
+        let view = answer
+            .view
+            .projects
+            .into_iter()
+            .find(|p| p.id == *project)
+            .expect("the project is listed");
+        let p = store.seen_project(&view, &|n: &str| n.to_owned()).unwrap();
+        Machine {
+            _home: home,
+            folders,
+            store,
+            server,
+            project: p.id,
+        }
+    }
+
+    fn folder(&mut self) -> PathBuf {
+        let p = self.store.project(&self.project).unwrap();
+        folder_of(&self.folders, &p)
+    }
+
+    fn put(&mut self, path: &str, bytes: &[u8]) {
+        let at = self.folder().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, bytes).unwrap();
+        settle(&at);
+    }
+
+    /// A file of `size` bytes, mostly a hole on disk, with `seed` at a few places: big without
+    /// writing all of it.
+    fn put_sparse(&mut self, path: &str, size: u64, seed: u8) {
+        use std::io::{Seek, SeekFrom, Write};
+        let at = self.folder().join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let mut f = std::fs::File::create(&at).unwrap();
+        f.set_len(size).unwrap();
+        for off in [0, size / 3, size - 1] {
+            f.seek(SeekFrom::Start(off)).unwrap();
+            f.write_all(&[seed]).unwrap();
+        }
+        drop(f);
+        settle(&at);
+    }
+
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.folder().join(path)).ok()
+    }
+
+    async fn pass(&mut self) -> PassReport {
+        self.pass_with(&options()).await
+    }
+
+    async fn pass_with(&mut self, o: &PassOptions) -> PassReport {
+        let project = self.project.clone();
+        pass(
+            &mut self.store,
+            &self.folders,
+            &project,
+            Some(&self.server),
+            o,
+        )
+        .await
+    }
+
+    fn row(&mut self, path: &str) -> store::FileRow {
+        self.store
+            .file_at(&self.project, path)
+            .unwrap()
+            .unwrap_or_else(|| panic!("a row for {path}"))
+    }
+
+    /// The core stops and starts again: the same folders, a new connection to the store.
+    fn restart(&mut self) {
+        self.store = open_store(&self.folders);
+    }
+}
+
+fn settle(at: &Path) {
+    let f = std::fs::File::options().write(true).open(at).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(10))
+        .unwrap();
+}
+
+fn options() -> PassOptions {
+    PassOptions::core(Duration::from_secs(60))
+}
+
+fn sandbox() -> PassOptions {
+    PassOptions {
+        record_deletes: false,
+        sandbox: true,
+        ..options()
+    }
+}
+
+/// A team with one project, a server with a bucket, and its owner.
+async fn team(fake: &FakeServer) -> (TestPerson, TeamId, ProjectId) {
+    fake.use_bucket(true);
+    let ana = fake.add_person("ana");
+    let team = fake.add_team(&ana);
+    let project = fake.add_project(&team, "shop");
+    (ana, team, project)
+}
+
+fn on_server(
+    fake: &FakeServer,
+    project: &ProjectId,
+    path: &str,
+) -> Option<testkit::server::ServerFile> {
+    fake.project_files(project)
+        .into_iter()
+        .find(|f| f.path == path)
+}
+
+/// Just over the size kept in the database, with a pattern so pieces differ.
+fn big(seed: u8) -> Vec<u8> {
+    (0..MAX_FILE_BYTES + 1)
+        .map(|i| (i % 251) as u8 ^ seed)
+        .collect()
+}
+
+fn hash_of(at: &Path) -> String {
+    let m = std::fs::metadata(at).unwrap();
+    let mtime = m
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as i64;
+    local_core::files::bucket::hash_file(at, m.len(), mtime)
+        .unwrap()
+        .unwrap()
+}
+
+/// Successful `PUT`s of upload pieces, by piece number.
+fn pieces_put(fake: &FakeServer) -> Vec<u32> {
+    let mut out: Vec<u32> = fake
+        .bucket_requests()
+        .iter()
+        .filter(|r| r.method == "PUT" && r.path.starts_with("upload/") && r.status == 200)
+        .filter_map(|r| r.path.rsplit('/').next().and_then(|n| n.parse().ok()))
+        .collect();
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn a_big_file_goes_to_the_bucket_in_one_request_and_is_never_copied() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let bytes = big(1);
+    m.put("media/clip.mp4", &bytes);
+    let r = m.pass().await;
+    assert_eq!((&r.stopped, r.sent), (&None, 1), "{r:?}");
+    let f = on_server(&fake, &project, "media/clip.mp4").expect("sent");
+    assert!(f.content.as_deref() == Some(bytes.as_slice()));
+    assert_eq!(pieces_put(&fake), [1]);
+    let ups = fake.uploads();
+    assert_eq!(ups.len(), 1);
+    assert_eq!(ups[0].state, UploadState::Committed);
+    // The file's bytes were never put in a request to the team server.
+    assert!(!fake.any_body_holds(&bytes[..4096]));
+    // Never copied into the blob folder: the file in the folder is the only copy here.
+    let row = m.row("media/clip.mp4");
+    assert!(!Blobs::new(&m.folders).has(&sha256_hex(&bytes)));
+    assert_eq!(row.sync, FileSync::Synced);
+    assert_eq!(row.presence, Some(Presence::Here));
+    assert_eq!(row.head_place, Some(Place::Bucket));
+    assert_eq!(m.store.transfers().unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn a_file_over_64_mib_goes_in_pieces_and_a_break_resumes_after_a_restart() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let size = ONE_REQUEST_MAX_BYTES + 1;
+    m.put_sparse("media/long.mov", size, 7);
+    // The first piece's connection breaks: the pass stops, the others that went are kept.
+    fake.cut_next_bucket_put();
+    let r = m.pass().await;
+    assert!(r.stopped.is_some(), "{r:?}");
+    assert!(on_server(&fake, &project, "media/long.mov").is_none());
+    let sent_before = pieces_put(&fake);
+    assert!(sent_before.len() < 5, "{sent_before:?}");
+    let transfer = m.store.transfers().unwrap();
+    assert_eq!(transfer.len(), 1, "the upload shows how far it is");
+    // A restart: the next pass asks what arrived and sends only the rest.
+    m.restart();
+    let r = m.pass().await;
+    assert_eq!((&r.stopped, r.sent), (&None, 1), "{r:?}");
+    assert_eq!(pieces_put(&fake), [1, 2, 3, 4, 5], "no piece went twice");
+    let ups = fake.uploads();
+    assert_eq!(ups.len(), 1, "the same upload went on");
+    let f = on_server(&fake, &project, "media/long.mov").unwrap();
+    let at = m.folder().join("media/long.mov");
+    assert_eq!(f.content.as_ref().map(|c| c.len() as u64), Some(size));
+    assert_eq!(sha256_hex(f.content.as_deref().unwrap()), hash_of(&at));
+    assert_eq!(m.store.transfers().unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn a_link_that_ran_out_is_asked_for_again() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(2));
+    fake.expire_next_bucket_put();
+    let r = m.pass().await;
+    assert_eq!((&r.stopped, r.sent), (&None, 1), "{r:?}");
+    assert_eq!(
+        fake.count("project_file_upload"),
+        2,
+        "fresh links were asked for"
+    );
+    assert!(on_server(&fake, &project, "a.bin").is_some());
+}
+
+#[tokio::test]
+async fn a_file_changed_before_its_upload_finished_is_sent_again_as_it_is() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(3));
+    fake.cut_next_bucket_put();
+    m.pass().await;
+    let first = fake.uploads();
+    assert_eq!(first.len(), 1);
+    // Edited meanwhile: the upload is given up, and the new bytes go with a new id.
+    let mut edited = big(3);
+    edited.extend_from_slice(b"more");
+    m.put("a.bin", &edited);
+    m.pass().await;
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    let ups = fake.uploads();
+    assert_eq!(ups.len(), 2, "{ups:?}");
+    let mut states: Vec<UploadState> = ups.iter().map(|u| u.state).collect();
+    states.sort_by_key(|s| rules::ClosedList::as_str(*s));
+    assert_eq!(states, [UploadState::Abandoned, UploadState::Committed]);
+    let f = on_server(&fake, &project, "a.bin").unwrap();
+    assert!(f.content.as_deref() == Some(edited.as_slice()));
+}
+
+#[tokio::test]
+async fn a_full_bucket_holds_the_big_file_back_and_the_others_go_on() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    fake.fill_team_bucket(&team, MAX_TEAM_BUCKET_BYTES);
+    m.put("a.bin", &big(4));
+    m.put("notes.md", b"small");
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    let row = m.row("a.bin");
+    assert_eq!(row.sync, FileSync::Refused);
+    assert!(
+        row.answer
+            .as_deref()
+            .unwrap_or("")
+            .contains(TEAM_BUCKET_FULL),
+        "{:?}",
+        row.answer
+    );
+    assert!(on_server(&fake, &project, "notes.md").is_some());
+    assert!(on_server(&fake, &project, "a.bin").is_none());
+    let p = m.store.project(&m.project.clone()).unwrap();
+    assert_eq!(p.stopped, None, "the project goes on");
+}
+
+#[tokio::test]
+async fn a_server_without_a_bucket_keeps_holding_big_files_back() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    fake.use_bucket(false);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(5));
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    let row = m.row("a.bin");
+    assert_eq!(
+        (row.sync, row.held),
+        (FileSync::HeldBack, Some(HeldBack::TooLarge))
+    );
+    assert_eq!(row.disk_sha256, None, "never read");
+    assert!(fake.bucket_requests().is_empty());
+    assert_eq!(fake.count("project_file_upload"), 0);
+    // The server gets a bucket: the file is read and sent.
+    fake.use_bucket(true);
+    m.pass().await;
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert!(on_server(&fake, &project, "a.bin").is_some());
+}
+
+#[tokio::test]
+async fn a_teammates_big_file_comes_by_itself_only_up_to_the_setting() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let bytes = big(6);
+    let (status, _) = fake.save_big_file(&bo, &project, "media/a.mp4", &bytes, 0);
+    assert_eq!(status, 200);
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert!(m.read("media/a.mp4").as_deref() == Some(bytes.as_slice()));
+    let row = m.row("media/a.mp4");
+    assert_eq!((row.presence, row.on_disk), (Some(Presence::Here), true));
+    // Fetched by its link in ranges, never from the team server's database.
+    assert_eq!(fake.count("project_file"), 0);
+    // Over the setting: not here, and nothing in the folder.
+    let s = m.store.files_settings().unwrap();
+    m.store
+        .change_files_settings(s.version, rules::project_presence::FETCH_UP_TO_MIN)
+        .unwrap();
+    fake.save_big_file(&bo, &project, "media/b.mp4", &big(7), 0);
+    m.pass().await;
+    let row = m.row("media/b.mp4");
+    assert_eq!(
+        (row.presence, row.on_disk),
+        (Some(Presence::NotHere), false)
+    );
+    assert_eq!(m.read("media/b.mp4"), None);
+}
+
+#[tokio::test]
+async fn a_file_not_here_is_never_taken_for_a_deleted_one() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let s = m.store.files_settings().unwrap();
+    m.store
+        .change_files_settings(s.version, rules::project_presence::FETCH_UP_TO_MIN)
+        .unwrap();
+    // First seen on this machine: not here.
+    fake.save_big_file(&bo, &project, "media/a.mp4", &big(8), 0);
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    // Passes, a restart, a full scan as the last pass of a session: nothing is deleted.
+    m.pass().await;
+    m.restart();
+    m.pass().await;
+    m.pass_with(&PassOptions {
+        last: true,
+        ..options()
+    })
+    .await;
+    assert_eq!(fake.count("project_file_delete"), 0);
+    let f = on_server(&fake, &project, "media/a.mp4").unwrap();
+    assert_eq!(f.state, rules::project_file::FileState::Live);
+    let row = m.row("media/a.mp4");
+    assert_eq!(
+        (row.sync, row.presence),
+        (FileSync::Synced, Some(Presence::NotHere))
+    );
+    // A part file of a fetch is never a file of the project.
+    let part = m.folder().join("media/.a.mp4.rondun.part");
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, b"part").unwrap();
+    settle(&part);
+    m.pass().await;
+    assert!(
+        m.store
+            .file_at(&m.project.clone(), "media/.a.mp4.rondun.part")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_sandbox_fetches_no_big_file_by_itself() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass_with(&sandbox()).await;
+    fake.save_big_file(&bo, &project, "media/a.mp4", &big(9), 0);
+    let r = m.pass_with(&sandbox()).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert_eq!(m.read("media/a.mp4"), None);
+    assert!(fake.bucket_requests().is_empty(), "nothing was fetched");
+    assert_eq!(m.row("media/a.mp4").presence, Some(Presence::NotHere));
+}
+
+#[tokio::test]
+async fn get_cancel_and_free() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let s = m.store.files_settings().unwrap();
+    m.store
+        .change_files_settings(s.version, rules::project_presence::FETCH_UP_TO_MIN)
+        .unwrap();
+    let bytes = big(10);
+    fake.save_big_file(&bo, &project, "a.mp4", &bytes, 0);
+    m.pass().await;
+    let id = m.row("a.mp4").id;
+    // Get, cut short: the part stays, and Cancel removes it.
+    m.store.get_asked(&id).unwrap();
+    fake.cut_next_bucket_get(1000);
+    m.pass().await;
+    let part = m.folder().join(".a.mp4.rondun.part");
+    assert!(part.exists(), "the part fetched is kept to go on from");
+    let p = m.store.project(&m.project.clone()).unwrap();
+    let row = local_core::files::presence::cancel(&mut m.store, &m.folders, &p, &id).unwrap();
+    assert_eq!(row.presence, Some(Presence::NotHere));
+    assert!(!part.exists());
+    // Get again: here.
+    m.store.get_asked(&id).unwrap();
+    m.pass().await;
+    assert!(m.read("a.mp4").as_deref() == Some(bytes.as_slice()));
+    assert_eq!(m.row("a.mp4").presence, Some(Presence::Here));
+    // Free: out of the folder, and nothing sent: the team keeps it.
+    let row = local_core::files::presence::free(&mut m.store, &m.folders, &p, &id).unwrap();
+    assert_eq!(
+        (row.presence, row.on_disk),
+        (Some(Presence::NotHere), false)
+    );
+    assert_eq!(m.read("a.mp4"), None);
+    let r = m.pass().await;
+    assert_eq!(r.sent, 0, "{r:?}");
+    assert_eq!(fake.count("project_file_delete"), 0);
+}
+
+#[tokio::test]
+async fn free_never_touches_a_file_with_changes_not_sent() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(11));
+    m.pass().await;
+    let mut edited = big(11);
+    edited[0] ^= 1;
+    m.put("a.bin", &edited);
+    // Recorded, not sent yet.
+    m.pass_with(&PassOptions {
+        push: false,
+        pull: false,
+        ..options()
+    })
+    .await;
+    let id = m.row("a.bin").id;
+    let p = m.store.project(&m.project.clone()).unwrap();
+    let err = local_core::files::presence::free(&mut m.store, &m.folders, &p, &id).unwrap_err();
+    assert!(err.to_string().contains(UNSENT_NOT_FREED), "{err}");
+    assert!(m.read("a.bin").as_deref() == Some(edited.as_slice()));
+}
+
+#[tokio::test]
+async fn a_newer_version_moves_a_file_changed_since_the_scan_aside_before_it_replaces_it() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    fake.save_big_file(&bo, &project, "a.mp4", &big(12), 0);
+    m.pass().await;
+    assert_eq!(m.row("a.mp4").presence, Some(Presence::Here));
+    // Bo saves a newer version; here the file is being edited (too new for the scan).
+    let newer = big(13);
+    fake.save_big_file(&bo, &project, "a.mp4", &newer, 1);
+    let mut mine = big(12);
+    mine[5] ^= 1;
+    std::fs::write(m.folder().join("a.mp4"), &mine).unwrap();
+    m.pass().await;
+    assert!(m.read("a.mp4").as_deref() == Some(newer.as_slice()));
+    let aside: Vec<String> = std::fs::read_dir(m.folder())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("a (") || n.contains("this machine"))
+        .collect();
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert!(
+        std::fs::read(m.folder().join(&aside[0])).unwrap() == mine,
+        "the change is kept"
+    );
+}
+
+#[tokio::test]
+async fn bytes_that_dont_match_their_sha256_leave_the_folder_as_it_was() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let first = big(14);
+    fake.save_big_file(&bo, &project, "a.mp4", &first, 0);
+    m.pass().await;
+    assert!(m.read("a.mp4").as_deref() == Some(first.as_slice()));
+    fake.save_big_file(&bo, &project, "a.mp4", &big(15), 1);
+    let file = on_server(&fake, &project, "a.mp4").unwrap().id;
+    fake.damage_file_bytes(&file);
+    m.pass().await;
+    assert!(m.read("a.mp4").as_deref() == Some(first.as_slice()));
+    assert_eq!(m.row("a.mp4").base_version, 1);
+    assert!(!m.folder().join(".a.mp4.rondun.part").exists());
+    // A file coming whose bytes don't match stays not here.
+    fake.save_big_file(&bo, &project, "b.mp4", &big(16), 0);
+    let b = on_server(&fake, &project, "b.mp4").unwrap().id;
+    fake.damage_file_bytes(&b);
+    m.pass().await;
+    assert_eq!(m.read("b.mp4"), None);
+    assert_eq!(m.row("b.mp4").presence, Some(Presence::NotHere));
+}
+
+#[tokio::test]
+async fn a_conflict_keeps_both_big_files() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.mp4", &big(17));
+    m.pass().await;
+    // Bo saves a newer version; here the file was edited on the old one.
+    let theirs = big(18);
+    fake.save_big_file(&bo, &project, "a.mp4", &theirs, 1);
+    let mut mine = big(17);
+    mine[9] ^= 1;
+    m.put("a.mp4", &mine);
+    let r = m.pass().await;
+    assert_eq!(r.conflicts, 1, "{r:?}");
+    let copy = fake
+        .project_files(&project)
+        .into_iter()
+        .find(|f| f.conflict_of.is_some())
+        .expect("a conflict copy");
+    assert!(copy.content.as_deref() == Some(mine.as_slice()));
+    // Here: the copy is this machine's file, moved to its path; the original is the team's.
+    assert!(m.read(&copy.path).as_deref() == Some(mine.as_slice()));
+    assert!(m.read("a.mp4").as_deref() == Some(theirs.as_slice()));
+    assert_eq!(m.row("a.mp4").sync, FileSync::Synced);
+    assert_eq!(m.row(&copy.path).sync, FileSync::Synced);
+    let again = m.pass().await;
+    assert_eq!((again.sent, again.changed), (0, 0), "{again:?}");
+}
+
+/// A PNG of `w` × `h`.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8, y as u8, 90]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+#[tokio::test]
+async fn a_pictures_previews_are_made_and_sent_and_a_broken_one_says_so() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("shots/home.png", &png(400, 300));
+    let mut broken = png(64, 64);
+    broken.truncate(100);
+    m.put("shots/broken.png", &broken);
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    let home = on_server(&fake, &project, "shots/home.png").unwrap().id;
+    let (kind, media, facts, state) = fake.file_meta(&home).unwrap();
+    assert_eq!((kind, media.as_str()), (FileKind::Picture, "image/png"));
+    assert_eq!(state, PreviewState::Ready);
+    let facts = facts.expect("its size was sent");
+    assert_eq!((facts.width, facts.height), (Some(400), Some(300)));
+    let large = fake.file_preview(&home, PreviewSize::Large).unwrap();
+    assert_eq!(&large[..3], &[0xff, 0xd8, 0xff]);
+    assert!(fake.file_preview(&home, PreviewSize::Small).is_some());
+    let b = on_server(&fake, &project, "shots/broken.png").unwrap().id;
+    assert_eq!(fake.file_meta(&b).unwrap().3, PreviewState::Failed);
+    // Not tried again by every pass.
+    let before = fake.count("project_file_previews_commit");
+    m.pass().await;
+    assert_eq!(fake.count("project_file_previews_commit"), before);
+}

@@ -14,19 +14,25 @@
 //! - [`views`]: the local socket's project routes, for the desktop app;
 //! - [`resolve`]: a person's answer to the two versions of a file, asked of the team server;
 //! - [`cloud`]: the files of a cloud sandbox, beside its checkout.
+//! - [`bucket`], [`upload`], [`previews`]: big files sent to and fetched from the team's file
+//!   storage, and pictures' previews;
 //! - [`mirror`]: two-way repo-local mirror (`.rondun/files/<project>/`) hidden via git exclude.
 
 pub mod blobs;
+pub mod bucket;
 pub mod cloud;
 pub mod find;
 pub mod local;
 pub mod marker;
 pub mod mirror;
+pub mod presence;
+pub mod previews;
 pub mod push;
 pub mod resolve;
 pub mod scan;
 pub mod sync;
 pub mod tools;
+pub mod upload;
 pub mod views;
 
 pub use marker::{MARKER, Marker};

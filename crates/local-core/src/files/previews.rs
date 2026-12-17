@@ -1,0 +1,386 @@
+//! Previews of pictures in project files (`rules::project_media`): two JPEGs per version, made
+//! by a machine that has the picture's bytes and sent to the file storage; and the previews of
+//! files not on this machine, fetched when asked and kept in a cache.
+//!
+//! Decoding is the `image` crate with only the five kinds of `PREVIEW_SOURCES` built in. It runs
+//! on a blocking thread, never on the core's async threads, after the picture's size in pixels
+//! was read from its header and passed `may_make_previews`, and with the decoder's own limits
+//! set to the same bounds. A picture that can't be decoded, or is over the bounds, gets
+//! `made: false`.
+//!
+//! The cache is `<data>/files/previews/<sha256 of the version, first 2>/<sha256>.<size>.jpg`. It
+//! holds at most [`CACHE_MAX_BYTES`]: past that, the files used longest ago go first.
+
+use super::bucket;
+use crate::net::{Reply, Server};
+use api::project::ProjectFileVersionView;
+use api::project_media::{
+    FileFacts, PreviewSend, ProjectFileLink, ProjectFilePreviews, ProjectFilePreviewsBegin,
+    ProjectFilePreviewsCommit,
+};
+use api::requests::One;
+use rules::project_media::{
+    self as pm, PREVIEW_JPEG_QUALITY, PREVIEW_MEDIA_TYPE, PREVIEW_SOURCE_MAX_PIXELS, PreviewSize,
+};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+/// The most the preview cache keeps on disk.
+pub const CACHE_MAX_BYTES: u64 = 256 * 1_048_576;
+
+fn sha_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A picture's width and height in pixels, read from its header only. `None`: not a picture
+/// this build reads.
+pub fn picture_size(path: &Path) -> Option<(u32, u32)> {
+    image::ImageReader::open(platform::long_path(path))
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+/// Previews made, largest first, and the picture's width and height.
+pub type Made = (Vec<(PreviewSize, Vec<u8>)>, (u32, u32));
+
+/// The two previews of the picture at `path` (`size` bytes), largest first, and its size in
+/// pixels. `None`: it can't be made (not a picture this build decodes, over the bounds, broken,
+/// or a preview over its most bytes). Blocking: call it from a blocking thread.
+pub fn make(path: &Path, size: i64) -> Option<Made> {
+    let (w, h) = picture_size(path)?;
+    if !pm::may_make_previews(i64::from(w), i64::from(h), size) {
+        return None;
+    }
+    let mut reader = image::ImageReader::open(platform::long_path(path))
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(w);
+    limits.max_image_height = Some(h);
+    // About 4 bytes a pixel, with room for the decoder's own buffers.
+    limits.max_alloc = Some(PREVIEW_SOURCE_MAX_PIXELS as u64 * 5);
+    reader.limits(limits);
+    let picture = reader.decode().ok()?;
+    let mut out = Vec::new();
+    for &which in &[PreviewSize::Large, PreviewSize::Small] {
+        let (pw, ph) = pm::preview_dimensions(picture.width(), picture.height(), which);
+        let small = picture.resize_exact(pw, ph, image::imageops::FilterType::Triangle);
+        // Transparency is laid on white.
+        let rgba = small.to_rgba8();
+        let mut rgb = image::RgbImage::new(pw, ph);
+        for (x, y, p) in rgba.enumerate_pixels() {
+            let a = u16::from(p[3]);
+            let mix = |c: u8| ((u16::from(c) * a + 255 * (255 - a)) / 255) as u8;
+            rgb.put_pixel(x, y, image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])]));
+        }
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, PREVIEW_JPEG_QUALITY)
+            .encode_image(&image::DynamicImage::ImageRgb8(rgb))
+            .ok()?;
+        if jpeg.len() as i64 > which.max_bytes() {
+            return None;
+        }
+        out.push((which, jpeg));
+    }
+    Some((out, (w, h)))
+}
+
+/// How sending one version's previews ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewsSent {
+    /// The server has them now (or had them already): the version as it answered.
+    Made(Box<ProjectFileVersionView>),
+    /// They couldn't be made: the server was told (`made: false`).
+    Failed(Box<ProjectFileVersionView>),
+    /// No answer, or a refusal: tried again in a later pass.
+    Later,
+}
+
+/// Makes the previews of the version `version` of a file from its bytes at `path` and sends
+/// them, with the picture's size in pixels as its facts.
+pub async fn send(
+    server: &Server,
+    params: [&str; 3],
+    version: i64,
+    path: &Path,
+    size: i64,
+) -> PreviewsSent {
+    let at = path.to_owned();
+    let made = tokio::task::spawn_blocking(move || make(&at, size))
+        .await
+        .ok()
+        .flatten();
+    let [team, project, file] = params;
+    let v = version.to_string();
+    let route = [team, project, file, v.as_str()];
+    let commit = |made: bool, facts: Option<FileFacts>| ProjectFilePreviewsCommit {
+        made: Some(made),
+        facts,
+    };
+    let Some((previews, (w, h))) = made else {
+        let reply: Reply<One<ProjectFileVersionView>> = server
+            .route(
+                "project_file_previews_commit",
+                &route,
+                None,
+                Some(&commit(false, None)),
+            )
+            .await;
+        return match reply {
+            Reply::Done { answer, .. } => PreviewsSent::Failed(Box::new(answer.view)),
+            _ => PreviewsSent::Later,
+        };
+    };
+    let begin = ProjectFilePreviewsBegin {
+        previews: previews
+            .iter()
+            .map(|(s, b)| PreviewSend {
+                size: (*s).into(),
+                bytes: b.len() as i64,
+                sha256: sha_hex(b),
+            })
+            .collect(),
+    };
+    let reply: Reply<One<ProjectFilePreviews>> = server
+        .route("project_file_previews", &route, None, Some(&begin))
+        .await;
+    let Reply::Done { answer, .. } = reply else {
+        return PreviewsSent::Later;
+    };
+    if answer.view.links.is_empty() {
+        // Ready already: another machine sent them.
+        return PreviewsSent::Made(Box::new(answer.view.version));
+    }
+    for link in &answer.view.links {
+        let Some((_, bytes)) = previews.iter().find(|(s, _)| Some(*s) == link.size.known()) else {
+            return PreviewsSent::Later;
+        };
+        if bucket::put_bytes(
+            server,
+            &link.url,
+            &link.headers,
+            PREVIEW_MEDIA_TYPE,
+            bytes.clone(),
+        )
+        .await
+        .is_err()
+        {
+            return PreviewsSent::Later;
+        }
+    }
+    let facts = FileFacts {
+        width: Some(i64::from(w)),
+        height: Some(i64::from(h)),
+        duration_ms: None,
+        pages: None,
+    };
+    let reply: Reply<One<ProjectFileVersionView>> = server
+        .route(
+            "project_file_previews_commit",
+            &route,
+            None,
+            Some(&commit(true, Some(facts))),
+        )
+        .await;
+    match reply {
+        Reply::Done { answer, .. } => PreviewsSent::Made(Box::new(answer.view)),
+        _ => PreviewsSent::Later,
+    }
+}
+
+/// Where the preview cache is.
+pub fn cache_dir(folders: &platform::Folders) -> PathBuf {
+    folders.data().join("files").join("previews")
+}
+
+/// The cached preview of a version with this SHA-256.
+pub fn cache_path(folders: &platform::Folders, sha256: &str, size: PreviewSize) -> PathBuf {
+    let head = sha256.get(..2).unwrap_or("00");
+    cache_dir(folders)
+        .join(head)
+        .join(format!("{sha256}.{}.jpg", rules::ClosedList::as_str(size)))
+}
+
+/// A cached preview, if there is one: its path, marked as used now.
+pub fn cached(folders: &platform::Folders, sha256: &str, size: PreviewSize) -> Option<PathBuf> {
+    let at = cache_path(folders, sha256, size);
+    let file = std::fs::OpenOptions::new().write(true).open(&at).ok()?;
+    let _ = file.set_modified(std::time::SystemTime::now());
+    Some(at)
+}
+
+/// The preview of version `version` of a file (`params`: team, project, file), from the cache
+/// or fetched from the file storage into it. `None`: the server has none (yet), or didn't
+/// answer.
+pub async fn fetch(
+    folders: &platform::Folders,
+    server: &Server,
+    params: [&str; 3],
+    version: i64,
+    sha256: &str,
+    size: PreviewSize,
+) -> Option<PathBuf> {
+    if let Some(at) = cached(folders, sha256, size) {
+        return Some(at);
+    }
+    let query = format!(
+        "version={version}&preview={}",
+        rules::ClosedList::as_str(size)
+    );
+    let reply: Reply<One<ProjectFileLink>> = server
+        .route::<(), _>("project_file_link", &params, Some(&query), None)
+        .await;
+    let Reply::Done { answer, .. } = reply else {
+        return None;
+    };
+    let most = usize::try_from(size.max_bytes()).unwrap_or(usize::MAX);
+    let bytes = bucket::get_bytes(server, &answer.view.url, most)
+        .await
+        .ok()?;
+    if pm::check_preview(
+        size,
+        bytes.len() as i64,
+        &bytes[..bytes.len().min(pm::SNIFF_BYTES)],
+    )
+    .is_err()
+    {
+        return None;
+    }
+    let at = cache_path(folders, sha256, size);
+    if let Some(parent) = at.parent() {
+        std::fs::create_dir_all(parent).ok()?;
+    }
+    platform::replace_file(&at, &bytes).ok()?;
+    trim_cache(&cache_dir(folders), CACHE_MAX_BYTES);
+    Some(at)
+}
+
+/// Removes the files used longest ago until the cache holds at most `max` bytes.
+pub fn trim_cache(dir: &Path, max: u64) {
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let Ok(heads) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for head in heads.flatten() {
+        let Ok(entries) = std::fs::read_dir(head.path()) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            if let Ok(m) = e.metadata()
+                && m.is_file()
+            {
+                let used = m.modified().unwrap_or(std::time::UNIX_EPOCH);
+                files.push((used, m.len(), e.path()));
+            }
+        }
+    }
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort();
+    for (_, len, path) in files {
+        if total <= max {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("as-previews-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_fn(w, h, |x, y| {
+            image::Rgba([
+                (x % 256) as u8,
+                (y % 256) as u8,
+                90,
+                if x < w / 2 { 255 } else { 0 },
+            ])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn a_picture_gets_two_jpegs_no_bigger_than_their_size() {
+        let dir = temp("make");
+        let at = dir.join("wide.png");
+        std::fs::write(&at, png(2000, 1000)).unwrap();
+        let size = std::fs::metadata(&at).unwrap().len() as i64;
+        let (made, dims) = make(&at, size).expect("previews");
+        assert_eq!(dims, (2000, 1000));
+        assert_eq!(made.len(), 2);
+        for (which, jpeg) in &made {
+            assert_eq!(pm::sniff(jpeg).media_type, PREVIEW_MEDIA_TYPE);
+            assert!(jpeg.len() as i64 <= which.max_bytes());
+            let back = image::load_from_memory(jpeg).unwrap();
+            assert_eq!(
+                (back.width(), back.height()),
+                pm::preview_dimensions(2000, 1000, *which)
+            );
+        }
+    }
+
+    #[test]
+    fn a_broken_or_too_big_picture_gets_none() {
+        let dir = temp("broken");
+        let at = dir.join("broken.png");
+        let mut bytes = png(64, 64);
+        bytes.truncate(bytes.len() / 2);
+        std::fs::write(&at, &bytes).unwrap();
+        assert_eq!(make(&at, bytes.len() as i64), None);
+        let text = dir.join("notes.png");
+        std::fs::write(&text, b"not a picture").unwrap();
+        assert_eq!(make(&text, 13), None);
+        // Over the bytes a machine reads to make previews.
+        let ok = dir.join("ok.png");
+        std::fs::write(&ok, png(8, 8)).unwrap();
+        assert_eq!(make(&ok, pm::PREVIEW_SOURCE_MAX_BYTES + 1), None);
+    }
+
+    #[test]
+    fn the_cache_keeps_the_previews_used_last() {
+        let dir = temp("cache");
+        let root = dir.join("previews");
+        for (i, name) in ["aa.large.jpg", "bb.large.jpg", "cc.large.jpg"]
+            .iter()
+            .enumerate()
+        {
+            let sub = root.join(&name[..2]);
+            std::fs::create_dir_all(&sub).unwrap();
+            let f = sub.join(name);
+            std::fs::write(&f, vec![0u8; 100]).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 + i as u64);
+            std::fs::File::options()
+                .write(true)
+                .open(&f)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        trim_cache(&root, 200);
+        assert!(!root.join("aa").join("aa.large.jpg").exists());
+        assert!(root.join("bb").join("bb.large.jpg").exists());
+        assert!(root.join("cc").join("cc.large.jpg").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

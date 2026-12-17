@@ -212,12 +212,17 @@ fn read_still(path: &Path, found: &Found) -> io::Result<Option<Vec<u8>>> {
 /// Scans the project folder at `root` against what the store knows. Content that is read is put
 /// in the blob folder before it is returned, so a row always points to bytes that are kept
 /// (invariant I1). Nothing in the folder is changed.
+///
+/// `hash_big`: the project's server keeps big files in its bucket, so a file over 1 MiB (up to
+/// the top size) is read too, as a stream, for its SHA-256; it is not put in the blob folder.
+/// Without it such a file is never read.
 pub fn scan(
     root: &Path,
     known: &[Known],
     blobs: &Blobs,
     depth: Depth,
     now: Millis,
+    hash_big: bool,
 ) -> io::Result<Scanned> {
     let walked = walk(root, &pf::ignored)?;
     let mut out = Scanned {
@@ -260,19 +265,59 @@ pub fn scan(
         });
         let seen = row.and_then(|k| k.sha256.clone());
         if f.size > pf::MAX_FILE_BYTES as u64 {
-            // Never read, never kept: the core never replaces such a file.
-            if !(same_stat && row.is_some_and(|k| k.sha256.is_none())) {
-                changed.push(Finding::Changed {
-                    path,
-                    seen,
-                    disk: OnDisk {
-                        sha256: None,
-                        size,
-                        mtime_ns: f.mtime_ns,
-                        executable,
-                    },
-                });
+            let readable = hash_big && size <= pf::TOP_FILE_BYTES;
+            if !readable {
+                // Never read, never kept: the core never replaces such a file.
+                if !(same_stat && row.is_some_and(|k| k.sha256.is_none())) {
+                    changed.push(Finding::Changed {
+                        path,
+                        seen,
+                        disk: OnDisk {
+                            sha256: None,
+                            size,
+                            mtime_ns: f.mtime_ns,
+                            executable,
+                        },
+                    });
+                }
+                continue;
             }
+            // A big file goes to the bucket: its SHA-256 is read as a stream, once, and again
+            // only when its size or time moves, at any depth. Its bytes stay where they are:
+            // the row's SHA-256 names the file on disk (with its size and time), never a blob.
+            if same_stat && row.is_some_and(|k| k.sha256.is_some()) {
+                continue;
+            }
+            if depth != Depth::Last && !pf::settled(ns_to_millis(f.mtime_ns), now) {
+                out.unsettled += 1;
+                continue;
+            }
+            let Some(sha) = super::bucket::hash_file(&root.join(&f.disk), f.size, f.mtime_ns)?
+            else {
+                out.unsettled += 1;
+                continue;
+            };
+            let disk = OnDisk {
+                sha256: Some(sha.clone()),
+                size,
+                mtime_ns: f.mtime_ns,
+                executable,
+            };
+            if let Some(k) = row
+                && k.sha256.as_deref() != Some(sha.as_str())
+                && k.incoming_sha256.as_deref() == Some(sha.as_str())
+            {
+                changed.push(Finding::FinishPull {
+                    id: k.id.clone(),
+                    disk,
+                });
+                continue;
+            }
+            if row.is_some_and(|k| k.sha256.as_deref() == Some(sha.as_str())) && same_stat {
+                continue;
+            }
+            new_shas.insert(sha);
+            changed.push(Finding::Changed { path, seen, disk });
             continue;
         }
         if same_stat && depth == Depth::Quick {
@@ -442,7 +487,7 @@ mod tests {
     fn a_new_file_is_kept_in_the_blob_folder_and_an_untouched_one_is_not_read_again() {
         let (_d, blobs, project) = setup("new");
         std::fs::write(project.join("plan.md"), b"step 1").unwrap();
-        let first = scan(&project, &[], &blobs, Depth::Quick, later()).unwrap();
+        let first = scan(&project, &[], &blobs, Depth::Quick, later(), false).unwrap();
         let [
             Finding::Changed {
                 seen: None, disk, ..
@@ -456,14 +501,14 @@ mod tests {
             b"step 1"
         );
         let known = known_of(&first);
-        let again = scan(&project, &known, &blobs, Depth::Quick, later()).unwrap();
+        let again = scan(&project, &known, &blobs, Depth::Quick, later(), false).unwrap();
         assert!(again.findings.is_empty(), "{again:?}");
         // A full scan reads it, and finds the same content: nothing to record.
-        let full = scan(&project, &known, &blobs, Depth::Full, later()).unwrap();
+        let full = scan(&project, &known, &blobs, Depth::Full, later(), false).unwrap();
         assert!(full.findings.is_empty(), "{full:?}");
         // An edit is recorded against what the store had.
         std::fs::write(project.join("plan.md"), b"step 1, step 2").unwrap();
-        let edited = scan(&project, &known, &blobs, Depth::Quick, later()).unwrap();
+        let edited = scan(&project, &known, &blobs, Depth::Quick, later(), false).unwrap();
         let [Finding::Changed { seen, .. }] = edited.findings.as_slice() else {
             panic!("{edited:?}");
         };
@@ -471,14 +516,64 @@ mod tests {
     }
 
     #[test]
+    fn a_big_file_is_read_as_a_stream_once_only_when_its_server_keeps_big_files() {
+        let (_d, blobs, project) = setup("big");
+        let bytes = vec![7u8; pf::MAX_FILE_BYTES + 1];
+        std::fs::write(project.join("clip.mp4"), &bytes).unwrap();
+        // No bucket: never read.
+        let unread = scan(&project, &[], &blobs, Depth::Full, later(), false).unwrap();
+        let [Finding::Changed { disk, .. }] = unread.findings.as_slice() else {
+            panic!("{unread:?}");
+        };
+        assert_eq!(disk.sha256, None);
+        // A bucket: its SHA-256 is read, and it isn't copied to the blob folder.
+        let first = scan(&project, &[], &blobs, Depth::Quick, later(), true).unwrap();
+        let [Finding::Changed { disk, .. }] = first.findings.as_slice() else {
+            panic!("{first:?}");
+        };
+        let sha = disk.sha256.clone().expect("read");
+        assert_eq!(sha, sha256_hex(&bytes));
+        assert!(!blobs.has(&sha));
+        // With the same size and time it isn't read again, not even by the hourly full scan:
+        // these bytes changed, but the scan can't know without reading 1 MiB again.
+        let known = known_of(&first);
+        let at = project.join("clip.mp4");
+        let time = std::fs::metadata(&at).unwrap().modified().unwrap();
+        let mut edited = bytes.clone();
+        edited[0] = 8;
+        std::fs::write(&at, &edited).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&at)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        let full = scan(&project, &known, &blobs, Depth::Full, later(), true).unwrap();
+        assert!(full.findings.is_empty(), "{full:?}");
+        // Its time moves: read again.
+        std::fs::File::options()
+            .write(true)
+            .open(&at)
+            .unwrap()
+            .set_modified(time + std::time::Duration::from_secs(1))
+            .unwrap();
+        let again = scan(&project, &known, &blobs, Depth::Quick, later(), true).unwrap();
+        let [Finding::Changed { disk, seen, .. }] = again.findings.as_slice() else {
+            panic!("{again:?}");
+        };
+        assert_eq!(seen.as_deref(), Some(sha.as_str()));
+        assert_eq!(disk.sha256, Some(sha256_hex(&edited)));
+    }
+
+    #[test]
     fn a_file_still_being_written_waits_for_the_next_scan() {
         let (_d, blobs, project) = setup("settle");
         std::fs::write(project.join("draft.md"), b"half").unwrap();
         let now = crate::daemon::system_now();
-        let first = scan(&project, &[], &blobs, Depth::Quick, now).unwrap();
+        let first = scan(&project, &[], &blobs, Depth::Quick, now, false).unwrap();
         assert!(first.findings.is_empty(), "{first:?}");
         assert_eq!(first.unsettled, 1);
-        let later = scan(&project, &[], &blobs, Depth::Quick, later()).unwrap();
+        let later = scan(&project, &[], &blobs, Depth::Quick, later(), false).unwrap();
         assert_eq!(later.findings.len(), 1);
     }
 
@@ -486,13 +581,13 @@ mod tests {
     fn a_file_over_one_mebibyte_is_never_read_or_kept() {
         let (_d, blobs, project) = setup("large");
         std::fs::write(project.join("big.bin"), vec![7u8; pf::MAX_FILE_BYTES + 1]).unwrap();
-        let s = scan(&project, &[], &blobs, Depth::Full, later()).unwrap();
+        let s = scan(&project, &[], &blobs, Depth::Full, later(), false).unwrap();
         let [Finding::Changed { disk, .. }] = s.findings.as_slice() else {
             panic!("{s:?}");
         };
         assert_eq!(disk.sha256, None);
         assert!(!blobs.root().exists(), "its bytes are never kept");
-        let again = scan(&project, &known_of(&s), &blobs, Depth::Full, later()).unwrap();
+        let again = scan(&project, &known_of(&s), &blobs, Depth::Full, later(), false).unwrap();
         assert!(again.findings.is_empty(), "{again:?}");
     }
 
@@ -500,9 +595,9 @@ mod tests {
     fn a_name_in_other_letters_on_a_disk_that_ignores_case_keeps_its_path() {
         let (_d, blobs, project) = setup("case");
         std::fs::write(project.join("notes.md"), b"one").unwrap();
-        let known = known_of(&scan(&project, &[], &blobs, Depth::Quick, later()).unwrap());
+        let known = known_of(&scan(&project, &[], &blobs, Depth::Quick, later(), false).unwrap());
         std::fs::rename(project.join("notes.md"), project.join("Notes.md")).unwrap();
-        let s = scan(&project, &known, &blobs, Depth::Full, later()).unwrap();
+        let s = scan(&project, &known, &blobs, Depth::Full, later(), false).unwrap();
         if project.join("notes.md").exists() {
             // The same file: nothing is gone, and the path stays.
             assert!(
@@ -527,10 +622,11 @@ mod tests {
     fn the_teams_bytes_found_on_disk_finish_a_fetch_instead_of_being_sent() {
         let (_d, blobs, project) = setup("finish");
         std::fs::write(project.join("plan.md"), b"old").unwrap();
-        let mut known = known_of(&scan(&project, &[], &blobs, Depth::Quick, later()).unwrap());
+        let mut known =
+            known_of(&scan(&project, &[], &blobs, Depth::Quick, later(), false).unwrap());
         known[0].incoming_sha256 = Some(sha256_hex(b"team's"));
         std::fs::write(project.join("plan.md"), b"team's").unwrap();
-        let s = scan(&project, &known, &blobs, Depth::Full, later()).unwrap();
+        let s = scan(&project, &known, &blobs, Depth::Full, later(), false).unwrap();
         assert!(
             matches!(s.findings.as_slice(), [Finding::FinishPull { .. }]),
             "{s:?}"
@@ -543,11 +639,11 @@ mod tests {
         for n in 0..12 {
             d.write(&format!("p/docs/{n}.md"), format!("doc {n}").as_bytes());
         }
-        let known = known_of(&scan(&project, &[], &blobs, Depth::Quick, later()).unwrap());
+        let known = known_of(&scan(&project, &[], &blobs, Depth::Quick, later(), false).unwrap());
         assert_eq!(known.len(), 12);
         // The folder renamed: twelve gone, twelve new with the same contents.
         std::fs::rename(project.join("docs"), project.join("notes")).unwrap();
-        let renamed = scan(&project, &known, &blobs, Depth::Quick, later()).unwrap();
+        let renamed = scan(&project, &known, &blobs, Depth::Quick, later(), false).unwrap();
         assert!(!renamed.many_gone);
         let gone = renamed
             .findings
@@ -557,7 +653,7 @@ mod tests {
         assert_eq!(gone, 12);
         // The folder emptied: twelve gone and nothing new.
         std::fs::remove_dir_all(project.join("notes")).unwrap();
-        let emptied = scan(&project, &known, &blobs, Depth::Quick, later()).unwrap();
+        let emptied = scan(&project, &known, &blobs, Depth::Quick, later(), false).unwrap();
         assert!(emptied.many_gone);
         assert!(emptied.findings.is_empty(), "{emptied:?}");
         assert_eq!(emptied.gone_paths.len(), 12);
@@ -565,7 +661,7 @@ mod tests {
         for n in 0..3 {
             d.write(&format!("p/docs/{n}.md"), format!("doc {n}").as_bytes());
         }
-        let nine = scan(&project, &known, &blobs, Depth::Quick, later()).unwrap();
+        let nine = scan(&project, &known, &blobs, Depth::Quick, later(), false).unwrap();
         assert!(!nine.many_gone);
     }
 

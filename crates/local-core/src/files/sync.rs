@@ -13,7 +13,9 @@ use api::requests::One;
 use api::{Current, ErrorBody};
 use base64::Engine as _;
 use rules::project::{FolderMove, FolderState, Follow, ProjectHomeMove};
-use rules::project_file::{self as pf, FileSync, HeldBack, SyncMove, VersionSource};
+use rules::project_file::{self as pf, FileSync, HeldBack, Place, SyncMove, VersionSource};
+use rules::project_media::{self as pm, PreviewState};
+use rules::project_presence::Presence;
 use rules::repository::Home;
 use rules::{Code, Millis, Refusal};
 use std::collections::HashMap;
@@ -124,6 +126,11 @@ fn quota_stopped(p: &ProjectRow) -> bool {
 static FULL_SCANS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 /// When a project whose sending stopped (`quota_full`) last tried again.
 static STOPPED_TRIES: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+/// How many pictures' previews one pass makes: each is a decode of up to 50 million pixels.
+const PREVIEWS_PER_PASS: usize = 4;
+
+/// When a project's big files refused for the bucket's room last went again.
+static BUCKET_TRIES: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
 /// Whether a file's send is a delete: its claimed write carries no content, or, not claimed yet,
 /// it is gone from the disk.
@@ -342,7 +349,12 @@ impl Pass<'_> {
             self.at = None;
             self.fetch(&p, &folder).await?;
         }
-        // 6. The item each new or changed saved plan names, read from the file itself.
+        // 6. Previews of pictures this machine has.
+        if team && !self.options.sandbox && !self.options.read_only {
+            self.at = None;
+            self.make_previews(&p, &folder).await?;
+        }
+        // 7. The item each new or changed saved plan names, read from the file itself.
         self.at = None;
         super::find::read_plan_items(self.store, &self.blobs, &p.id)?;
         if team {
@@ -484,6 +496,9 @@ impl Pass<'_> {
                 self.team_projects = answer.view.projects.clone();
                 if let Some(v) = answer.view.projects.iter().find(|v| v.id.as_str() == p.id) {
                     self.seq = Some(v.seq);
+                    if self.store.set_project_bucket(&p.id, v.bucket.is_some())? {
+                        return Ok(self.store.project(&p.id)?);
+                    }
                     Ok(p)
                 } else {
                     Ok(self
@@ -621,6 +636,17 @@ impl Pass<'_> {
             }
             self.at = Some(f.path.clone());
             let at = disk_path(folder, &f.path);
+            if let Some(change) = self.big_change_of(p, &f, &at)? {
+                match self.store.record_change(&change, now()) {
+                    Ok(_) => self.report.changed += 1,
+                    Err(store::StoreError::Refused(r)) if r.code == Code::Stale => {}
+                    Err(e) => return Err(e.into()),
+                }
+                continue;
+            }
+            if f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64) {
+                continue;
+            }
             let bytes = match std::fs::symlink_metadata(&at) {
                 Ok(m) if m.is_file() => Some(std::fs::read(&at)?),
                 Ok(_) => None,
@@ -657,7 +683,18 @@ impl Pass<'_> {
                 continue;
             }
             let at = disk_path(folder, &f.path);
-            let now_sha = disk_sha(&at)?;
+            let now_sha = if f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64) {
+                // A big file is not read again: the first loop recorded any change.
+                f.disk_sha256.clone().filter(|_| {
+                    super::bucket::still(
+                        &at,
+                        f.disk_size.unwrap_or_default(),
+                        f.disk_mtime_ns.unwrap_or_default(),
+                    )
+                })
+            } else {
+                disk_sha(&at)?
+            };
             if now_sha.is_some() && now_sha == f.base_sha256 {
                 std::fs::remove_file(&at)?;
                 remove_empty_parents(folder, &at);
@@ -680,6 +717,42 @@ impl Pass<'_> {
         self.store
             .project_home(&p.id, ProjectHomeMove::LeftCleared, None)?;
         Ok(())
+    }
+
+    /// For a big file of a project that leaves: the change on disk since the last scan, read
+    /// as a stream, or `None` when it is as the row says (or not big).
+    fn big_change_of(
+        &mut self,
+        p: &ProjectRow,
+        f: &FileRow,
+        at: &Path,
+    ) -> Result<Option<DiskChange>, FilesError> {
+        if f.disk_size.is_none_or(|z| z <= pf::MAX_FILE_BYTES as i64) {
+            return Ok(None);
+        }
+        let (size, mtime) = (
+            f.disk_size.unwrap_or_default(),
+            f.disk_mtime_ns.unwrap_or_default(),
+        );
+        if super::bucket::still(at, size, mtime) {
+            return Ok(None);
+        }
+        let content = match std::fs::symlink_metadata(at) {
+            Ok(m) if m.is_file() => {
+                let sha = super::bucket::hash_file(at, m.len(), scan::mtime_ns(&m))?;
+                Some(stat_of(at, sha, f.executable)?)
+            }
+            _ => None,
+        };
+        Ok(Some(DiskChange {
+            project: p.id.clone(),
+            path: f.path.clone(),
+            new_id: uuid::Uuid::new_v4().to_string(),
+            content,
+            seen: f.disk_sha256.clone(),
+            made_by: VersionSource::Folder,
+            session: None,
+        }))
     }
 
     // ---- 2. The folder (3.8) ----
@@ -739,6 +812,13 @@ impl Pass<'_> {
 
     fn scan(&mut self, p: &ProjectRow, folder: &Path) -> Result<bool, FilesError> {
         let _lock = lock_project(self.folders, &p.id)?;
+        // A Free cut short: finished before the scan, so the file's absence is never a delete.
+        for f in self.store.files(&p.id)? {
+            if f.presence == Some(Presence::Going) {
+                self.at = Some(f.path.clone());
+                super::presence::finish_free(self.store, folder, &f)?;
+            }
+        }
         let rows = self.store.files(&p.id)?;
         let known: Vec<Known> = rows
             .iter()
@@ -769,7 +849,7 @@ impl Pass<'_> {
         } else {
             Depth::Quick
         };
-        let found = scan::scan(folder, &known, &self.blobs, depth, now())?;
+        let found = scan::scan(folder, &known, &self.blobs, depth, now(), p.bucket)?;
         self.report.scanned += known.len().max(found.findings.len());
         if found.many_gone {
             if self.options.record_deletes {
@@ -867,6 +947,11 @@ impl Pass<'_> {
             // now; a refusal stops the pass, so the others go on waiting, not refused.
             self.store.rearm_quota_refused(&p.id)?;
         }
+        // Big files the team's bucket refused for room wait an hour, apart from the project's
+        // stop: each was refused alone, and the others go on.
+        if due(&BUCKET_TRIES, &p.id, Millis::HOUR) {
+            self.store.rearm_bucket_refused(&p.id)?;
+        }
         let mut todo: Vec<FileRow> = self
             .store
             .files(&p.id)?
@@ -900,6 +985,29 @@ impl Pass<'_> {
             }
             sent += 1;
             let answer = match &write.sha256 {
+                Some(sha) if write.size.is_some() => {
+                    let session = self
+                        .store
+                        .versions(&write.file_id)?
+                        .into_iter()
+                        .find(|v| v.sha256.as_deref() == Some(sha.as_str()))
+                        .and_then(|v| v.session_id);
+                    let up = super::upload::Upload {
+                        server,
+                        team: &team,
+                        project: &p.id,
+                        folder,
+                        write: &write,
+                        session: session.as_deref(),
+                    };
+                    match up.send(self.store, now()).await? {
+                        super::upload::BigSent::Sent(sent) => sent,
+                        super::upload::BigSent::Dropped | super::upload::BigSent::Later => {
+                            self.report.left += 1;
+                            continue;
+                        }
+                    }
+                }
                 Some(sha) => {
                     let bytes = self.blobs.get(sha)?;
                     let session = self
@@ -963,7 +1071,15 @@ impl Pass<'_> {
                 self.report.held_back += 1;
                 return Ok(None);
             }
-            if let Some(sha) = &f.disk_sha256 {
+            if f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64) {
+                // A big file's bytes aren't in the blob folder: its name is checked; the
+                // store holds it back for its size when the server has no bucket.
+                if let Some(why) = push::hold_back_by_name(&f.path) {
+                    self.store.hold(&f.id, why)?;
+                    self.report.held_back += 1;
+                    return Ok(None);
+                }
+            } else if let Some(sha) = &f.disk_sha256 {
                 let bytes = self.blobs.get(sha)?;
                 if let Some(why) = push::hold_back(&f.path, &bytes, false) {
                     self.store.hold(&f.id, why)?;
@@ -1105,6 +1221,11 @@ impl Pass<'_> {
         };
         // The server names the copy's path, and it becomes a file name here.
         pf::check_path(&copy.path)?;
+        if f.write_size.is_some() {
+            return self
+                .place_big_conflict(p, folder, f, &copy, &now_file.file, &sent)
+                .await;
+        }
         // 1. The copy.
         {
             let _lock = lock_project(self.folders, &p.id)?;
@@ -1199,7 +1320,163 @@ impl Pass<'_> {
         if self.options.read_only {
             self.hold_read_only_changes(p)?;
         }
-        self.put_heads_in_place(p, folder).await
+        self.put_heads_in_place(p, folder).await?;
+        // Big files asked for (Get), or small enough to come by themselves; never in a
+        // sandbox, which fetches none by itself.
+        if !self.options.sandbox {
+            self.fetch_coming(p).await?;
+        }
+        Ok(())
+    }
+
+    async fn fetch_coming(&mut self, p: &ProjectRow) -> Result<(), FilesError> {
+        let todo: Vec<FileRow> = self
+            .store
+            .files(&p.id)?
+            .into_iter()
+            .filter(|f| f.presence == Some(Presence::Coming))
+            .collect();
+        for f in todo {
+            if self.late() {
+                self.report.left += 1;
+                continue;
+            }
+            self.at = Some(f.path.clone());
+            self.fetch_one(p, &f).await?;
+        }
+        Ok(())
+    }
+
+    async fn fetch_big(
+        &mut self,
+        p: &ProjectRow,
+        _folder: &Path,
+        f: &FileRow,
+    ) -> Result<(), FilesError> {
+        self.fetch_one(p, f).await
+    }
+
+    async fn fetch_one(&mut self, p: &ProjectRow, f: &FileRow) -> Result<(), FilesError> {
+        let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
+            return Ok(());
+        };
+        match super::presence::fetch_version(self.store, self.folders, server, &team, p, f).await? {
+            super::presence::Fetched::Done => self.report.fetched += 1,
+            super::presence::Fetched::Later => self.report.left += 1,
+            super::presence::Fetched::Failed | super::presence::Fetched::Dropped => {}
+        }
+        Ok(())
+    }
+
+    /// A conflict of a big file (3.7 with no blob folder): the file is moved to the copy's
+    /// path by a rename, if it is still what was sent; then the original is the team's newest,
+    /// put in place when it is in the database, or not on disk (coming or not here) when it is
+    /// in the bucket. A file edited again keeps its bytes, and its copy is only in the bucket.
+    async fn place_big_conflict(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        f: &FileRow,
+        copy: &ProjectFileView,
+        head: &ProjectFileView,
+        sent: &str,
+    ) -> Result<(), FilesError> {
+        let head_big = head
+            .stored
+            .as_ref()
+            .and_then(|s| s.place.known())
+            .is_some_and(|pl| pl == Place::Bucket);
+        let head_bytes = match &head.sha256 {
+            Some(_) if head_big => None,
+            Some(sha) if self.blobs.has(sha) => Some(self.blobs.get(sha)?),
+            Some(_) => Some(self.content(p, head).await?),
+            None => None,
+        };
+        let _lock = lock_project(self.folders, &p.id)?;
+        let f = self.store.file(&f.id)?;
+        let at = disk_path(folder, &f.path);
+        let to = disk_path(folder, &copy.path);
+        let untouched = f.disk_sha256.as_deref() == Some(sent)
+            && super::bucket::still(
+                &at,
+                f.disk_size.unwrap_or_default(),
+                f.disk_mtime_ns.unwrap_or_default(),
+            );
+        let mut moved = None;
+        if untouched && to.symlink_metadata().is_err() {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(&at, &to)?;
+            moved = Some(scan::mtime_ns(&std::fs::symlink_metadata(&to)?));
+            if let Some(bytes) = &head_bytes {
+                write_whole(&at, bytes, head.executable)?;
+            } else {
+                remove_empty_parents(folder, &at);
+            }
+        }
+        let placed = store::BigPlaced {
+            copy_moved_ns: moved,
+            original_away: head_big || head.sha256.is_none(),
+        };
+        self.store
+            .big_conflict_placed(&f.id, copy, moved.is_some(), placed)?;
+        self.report.conflicts += 1;
+        Ok(())
+    }
+
+    // ---- 6. Previews ----
+
+    /// Makes and sends the previews of each picture whose newest version this machine has and
+    /// whose previews are waiting: the server has none yet. A few per pass; never in a sandbox.
+    async fn make_previews(&mut self, p: &ProjectRow, folder: &Path) -> Result<(), FilesError> {
+        let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
+            return Ok(());
+        };
+        let todo: Vec<FileRow> = self
+            .store
+            .files(&p.id)?
+            .into_iter()
+            .filter(|f| {
+                f.on_disk
+                    && f.sync == FileSync::Synced
+                    && f.head_version > 0
+                    && f.base_version == f.head_version
+                    && f.disk_sha256.is_some()
+                    && f.disk_sha256 == f.head_sha256
+                    && f.head_preview == Some(PreviewState::Waiting)
+                    && f.head_kind.is_some_and(|k| {
+                        !pm::previews_for(k, f.head_media_type.as_deref().unwrap_or("")).is_empty()
+                    })
+            })
+            .take(PREVIEWS_PER_PASS)
+            .collect();
+        for f in todo {
+            if self.late() {
+                self.report.left += 1;
+                break;
+            }
+            self.at = Some(f.path.clone());
+            let at = disk_path(folder, &f.path);
+            let size = f.disk_size.unwrap_or_default();
+            let answer =
+                super::previews::send(server, [&team, &p.id, &f.id], f.head_version, &at, size)
+                    .await;
+            match answer {
+                super::previews::PreviewsSent::Made(v)
+                | super::previews::PreviewsSent::Failed(v) => {
+                    let state = v
+                        .stored
+                        .as_ref()
+                        .and_then(|s| s.preview.as_ref())
+                        .and_then(|s| s.known())
+                        .unwrap_or(PreviewState::Failed);
+                    self.store.set_head_preview(&f.id, v.version, state)?;
+                }
+                super::previews::PreviewsSent::Later => self.report.left += 1,
+            }
+        }
+        Ok(())
     }
 
     /// In a read-only pass, a change the agent made since the last send is held back as
@@ -1278,6 +1555,13 @@ impl Pass<'_> {
             self.at = Some(f.path.clone());
             if f.head_deleted {
                 self.remove_pulled(p, folder, &f)?;
+                continue;
+            }
+            if f.head_place == Some(Place::Bucket) {
+                // A big file here gets the team's newest from the bucket, never in a sandbox.
+                if !self.options.sandbox {
+                    self.fetch_big(p, folder, &f).await?;
+                }
                 continue;
             }
             let bytes = match self.content_of(p, &f).await {
@@ -1360,6 +1644,14 @@ impl Pass<'_> {
     /// A file held back here is about to be replaced: its bytes go to the blob folder first, so
     /// the agent's change stays in this machine's history.
     fn disk_is_as_scanned(&mut self, f: &FileRow, at: &Path) -> Result<bool, FilesError> {
+        if f.on_disk && f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64) {
+            // A big file is never read whole: its size and time say it is what was scanned.
+            return Ok(super::bucket::still(
+                at,
+                f.disk_size.unwrap_or_default(),
+                f.disk_mtime_ns.unwrap_or_default(),
+            ));
+        }
         let bytes = match std::fs::symlink_metadata(at) {
             Ok(m) if m.is_file() => Some(std::fs::read(at)?),
             Ok(_) => None,

@@ -188,6 +188,12 @@ impl Server {
         &self.base
     }
 
+    /// The HTTP client, for links to the file storage: they carry their own permission, so
+    /// nothing of the server's (token, version, surface) is sent with them.
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     /// Calls one route of `api::ROUTES` with its placeholders filled in order, an optional
     /// query string and an optional JSON body.
     pub async fn call<B: Serialize, T: DeserializeOwned>(
