@@ -366,6 +366,49 @@ async fn a_refused_move_keeps_its_words_and_the_teams_copy() {
     assert_eq!(repo.team_copy.unwrap().team, w.acme);
 }
 
+/// After a move refused because Acme has the repository, the answer "team" (the app's "Work on
+/// it in Acme", and `rondun join Acme`) leaves the workspace here and joins Acme's own
+/// repository; a person's Leave meanwhile waits for a pending move.
+#[tokio::test]
+async fn a_refused_move_is_followed_by_joining_the_teams_copy() {
+    let w = world().await;
+    let ana = Machine::new(&w.fake, &w.ana, "ana-mac", true);
+    let id = ana.in_workspace("github:1001").await;
+    acme_has(&w, "github:1001").await;
+    ana.start_move("move-1", &id, &w.acme);
+    let wait = ana.local.with(|s, now| s.leave(&id, now)).unwrap_err();
+    assert_eq!(wait.to_string(), "Wait for the move to finish.");
+    ana.round().await;
+    assert_eq!(ana.move_upload("move-1"), UploadState::Refused);
+    let copy = ana.repo(&id).team_copy.expect("the team's copy is kept");
+    ana.local
+        .with(|s, now| {
+            s.answer_team_copy(
+                &id,
+                TeamCopyAnswer::Team,
+                Some(w.acme.as_str()),
+                MoveHistory::FromNow,
+                now,
+            )
+        })
+        .unwrap();
+    ana.round().await;
+    let repo = ana.repo(&id);
+    assert_eq!(
+        (repo.home, repo.team_id.as_deref()),
+        (Home::Team, Some(w.acme.as_str()))
+    );
+    assert_eq!(
+        repo.team_repository_id.as_deref(),
+        Some(copy.repository.id.as_str())
+    );
+    // The workspace keeps its repository on the server; nothing there was deleted.
+    assert_eq!(
+        w.fake.repository_team(&RepositoryId::new(&id)),
+        Some(w.workspace.clone())
+    );
+}
+
 #[tokio::test]
 async fn a_move_from_another_machine_is_followed_and_queued_rows_still_go() {
     let w = world().await;

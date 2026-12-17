@@ -2,6 +2,7 @@
 //! repository folder made for the test.
 
 use super::*;
+use api::TeamId;
 use local_core::signin::TOKEN_SECRET;
 use platform::secrets::FileSecrets;
 use std::path::PathBuf;
@@ -53,6 +54,22 @@ impl TempHome {
         };
         let exit = run_with(cmd, &mut env);
         (exit, String::from_utf8(out).unwrap())
+    }
+
+    /// Runs a command; returns its outcome, with a refusal's words, and what it printed.
+    fn outcome(&self, cmd: Command, answer: Option<bool>) -> (Outcome, String) {
+        let mut out = Vec::new();
+        let mut ask = |_: &str| answer;
+        let mut env = Env {
+            folders: &self.folders,
+            secrets: &self.secrets,
+            net: NetConfig::default(),
+            cwd: &self.repo,
+            out: &mut out,
+            ask: &mut ask,
+        };
+        let done = outcome(cmd, &mut env);
+        (done, String::from_utf8(out).unwrap())
     }
 
     fn store(&self) -> Store {
@@ -745,4 +762,235 @@ fn new_repositories_reads_and_changes_the_machine_setting() {
         "New repositories, once this machine is signed in: This machine only. To change it: \
          rondun new-repositories cloud"
     );
+}
+
+/// This folder's repository, in the person's own workspace: joined there and answered.
+async fn shop_in_workspace(fake: &FakeServer, home: &TempHome, token: String, workspace: &TeamId) {
+    {
+        let mut store = home.store();
+        let found = repo::find(&home.repo).unwrap();
+        let row = store
+            .ensure_repository(
+                &RepositorySpec {
+                    root_key: found.root_key,
+                    name: found.name,
+                },
+                system_now(),
+            )
+            .unwrap();
+        store
+            .start_join_with(
+                &row.id,
+                workspace.as_str(),
+                &[],
+                MoveHistory::All,
+                system_now(),
+            )
+            .unwrap();
+    }
+    let local = Arc::new(StoreLocal::new(home.store(), system_now));
+    let server = Server::new(
+        http_client(&NetConfig::default()).unwrap(),
+        &fake.url,
+        Some(token),
+    );
+    Sync::new(local, server).round().await.unwrap();
+    let row = this_row(home);
+    assert_eq!(
+        (row.home, row.team_id.as_deref()),
+        (Home::Team, Some(workspace.as_str()))
+    );
+}
+
+fn this_row(home: &TempHome) -> store::RepositoryRow {
+    home.store()
+        .repository_by_key(&repo::find(&home.repo).unwrap().root_key, system_now())
+        .unwrap()
+        .unwrap()
+}
+
+fn move_to(team: &str) -> Command {
+    Command::Move {
+        team: team.into(),
+        yes: true,
+        with_history: false,
+    }
+}
+
+fn join_to(team: &str) -> Command {
+    Command::Join {
+        team: team.into(),
+        yes: true,
+        all: false,
+        with_history: false,
+    }
+}
+
+/// `leave` while a move of this repository waits: refused in the words of
+/// `rules::repository::may_leave`, as the app's Leave is; nothing leaves and the move still waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_waits_for_a_pending_move() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let workspace = fake.add_workspace(&ana);
+    let team = fake.add_team(&ana);
+    fake.name_team(&team, "Acme");
+    let home = Arc::new(TempHome::new());
+    let token = signed_in_as(&fake, &home, &ana);
+    shop_in_workspace(&fake, &home, token, &workspace).await;
+    let id = this_row(&home).id;
+    {
+        let mut store = home.store();
+        let teams: Vec<store::TeamCacheRow> = [(&workspace, "Ana", true), (&team, "Acme", false)]
+            .into_iter()
+            .map(|(t, name, is_personal)| store::TeamCacheRow {
+                id: t.as_str().into(),
+                name: name.into(),
+                role: rules::people::Role::Owner,
+                is_personal,
+                updated_at: system_now(),
+                cloud: None,
+            })
+            .collect();
+        store.save_teams(&teams, system_now()).unwrap();
+        store
+            .start_move(
+                "m1",
+                std::slice::from_ref(&id),
+                team.as_str(),
+                MoveHistory::FromNow,
+                &[],
+                system_now(),
+            )
+            .unwrap();
+    }
+
+    let h = home.clone();
+    let (done, printed) = tokio::task::spawn_blocking(move || h.outcome(Command::Leave, None))
+        .await
+        .unwrap();
+    let (exit, why) = done.unwrap_err();
+    assert_eq!(exit, Exit::for_refusal(rules::Code::WrongState));
+    assert_eq!(exit, Exit::Conflict);
+    assert_eq!(why, "Wait for the move to finish.");
+    assert_eq!(printed, "shop: Moving to Acme\n");
+    assert!(!printed.contains("Left."), "{printed}");
+    let row = this_row(&home);
+    assert_eq!(
+        (row.home, row.team_id.as_deref()),
+        (Home::Team, Some(workspace.as_str()))
+    );
+    assert_eq!(
+        home.store()
+            .moving_to(&id, system_now())
+            .unwrap()
+            .as_deref(),
+        Some(team.as_str())
+    );
+}
+
+/// A move refused because the team has this repository already says what to run next, and
+/// `join <team>` then uses the team's copy, as the app's "Work on it in <team>" does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn join_uses_the_teams_copy_after_a_refused_move() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let bo = fake.add_person("Bo");
+    let workspace = fake.add_workspace(&ana);
+    let team = fake.add_team(&ana);
+    fake.name_team(&team, "Acme");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    // Bo's machine joins shop to Acme first.
+    let bo_home = Arc::new(TempHome::new());
+    signed_in_as(&fake, &bo_home, &bo);
+    let h = bo_home.clone();
+    let (exit, printed) = tokio::task::spawn_blocking(move || h.run(join_to("Acme"), None))
+        .await
+        .unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    let (teams_shop, _, _) = fake
+        .repositories()
+        .into_iter()
+        .find(|(_, t, _)| *t == team)
+        .unwrap();
+
+    let home = Arc::new(TempHome::new());
+    let token = signed_in_as(&fake, &home, &ana);
+    shop_in_workspace(&fake, &home, token, &workspace).await;
+    // The move is sent and refused: Acme has shop. Then refused here at once, the same way.
+    for _ in 0..2 {
+        let h = home.clone();
+        let (exit, printed) = tokio::task::spawn_blocking(move || h.run(move_to("Acme"), None))
+            .await
+            .unwrap();
+        assert_eq!(exit, Exit::Conflict, "{printed}");
+        assert!(
+            printed.contains(
+                "  shop: Not moved: Acme has this repository already. Use the team's copy; your \
+                 past sessions stay in your workspace.\n    To work on Acme's copy, run this in \
+                 shop: rondun join Acme\n"
+            ),
+            "{printed}"
+        );
+        assert_eq!(this_row(&home).team_id.as_deref(), Some(workspace.as_str()));
+    }
+
+    let h = home.clone();
+    let (exit, printed) = tokio::task::spawn_blocking(move || h.run(join_to("Acme"), None))
+        .await
+        .unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(
+        printed.contains("Using Acme's copy of this repository.\n"),
+        "{printed}"
+    );
+    assert!(printed.contains("Joined."), "{printed}");
+    let row = this_row(&home);
+    assert_eq!(
+        (row.home, row.team_id.as_deref()),
+        (Home::Team, Some(team.as_str()))
+    );
+    // The team's own repository, not a second one.
+    assert_eq!(row.team_repository_id.as_deref(), Some(teams_shop.as_str()));
+    assert_eq!(row.team_copy_answer, Some(TeamCopyAnswer::Team));
+}
+
+/// A move into a team whose cloud ended is refused here, before anything is kept, in words that
+/// say it was not moved; no move waits to be sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_into_a_team_whose_cloud_ended_is_not_kept() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let bo = fake.add_person("Bo");
+    let workspace = fake.add_workspace(&ana);
+    let team = fake.add_team(&bo);
+    fake.name_team(&team, "Acme");
+    fake.add_member(&team, &ana, rules::people::Role::Member);
+    fake.set_cloud(&bo, rules::people::CloudAccess::Ended);
+    let home = Arc::new(TempHome::new());
+    let token = signed_in_as(&fake, &home, &ana);
+    shop_in_workspace(&fake, &home, token, &workspace).await;
+
+    let h = home.clone();
+    let (exit, printed) = tokio::task::spawn_blocking(move || h.run(move_to("Acme"), None))
+        .await
+        .unwrap();
+    assert_eq!(
+        exit,
+        Exit::for_refusal(rules::Code::CloudEnded),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(
+            "  shop: Not moved: The cloud trial ended for Acme. It was not moved; try again when \
+             the cloud is on.\n"
+        ),
+        "{printed}"
+    );
+    let row = this_row(&home);
+    assert_eq!(row.team_id.as_deref(), Some(workspace.as_str()));
+    let mut store = home.store();
+    assert_eq!(store.moving_to(&row.id, system_now()).unwrap(), None);
+    assert!(store.pending_moves(system_now()).unwrap().is_empty());
+    assert_eq!(fake.count("move"), 0);
 }

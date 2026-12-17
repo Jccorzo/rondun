@@ -6,8 +6,10 @@
 //! - `join <team>` shows the exact list of open work that will be shared, and on yes moves the
 //!   repository's home to the team (`machine → joining`); the core sends it, and this command
 //!   sends it at once too when the server answers.
+//! - `join <team>` in a repository that team has already (its move was refused for that, or a
+//!   new repository's card asks) uses the team's copy, as the app's "Work on it in <team>" does.
 //! - `leave` sends what still waits, then moves the home back to this machine; copies of
-//!   teammates' records are deleted, your own stay.
+//!   teammates' records are deleted, your own stay. While a move of it waits, it is refused.
 //! - `join <team> --all` and `move <team>` show one list (every repository of this machine not
 //!   in a team yet, or this repository and the others of its project), ask once, and start a
 //!   join or a move for each (`local_core::join_all`); one refused stops no other.
@@ -26,6 +28,7 @@ use local_core::sync::{Stop, Sync};
 use platform::Folders;
 use platform::secrets::Secrets;
 use rules::ClosedList;
+use rules::attention::TeamCopyAnswer;
 use rules::item::ItemStatus;
 use rules::moves::{JoinAllOutcome, MoveHistory};
 use rules::repository::Home;
@@ -166,7 +169,18 @@ pub fn run(cmd: Command) -> Exit {
 
 /// Runs a command in `env`.
 pub fn run_with(cmd: Command, env: &mut Env<'_>) -> Exit {
-    let result = match cmd {
+    match outcome(cmd, env) {
+        Ok(exit) => exit,
+        Err((exit, message)) => {
+            eprintln!("rondun: {message}");
+            exit
+        }
+    }
+}
+
+/// Runs a command in `env`; a refusal comes back with its words, unprinted.
+fn outcome(cmd: Command, env: &mut Env<'_>) -> Outcome {
+    match cmd {
         Command::SignIn { server, name, json } => sign_in_command(env, server, name, json),
         Command::SignOut => sign_out(env),
         Command::Account { json } => account(env, json),
@@ -193,13 +207,6 @@ pub fn run_with(cmd: Command, env: &mut Env<'_>) -> Exit {
         Command::Team {
             what: TeamCommand::Create { name },
         } => team_create(env, &name),
-    };
-    match result {
-        Ok(exit) => exit,
-        Err((exit, message)) => {
-            eprintln!("rondun: {message}");
-            exit
-        }
     }
 }
 
@@ -207,6 +214,14 @@ type Outcome = Result<Exit, (Exit, String)>;
 
 fn unexpected(e: impl std::fmt::Display) -> (Exit, String) {
     (Exit::Unexpected, e.to_string())
+}
+
+/// A store error: a refusal exits with its code and words, anything else is unexpected.
+fn refused(e: store::StoreError) -> (Exit, String) {
+    match e.code() {
+        Some(code) => (Exit::for_refusal(code), e.to_string()),
+        None => unexpected(e),
+    }
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime, (Exit, String)> {
@@ -588,16 +603,27 @@ fn history_of(with_history: bool) -> MoveHistory {
 fn join(env: &mut Env<'_>, team: &str, history: MoveHistory, yes: bool) -> Outcome {
     let server = signed_in(env)?;
     let team_id = team_id(env.folders, &server, team)?;
-    let shown = team.to_owned();
+    let given = team.to_owned();
     let team = team_id.as_str();
     let mut store = open_store(env.folders)?;
     let repo = this_repository(env, &mut store)?;
-    if in_own_workspace(&mut store, &repo) && repo.team_id.as_deref() != Some(team) {
+    // The team has this repository already (its move was refused for that, or a new
+    // repository's card asks): it joins the team's copy, as the app's "Work on it in <team>"
+    // does, through the same store write.
+    let copy = repo
+        .team_copy
+        .clone()
+        .filter(|c| c.team.as_str() == team && repo.team_id.as_deref() != Some(team));
+    if copy.is_none()
+        && in_own_workspace(&mut store, &repo)
+        && repo.team_id.as_deref() != Some(team)
+    {
         // In the person's own workspace: it moves, with its project.
         drop(store);
-        return join_many(env, &shown, List::ThisProject, history, yes);
+        return join_many(env, &given, List::ThisProject, history, yes);
     }
-    if repo.home != Home::Machine {
+    let shown = copy.as_ref().map_or(given, |c| c.team_name.clone());
+    if copy.is_none() && repo.home != Home::Machine {
         let _ = writeln!(env.out, "{} is already shared with a team.", repo.name);
         return Ok(Exit::Done);
     }
@@ -645,13 +671,30 @@ fn join(env: &mut Env<'_>, team: &str, history: MoveHistory, yes: bool) -> Outco
             }
         }
     }
-    let ids: Vec<String> = chosen.iter().map(|i| i.id.clone()).collect();
-    store
-        .start_join_with(&repo.id, team, &ids, history, system_now())
-        .map_err(|e| match e.code() {
-            Some(code) => (Exit::for_refusal(code), e.to_string()),
-            None => unexpected(e),
-        })?;
+    match &copy {
+        Some(c) => {
+            store
+                .answer_team_copy(
+                    &repo.id,
+                    TeamCopyAnswer::Team,
+                    Some(team),
+                    history,
+                    system_now(),
+                )
+                .map_err(refused)?;
+            let _ = writeln!(
+                env.out,
+                "{}",
+                rules::moves::using_team_copy_line(&c.team_name)
+            );
+        }
+        None => {
+            let ids: Vec<String> = chosen.iter().map(|i| i.id.clone()).collect();
+            store
+                .start_join_with(&repo.id, team, &ids, history, system_now())
+                .map_err(refused)?;
+        }
+    }
     let local = Arc::new(StoreLocal::new(store, system_now));
     let sent = send_now(local.clone(), server)?;
     let home = local
@@ -701,6 +744,22 @@ fn join(env: &mut Env<'_>, team: &str, history: MoveHistory, yes: bool) -> Outco
             let _ = writeln!(env.out, "Joining: the rest goes out with the core.");
             Ok(Exit::Done)
         }
+    }
+}
+
+/// How a command line names the team the person gave: as they gave it, in double quotes when
+/// it holds more than letters, digits, `.`, `_` and `-`, or by its id when it holds a quote.
+fn command_argument(given: &str, id: &str) -> String {
+    if given
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && !given.is_empty()
+    {
+        given.to_owned()
+    } else if given.contains('"') {
+        id.to_owned()
+    } else {
+        format!("\"{given}\"")
     }
 }
 
@@ -868,6 +927,8 @@ fn join_many(
     }
     let mut exit = Exit::Done;
     for (r, row) in results.iter().zip(&chosen) {
+        // The team's copy a refusal carries: the team has this repository already.
+        let mut copy = r.team_copy.clone();
         let line = match r.outcome.known().unwrap_or(JoinAllOutcome::Refused) {
             JoinAllOutcome::Refused => {
                 let why = r.refused.as_ref().map(|e| e.message.clone());
@@ -891,6 +952,7 @@ fn join_many(
                     .flatten();
                 match (now_row, refused) {
                     (_, Some(body)) => {
+                        copy = body.team_copy.clone().map(|c| *c);
                         if exit == Exit::Done {
                             exit = Exit::for_refusal(
                                 body.error.code.known().unwrap_or(rules::Code::WrongState),
@@ -914,6 +976,18 @@ fn join_many(
             }
         };
         let _ = writeln!(env.out, "  {}: {line}", row.name);
+        if let Some(c) = copy.filter(|c| c.team.as_str() == team_id) {
+            // What to run next: `join` in that repository uses the team's copy.
+            let _ = writeln!(
+                env.out,
+                "    {}",
+                rules::moves::team_copy_command_line(
+                    &c.team_name,
+                    &row.name,
+                    &command_argument(team, &team_id)
+                )
+            );
+        }
     }
     match stop {
         None => Ok(exit),
@@ -1015,6 +1089,28 @@ fn leave(env: &mut Env<'_>) -> Outcome {
         let _ = writeln!(env.out, "{} isn't shared with a team.", repo.name);
         return Ok(Exit::Done);
     }
+    // While a move of it waits, nothing is sent and nothing leaves; the store's write that
+    // leaves checks it again (`rules::repository::may_leave`), as the app's Leave does.
+    let moving = store
+        .moving_to(&repo.id, system_now())
+        .map_err(unexpected)?;
+    if let Err(why) = rules::repository::may_leave(moving.is_some()) {
+        if let Some(to) = moving {
+            let name = store
+                .cached_teams(system_now())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|t| t.id == to)
+                .map_or(to, |t| t.name);
+            let _ = writeln!(
+                env.out,
+                "{}: {}",
+                repo.name,
+                rules::moves::moving_line(&name)
+            );
+        }
+        return Err((Exit::for_refusal(why.code), why.message));
+    }
     let local = Arc::new(StoreLocal::new(store, system_now));
     // What still waits goes out first, when the server answers; it isn't sent after leaving.
     let waiting = |l: &StoreLocal| {
@@ -1034,8 +1130,8 @@ fn leave(env: &mut Env<'_>) -> Outcome {
         );
     }
     local
-        .with(|s, now| s.not_a_member(&repo.id, now))
-        .map_err(unexpected)?;
+        .with(|s, now| s.leave(&repo.id, now))
+        .map_err(refused)?;
     let _ = writeln!(
         env.out,
         "Left. {} is at home on this machine again; your own records stay.",
