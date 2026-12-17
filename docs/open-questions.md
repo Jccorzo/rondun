@@ -1464,3 +1464,23 @@ CW5. **Open: the words say "this machine", not "Mac".** The brief's words name a
 CW6. **Open: a team with no owner who may use the cloud.** `rules::people::team_cloud` takes the
     best of the owners' clouds; a team with no owner at all reads `ended`. Whether admins count
     too is not decided.
+CW7. **Decided (client): repositories rondun knew before this version stay where they are.**
+    Only a repository the hook sees for the first time waits for the core to place it
+    (`repositories.placing`); every older row is placed already. A repository first seen while
+    signed out stays on the machine for good, also after sign-in, until the person moves it.
+CW8. **Decided (client): a move the server answers `cloud_ended` waits, it is not refused.**
+    Like outbox rows, uploads and file pushes of that team, the move goes when the team's cloud
+    is on again (`local_core::cloud_wait`). Every other refusal settles the move, and its words
+    stay on the repository until the next move.
+CW9. **Decided (client): "Work on it in <team>" for a repository in the workspace.** The store
+    leaves the workspace locally first, then joins the team's copy, unless a move is pending
+    (then Leave's words refuse it). Nothing in the workspace is deleted on the server.
+CW10. **Decided (client): join-all refuses at once what the cached teams already refuse.** A
+    team whose cached cloud says `ended`, a team not in the cache (refused as not a member) and
+    a repository of a real team are refused before anything is written; the server decides
+    everything else. `rondun join --all` and `rondun move` do not share projects (that is
+    `rondun files share`); the app may ask for it with `share_projects`.
+CW11. **Decided (client): `rondun move <team>` takes this repository and its project's other
+    repositories; `rondun join <team> --all` every repository on this machine that is at home
+    here or in the person's own workspace.** Repositories of real teams are left out of the
+    list. Any refusal makes the exit the refusal's; the others go on.

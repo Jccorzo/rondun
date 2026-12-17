@@ -81,6 +81,8 @@ async fn sign_in_join_leave_and_sign_out() {
             Command::Join {
                 team: team_id,
                 yes: true,
+                all: false,
+                with_history: false,
             },
             None,
         )
@@ -154,6 +156,8 @@ async fn sign_in_join_leave_and_sign_out() {
             Command::Join {
                 team: team_id,
                 yes: false,
+                all: false,
+                with_history: false,
             },
             None,
         )
@@ -173,6 +177,8 @@ async fn sign_in_join_leave_and_sign_out() {
             Command::Join {
                 team: team_id,
                 yes: false,
+                all: false,
+                with_history: false,
             },
             Some(true),
         )
@@ -229,6 +235,8 @@ async fn a_server_that_is_down_is_exit_4_and_the_list_waits() {
             Command::Join {
                 team: team_id,
                 yes: true,
+                all: false,
+                with_history: false,
             },
             None,
         )
@@ -338,6 +346,8 @@ async fn an_old_client_is_told_to_update_when_it_joins() {
             Command::Join {
                 team: team_id,
                 yes: true,
+                all: false,
+                with_history: false,
             },
             None,
         )
@@ -372,7 +382,17 @@ async fn join_takes_the_teams_name() {
     let run = |team: &str| {
         let h = h.clone();
         let team = team.to_owned();
-        tokio::task::spawn_blocking(move || h.run(Command::Join { team, yes: true }, None))
+        tokio::task::spawn_blocking(move || {
+            h.run(
+                Command::Join {
+                    team,
+                    yes: true,
+                    all: false,
+                    with_history: false,
+                },
+                None,
+            )
+        })
     };
     let (exit, printed) = run("Billing").await.unwrap();
     assert_eq!(exit, Exit::WrongUse, "{printed}");
@@ -412,6 +432,8 @@ async fn doctor_reads_the_gate_from_the_team_and_github() {
             Command::Join {
                 team: team_id,
                 yes: true,
+                all: false,
+                with_history: false,
             },
             None,
         )
@@ -529,5 +551,198 @@ async fn sign_in_and_account_print_json_lines_for_the_app() {
             AccountAnswer::Refused { .. }
         ),
         "{printed}"
+    );
+}
+
+/// Signs `home` in as `who` without the browser: a machine token and the server's address.
+fn signed_in_as(fake: &FakeServer, home: &TempHome, who: &testkit::server::TestPerson) -> String {
+    let machine = home.store().machine_id(system_now()).unwrap();
+    let token = fake.add_machine(who, &api::MachineId::new(&machine), "mac");
+    home.secrets.set(TOKEN_SECRET, &token).unwrap();
+    config::save_server_url(&home.folders, &fake.url).unwrap();
+    token
+}
+
+/// `join <team> --all` shows one list and asks once: the repository on this machine joins, the
+/// one in the person's own workspace moves, and each says where it is on its own line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn join_all_joins_this_machine_and_moves_the_workspace_with_one_question() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let workspace = fake.add_workspace(&ana);
+    let team = fake.add_team(&ana);
+    fake.name_team(&team, "Acme");
+    let home = TempHome::new();
+    let token = signed_in_as(&fake, &home, &ana);
+    {
+        let mut store = home.store();
+        let found = repo::find(&home.repo).unwrap();
+        store
+            .ensure_repository(
+                &RepositorySpec {
+                    root_key: found.root_key,
+                    name: found.name,
+                },
+                system_now(),
+            )
+            .unwrap();
+        let api_repo = store
+            .ensure_repository(
+                &RepositorySpec {
+                    root_key: "github.com/acme/api".into(),
+                    name: "api".into(),
+                },
+                system_now(),
+            )
+            .unwrap();
+        store
+            .start_join_with(
+                &api_repo.id,
+                workspace.as_str(),
+                &[],
+                MoveHistory::All,
+                system_now(),
+            )
+            .unwrap();
+    }
+    // The workspace has `api` before the list is shown.
+    let local = Arc::new(StoreLocal::new(home.store(), system_now));
+    let server = Server::new(
+        http_client(&NetConfig::default()).unwrap(),
+        &fake.url,
+        Some(token),
+    );
+    Sync::new(local, server).round().await.unwrap();
+
+    let h = Arc::new(home);
+    let h2 = h.clone();
+    let (exit, printed) = tokio::task::spawn_blocking(move || {
+        h2.run(
+            Command::Join {
+                team: "Acme".into(),
+                yes: false,
+                all: true,
+                with_history: false,
+            },
+            Some(true),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(printed.contains("To Acme:"), "{printed}");
+    assert!(
+        printed.contains("shop: from this machine, 0 open items"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("api: from your own workspace"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("Only work from now on is shared"),
+        "{printed}"
+    );
+    assert!(printed.contains("shop: in Acme now"), "{printed}");
+    assert!(printed.contains("api: in Acme now"), "{printed}");
+    let on_server = fake.repositories();
+    for name in ["shop", "api"] {
+        assert!(
+            on_server
+                .iter()
+                .any(|(_, t, n)| n.ends_with(name) && *t == team),
+            "{name}: {on_server:?}"
+        );
+    }
+
+    // Asked again: nothing is left to move.
+    let h2 = h.clone();
+    let (exit, printed) = tokio::task::spawn_blocking(move || {
+        h2.run(
+            Command::Join {
+                team: "Acme".into(),
+                yes: true,
+                all: true,
+                with_history: false,
+            },
+            None,
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(printed.contains("Nothing to move"), "{printed}");
+}
+
+/// `move <team>` from a repository that is on this machine only joins it, with its past when
+/// asked; a person who answers no moves nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_asks_once_and_no_moves_nothing() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    fake.name_team(&team, "Acme");
+    let home = Arc::new(TempHome::new());
+    signed_in_as(&fake, &home, &ana);
+    let run = |answer: Option<bool>| {
+        let h = home.clone();
+        tokio::task::spawn_blocking(move || {
+            h.run(
+                Command::Move {
+                    team: "Acme".into(),
+                    yes: false,
+                    with_history: true,
+                },
+                answer,
+            )
+        })
+    };
+    let (exit, printed) = run(Some(false)).await.unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(printed.contains("Nothing moved."), "{printed}");
+    assert!(fake.repositories().is_empty());
+    let (exit, printed) = run(None).await.unwrap();
+    assert_eq!(exit, Exit::WrongUse, "{printed}");
+    let (exit, printed) = run(Some(true)).await.unwrap();
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(printed.contains("past sessions go too"), "{printed}");
+    assert!(printed.contains("shop: in Acme now"), "{printed}");
+}
+
+/// `new-repositories` says where new repositories go and changes it; a word it doesn't know
+/// changes nothing.
+#[test]
+fn new_repositories_reads_and_changes_the_machine_setting() {
+    let home = TempHome::new();
+    let (exit, printed) = home.run(Command::NewRepositories { to: None }, None);
+    assert_eq!(exit, Exit::Done);
+    assert!(
+        printed
+            .contains("My workspace in the cloud. To change it: rondun new-repositories machine"),
+        "{printed}"
+    );
+    let (exit, printed) = home.run(
+        Command::NewRepositories {
+            to: Some("machine".into()),
+        },
+        None,
+    );
+    assert_eq!(exit, Exit::Done, "{printed}");
+    assert!(printed.contains("This machine only"), "{printed}");
+    assert_eq!(
+        home.store().new_repositories(system_now()).unwrap(),
+        NewRepositories::Machine
+    );
+    let (exit, _) = home.run(
+        Command::NewRepositories {
+            to: Some("nowhere".into()),
+        },
+        None,
+    );
+    assert_eq!(exit, Exit::WrongUse);
+    assert_eq!(
+        new_repositories_line(&home.folders).unwrap(),
+        "New repositories, once this machine is signed in: This machine only. To change it: \
+         rondun new-repositories cloud"
     );
 }

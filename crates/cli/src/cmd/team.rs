@@ -8,6 +8,11 @@
 //!   sends it at once too when the server answers.
 //! - `leave` sends what still waits, then moves the home back to this machine; copies of
 //!   teammates' records are deleted, your own stay.
+//! - `join <team> --all` and `move <team>` show one list (every repository of this machine not
+//!   in a team yet, or this repository and the others of its project), ask once, and start a
+//!   join or a move for each (`local_core::join_all`); one refused stops no other.
+//! - `new-repositories` says where new repositories go once this machine is signed in, or
+//!   changes it (a machine setting, as in the app's settings).
 
 use super::Exit;
 use super::hook::repo;
@@ -20,8 +25,11 @@ use local_core::stored::StoreLocal;
 use local_core::sync::{Stop, Sync};
 use platform::Folders;
 use platform::secrets::Secrets;
+use rules::ClosedList;
 use rules::item::ItemStatus;
+use rules::moves::{JoinAllOutcome, MoveHistory};
 use rules::repository::Home;
+use rules::settings::NewRepositories;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -59,9 +67,29 @@ pub enum Command {
         /// Share the list without asking.
         #[arg(long)]
         yes: bool,
+        /// Every repository on this machine that isn't in a team yet, in one list.
+        #[arg(long)]
+        all: bool,
+        /// Teammates see past sessions too, not only work from now on.
+        #[arg(long)]
+        with_history: bool,
+    },
+    /// Move this repository, with the other repositories of its project, from your own
+    /// workspace to a team.
+    Move {
+        team: String,
+        /// Move without asking.
+        #[arg(long)]
+        yes: bool,
+        /// Teammates see past sessions too, not only work from now on.
+        #[arg(long)]
+        with_history: bool,
     },
     /// Leave the team; your own records stay on this machine.
     Leave,
+    /// Say where new repositories go once this machine is signed in, or change it: `cloud`
+    /// (your own workspace) or `machine` (this machine only).
+    NewRepositories { to: Option<String> },
     /// Manage teams from the terminal.
     Team {
         #[command(subcommand)]
@@ -142,8 +170,26 @@ pub fn run_with(cmd: Command, env: &mut Env<'_>) -> Exit {
         Command::SignIn { server, name, json } => sign_in_command(env, server, name, json),
         Command::SignOut => sign_out(env),
         Command::Account { json } => account(env, json),
-        Command::Join { team, yes } => join(env, &team, yes),
+        Command::Join {
+            team,
+            yes,
+            all,
+            with_history,
+        } => {
+            let history = history_of(with_history);
+            if all {
+                join_many(env, &team, List::Everything, history, yes)
+            } else {
+                join(env, &team, history, yes)
+            }
+        }
+        Command::Move {
+            team,
+            yes,
+            with_history,
+        } => join_many(env, &team, List::ThisProject, history_of(with_history), yes),
         Command::Leave => leave(env),
+        Command::NewRepositories { to } => new_repositories(env, to.as_deref()),
         Command::Team {
             what: TeamCommand::Create { name },
         } => team_create(env, &name),
@@ -531,13 +577,26 @@ fn team_id(folders: &Folders, server: &Server, given: &str) -> Result<String, (E
     }
 }
 
-fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
+fn history_of(with_history: bool) -> MoveHistory {
+    if with_history {
+        MoveHistory::All
+    } else {
+        MoveHistory::FromNow
+    }
+}
+
+fn join(env: &mut Env<'_>, team: &str, history: MoveHistory, yes: bool) -> Outcome {
     let server = signed_in(env)?;
     let team_id = team_id(env.folders, &server, team)?;
     let shown = team.to_owned();
     let team = team_id.as_str();
     let mut store = open_store(env.folders)?;
     let repo = this_repository(env, &mut store)?;
+    if in_own_workspace(&mut store, &repo) && repo.team_id.as_deref() != Some(team) {
+        // In the person's own workspace: it moves, with its project.
+        drop(store);
+        return join_many(env, &shown, List::ThisProject, history, yes);
+    }
     if repo.home != Home::Machine {
         let _ = writeln!(env.out, "{} is already shared with a team.", repo.name);
         return Ok(Exit::Done);
@@ -563,7 +622,13 @@ fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
     }
     let _ = writeln!(
         env.out,
-        "Old work, code and conversations are not shared. Your sessions from now on are."
+        "{}",
+        match history {
+            MoveHistory::FromNow =>
+                "Old work, code and conversations are not shared. Your sessions from now on are.",
+            MoveHistory::All =>
+                "Done items and past sessions are shared too. Code and conversations are not.",
+        }
     );
     if !yes {
         match (env.ask)("Share this list?") {
@@ -582,7 +647,7 @@ fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
     }
     let ids: Vec<String> = chosen.iter().map(|i| i.id.clone()).collect();
     store
-        .start_join(&repo.id, team, &ids, system_now())
+        .start_join_with(&repo.id, team, &ids, history, system_now())
         .map_err(|e| match e.code() {
             Some(code) => (Exit::for_refusal(code), e.to_string()),
             None => unexpected(e),
@@ -637,6 +702,310 @@ fn join(env: &mut Env<'_>, team: &str, yes: bool) -> Outcome {
             Ok(Exit::Done)
         }
     }
+}
+
+/// Which repositories `join --all` and `move` put in their one list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum List {
+    /// Every repository of this machine at home here or in the person's own workspace.
+    Everything,
+    /// The repository of this folder and the other repositories of its project.
+    ThisProject,
+}
+
+/// Whether the repository is in the person's own workspace, as the cached teams say.
+fn in_own_workspace(store: &mut Store, repo: &store::RepositoryRow) -> bool {
+    repo.home == Home::Team
+        && store
+            .cached_teams(system_now())
+            .unwrap_or_default()
+            .iter()
+            .any(|t| t.is_personal && Some(t.id.as_str()) == repo.team_id.as_deref())
+}
+
+/// One list, one question, then a join or a move for each repository; what happened to each is
+/// printed on its own line. A refused one stops no other; the exit is the first refusal's.
+fn join_many(
+    env: &mut Env<'_>,
+    team: &str,
+    list: List,
+    history: MoveHistory,
+    yes: bool,
+) -> Outcome {
+    let server = signed_in(env)?;
+    // Reads `GET /v0/me` too, so the cached teams and their clouds are fresh.
+    let team_id = team_id(env.folders, &server, team)?;
+    let mut store = open_store(env.folders)?;
+    let now = system_now();
+    let teams = store.cached_teams(now).map_err(unexpected)?;
+    let target = teams.iter().find(|t| t.id == team_id);
+    let to_name = target.map_or(team, |t| t.name.as_str()).to_owned();
+    let to_personal = target.is_some_and(|t| t.is_personal);
+    let chosen: Vec<store::RepositoryRow> = match list {
+        List::Everything => {
+            let all = store.repositories(now).map_err(unexpected)?;
+            let mut chosen = Vec::new();
+            for r in all {
+                if r.team_id.as_deref() != Some(team_id.as_str())
+                    && (r.home == Home::Machine || in_own_workspace(&mut store, &r))
+                {
+                    chosen.push(r);
+                }
+            }
+            chosen
+        }
+        List::ThisProject => {
+            let here = this_repository(env, &mut store)?;
+            let mut ids = vec![here.id.clone()];
+            if let Some(p) = store.project_of(&here.id).map_err(unexpected)? {
+                for id in store.project_repositories(&p.id).map_err(unexpected)? {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            let mut rows = Vec::new();
+            for id in &ids {
+                rows.push(store.repository(id, now).map_err(unexpected)?);
+            }
+            rows
+        }
+    };
+    if chosen.is_empty() {
+        let _ = writeln!(
+            env.out,
+            "Nothing to move: every repository on this machine is in a team already."
+        );
+        return Ok(Exit::Done);
+    }
+    let _ = writeln!(env.out, "To {to_name}:");
+    for r in &chosen {
+        let from = if r.home == Home::Machine {
+            let open = store
+                .items(&r.id, now)
+                .unwrap_or_default()
+                .iter()
+                .filter(|i| !matches!(i.status, ItemStatus::Done | ItemStatus::Held))
+                .count();
+            format!(
+                "from this machine, {open} open item{}",
+                if open == 1 { "" } else { "s" }
+            )
+        } else if r.team_id.as_deref() == Some(team_id.as_str()) {
+            rules::moves::JoinAllOutcome::AlreadyThere
+                .label()
+                .to_lowercase()
+        } else {
+            "from your own workspace".to_owned()
+        };
+        let _ = writeln!(env.out, "  {}: {from}", r.name);
+    }
+    let _ = writeln!(
+        env.out,
+        "{}",
+        if to_personal || history == MoveHistory::All {
+            "Done items and past sessions go too. Code and conversations stay on this machine."
+        } else {
+            "Only work from now on is shared; what was closed before stays yours. Code and \
+             conversations stay on this machine."
+        }
+    );
+    if !yes {
+        match (env.ask)("Move these?") {
+            Some(true) => {}
+            Some(false) => {
+                let _ = writeln!(env.out, "Nothing moved.");
+                return Ok(Exit::Done);
+            }
+            None => {
+                return Err((
+                    Exit::WrongUse,
+                    "nobody can answer here: add --yes to move these".to_owned(),
+                ));
+            }
+        }
+    }
+    let req = api::local::LocalJoinAll {
+        team: api::TeamId::new(&team_id),
+        repositories: chosen
+            .iter()
+            .map(|r| api::RepositoryId::new(&r.id))
+            .collect(),
+        share_projects: false,
+        history: Some(history.into()),
+    };
+    let results = local_core::join_all::join_all(
+        &mut store,
+        Some(env.folders),
+        &req,
+        rules::actions::Surface::Command,
+        now,
+    );
+    // What was started goes out now, for at most [`SEND_WAIT`]; the core sends it otherwise.
+    let local = Arc::new(StoreLocal::new(store, system_now));
+    let started = |o: JoinAllOutcome| results.iter().any(|r| r.outcome.known() == Some(o));
+    let mut stop = None;
+    if started(JoinAllOutcome::Joining)
+        && let Err(s) = send_now(local.clone(), server.clone())?
+    {
+        stop = Some(s);
+    }
+    if stop.is_none() && started(JoinAllOutcome::Moving) {
+        let waits = local_core::cloud_wait::CloudWaits::default();
+        let l = local.clone();
+        let sent = runtime()?.block_on(async {
+            tokio::time::timeout(
+                SEND_WAIT,
+                local_core::homes::pass(l.as_ref(), &server, &waits, system_now()),
+            )
+            .await
+        });
+        match sent {
+            Ok(Ok(_)) => {}
+            Ok(Err(s)) => stop = Some(s),
+            Err(_) => stop = Some(Stop::NoAnswer("no answer in time".into())),
+        }
+    }
+    let mut exit = Exit::Done;
+    for (r, row) in results.iter().zip(&chosen) {
+        let line = match r.outcome.known().unwrap_or(JoinAllOutcome::Refused) {
+            JoinAllOutcome::Refused => {
+                let why = r.refused.as_ref().map(|e| e.message.clone());
+                if exit == Exit::Done
+                    && let Some(e) = &r.refused
+                {
+                    exit = Exit::for_refusal(e.code.known().unwrap_or(rules::Code::WrongState));
+                }
+                format!(
+                    "{}: {}",
+                    JoinAllOutcome::Refused.label(),
+                    why.unwrap_or_default()
+                )
+            }
+            JoinAllOutcome::AlreadyThere => JoinAllOutcome::AlreadyThere.label().to_owned(),
+            outcome => {
+                let now_row = local.with(|s, now| s.repository(&row.id, now));
+                let refused = local
+                    .with(|s, now| s.move_refusal(&row.id, now))
+                    .ok()
+                    .flatten();
+                match (now_row, refused) {
+                    (_, Some(body)) => {
+                        if exit == Exit::Done {
+                            exit = Exit::for_refusal(
+                                body.error.code.known().unwrap_or(rules::Code::WrongState),
+                            );
+                        }
+                        format!(
+                            "{}: {}",
+                            JoinAllOutcome::Refused.label(),
+                            body.error.message
+                        )
+                    }
+                    (Ok(now_row), None)
+                        if now_row.home == Home::Team
+                            && now_row.team_id.as_deref() == Some(team_id.as_str()) =>
+                    {
+                        format!("in {to_name} now")
+                    }
+                    _ if outcome == JoinAllOutcome::Moving => rules::moves::moving_line(&to_name),
+                    _ => outcome.label().to_owned(),
+                }
+            }
+        };
+        let _ = writeln!(env.out, "  {}: {line}", row.name);
+    }
+    match stop {
+        None => Ok(exit),
+        Some(Stop::NoAnswer(why)) => {
+            let _ = writeln!(
+                env.out,
+                "The rest waits on this machine; the core sends it when the server answers."
+            );
+            Err((
+                Exit::ServerNotReached,
+                format!("the team server didn't answer: {why}"),
+            ))
+        }
+        Some(Stop::SignedOut) => Err((
+            Exit::WrongUse,
+            "the server says this machine is signed out: rondun sign-in".to_owned(),
+        )),
+        Some(Stop::UpdateRequired(body)) => {
+            let _ = writeln!(
+                env.out,
+                "The rest waits on this machine; it goes out once rondun is updated."
+            );
+            Err((
+                Exit::for_refusal(rules::Code::UpdateRequired),
+                format!(
+                    "{}: {}",
+                    rules::Code::UpdateRequired.label(),
+                    body.error.message
+                ),
+            ))
+        }
+        Some(Stop::Local(e)) => Err(unexpected(e)),
+    }
+}
+
+/// The line `rondun connect` prints: where new repositories go, and how to change it.
+pub(crate) fn new_repositories_line(folders: &Folders) -> Option<String> {
+    let mut store = Store::open(&folders.data().join(store::FILE_NAME)).ok()?;
+    let now = store.new_repositories(system_now()).ok()?;
+    let other = match now {
+        NewRepositories::Cloud => NewRepositories::Machine,
+        NewRepositories::Machine => NewRepositories::Cloud,
+    };
+    Some(format!(
+        "New repositories, once this machine is signed in: {}. To change it: rondun \
+         new-repositories {}",
+        now.label(),
+        other.as_str()
+    ))
+}
+
+fn new_repositories(env: &mut Env<'_>, to: Option<&str>) -> Outcome {
+    let mut store = open_store(env.folders)?;
+    let now = system_now();
+    let Some(to) = to else {
+        let line = new_repositories_line(env.folders)
+            .ok_or_else(|| unexpected("the store couldn't be read"))?;
+        let _ = writeln!(env.out, "{line}");
+        return Ok(Exit::Done);
+    };
+    let Ok(to) = to.parse::<NewRepositories>() else {
+        return Err((
+            Exit::WrongUse,
+            "say cloud (your own workspace) or machine (this machine only)".to_owned(),
+        ));
+    };
+    let seen = store.settings(now).map_err(unexpected)?;
+    let changed = store
+        .change_settings(
+            &api::local::MachineSettingsChange {
+                seen_version: seen.version,
+                continue_with: seen.continue_with.known().unwrap_or_default().into(),
+                team_features: seen.team_features.known().unwrap_or_default().into(),
+                share_counts: seen.share_counts.known().unwrap_or_default().into(),
+                new_repositories: Some(to.into()),
+            },
+            now,
+        )
+        .map_err(|e| match e.code() {
+            Some(code) => (Exit::for_refusal(code), e.to_string()),
+            None => unexpected(e),
+        })?;
+    if let Err(body) = changed {
+        return Err((Exit::Conflict, body.error.message));
+    }
+    let _ = writeln!(
+        env.out,
+        "New repositories, once this machine is signed in: {}. Repositories rondun knows \
+         already stay where they are.",
+        to.label()
+    );
+    Ok(Exit::Done)
 }
 
 fn leave(env: &mut Env<'_>) -> Outcome {

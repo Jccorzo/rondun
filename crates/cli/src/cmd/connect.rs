@@ -261,11 +261,16 @@ fn worse(a: Exit, b: Exit) -> Exit {
 
 fn connect(env: &Env, tool: Option<&str>, preview_only: bool, yes: bool) -> Exit {
     let exit = connect_tools(env, tool, preview_only, yes);
-    if exit == Exit::Done {
+    let exit = if exit == Exit::Done {
         git_hook(preview_only, yes)
     } else {
         exit
+    };
+    // Where repositories rondun sees for the first time go, and how to change it.
+    if let Some(line) = super::team::new_repositories_line(&env.folders) {
+        println!("{line}");
     }
+    exit
 }
 
 /// In a git repository, offers the `prepare-commit-msg` hook that names the agent session of a
