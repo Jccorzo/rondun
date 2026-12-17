@@ -1005,6 +1005,8 @@ fn project_answer(
                 now,
             ))
         }),
+        "local_project_files_delete" => input(call)
+            .and_then(|b| view(views::delete_files(s, folders, &project, &b, surface, now))),
         "local_project_folder" => input(call).and_then(|b| {
             view(views::folder_decision(
                 s, folders, &project, &b, surface, now,

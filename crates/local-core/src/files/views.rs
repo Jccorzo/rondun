@@ -10,9 +10,10 @@ use api::local::{
     SessionChangedFile, SessionFileTouch, SessionWorkspaceAccess,
 };
 use api::project::{
-    FileCounts, FolderDecision, FollowSet, LocalFileContent, LocalFileRestore, LocalFileVersion,
-    LocalFileVersions, LocalFileView, LocalProjectFiles, LocalProjectView, LocalProjects,
-    MissingFiles, ProjectRef, ProjectShare, RepositoryProjectSet, ShortcutView,
+    FileCounts, FolderDecision, FollowSet, LocalFileContent, LocalFileDeleteResult,
+    LocalFileRestore, LocalFileVersion, LocalFileVersions, LocalFileView, LocalFilesDelete,
+    LocalFilesDeleted, LocalProjectFiles, LocalProjectView, LocalProjects, MissingFiles,
+    ProjectRef, ProjectShare, RepositoryProjectSet, ShortcutView,
 };
 use api::views::{RepositoryRef, action_views};
 use api::{ErrorBody, ErrorDetail, Time};
@@ -423,6 +424,47 @@ pub fn restore(
         now,
     )?;
     Ok(file_view(store, &blobs, &row))
+}
+
+/// `local_project_files_delete`: several files deleted from the project's folder at once, each
+/// recorded as a person's delete for the core to send (`local::delete_files`). Only a person.
+pub fn delete_files(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    body: &LocalFilesDelete,
+    surface: Surface,
+    now: Millis,
+) -> Result<LocalFilesDeleted, FilesError> {
+    if !surface.is_person() {
+        return Err(refused(
+            Code::NotAllowed,
+            "Only a person deletes project files from the app.",
+        ));
+    }
+    let asked: Vec<(String, Option<String>)> = body
+        .files
+        .iter()
+        .map(|f| (f.file.as_str().to_owned(), f.seen.clone()))
+        .collect();
+    let done = super::local::delete_files(store, folders, project, &asked, now)?;
+    let blobs = Blobs::new(folders);
+    let results = done
+        .into_iter()
+        .map(|(id, r)| match r {
+            Ok(row) => LocalFileDeleteResult {
+                id: api::ProjectFileId::new(&id),
+                file: Some(file_view(store, &blobs, &row)),
+                error: None,
+            },
+            Err(e) => LocalFileDeleteResult {
+                id: api::ProjectFileId::new(&id),
+                file: None,
+                error: Some(ErrorBody::from_refusal(&e.refusal(), None)),
+            },
+        })
+        .collect();
+    Ok(LocalFilesDeleted { results })
 }
 
 /// `local_project_folder`: the person's decision on a missing folder, or on many files gone at

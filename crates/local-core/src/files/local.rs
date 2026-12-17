@@ -321,3 +321,126 @@ fn next_free(
     }
     unreachable!("a free name is always found")
 }
+
+/// The sentence for a file the person asked to delete that changed on disk since they saw it.
+pub const STALE_DELETE: &str = "This file changed since you saw it. It was not deleted.";
+
+/// Deletes several files of `project` from its folder, as a person deleting them on disk would
+/// (`local_project_files_delete`): each is removed and its delete recorded, under the project's
+/// lock, and the core sends the deletes to the team. The sending loop is then the one writer of
+/// the team's files from this machine, so a delete never races it: a write already on its way is
+/// sent first, and a team version made meanwhile makes the delete `stale` and comes back
+/// (plan 07, 5.5). Each file is deleted or refused on its own:
+///
+/// - the disk must hold what the person saw (`seen`, or for a file over 1 MiB the size and time
+///   the scan read), else `stale` and the file stays: an edit not scanned yet is never lost;
+/// - a file already gone from the folder answers as it is now, so asking again after no answer
+///   deletes nothing twice;
+/// - a file of a shortcut is read only, and a file whose two versions are being put in place
+///   waits for that.
+///
+/// The caller pokes the core.
+pub fn delete_files(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    files: &[(String, Option<String>)],
+    now: Millis,
+) -> Result<Vec<DeleteOutcome>, FilesError> {
+    let ids: Vec<&str> = files.iter().map(|(id, _)| id.as_str()).collect();
+    pf::check_delete_many(&ids)?;
+    let p = store.project(project)?;
+    if p.read_only {
+        return Err(FilesError::Refused(Refusal::with_message(
+            Code::NotAllowed,
+            "A shortcut is read only. Delete in this repository's project.",
+        )));
+    }
+    let folder = folder_of(folders, &p);
+    let mut out = Vec::with_capacity(files.len());
+    {
+        let _lock = lock_project(folders, project)?;
+        ready_folder(store, &p, &folder)?;
+        for (id, seen) in files {
+            let one = delete_one(store, &folder, project, id, seen.as_deref(), now);
+            out.push((id.clone(), one));
+        }
+    }
+    let _ = super::mirror::sync_project_mirrors(store, folders, project);
+    Ok(out)
+}
+
+/// One file asked of [`delete_files`]: its id, and its row as deleted or why it stays.
+pub type DeleteOutcome = (String, Result<FileRow, FilesError>);
+
+/// One file of [`delete_files`]; the caller holds the project's lock.
+fn delete_one(
+    store: &mut Store,
+    folder: &std::path::Path,
+    project: &str,
+    id: &str,
+    seen: Option<&str>,
+    now: Millis,
+) -> Result<FileRow, FilesError> {
+    let refused = |code, message: &str| FilesError::Refused(Refusal::with_message(code, message));
+    let row = store
+        .file(id)
+        .ok()
+        .filter(|r| r.project_id == project)
+        .ok_or_else(|| refused(Code::NotFound, "No such file in this project."))?;
+    if row.held == Some(HeldBack::ReadOnly) {
+        return Err(refused(
+            Code::NotAllowed,
+            "This file is from another project: read only here.",
+        ));
+    }
+    if row.sync == rules::project_file::FileSync::Conflict {
+        return Err(refused(
+            Code::WrongState,
+            "This file's two versions are being put in place. Try again in a moment.",
+        ));
+    }
+    let disk = folder.join(&row.path);
+    let long = platform::long_path(&disk);
+    let meta = match std::fs::symlink_metadata(&long) {
+        Ok(m) if m.is_file() => Some(m),
+        Ok(_) => return Err(bad(format!("{} isn't a plain file.", row.path))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    if row.disk_sha256.as_deref() != seen && row.on_disk {
+        return Err(refused(Code::Stale, STALE_DELETE));
+    }
+    if let Some(meta) = &meta {
+        // What the person saw must be what is there now: an edit the scan hasn't read yet
+        // stays, and is sent.
+        let same = match seen {
+            Some(sha) => sha256_hex(&std::fs::read(&long)?) == sha,
+            None => {
+                row.disk_size == Some(meta.len() as i64)
+                    && row.disk_mtime_ns == Some(super::scan::mtime_ns(meta))
+            }
+        };
+        if !same || !row.on_disk {
+            return Err(refused(Code::Stale, STALE_DELETE));
+        }
+        std::fs::remove_file(&long)?;
+        super::sync::remove_empty_parents(folder, &disk);
+    }
+    if !row.on_disk {
+        // Asked again after no answer, or gone already: nothing more to record.
+        return Ok(row);
+    }
+    Ok(store.record_change(
+        &DiskChange {
+            project: project.to_owned(),
+            path: row.path.clone(),
+            new_id: uuid::Uuid::new_v4().to_string(),
+            content: None,
+            seen: row.disk_sha256.clone(),
+            made_by: VersionSource::Folder,
+            session: None,
+        },
+        now,
+    )?)
+}

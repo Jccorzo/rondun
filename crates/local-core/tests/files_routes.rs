@@ -240,6 +240,18 @@ fn each_local_files_route_answers() {
     assert_eq!(status, 200, "{body}");
     answered.push("local_project_sync");
 
+    // Deleting files from the app removes them from the folder.
+    let (status, body) = s.ask(
+        "local_project_files_delete",
+        &[p],
+        Some(json!({"files": [{"file": file, "seen": local_core::files::blobs::sha256_hex(b"one")}]})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["results"][0]["id"], file.as_str());
+    assert!(body["results"][0]["error"].is_null(), "{body}");
+    assert!(!folder.join("notes.md").exists());
+    answered.push("local_project_files_delete");
+
     // The folder is in place: there is nothing to decide.
     let (status, body) = s.ask(
         "local_project_folder",
@@ -949,4 +961,110 @@ fn a_join_to_another_team_is_refused_and_a_refused_share_is_said() {
     assert!(body.get("refused").is_none(), "{body}");
     let (_, body) = s.ask("local_projects", &[], None);
     assert!(body["projects"][0].get("share_refused").is_none(), "{body}");
+}
+
+/// Several files deleted from the app at once (`local_project_files_delete`): each is removed
+/// from the folder and its delete recorded for the core to send; a file edited on disk since
+/// the person saw it stays, and says why; asking again deletes nothing twice.
+#[test]
+fn files_deleted_from_the_app_go_from_the_folder_and_an_edit_not_seen_stays() {
+    let s = Setup::new();
+    let p = s.project.as_str();
+    let folder = s
+        .local
+        .with(|st, _| local_core::files::folder_of(&s.folders, &st.project(p).unwrap()));
+    for (path, text) in [("plans/a.md", "a"), ("plans/b.md", "b")] {
+        s.local.with(|st, now| {
+            local_core::files::write_text(
+                st,
+                &s.folders,
+                p,
+                path,
+                text,
+                None,
+                rules::project_file::VersionSource::Folder,
+                None,
+                now,
+            )
+            .unwrap()
+        });
+    }
+    let (status, list) = s.ask("local_project_files", &[p], None);
+    assert_eq!(status, 200, "{list}");
+    let seen = |path: &str| {
+        list["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == path)
+            .map(|f| (f["id"].clone(), f["seen"].clone()))
+            .unwrap()
+    };
+    let (a, a_seen) = seen("plans/a.md");
+    let (b, b_seen) = seen("plans/b.md");
+    // b.md is edited in an editor after the list was read, before any scan.
+    std::fs::write(folder.join("plans/b.md"), "b, edited").unwrap();
+    let body = json!({"files": [{"file": a, "seen": a_seen}, {"file": b, "seen": b_seen}]});
+
+    let (status, answer) = s.ask("local_project_files_delete", &[p], Some(body.clone()));
+    assert_eq!(status, 200, "{answer}");
+    let results = answer["results"].as_array().unwrap();
+    assert_eq!(results[0]["id"], a);
+    assert_eq!(results[0]["file"]["path"], "plans/a.md");
+    assert!(results[0]["error"].is_null(), "{answer}");
+    assert_eq!(results[1]["id"], b);
+    assert!(results[1]["file"].is_null(), "{answer}");
+    assert_eq!(results[1]["error"]["error"]["code"], "stale");
+    assert_eq!(
+        results[1]["error"]["error"]["message"],
+        local_core::files::local::STALE_DELETE
+    );
+    assert!(!folder.join("plans/a.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(folder.join("plans/b.md")).unwrap(),
+        "b, edited",
+        "the edit nobody saw stays"
+    );
+    let row = s
+        .local
+        .with(|st, _| st.file_at(p, "plans/a.md").unwrap().unwrap());
+    assert!(!row.on_disk);
+    let versions = s.local.with(|st, _| st.versions(&row.id).unwrap());
+    assert_eq!(
+        versions[0].kind,
+        rules::project_file::VersionKind::Delete,
+        "recorded as a person's delete"
+    );
+
+    // Again, after no answer: a.md is gone already and answers the same; b.md still stays.
+    let (status, again) = s.ask("local_project_files_delete", &[p], Some(body));
+    assert_eq!(status, 200, "{again}");
+    assert!(again["results"][0]["error"].is_null(), "{again}");
+    assert_eq!(again["results"][1]["error"]["error"]["code"], "stale");
+    let versions_again = s.local.with(|st, _| st.versions(&row.id).unwrap());
+    assert_eq!(
+        versions_again.len(),
+        versions.len(),
+        "nothing recorded twice"
+    );
+
+    // The whole request is refused: an agent, a file named twice, no file.
+    let one = json!({"files": [{"file": b, "seen": b_seen}]});
+    let (status, refused) = s.ask_as(
+        Surface::Agent,
+        "local_project_files_delete",
+        &[p],
+        Some(one),
+    );
+    assert_eq!(status, 403, "{refused}");
+    let twice = json!({"files": [{"file": b, "seen": b_seen}, {"file": b, "seen": b_seen}]});
+    let (status, refused) = s.ask("local_project_files_delete", &[p], Some(twice));
+    assert_eq!(status, 400, "{refused}");
+    let (status, refused) = s.ask(
+        "local_project_files_delete",
+        &[p],
+        Some(json!({"files": []})),
+    );
+    assert_eq!(status, 400, "{refused}");
+    assert!(folder.join("plans/b.md").exists());
 }
