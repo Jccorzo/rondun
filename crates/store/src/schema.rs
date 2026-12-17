@@ -1837,11 +1837,11 @@ UPDATE teams SET cloud = '{"access":"trial","trial_ends":1800000000000}';"#,
                 .board("repo-team", rules::actions::Surface::Command, now)
                 .unwrap();
             assert!(!store.pending("repo-team", 10, now).unwrap().is_empty());
-            // A store from before version 17 has no card put aside; one from it keeps its own.
-            assert_eq!(store.asides(now).unwrap().len(), usize::from(at >= 17));
+            // A store from before version 18 has no card put aside; one from it keeps its own.
+            assert_eq!(store.asides(now).unwrap().len(), usize::from(at >= 18));
             assert_eq!(
                 store.new_repositories(now).unwrap(),
-                if at >= 20 {
+                if at >= 21 {
                     rules::settings::NewRepositories::Machine
                 } else {
                     rules::settings::NewRepositories::Cloud
@@ -1857,8 +1857,8 @@ UPDATE teams SET cloud = '{"access":"trial","trial_ends":1800000000000}';"#,
                     now,
                 )
                 .unwrap_or_else(|e| panic!("from {at}: {e}"));
-            // From version 18 a session keeps when its limit resets; before, none is known.
-            assert_eq!(s.limit_resets_at, (at >= 18).then_some(rules::Millis(9000)));
+            // From version 19 a session keeps when its limit resets; before, none is known.
+            assert_eq!(s.limit_resets_at, (at >= 19).then_some(rules::Millis(9000)));
             drop(store);
             std::fs::remove_dir_all(&dir).unwrap();
         }
