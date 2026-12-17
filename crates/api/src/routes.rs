@@ -175,6 +175,10 @@ routes! {
     "project_file_restore" Post "/v0/teams/{team}/projects/{project}/files/{file}/restore" "ProjectFileRestore" => "ProjectFileViewAnswer" Both,
     "project_file_resolve" Post "/v0/teams/{team}/projects/{project}/files/{file}/resolve" "ProjectFileResolve" => "ProjectFileViewAnswer" Both,
     "project_file_share" Post "/v0/teams/{team}/projects/{project}/files/{file}/share" "ProjectFileShare" => "ProjectFileViewAnswer" Both,
+    "project_file_purge" Post "/v0/teams/{team}/projects/{project}/files/{file}/purge" "ProjectFilePurge" => "ProjectFilePurgedAnswer" Both,
+    "project_file_purge_versions" Post "/v0/teams/{team}/projects/{project}/files/{file}/purge-versions" "ProjectFilePurgeVersions" => "ProjectFilePurgedAnswer" Both,
+    "project_files_delete" Post "/v0/teams/{team}/projects/{project}/delete-files" "ProjectFilesDelete" => "ProjectFilesDeletedAnswer" Both,
+    "project_empty_deleted" Post "/v0/teams/{team}/projects/{project}/empty-deleted" "ProjectEmptyDeleted" => "ProjectEmptiedAnswer" Browser,
     "local_projects"     Get  "/v0/local/projects" - => "LocalProjectsAnswer" Local,
     "local_project_files" Get "/v0/local/projects/{project}/files" - => "LocalProjectFilesAnswer" Local,
     "local_project_file_create" Post "/v0/local/projects/{project}/files/create" "LocalFileCreate" => "LocalFileViewAnswer" Local,
@@ -246,6 +250,10 @@ pub const PROJECT_ROUTES: &[&str] = &[
     "project_file_restore",
     "project_file_resolve",
     "project_file_share",
+    "project_file_purge",
+    "project_file_purge_versions",
+    "project_files_delete",
+    "project_empty_deleted",
 ];
 
 /// The route of a name.
