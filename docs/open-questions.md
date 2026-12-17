@@ -1631,7 +1631,8 @@ ID2. **Fixed (contract, local-core, desktop): the link to a repository on the we
     `WHERE rules::sql::invitation_listed()`); accepted, revoked and ran-out ones stay in the
     database and are listed to nobody, and a client drops a row once its `expires_at` passes.
     A 409 still carries the invitation as it is now. Invitations live 48 hours
-    (`INVITATION_LIFETIME`), counted from when they are made: "Send again" does not extend
-    them, and a ran-out one is never sent again (it is replaced by a new invitation). Open
+    (`INVITATION_LIFETIME`), counted from when they are made or last sent again: "Send again"
+    restarts the 48 hours (`people::invitation_expires_at`, in the resend's guarded `UPDATE`),
+    and a ran-out one is never sent again (it is replaced by a new invitation). Open
     rows say when they run out (`people::invitation_runs_out_line`, UTC). Still to do: the
     server's list query, create and email; the web and desktop People screens.

@@ -48,11 +48,19 @@ closed_list! {
     }
 }
 
-/// How long an invitation can be accepted, from when it is made: `expires_at` is
-/// `now() + INVITATION_LIFETIME` at the insert, and nothing moves it after ("Send again" keeps
-/// it, [`InvitationMove::Resend`]). An invitation stored while the lifetime was 7 days keeps
-/// the `expires_at` it was stored with.
+/// How long an invitation can be accepted, from when it is made or last sent again:
+/// `expires_at` is [`invitation_expires_at`] of the insert's `now()`, and "Send again" sets it
+/// again in its own guarded `UPDATE` ([`InvitationMove::Resend`]), so the invitee gets a fresh
+/// 48 hours with the new link. An invitation stored while the lifetime was 7 days keeps the
+/// `expires_at` it was stored with until it is sent again.
 pub const INVITATION_LIFETIME: Millis = Millis::hours(48);
+
+/// When an invitation made, or sent again, at `now` runs out: `now + INVITATION_LIFETIME`. The
+/// one definition for the insert and for "Send again" (`expires_at = now() + interval '48
+/// hours'`, with the database's `now()`).
+pub fn invitation_expires_at(now: Millis) -> Millis {
+    now + INVITATION_LIFETIME
+}
 
 /// An invitation's status at `now`.
 pub fn invitation_status(
@@ -272,12 +280,14 @@ pub enum InvitationMove<'a> {
         accepter: Option<&'a str>,
     },
     /// An admin sends an invitation by email again: a new secret (the old link stops working),
-    /// one more email. Its time is not extended: `expires_at` stays [`INVITATION_LIFETIME`]
-    /// after it was made, and a ran-out invitation is never sent again (`expired`).
+    /// one more email, and a fresh [`INVITATION_LIFETIME`] from now
+    /// ([`invitation_expires_at`]), set in the same guarded write. A ran-out invitation is
+    /// never sent again (`expired`): it is replaced by a new invitation.
     ///
     /// ```sql
     /// UPDATE rondun.invitations
-    ///    SET secret_sha256 = $new, sent_count = sent_count + 1, last_sent_at = now()
+    ///    SET secret_sha256 = $new, sent_count = sent_count + 1, last_sent_at = now(),
+    ///        expires_at = now() + interval '48 hours'
     ///  WHERE id = $1 AND state = 'open' AND expires_at > now() AND email_folded IS NOT NULL
     ///    AND sent_count = $seen AND sent_count < 6
     ///    AND last_sent_at <= now() - interval '10 minutes'
@@ -1328,13 +1338,20 @@ mod tests {
         );
     }
 
-    /// An invitation lives 48 hours from when it is made, and "Send again" does not move it: a
-    /// resend of one with a minute left is allowed, and one a second past its time is refused.
+    /// An invitation lives 48 hours from when it is made: a resend of one with a minute left is
+    /// allowed, and one a second past its time is refused. "Send again" restarts the 48 hours.
     #[test]
-    fn an_invitation_lives_48_hours_and_a_resend_keeps_its_time() {
+    fn an_invitation_lives_48_hours_and_a_resend_restarts_them() {
         assert_eq!(INVITATION_LIFETIME, Millis::hours(48));
         let made = NOW;
-        let expires_at = made + INVITATION_LIFETIME;
+        let expires_at = invitation_expires_at(made);
+        assert_eq!(expires_at, made + Millis::hours(48));
+        // Sent again with a minute left: 48 hours from the resend, not from when it was made.
+        let resent = expires_at - Millis::MINUTE;
+        assert_eq!(
+            invitation_expires_at(resent),
+            made + Millis::hours(96) - Millis::MINUTE
+        );
         let resend = |now: Millis| {
             invitation_step(
                 InvitationState::Open,

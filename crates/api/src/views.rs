@@ -368,8 +368,9 @@ pub struct InvitationView {
     pub id: InvitationId,
     pub role: OpenWord<Role>,
     pub status: OpenWord<InvitationStatus>,
-    /// When it runs out: `rules::people::INVITATION_LIFETIME` (48 hours) after it was made;
-    /// "Send again" keeps it, and an invitation stored with the old 7 days keeps its own.
+    /// When it runs out: `rules::people::INVITATION_LIFETIME` (48 hours) after it was made or
+    /// last sent again (`rules::people::invitation_expires_at`; "Send again" restarts the 48
+    /// hours); an invitation stored with the old 7 days keeps its own until it is sent again.
     /// Screens show `rules::people::invitation_runs_out_line` from it and their own now ("Runs
     /// out in 5 hours", the templates `runs_out_*`), and drop a listed invitation once it is
     /// not after now (`rules::people::invitation_listed`).

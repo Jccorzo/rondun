@@ -23,7 +23,7 @@
 //! - every change to an invitation wakes the team's live feeds (`super::me_feed`);
 //! - `members` lists only open invitations with time left (`rules::people::invitation_listed`);
 //!   an invitation runs out `rules::people::INVITATION_LIFETIME` (48 hours) after it is made,
-//!   and "Send again" keeps that time.
+//!   and "Send again" restarts the 48 hours (`rules::people::invitation_expires_at`).
 //!
 //! The server's email is [`FakeServer::set_email`]; each email is `sent` at once unless
 //! [`FakeServer::set_mail`] says otherwise.
@@ -490,7 +490,7 @@ fn create(
             team: team.clone(),
             role,
             state: InvitationState::Open,
-            expires_at: now + rules::people::INVITATION_LIFETIME,
+            expires_at: rules::people::invitation_expires_at(now),
             email,
             sent_count: i32::from(by_email),
             last_sent_at: by_email.then_some(now),
@@ -552,6 +552,7 @@ fn resend(
                 i.state = state;
                 i.sent_count += 1;
                 i.last_sent_at = Some(now);
+                i.expires_at = rules::people::invitation_expires_at(now);
                 i.mail = mail;
                 i.secret = new_id().replace('-', "");
                 i.invited_by = caller.user.clone();
