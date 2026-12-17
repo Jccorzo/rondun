@@ -1484,16 +1484,15 @@ CW11. **Decided (client): `rondun move <team>` takes this repository and its pro
     repositories; `rondun join <team> --all` every repository on this machine that is at home
     here or in the person's own workspace.** Repositories of real teams are left out of the
     list. Any refusal makes the exit the refusal's; the others go on.
-CW12. **Open: desktop words the contract does not have.** The desktop screens for moving
-    repositories take every state word from `rules`, but `rules` has no words for the frame
-    around them, so the app uses its own until the owner decides: "Move to a team" (the button
-    on Projects and Settings, Repositories, and the title of the one list), "Move to <team>"
-    (the list's button), "Teammates see" (before `MoveHistory`'s two labels), "Cancel" and
-    "Done" (the list's footer) and "New repositories" (the heading before `NewRepositories`'
-    two labels, at first run and in Settings, General). If these belong in `rules` (for example
-    `rules::moves::MOVE_TO_A_TEAM`, `rules::moves::move_button(team)`,
-    `rules::moves::HISTORY_QUESTION`, `rules::settings::NEW_REPOSITORIES_HEADING`), the app
-    takes them from there.
+CW12. **Built (contract and desktop): the words around moving repositories.** `rules` has
+    them now and the app takes them from there: `rules::moves::MOVE_TO_A_TEAM` ("Move to a
+    team", the button on Projects and Settings, Repositories, and the title of the one list),
+    `rules::moves::move_to_label(team)` ("Move to <team>", the list's button),
+    `rules::moves::HISTORY_QUESTION` ("Teammates see", before `MoveHistory`'s two labels) and
+    `rules::settings::NEW_REPOSITORIES_HEADING` ("New repositories", before `NewRepositories`'
+    two labels). The four are in `contract/schema.json` (`templates`) for the web. "Cancel" and
+    "Done" stay the app's own: `rules` has no generic button words, and the app uses "Cancel"
+    on many other screens too.
 CW13. **Built (desktop): a team whose cloud ended, and the first run's workspace.** The app
     says so on the team's repositories (`may_use_cloud`); in the one list and on "Work on it in
     <team>" that team can't be chosen, and the "Share with <team>" buttons of Settings,

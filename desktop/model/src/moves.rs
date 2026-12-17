@@ -15,7 +15,7 @@ use hot_ui::HotValue;
 use rules::ClosedList;
 use rules::Millis;
 use rules::attention::{TeamCopyAnswer, team_copy_question, work_in_team_label};
-use rules::moves::{JoinAllOutcome, MoveHistory, moving_line};
+use rules::moves::{JoinAllOutcome, MOVE_TO_A_TEAM, MoveHistory, move_to_label, moving_line};
 use rules::people::{may_use_cloud, trial_line};
 use rules::repository::Home;
 use rules::settings::NewRepositories;
@@ -718,7 +718,7 @@ impl AppModel {
             history,
             button: selected
                 .as_ref()
-                .map_or_else(String::new, |t| moving_button(&self.team_name(t))),
+                .map_or_else(String::new, |t| move_to_label(&self.team_name(t))),
             can_send: self.connection.may_write()
                 && team_ok
                 && ticked > 0
@@ -741,12 +741,4 @@ impl AppModel {
         self.read_repositories(out, now);
         self.read_projects(out, now);
     }
-}
-
-/// The button that opens the one list.
-pub const MOVE_TO_A_TEAM: &str = "Move to a team";
-
-/// The one list's button: "Move to Acme".
-fn moving_button(team: &str) -> String {
-    format!("Move to {team}")
 }

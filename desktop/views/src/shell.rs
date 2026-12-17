@@ -1599,7 +1599,7 @@ fn move_list_modal(m: &MoveListProps, pal: &Palette, on_action: &UiCallback<Acti
                 .id("move-list")
                 .test_support()
                 .role(Role::Dialog)
-                .aria_label(desktop_model::moves::MOVE_TO_A_TEAM)
+                .aria_label(rules::moves::MOVE_TO_A_TEAM)
                 .w(px(520.))
                 .rounded(brand::RADIUS_OVERLAY)
                 .bg(brand::floating_bg(pal.dark))
@@ -1616,7 +1616,7 @@ fn move_list_modal(m: &MoveListProps, pal: &Palette, on_action: &UiCallback<Acti
                         .justify_between()
                         .border_b_1()
                         .border_color(c(pal.line))
-                        .child(parts::title(desktop_model::moves::MOVE_TO_A_TEAM, pal))
+                        .child(parts::title(rules::moves::MOVE_TO_A_TEAM, pal))
                         .child(
                             div()
                                 .id("close-move-list")
@@ -1686,7 +1686,7 @@ fn move_list_modal(m: &MoveListProps, pal: &Palette, on_action: &UiCallback<Acti
                                 h_flex()
                                     .gap_3()
                                     .items_center()
-                                    .child(parts::quiet("Teammates see", pal))
+                                    .child(parts::quiet(rules::moves::HISTORY_QUESTION, pal))
                                     .child(choices(
                                         "move-history",
                                         h,

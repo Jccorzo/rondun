@@ -15,17 +15,15 @@ use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
 };
+use rules::settings::NEW_REPOSITORIES_HEADING;
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::{UiCallback, UiSlots};
 use crate::widgets::{ProjectBadge, ProviderIcon, UiIcon};
 use crate::{account, parts};
 
-/// The heading of where new repositories go. The two places are the words of
-/// `rules::settings::NewRepositories`.
-pub(crate) const NEW_REPOSITORIES: &str = "New repositories";
-
-/// Where new repositories go: the two places, and why the last change didn't happen.
+/// Where new repositories go: the two places (the words of `rules::settings::NewRepositories`,
+/// under `NEW_REPOSITORIES_HEADING`), and why the last change didn't happen.
 pub(crate) fn new_repositories(
     id: &str,
     n: &NewRepositoriesProps,
@@ -36,7 +34,7 @@ pub(crate) fn new_repositories(
         .id(SharedString::from(id.to_owned()))
         .test_support()
         .role(Role::RadioGroup)
-        .aria_label(NEW_REPOSITORIES)
+        .aria_label(NEW_REPOSITORIES_HEADING)
         .gap_2()
         .child(crate::shell::choices(
             id,
@@ -209,7 +207,7 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
         ))
         .when_some(props.new_repositories.clone(), |el, n| {
             el.child(section_card(
-                NEW_REPOSITORIES,
+                NEW_REPOSITORIES_HEADING,
                 pal,
                 new_repositories("settings-new-repositories", &n, pal, on_action),
             ))

@@ -394,7 +394,7 @@ fn the_one_list_has_every_repository_that_can_move_all_ticked() {
     let mut m = with_three();
     assert_eq!(
         m.move_button().as_deref(),
-        Some(crate::moves::MOVE_TO_A_TEAM)
+        Some(rules::moves::MOVE_TO_A_TEAM)
     );
     assert!(m.move_list_props(m.now).is_none());
     m.update(Msg::OpenMoveList);
