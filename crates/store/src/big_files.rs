@@ -256,6 +256,23 @@ impl Store {
         self.write(Millis::ZERO, |tx| rearm_quota_refused(tx, project, true))
     }
 
+    /// The previews of a file's version `version` moved on the server (this machine sent them,
+    /// or said they couldn't be made): kept while it is still the newest.
+    pub fn set_head_preview(
+        &mut self,
+        id: &str,
+        version: i64,
+        state: rules::project_media::PreviewState,
+    ) -> Result<()> {
+        self.write(Millis::ZERO, |tx| {
+            tx.execute(
+                "UPDATE project_files SET head_preview = ?3 WHERE id = ?1 AND head_version = ?2",
+                params![id, version, state.as_str()],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Get: a file not here is fetched (`not_here → coming`). Asking again is fine.
     pub fn get_asked(&mut self, id: &str) -> Result<FileRow> {
         self.write(Millis::ZERO, |tx| {
@@ -493,7 +510,7 @@ mod tests {
     use crate::test_support::{T0, repo, store};
     use crate::{DiskChange, HeadSeen};
     use api::project_media::{FileFacts, StoredView};
-    use rules::project_file::{FileSync, MAX_FILE_BYTES};
+    use rules::project_file::{FileSync, MAX_FILE_BYTES, SyncMove};
     use rules::project_media::{FileKind, PreviewState};
     use rules::project_presence::{FETCH_UP_TO_DEFAULT, UNSENT_NOT_FREED};
 
@@ -670,6 +687,112 @@ mod tests {
         // The upload is given up (the file changed again): the write goes, the file waits.
         let row = s.drop_write("w-1").unwrap().unwrap();
         assert_eq!((row.write_id, row.sync), (None, FileSync::Pending));
+    }
+
+    #[test]
+    fn a_big_conflict_moves_the_file_to_its_copy_and_leaves_the_teams_newest_away() {
+        use api::error::{Current, ErrorBody};
+        use api::project::ProjectFileNow;
+        let mut s = store();
+        let p = team_project(&mut s);
+        s.record_head(&p, &big_view("f", "v.mp4", 1, 2 * MIB, "aa"), false)
+            .unwrap();
+        s.arrived("f", 1, &stat("aa", 2 * MIB), None, T0).unwrap();
+        let edit = |s: &mut Store, sha: &str, seen: &str| {
+            s.record_change(
+                &DiskChange {
+                    project: p.clone(),
+                    path: "v.mp4".into(),
+                    new_id: "unused".into(),
+                    content: Some(stat(sha, 3 * MIB)),
+                    seen: Some(seen.into()),
+                    made_by: VersionSource::Folder,
+                    session: None,
+                },
+                T0,
+            )
+            .unwrap();
+        };
+        edit(&mut s, "a2", "aa");
+        s.claim_write("f", "w-1").unwrap().unwrap();
+        let head = big_view("f", "v.mp4", 2, 100 * MIB, "bb");
+        let copy = big_view("f-copy", "v (conflict).mp4", 1, 3 * MIB, "a2");
+        let body = ErrorBody::from_refusal(
+            &Refusal::new(Code::Stale),
+            Some(Current::ProjectFile(Box::new(ProjectFileNow {
+                file: head.clone(),
+                conflict_copy: Some(copy.clone()),
+            }))),
+        );
+        s.settle_write(
+            "w-1",
+            SyncMove::Stale,
+            &crate::WriteAnswer::Refused(body.clone()),
+        )
+        .unwrap();
+        let big = crate::BigPlaced {
+            copy_moved_ns: Some(9),
+            original_away: true,
+        };
+        let r = s.big_conflict_placed("f", &copy, true, big).unwrap();
+        // The original is the team's newest, in the bucket and not on disk: nothing to send,
+        // never read as a delete.
+        assert_eq!((r.sync, r.on_disk), (FileSync::Synced, false));
+        assert_eq!((r.base_version, r.presence), (2, Some(Presence::NotHere)));
+        assert_eq!(r.write_id, None);
+        // The copy is the file moved to its path.
+        let c = s.file("f-copy").unwrap();
+        assert_eq!((c.on_disk, c.disk_sha256.as_deref()), (true, Some("a2")));
+        assert_eq!(
+            (c.disk_mtime_ns, c.presence),
+            (Some(9), Some(Presence::Here))
+        );
+        assert_eq!(c.sync, FileSync::Synced);
+    }
+
+    #[test]
+    fn a_big_conflicts_copy_of_a_file_edited_again_is_not_here() {
+        use api::error::{Current, ErrorBody};
+        use api::project::ProjectFileNow;
+        let mut s = store();
+        let p = team_project(&mut s);
+        s.record_head(&p, &big_view("f", "v.mp4", 1, 2 * MIB, "aa"), false)
+            .unwrap();
+        s.arrived("f", 1, &stat("aa", 2 * MIB), None, T0).unwrap();
+        s.record_change(
+            &DiskChange {
+                project: p.clone(),
+                path: "v.mp4".into(),
+                new_id: "unused".into(),
+                content: Some(stat("a2", 3 * MIB)),
+                seen: Some("aa".into()),
+                made_by: VersionSource::Folder,
+                session: None,
+            },
+            T0,
+        )
+        .unwrap();
+        s.claim_write("f", "w-1").unwrap().unwrap();
+        let copy = big_view("f-copy", "v (conflict).mp4", 1, 3 * MIB, "a2");
+        let body = ErrorBody::from_refusal(
+            &Refusal::new(Code::Stale),
+            Some(Current::ProjectFile(Box::new(ProjectFileNow {
+                file: big_view("f", "v.mp4", 2, 100 * MIB, "bb"),
+                conflict_copy: Some(copy.clone()),
+            }))),
+        );
+        s.settle_write("w-1", SyncMove::Stale, &crate::WriteAnswer::Refused(body))
+            .unwrap();
+        let big = crate::BigPlaced {
+            copy_moved_ns: None,
+            original_away: false,
+        };
+        let r = s.big_conflict_placed("f", &copy, false, big).unwrap();
+        // The person's newest edit stays, to be sent on the team's newest.
+        assert!(r.on_disk);
+        let c = s.file("f-copy").unwrap();
+        assert_eq!((c.on_disk, c.presence), (false, Some(Presence::NotHere)));
+        assert_eq!((c.sync, c.base_version), (FileSync::Synced, 1));
     }
 
     #[test]

@@ -54,7 +54,7 @@ pub use machine::MachineCheck;
 pub use moves::MoveRow;
 pub use outbox::{OutboxKind, OutboxRow};
 pub use project_files::{
-    DiskChange, DiskStat, FileRow, HeadSeen, PendingWrite, VersionRow, WriteAnswer,
+    BigPlaced, DiskChange, DiskStat, FileRow, HeadSeen, PendingWrite, VersionRow, WriteAnswer,
 };
 pub use projects::{ProjectRow, ShortcutRow};
 pub use repositories::{RepositoryRow, RepositorySpec};

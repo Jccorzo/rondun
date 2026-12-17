@@ -1118,11 +1118,23 @@ fn pulled(
     get(tx, id)
 }
 
+/// How the core placed a conflict of a big file, whose bytes are not in the blob folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BigPlaced {
+    /// The file was moved to the copy's path by a rename, so the copy is here: its time.
+    /// `None`: the file was edited again before; the copy is only in the bucket (not here).
+    pub copy_moved_ns: Option<i64>,
+    /// The team's newest of the original is in the bucket, and not put in the folder now: the
+    /// original is not on disk, `coming` or `not_here` as a new big version is.
+    pub original_away: bool,
+}
+
 fn conflict_placed(
     tx: &Transaction<'_>,
     id: &str,
     copy: &ProjectFileView,
     disk_is_what_was_sent: bool,
+    big: Option<BigPlaced>,
 ) -> Result<FileRow> {
     let r = get(tx, id)?;
     if r.sync != FileSync::Conflict {
@@ -1144,11 +1156,15 @@ fn conflict_placed(
     if find(tx, copy.id.as_str())?.is_none() {
         let size = copy.size.unwrap_or_default();
         let executable = r.write_executable.unwrap_or(false);
+        // A big file's copy is here only when the file itself was moved to its path.
+        let here = big.is_none_or(|b| b.copy_moved_ns.is_some());
         tx.execute(
             "INSERT INTO project_files (id, project_id, path, path_key, personal, disk, disk_sha256,
-               disk_size, executable, base_version, base_sha256, head_version, head_sha256, sync,
-               conflict_of, changed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'present', ?6, ?7, ?8, 1, ?6, 1, ?6, 'synced', ?9, ?10)",
+               disk_size, disk_mtime_ns, executable, base_version, base_sha256, head_version,
+               head_sha256, sync, conflict_of, changed_at, presence)
+             VALUES (?1, ?2, ?3, ?4, ?5, CASE WHEN ?11 THEN 'present' ELSE 'gone' END,
+               CASE WHEN ?11 THEN ?6 END, CASE WHEN ?11 THEN ?7 END, ?12, ?8, 1, ?6, 1, ?6,
+               'synced', ?9, ?10, CASE WHEN ?11 THEN NULL ELSE 'not_here' END)",
             params![
                 copy.id.as_str(),
                 r.project_id,
@@ -1159,7 +1175,9 @@ fn conflict_placed(
                 size,
                 i64::from(executable),
                 r.id,
-                copy.changed_at.0
+                copy.changed_at.0,
+                here,
+                big.and_then(|b| b.copy_moved_ns),
             ],
         )?;
         add_version(
@@ -1180,6 +1198,34 @@ fn conflict_placed(
     // 2. or 3. The original.
     let (head, deleted, head_sha) = head_of(&now.file);
     let unchanged = r.on_disk && r.disk_sha256.as_deref() == Some(sent.as_str());
+    if disk_is_what_was_sent && big.is_some_and(|b| b.original_away) {
+        if !unchanged {
+            return Err(stale("The file was edited again: it keeps its bytes."));
+        }
+        // The file went to the copy's path; the team's newest comes as any big version does.
+        let away = rules::project_presence::first_presence(
+            now.file.size.unwrap_or(0).max(0) as u64,
+            crate::big_files::settings(tx)?.fetch_up_to,
+            false,
+        );
+        move_sync(
+            tx,
+            &r,
+            SyncMove::Resolved {
+                disk_is_what_was_sent: true,
+            },
+            "answer = NULL, write_id = NULL, write_sha256 = NULL, write_base = NULL,
+             write_executable = NULL, write_size = NULL, base_version = ?2, base_sha256 = ?3,
+             base_deleted = 0, head_deleted = CASE WHEN ?2 >= head_version THEN 0 ELSE head_deleted END,
+             head_sha256 = CASE WHEN ?2 >= head_version THEN ?3 ELSE head_sha256 END,
+             head_version = max(head_version, ?2), disk = 'gone', disk_sha256 = NULL,
+             disk_size = NULL, disk_mtime_ns = NULL, presence = ?4",
+            "AND disk_sha256 IS ?5",
+            &[&head, &head_sha, &away.as_str(), &sent],
+        )?;
+        crate::big_files::note_stored(tx, id, &now.file)?;
+        return get(tx, id);
+    }
     if disk_is_what_was_sent {
         if !unchanged {
             return Err(stale("The file was edited again: it keeps its bytes."));
@@ -1531,7 +1577,22 @@ impl Store {
         disk_is_what_was_sent: bool,
     ) -> Result<FileRow> {
         self.write(Millis::ZERO, |tx| {
-            conflict_placed(tx, id, copy, disk_is_what_was_sent)
+            conflict_placed(tx, id, copy, disk_is_what_was_sent, None)
+        })
+    }
+
+    /// [`Store::conflict_placed`] for a big file: its copy is the file moved to the copy's path
+    /// (or, when the file was edited again, only in the bucket), and the original is the team's
+    /// newest put in place, or not on disk when that is in the bucket (`BigPlaced`).
+    pub fn big_conflict_placed(
+        &mut self,
+        id: &str,
+        copy: &ProjectFileView,
+        disk_is_what_was_sent: bool,
+        big: BigPlaced,
+    ) -> Result<FileRow> {
+        self.write(Millis::ZERO, |tx| {
+            conflict_placed(tx, id, copy, disk_is_what_was_sent, Some(big))
         })
     }
 
