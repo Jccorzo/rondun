@@ -2,6 +2,7 @@
 //! every MCP tool, and the JSON Schema of every type they name. `cargo xtask gen` writes it to
 //! `contract/schema.json`; the private repository generates the web app's TypeScript from it.
 
+use crate::account::*;
 use crate::connector::*;
 use crate::error::ErrorBody;
 use crate::feed::{FeedAnswer, FeedEvent};
@@ -215,6 +216,21 @@ pub fn document() -> Value {
         CloudEventsRequest,
         CloudEventsAnswer,
         RemoteProjectAttachInput,
+        AuthMethods,
+        EmailCodeStart,
+        EmailCodeStarted,
+        EmailCodeVerify,
+        EmailLinkVerify,
+        EmailRegister,
+        EmailVerified,
+        One<AccountMethods>,
+        AccountEmailRemove,
+        AccountGithubRemove,
+        One<SignInApproval>,
+        SignInDecide,
+        InvitationResend,
+        InvitationPreviewRequest,
+        One<InvitationPreview>,
     );
     let definitions = generator.take_definitions(true);
     let mut lists = rules::every_list();

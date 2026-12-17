@@ -103,6 +103,74 @@
         }
       ]
     },
+    "AccountEmailRemove": {
+      "description": "`POST /v0/me/account/email/remove`: the address the person saw. Another address now is\n`stale` with the methods as they are; the last method is `last_method`.",
+      "properties": {
+        "email": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "email"
+      ],
+      "type": "object"
+    },
+    "AccountGithubRemove": {
+      "description": "`POST /v0/me/account/github/remove`: the login the person saw, as for the address.",
+      "properties": {
+        "login": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "login"
+      ],
+      "type": "object"
+    },
+    "AccountMethodsAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "description": "`add_email`, `remove_email`, `connect_github`, `remove_github`\n(`rules::actions::account_actions`).",
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "email": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmailMethod"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "github": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GithubMethod"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "person": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "person",
+        "actions"
+      ],
+      "type": "object"
+    },
     "Action": {
       "enum": [
         "claim",
@@ -310,6 +378,35 @@
       },
       "required": [
         "answer"
+      ],
+      "type": "object"
+    },
+    "AuthMethods": {
+      "description": "`GET /v0/auth/methods`, signed out: which buttons the sign-in page shows.",
+      "properties": {
+        "email": {
+          "$ref": "#/$defs/EmailServiceOrUnknown",
+          "description": "Whether \"Continue with email\" works now. `off` and `paused` show `email_note`."
+        },
+        "email_note": {
+          "description": "Why email sign-in is off or paused (`rules::email::email_available`); `None` while on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "github": {
+          "description": "Whether \"Continue with GitHub\" is offered (`GET /v0/auth/github`).",
+          "type": "boolean"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "email",
+        "github"
       ],
       "type": "object"
     },
@@ -2403,6 +2500,20 @@
             "about"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/InvitationView",
+          "description": "For an invitation by email refused as `wrong_state` because the address has an open\ninvitation already: that invitation, to send again or revoke. Only `invitation_create`\nanswers it, which clients before it never call.",
+          "properties": {
+            "about": {
+              "const": "invitation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "about"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2469,6 +2580,218 @@
         }
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "EmailCodeId": {
+      "description": "An email code's id (a UUID, made by the server): the link's `<id>` in\n`/sign-in/email#<id>.<secret>`.",
+      "type": "string"
+    },
+    "EmailCodePurpose": {
+      "enum": [
+        "sign_in",
+        "add_email"
+      ],
+      "type": "string",
+      "x-labels": {
+        "add_email": "Add an email address",
+        "sign_in": "Sign in"
+      }
+    },
+    "EmailCodeStart": {
+      "description": "`POST /v0/auth/email/start`: send a six-digit code and a link to an address.\n\nThe answer sets the browser-binding cookie (`rules::email::BINDING_COOKIE`, 15 minutes):\nthe code and the link work only in this browser. Starting again for the same address\nreplaces the code, no sooner than `resend_after`. The answer is the same whether the address\nhas an account or not.\n\nFor `add_email` the person is signed in, and the address is added to their account when the\ncode is right. Refused `email_off` while email is off or paused, `bad_input` for an address\n`rules::email::fold` refuses, `rate_limited` past a limit of `rules::email::CODE_START_LIMITS`.",
+      "properties": {
+        "email": {
+          "description": "As typed; the server folds it.",
+          "type": "string"
+        },
+        "next": {
+          "description": "Where to go once signed in: a path on the web app (`rules::email::next_ok`), such as\n`/invitations/<id>` or `/device?code=ABCD-EFGH`. Anything else is dropped for `/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purpose": {
+          "$ref": "#/$defs/EmailCodePurpose"
+        }
+      },
+      "required": [
+        "email",
+        "purpose"
+      ],
+      "type": "object"
+    },
+    "EmailCodeStarted": {
+      "description": "The answer to [`EmailCodeStart`]: the page asks for the code.",
+      "properties": {
+        "expires_at": {
+          "$ref": "#/$defs/Time",
+          "description": "When the code and the link stop working."
+        },
+        "resend_after": {
+          "$ref": "#/$defs/Time",
+          "description": "When \"Send a new code\" works."
+        },
+        "sent_to": {
+          "description": "The address as typed, for \"We sent a code to {email}\".",
+          "type": "string"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "sent_to",
+        "expires_at",
+        "resend_after"
+      ],
+      "type": "object"
+    },
+    "EmailCodeVerify": {
+      "description": "`POST /v0/auth/email/verify`: the code typed on the page. The code is found by the\nbrowser-binding cookie, never by the address.\n\nA wrong code answers `bad_input` with the tries left, the fifth `wrong_state`; a code of\nanother browser `not_allowed`; no live code in this browser `not_found`\n(`rules::email::email_code_step`).",
+      "properties": {
+        "code": {
+          "description": "As typed; the server keeps only its digits (`rules::email::normalize_code`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "EmailLinkVerify": {
+      "description": "`POST /v0/auth/email/link`: the page the email's button opens\n(`/sign-in/email#<id>.<secret>`) sends what follows `#`, so a mail scanner that opens the\nlink signs nobody in. It needs the same browser-binding cookie as the code.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EmailCodeId"
+        },
+        "secret": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "secret"
+      ],
+      "type": "object"
+    },
+    "EmailMethod": {
+      "description": "A verified address.",
+      "properties": {
+        "email": {
+          "description": "As the person typed it.",
+          "type": "string"
+        },
+        "verified_at": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "email",
+        "verified_at"
+      ],
+      "type": "object"
+    },
+    "EmailOutcome": {
+      "enum": [
+        "signed_in",
+        "needs_name",
+        "email_added"
+      ],
+      "type": "string",
+      "x-labels": {
+        "email_added": "Email added",
+        "needs_name": "Choose a name",
+        "signed_in": "Signed in"
+      }
+    },
+    "EmailOutcomeOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EmailOutcome"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "EmailRegister": {
+      "description": "`POST /v0/auth/email/register`: the name of a new account, after a right code for an\naddress without one (`needs_name`). Makes the account and its personal workspace, and signs\nin. A name `rules::people::person_name` refuses is `bad_input`.",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "EmailService": {
+      "enum": [
+        "on",
+        "off",
+        "paused"
+      ],
+      "type": "string",
+      "x-labels": {
+        "off": "Off",
+        "on": "On",
+        "paused": "Paused for today"
+      }
+    },
+    "EmailServiceOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EmailService"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
+    "EmailVerified": {
+      "description": "The answer to a right code, a link, or a registration.",
+      "properties": {
+        "name_suggestion": {
+          "description": "For `needs_name`: the name field's first value (`rules::email::name_from_address`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "next": {
+          "description": "Where to go now: the start's `next`, or `/`.",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/EmailOutcomeOrUnknown",
+          "description": "`signed_in` (the session cookie is set), `needs_name` (ask the name, then\n[`EmailRegister`]), or `email_added` (to the signed-in account)."
+        },
+        "person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who is signed in, for `signed_in` and `email_added`."
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "required": [
+        "server_time",
+        "outcome",
+        "next"
+      ],
+      "type": "object"
     },
     "ErrorBody": {
       "description": "`{\"error\": {\"code\": …, \"message\": …}, \"current\": {…}}`.",
@@ -3784,6 +4107,18 @@
       ],
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
+    "GithubMethod": {
+      "description": "A connected GitHub account.",
+      "properties": {
+        "login": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "login"
+      ],
+      "type": "object"
+    },
     "HandoffId": {
       "description": "A handoff's id (a UUID).",
       "type": "string"
@@ -4262,8 +4597,15 @@
       "type": "object"
     },
     "InvitationCreate": {
-      "description": "`POST /v0/teams/{team}/invitations`, in the browser.",
+      "description": "`POST /v0/teams/{team}/invitations`, in the browser or the desktop app. With `email`, the\nserver sends the invitation to that address and only that address accepts it\n(`invite_by_email`); without, it is a link that anyone who holds it accepts (`invite`).\n\nAn address in the team already, or with an open invitation, is refused `wrong_state`\n(`rules::people::may_invite_address`; the second with `Current::Invitation`); an address\n`rules::email::fold` refuses is `bad_input`; email off is `email_off`; the team's 50 a day\nare `rate_limited`.",
       "properties": {
+        "email": {
+          "description": "The address to invite, as typed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "$ref": "#/$defs/InvitationId"
         },
@@ -4280,6 +4622,97 @@
     "InvitationId": {
       "description": "An invitation's id (a UUID).",
       "type": "string"
+    },
+    "InvitationPreviewAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "description": "`accept_invitation` for this reader (`rules::actions::accept_actions`).",
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "email": {
+          "description": "For an invitation by email: its address, as the inviter typed it. Only that address\naccepts it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/InvitationId"
+        },
+        "invited_by": {
+          "$ref": "#/$defs/PersonRef"
+        },
+        "reader": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The reader, when signed in."
+        },
+        "role": {
+          "$ref": "#/$defs/RoleOrUnknown"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "status": {
+          "$ref": "#/$defs/InvitationStatusOrUnknown"
+        },
+        "team": {
+          "$ref": "#/$defs/TeamId"
+        },
+        "team_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "server_time",
+        "id",
+        "team",
+        "team_name",
+        "role",
+        "invited_by",
+        "status",
+        "expires_at",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "InvitationPreviewRequest": {
+      "description": "`POST /v0/invitations/{invitation}/preview`: the invitation page asks what the link is,\nsigned in or not. The secret is the link's; a wrong or replaced one is `not_found` with\n`rules::people::INVITATION_LINK_DEAD`.",
+      "properties": {
+        "secret": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "secret"
+      ],
+      "type": "object"
+    },
+    "InvitationResend": {
+      "description": "`POST /v0/invitations/{invitation}/resend`, in the browser or the desktop app: a new email\nwith a new link; the old link stops working. `sent_count` is the count the admin saw: when\nit moved, a retry of a send that went through gets the invitation as it is, anything else\n`stale` (`rules::people::InvitationMove::Resend`).",
+      "properties": {
+        "sent_count": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sent_count"
+      ],
+      "type": "object"
     },
     "InvitationStatus": {
       "enum": [
@@ -4308,19 +4741,60 @@
       "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "InvitationView": {
-      "description": "An invitation. `secret` is sent once, in the answer that creates it.",
+      "description": "An invitation. A link invitation's `secret` is sent once, in the answer that creates it; an\ninvitation by email never sends it (only the email carries the link).",
       "properties": {
         "actions": {
+          "description": "`resend_invitation` (only for one by email) and `revoke_invitation`\n(`rules::actions::invitation_actions`).",
           "items": {
             "$ref": "#/$defs/ActionView"
           },
           "type": "array"
+        },
+        "email_display": {
+          "description": "For an invitation by email: its address as the inviter typed it. `None` for a link\ninvitation, and from an older server.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "expires_at": {
           "$ref": "#/$defs/Time"
         },
         "id": {
           "$ref": "#/$defs/InvitationId"
+        },
+        "invited_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who made it, or sent it again last. `None` from an older server."
+        },
+        "mail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MailStateOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How its last email went: `pending` (sending), `sent`, `failed` (couldn't send)."
+        },
+        "resend_after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When \"Send again\" works (`rules::people::invitation_resend_after`)."
         },
         "role": {
           "$ref": "#/$defs/RoleOrUnknown"
@@ -4330,6 +4804,23 @@
             "string",
             "null"
           ]
+        },
+        "sent_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When its last email was asked for."
+        },
+        "sent_count": {
+          "default": 0,
+          "description": "Emails sent: 1 to `rules::people::INVITATION_SENDS_MAX`; 0 for a link invitation.",
+          "format": "int32",
+          "type": "integer"
         },
         "status": {
           "$ref": "#/$defs/InvitationStatusOrUnknown"
@@ -4348,16 +4839,57 @@
       "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
       "properties": {
         "actions": {
+          "description": "`resend_invitation` (only for one by email) and `revoke_invitation`\n(`rules::actions::invitation_actions`).",
           "items": {
             "$ref": "#/$defs/ActionView"
           },
           "type": "array"
+        },
+        "email_display": {
+          "description": "For an invitation by email: its address as the inviter typed it. `None` for a link\ninvitation, and from an older server.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "expires_at": {
           "$ref": "#/$defs/Time"
         },
         "id": {
           "$ref": "#/$defs/InvitationId"
+        },
+        "invited_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who made it, or sent it again last. `None` from an older server."
+        },
+        "mail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MailStateOrUnknown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How its last email went: `pending` (sending), `sent`, `failed` (couldn't send)."
+        },
+        "resend_after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When \"Send again\" works (`rules::people::invitation_resend_after`)."
         },
         "role": {
           "$ref": "#/$defs/RoleOrUnknown"
@@ -4367,6 +4899,23 @@
             "string",
             "null"
           ]
+        },
+        "sent_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Time"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When its last email was asked for."
+        },
+        "sent_count": {
+          "default": 0,
+          "description": "Emails sent: 1 to `rules::people::INVITATION_SENDS_MAX`; 0 for a link invitation.",
+          "format": "int32",
+          "type": "integer"
         },
         "server_time": {
           "$ref": "#/$defs/Time"
@@ -6901,6 +7450,30 @@
       ],
       "type": "object"
     },
+    "MailState": {
+      "enum": [
+        "pending",
+        "sent",
+        "failed"
+      ],
+      "type": "string",
+      "x-labels": {
+        "failed": "Couldn't send",
+        "pending": "Sending",
+        "sent": "Sent"
+      }
+    },
+    "MailStateOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MailState"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "MeAnswer": {
       "description": "`GET /v0/me`: who is signed in and their teams, for the web app's cookie or a machine token\n(`join` by team name reads it). 401 when signed out.",
       "properties": {
@@ -7001,7 +7574,7 @@
       "description": "`GET /v0/teams/{team}/members`.",
       "properties": {
         "actions": {
-          "description": "The team's own actions for this reader: `invite`.",
+          "description": "The team's own actions for this reader: `invite` (a link) and `invite_by_email`\n(`rules::actions::team_actions`).",
           "items": {
             "$ref": "#/$defs/ActionView"
           },
@@ -11289,7 +11862,7 @@
       "type": "object"
     },
     "SignInAnswer": {
-      "description": "The code to show, and where the person approves it.",
+      "description": "The code to show, and where the person approves it. rondun makes the code\n(`rules::email::approve_code_from_random`, shown `ABCD-EFGH`) and `approve_url` is the web\napp's approval page with it (`rules::people::device_url`); a server before that sent\nGitHub's device code and page in the same fields.",
       "properties": {
         "approve_url": {
           "type": "string"
@@ -11311,6 +11884,71 @@
         "expires_at"
       ],
       "type": "object"
+    },
+    "SignInApprovalAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "actions": {
+          "description": "`approve_sign_in` and `refuse_sign_in` (`rules::actions::sign_in_actions`).",
+          "items": {
+            "$ref": "#/$defs/ActionView"
+          },
+          "type": "array"
+        },
+        "code": {
+          "type": "string"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Time"
+        },
+        "machine_name": {
+          "description": "The name the machine gave in `sign_in_start`.",
+          "type": "string"
+        },
+        "person": {
+          "$ref": "#/$defs/PersonRef",
+          "description": "The reader, who the machine signs in as."
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "status": {
+          "$ref": "#/$defs/SignInStatusOrUnknown"
+        }
+      },
+      "required": [
+        "server_time",
+        "code",
+        "machine_name",
+        "status",
+        "expires_at",
+        "person",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "SignInDecide": {
+      "description": "`POST /v0/sign-ins/{code}/decide`: approve or refuse. Sent again it gets the same answer\n(`rules::people::sign_in_decide`).",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/SignInDecision"
+        }
+      },
+      "required": [
+        "decision"
+      ],
+      "type": "object"
+    },
+    "SignInDecision": {
+      "enum": [
+        "approve",
+        "refuse"
+      ],
+      "type": "string",
+      "x-labels": {
+        "approve": "Approve",
+        "refuse": "Refuse"
+      }
     },
     "SignInLine": {
       "description": "One line of `rondun sign-in --json`, printed as it happens: the desktop app runs the command\nrather than keep a copy of the sign-in. The command's exit code and its last line,\n[`AccountAnswer`], say how it ended.",
@@ -15705,7 +16343,7 @@
     },
     {
       "answer": "MembersAnswer",
-      "caller": "browser",
+      "caller": "both",
       "method": "GET",
       "name": "members",
       "path": "/v0/teams/{team}/members",
@@ -15737,7 +16375,7 @@
     },
     {
       "answer": "InvitationViewAnswer",
-      "caller": "browser",
+      "caller": "both",
       "method": "POST",
       "name": "invitation_create",
       "path": "/v0/teams/{team}/invitations",
@@ -15769,11 +16407,107 @@
     },
     {
       "answer": "InvitationViewAnswer",
-      "caller": "browser",
+      "caller": "both",
       "method": "POST",
       "name": "invitation_revoke",
       "path": "/v0/invitations/{invitation}/revoke",
       "request": null
+    },
+    {
+      "answer": "InvitationViewAnswer",
+      "caller": "both",
+      "method": "POST",
+      "name": "invitation_resend",
+      "path": "/v0/invitations/{invitation}/resend",
+      "request": "InvitationResend"
+    },
+    {
+      "answer": "InvitationPreviewAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "invitation_preview",
+      "path": "/v0/invitations/{invitation}/preview",
+      "request": "InvitationPreviewRequest"
+    },
+    {
+      "answer": "SignInApprovalAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "sign_in_preview",
+      "path": "/v0/sign-ins/{code}/preview",
+      "request": null
+    },
+    {
+      "answer": "SignInApprovalAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "sign_in_decide",
+      "path": "/v0/sign-ins/{code}/decide",
+      "request": "SignInDecide"
+    },
+    {
+      "answer": "AuthMethods",
+      "caller": "browser",
+      "method": "GET",
+      "name": "auth_methods",
+      "path": "/v0/auth/methods",
+      "request": null
+    },
+    {
+      "answer": "EmailCodeStarted",
+      "caller": "browser",
+      "method": "POST",
+      "name": "email_code_start",
+      "path": "/v0/auth/email/start",
+      "request": "EmailCodeStart"
+    },
+    {
+      "answer": "EmailVerified",
+      "caller": "browser",
+      "method": "POST",
+      "name": "email_code_verify",
+      "path": "/v0/auth/email/verify",
+      "request": "EmailCodeVerify"
+    },
+    {
+      "answer": "EmailVerified",
+      "caller": "browser",
+      "method": "POST",
+      "name": "email_link",
+      "path": "/v0/auth/email/link",
+      "request": "EmailLinkVerify"
+    },
+    {
+      "answer": "EmailVerified",
+      "caller": "browser",
+      "method": "POST",
+      "name": "email_register",
+      "path": "/v0/auth/email/register",
+      "request": "EmailRegister"
+    },
+    {
+      "answer": "AccountMethodsAnswer",
+      "caller": "browser",
+      "method": "GET",
+      "name": "account",
+      "path": "/v0/me/account",
+      "request": null
+    },
+    {
+      "answer": "AccountMethodsAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "account_email_remove",
+      "path": "/v0/me/account/email/remove",
+      "request": "AccountEmailRemove"
+    },
+    {
+      "answer": "AccountMethodsAnswer",
+      "caller": "browser",
+      "method": "POST",
+      "name": "account_github_remove",
+      "path": "/v0/me/account/github/remove",
+      "request": "AccountGithubRemove"
     },
     {
       "answer": "ToolsAnswer",

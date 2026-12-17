@@ -58,6 +58,9 @@ ids! {
     UserId,
     /// An invitation's id (a UUID).
     InvitationId,
+    /// An email code's id (a UUID, made by the server): the link's `<id>` in
+    /// `/sign-in/email#<id>.<secret>`.
+    EmailCodeId,
     /// A cloud key's id (a UUID, made by the browser that creates it).
     CloudKeyId,
     /// An outbox change's id (a UUID): a resend carries the same id and gets the same answer.

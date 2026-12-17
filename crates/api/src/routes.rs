@@ -115,15 +115,27 @@ routes! {
     "team_create"        Put  "/v0/teams/{team}" "TeamCreate" => "TeamViewAnswer" Both,
     "move"               Put  "/v0/teams/{team}/moves/{move}" "MoveRequest" => "MoveAnswer" Both,
     "team_copies"        Post "/v0/me/team-copies" "TeamCopiesRequest" => "TeamCopiesAnswer" Machine,
-    "members"            Get  "/v0/teams/{team}/members" - => "MembersAnswer" Browser,
+    "members"            Get  "/v0/teams/{team}/members" - => "MembersAnswer" Both,
     "member_change"      Put  "/v0/teams/{team}/members/{user}" "MemberChange" => "MemberViewAnswer" Browser,
     "member_remove"      Post "/v0/teams/{team}/members/{user}/remove" - => "MemberViewAnswer" Browser,
     "machine_remove"     Post "/v0/teams/{team}/machines/{machine}/remove" - => "MachineViewAnswer" Browser,
-    "invitation_create"  Post "/v0/teams/{team}/invitations" "InvitationCreate" => "InvitationViewAnswer" Browser,
+    "invitation_create"  Post "/v0/teams/{team}/invitations" "InvitationCreate" => "InvitationViewAnswer" Both,
     "installations"      Get  "/v0/teams/{team}/github/installations" - => "InstallationsAnswer" Browser,
     "installation_tie"   Post "/v0/teams/{team}/github/installations/{installation}/tie" - => "InstallationViewAnswer" Browser,
     "invitation_accept"  Post "/v0/invitations/{invitation}/accept" "InvitationAccept" => "MemberViewAnswer" Browser,
-    "invitation_revoke"  Post "/v0/invitations/{invitation}/revoke" - => "InvitationViewAnswer" Browser,
+    "invitation_revoke"  Post "/v0/invitations/{invitation}/revoke" - => "InvitationViewAnswer" Both,
+    "invitation_resend"  Post "/v0/invitations/{invitation}/resend" "InvitationResend" => "InvitationViewAnswer" Both,
+    "invitation_preview" Post "/v0/invitations/{invitation}/preview" "InvitationPreviewRequest" => "InvitationPreviewAnswer" Browser,
+    "sign_in_preview"    Get  "/v0/sign-ins/{code}/preview" - => "SignInApprovalAnswer" Browser,
+    "sign_in_decide"     Post "/v0/sign-ins/{code}/decide" "SignInDecide" => "SignInApprovalAnswer" Browser,
+    "auth_methods"       Get  "/v0/auth/methods" - => "AuthMethods" Browser,
+    "email_code_start"   Post "/v0/auth/email/start" "EmailCodeStart" => "EmailCodeStarted" Browser,
+    "email_code_verify"  Post "/v0/auth/email/verify" "EmailCodeVerify" => "EmailVerified" Browser,
+    "email_link"         Post "/v0/auth/email/link" "EmailLinkVerify" => "EmailVerified" Browser,
+    "email_register"     Post "/v0/auth/email/register" "EmailRegister" => "EmailVerified" Browser,
+    "account"            Get  "/v0/me/account" - => "AccountMethodsAnswer" Browser,
+    "account_email_remove" Post "/v0/me/account/email/remove" "AccountEmailRemove" => "AccountMethodsAnswer" Browser,
+    "account_github_remove" Post "/v0/me/account/github/remove" "AccountGithubRemove" => "AccountMethodsAnswer" Browser,
     "local_tools"        Get  "/v0/local/tools" - => "ToolsAnswer" Local,
     "local_repositories" Get  "/v0/local/repositories" - => "RepositoriesAnswer" Local,
     "local_repositories_scan" Post "/v0/local/repositories/scan" - => "ScanRepositoriesAnswer" Local,
@@ -202,7 +214,36 @@ routes! {
 /// Routes only a person calls: the server refuses them `not_allowed` to an agent (a machine
 /// token with the surface `agent`), a cloud key and a connector token, whatever their
 /// `caller` says. `move` checks it in `rules::moves::move_check` (`by_person`).
-pub const PERSON_ROUTES: &[&str] = &["move"];
+pub const PERSON_ROUTES: &[&str] = &[
+    "move",
+    "members",
+    "invitation_create",
+    "invitation_resend",
+    "invitation_revoke",
+];
+
+/// Routes a person calls in the browser or the desktop app, never the command: the team's
+/// people and its invitations. A machine token is refused `not_allowed` unless its surface is
+/// `app` (`rules::people::may_manage_people_from`); each is also in [`PERSON_ROUTES`].
+pub const BROWSER_AND_APP_ROUTES: &[&str] = &[
+    "members",
+    "invitation_create",
+    "invitation_resend",
+    "invitation_revoke",
+];
+
+/// Browser routes that answer without a session: the sign-in page, signing in by email, and
+/// the invitation page before signing in. Every other browser route is 401 signed out.
+/// `email_code_start` with `add_email` and `email_code_verify` of such a code need the session
+/// they add the address to.
+pub const SIGNED_OUT_ROUTES: &[&str] = &[
+    "auth_methods",
+    "email_code_start",
+    "email_code_verify",
+    "email_link",
+    "email_register",
+    "invitation_preview",
+];
 
 /// The routes of project files that a cloud key may call with its team's id (plan 07, 4.3):
 /// the handler then checks `rules::project::agent_reach` for the key's repository.
@@ -405,6 +446,13 @@ mod tests {
         for name in PERSON_ROUTES {
             assert!(route(name).is_some(), "{name}");
             assert!(!CLOUD_KEY_PROJECT_ROUTES.contains(name), "{name}");
+        }
+        for name in BROWSER_AND_APP_ROUTES {
+            assert!(PERSON_ROUTES.contains(name), "{name}");
+            assert_eq!(route(name).unwrap().caller, Caller::Both, "{name}");
+        }
+        for name in SIGNED_OUT_ROUTES {
+            assert_eq!(route(name).unwrap().caller, Caller::Browser, "{name}");
         }
         for name in LOCAL_PROJECT_ROUTES {
             assert_eq!(route(name).unwrap().caller, Caller::Local, "{name}");

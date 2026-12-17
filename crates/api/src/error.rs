@@ -63,6 +63,10 @@ pub enum Current {
     Shortcut(crate::project::ShortcutView),
     /// For a local folder decision refused as `stale`: the project on this machine now.
     LocalProject(Box<crate::project::LocalProjectView>),
+    /// For an invitation by email refused as `wrong_state` because the address has an open
+    /// invitation already: that invitation, to send again or revoke. Only `invitation_create`
+    /// answers it, which clients before it never call.
+    Invitation(InvitationView),
 }
 
 impl ErrorBody {

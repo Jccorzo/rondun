@@ -1,0 +1,27 @@
+{
+  "actions": [
+    {
+      "action": "resend_invitation",
+      "allowed": false,
+      "reason": "It was sent less than 10 minutes ago."
+    },
+    {
+      "action": "revoke_invitation",
+      "allowed": true
+    }
+  ],
+  "email_display": "Bob@example.com",
+  "expires_at": 1797768000000,
+  "id": "1a710000-0000-4000-8000-000000000002",
+  "invited_by": {
+    "id": "a0a00000-0000-4000-8000-000000000001",
+    "name": "Ana"
+  },
+  "mail": "pending",
+  "resend_after": 1797163680000,
+  "role": "member",
+  "sent_at": 1797163080000,
+  "sent_count": 2,
+  "server_time": 1797163200000,
+  "status": "open"
+}

@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "wrong_email",
+    "message": "This invitation is for bob@example.com. Sign in with that address."
+  }
+}

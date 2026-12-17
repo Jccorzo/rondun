@@ -7,6 +7,7 @@
 //! app's TypeScript types are generated from it (06, section 2.4), and `cargo xtask gen` writes
 //! [`schema::document`] and [`examples::all`] to `contract/`.
 
+pub mod account;
 pub mod common;
 pub mod connector;
 pub mod error;

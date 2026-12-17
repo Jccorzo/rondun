@@ -537,7 +537,10 @@ pub struct SignInStart {
     pub machine_name: String,
 }
 
-/// The code to show, and where the person approves it.
+/// The code to show, and where the person approves it. rondun makes the code
+/// (`rules::email::approve_code_from_random`, shown `ABCD-EFGH`) and `approve_url` is the web
+/// app's approval page with it (`rules::people::device_url`); a server before that sent
+/// GitHub's device code and page in the same fields.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SignInAnswer {
     pub server_time: Time,
@@ -568,11 +571,21 @@ pub struct MachineToken {
     pub person: PersonRef,
 }
 
-/// `POST /v0/teams/{team}/invitations`, in the browser.
+/// `POST /v0/teams/{team}/invitations`, in the browser or the desktop app. With `email`, the
+/// server sends the invitation to that address and only that address accepts it
+/// (`invite_by_email`); without, it is a link that anyone who holds it accepts (`invite`).
+///
+/// An address in the team already, or with an open invitation, is refused `wrong_state`
+/// (`rules::people::may_invite_address`; the second with `Current::Invitation`); an address
+/// `rules::email::fold` refuses is `bad_input`; email off is `email_off`; the team's 50 a day
+/// are `rate_limited`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct InvitationCreate {
     pub id: InvitationId,
     pub role: Word<InvitedRole>,
+    /// The address to invite, as typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
 }
 
 /// `POST /v0/invitations/{invitation}:accept`, in the browser.
@@ -594,7 +607,8 @@ pub struct MembersAnswer {
     pub members: Vec<MemberView>,
     pub machines: Vec<MachineView>,
     pub invitations: Vec<InvitationView>,
-    /// The team's own actions for this reader: `invite`.
+    /// The team's own actions for this reader: `invite` (a link) and `invite_by_email`
+    /// (`rules::actions::team_actions`).
     pub actions: Vec<ActionView>,
 }
 
@@ -778,6 +792,25 @@ mod compat_tests {
         }))
         .unwrap();
         assert_eq!((local.moving_to, local.team_copy), (None, None));
+        // An invitation from a server before invitations by email, and a request from a
+        // client before them.
+        let inv: InvitationView = serde_json::from_value(json!({
+            "id": "i", "role": "member", "status": "open", "expires_at": 1, "actions": []
+        }))
+        .unwrap();
+        assert_eq!(
+            (inv.email_display, inv.sent_at, inv.sent_count, inv.mail),
+            (None, None, 0, None)
+        );
+        let create: InvitationCreate =
+            serde_json::from_value(json!({"id": "i", "role": "member"})).unwrap();
+        assert_eq!(create.email, None);
+        let members: MembersAnswer = serde_json::from_value(json!({
+            "server_time": 1, "members": [], "machines": [], "invitations": [],
+            "actions": [{"action": "invite", "allowed": true}]
+        }))
+        .unwrap();
+        assert_eq!(members.actions.len(), 1);
     }
 
     #[test]
@@ -843,6 +876,44 @@ mod compat_tests {
         }
         let old: OldMe = serde_json::from_value(example("me")).unwrap();
         assert_eq!(old.teams.len(), 2);
+        // A 0.2 client reads an invitation by email, the members with one, and an unknown
+        // action word in them.
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldInvitation {
+            id: InvitationId,
+            role: OpenWord<Role>,
+            status: OpenWord<rules::people::InvitationStatus>,
+            expires_at: Time,
+            #[serde(default)]
+            secret: Option<String>,
+            actions: Vec<ActionView>,
+        }
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldMembers {
+            invitations: Vec<OldInvitation>,
+            actions: Vec<ActionView>,
+        }
+        let old: OldInvitation = serde_json::from_value(example("invitation.by_email")).unwrap();
+        assert_eq!(old.secret, None);
+        let old: OldMembers = serde_json::from_value(example("members")).unwrap();
+        assert_eq!(old.invitations.len(), 2);
+        assert_eq!(old.actions[1].action.as_str(), "invite_by_email");
+        // The sign-in answer keeps its shape: a 0.2 command shows the code and the page.
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldSignInAnswer {
+            server_time: Time,
+            code: String,
+            approve_url: String,
+            expires_at: Time,
+        }
+        let old: OldSignInAnswer = serde_json::from_value(example("sign_in_start_answer")).unwrap();
+        assert_eq!(
+            old.approve_url,
+            "https://app.rondun.com/device?code=WDJB-MJHT"
+        );
     }
 
     #[test]
@@ -894,6 +965,68 @@ mod compat_tests {
             .unwrap();
             assert_eq!(again, json, "{name}");
         }
+        let all = crate::examples::all();
+        let names: Vec<&str> = all
+            .iter()
+            .map(|e| e.name.as_str())
+            .filter(|n| {
+                [
+                    "auth_methods.",
+                    "email_",
+                    "account",
+                    "sign_in_",
+                    "invitation",
+                    "error.invitation_",
+                    "error.rate_limited",
+                ]
+                .iter()
+                .any(|p| n.starts_with(p))
+            })
+            .collect();
+        assert!(names.len() >= 30, "{names:?}");
+        for name in names {
+            let json = all.iter().find(|e| e.name == name).unwrap().json.clone();
+            fn again<T: serde::de::DeserializeOwned + Serialize>(
+                json: &serde_json::Value,
+            ) -> serde_json::Value {
+                serde_json::to_value(serde_json::from_value::<T>(json.clone()).unwrap()).unwrap()
+            }
+            use crate::account::*;
+            let back = match name.split('.').next().unwrap() {
+                "auth_methods" => again::<AuthMethods>(&json),
+                "email_code_start" => again::<EmailCodeStart>(&json),
+                "email_code_started" => again::<EmailCodeStarted>(&json),
+                "email_code_verify" => again::<EmailCodeVerify>(&json),
+                "email_link" => again::<EmailLinkVerify>(&json),
+                "email_register" => again::<EmailRegister>(&json),
+                "email_verified" => again::<EmailVerified>(&json),
+                "account" => again::<One<AccountMethods>>(&json),
+                "account_email_remove" => again::<AccountEmailRemove>(&json),
+                "account_github_remove" => again::<AccountGithubRemove>(&json),
+                "sign_in_approval" => again::<One<SignInApproval>>(&json),
+                "sign_in_decide" => again::<SignInDecide>(&json),
+                "sign_in_start_answer" => again::<SignInAnswer>(&json),
+                "invitation_create" => again::<InvitationCreate>(&json),
+                "invitation" => again::<One<InvitationView>>(&json),
+                "invitation_resend" => again::<InvitationResend>(&json),
+                "invitation_preview_request" => again::<InvitationPreviewRequest>(&json),
+                "invitation_preview" => again::<One<InvitationPreview>>(&json),
+                "error" => again::<crate::ErrorBody>(&json),
+                other => panic!("no type for {other}"),
+            };
+            assert_eq!(back, json, "{name}");
+        }
+        // A word a request doesn't know is refused, not read as another.
+        assert!(
+            serde_json::from_value::<crate::account::SignInDecide>(json!({"decision": "maybe"}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<crate::account::EmailCodeStart>(
+                json!({"email": "a@b.co", "purpose": "invitation_preview"})
+            )
+            .is_err()
+        );
         // An unknown access reads, and `known` says it isn't one.
         let unknown: CloudView = serde_json::from_value(json!({"access": "sponsored"})).unwrap();
         assert_eq!(unknown.known(), None);

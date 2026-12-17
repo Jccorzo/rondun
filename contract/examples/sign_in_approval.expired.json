@@ -1,0 +1,23 @@
+{
+  "actions": [
+    {
+      "action": "approve_sign_in",
+      "allowed": false,
+      "reason": "This code ran out. Start the sign-in again on the machine."
+    },
+    {
+      "action": "refuse_sign_in",
+      "allowed": false,
+      "reason": "This code ran out. Start the sign-in again on the machine."
+    }
+  ],
+  "code": "WDJB-MJHT",
+  "expires_at": 1797163140000,
+  "machine_name": "Ana's MacBook",
+  "person": {
+    "id": "a0a00000-0000-4000-8000-000000000001",
+    "name": "Ana"
+  },
+  "server_time": 1797163200000,
+  "status": "expired"
+}

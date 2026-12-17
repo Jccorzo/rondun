@@ -1,0 +1,9 @@
+{
+  "next": "/settings/account",
+  "outcome": "email_added",
+  "person": {
+    "id": "a0a00000-0000-4000-8000-000000000001",
+    "name": "Ana"
+  },
+  "server_time": 1797163200000
+}

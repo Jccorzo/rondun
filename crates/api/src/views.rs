@@ -7,6 +7,7 @@ use crate::word::OpenWord;
 use rules::actions::Action;
 use rules::checkpoint::{CheckpointMode, CheckpointState};
 use rules::claim::{ClaimStatus, PathMode};
+use rules::email::MailState;
 use rules::github::{GateSetup, GateVerdict, InstallationState};
 use rules::handoff::HandoffState;
 use rules::item::{ItemStatus, Source};
@@ -360,7 +361,8 @@ pub struct MachineView {
     pub actions: Vec<ActionView>,
 }
 
-/// An invitation. `secret` is sent once, in the answer that creates it.
+/// An invitation. A link invitation's `secret` is sent once, in the answer that creates it; an
+/// invitation by email never sends it (only the email carries the link).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct InvitationView {
     pub id: InvitationId,
@@ -369,6 +371,27 @@ pub struct InvitationView {
     pub expires_at: Time,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
+    /// For an invitation by email: its address as the inviter typed it. `None` for a link
+    /// invitation, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_display: Option<String>,
+    /// When its last email was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<Time>,
+    /// Emails sent: 1 to `rules::people::INVITATION_SENDS_MAX`; 0 for a link invitation.
+    #[serde(default)]
+    pub sent_count: i32,
+    /// When "Send again" works (`rules::people::invitation_resend_after`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resend_after: Option<Time>,
+    /// How its last email went: `pending` (sending), `sent`, `failed` (couldn't send).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<OpenWord<MailState>>,
+    /// Who made it, or sent it again last. `None` from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invited_by: Option<PersonRef>,
+    /// `resend_invitation` (only for one by email) and `revoke_invitation`
+    /// (`rules::actions::invitation_actions`).
     pub actions: Vec<ActionView>,
 }
 

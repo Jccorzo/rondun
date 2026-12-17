@@ -19,11 +19,12 @@ use rules::ClosedList;
 use rules::actions::{self, Actor, Surface};
 use rules::checkpoint::{CheckpointMode, CheckpointState};
 use rules::claim::{ClaimStatus, PathMode};
+use rules::email::{EmailCodePurpose, EmailOutcome, EmailService, MailState};
 use rules::github::{GateSetup, GateVerdict, InstallationState};
 use rules::item::{Intake, ItemStatus, Source};
 use rules::message::{MessageKind, MessageState, MessageWord};
 use rules::note::{NoteState, NoteWord};
-use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role};
+use rules::people::{CloudKeyStatus, InvitationStatus, MachineState, Role, SignInStatus};
 use rules::repository::{Home, ShareStatus};
 use rules::session::{Agent, PauseReason, SessionState, SessionStatus, SessionWord};
 use rules::setup::ConnectionWord;
@@ -442,10 +443,37 @@ fn invitation(status: InvitationStatus) -> InvitationView {
             at(60 * 24 * 7)
         },
         secret: None,
+        email_display: None,
+        sent_at: None,
+        sent_count: 0,
+        resend_after: None,
+        mail: None,
+        invited_by: Some(ana()),
         actions: action_views(actions::invitation_actions(
             &link_invitation_facts(status),
             &reader(),
         )),
+    }
+}
+
+/// An open invitation by email to Bob, sent once `sent_minutes_ago`, read in the desktop app.
+fn email_invitation(sent_minutes_ago: i64, sent_count: i32, mail: MailState) -> InvitationView {
+    let sent_at = at(-sent_minutes_ago);
+    let facts = actions::InvitationFacts {
+        is_email: true,
+        sent_count,
+        last_sent_at: Some(sent_at.into()),
+        ..link_invitation_facts(InvitationStatus::Open)
+    };
+    InvitationView {
+        id: InvitationId::new("1a710000-0000-4000-8000-000000000002"),
+        email_display: Some("Bob@example.com".into()),
+        sent_at: Some(sent_at),
+        sent_count,
+        resend_after: rules::people::invitation_resend_after(Some(sent_at.into())).map(Time::from),
+        mail: Some(mail.into()),
+        actions: action_views(actions::invitation_actions(&facts, &reader())),
+        ..invitation(InvitationStatus::Open)
     }
 }
 
@@ -781,6 +809,16 @@ fn members() -> MembersAnswer {
         true,
         &browser_reader(),
     ));
+    let mut by_email = email_invitation(30, 1, MailState::Sent);
+    by_email.actions = action_views(actions::invitation_actions(
+        &actions::InvitationFacts {
+            is_email: true,
+            sent_count: 1,
+            last_sent_at: Some(at(-30).into()),
+            ..link_invitation_facts(InvitationStatus::Open)
+        },
+        &browser_reader(),
+    ));
     MembersAnswer {
         server_time: NOW,
         members: vec![
@@ -788,7 +826,7 @@ fn members() -> MembersAnswer {
             member(bob(), Role::Member, false),
         ],
         machines: vec![laptop],
-        invitations: vec![open],
+        invitations: vec![open, by_email],
         actions: action_views(actions::team_actions(&browser_reader(), team_facts())),
     }
 }
@@ -1669,7 +1707,254 @@ pub fn all() -> Vec<Example> {
     push(&mut out, "session.unknown_word".into(), &one(unknown));
     project_examples(&mut out);
     move_examples(&mut out);
+    account_examples(&mut out);
     out
+}
+
+/// Email sign-in, sign-in methods, the machine-approval page and the invitation page.
+fn account_examples(out: &mut Vec<Example>) {
+    use crate::account::*;
+    use rules::people::{InvitedRole, SignInDecision};
+    for service in EmailService::ALL {
+        let email_note = rules::email::email_available(*service, rules::email::EmailUse::SignIn)
+            .err()
+            .map(|r| r.message);
+        let methods = AuthMethods {
+            server_time: NOW,
+            email: (*service).into(),
+            github: true,
+            email_note,
+        };
+        push(out, format!("auth_methods.{service}"), &methods);
+    }
+    push(
+        out,
+        "email_code_start".into(),
+        &EmailCodeStart {
+            email: "Ana@Example.com".into(),
+            purpose: EmailCodePurpose::SignIn.into(),
+            next: Some("/invitations/1a710000-0000-4000-8000-000000000002".into()),
+        },
+    );
+    push(
+        out,
+        "email_code_started".into(),
+        &EmailCodeStarted {
+            server_time: NOW,
+            sent_to: "Ana@Example.com".into(),
+            expires_at: Time::from(rules::Millis::from(NOW) + rules::email::CODE_LIFETIME),
+            resend_after: Time::from(rules::Millis::from(NOW) + rules::email::RESEND_AFTER),
+        },
+    );
+    push(
+        out,
+        "email_code_verify".into(),
+        &EmailCodeVerify {
+            code: "123 456".into(),
+        },
+    );
+    push(
+        out,
+        "email_link".into(),
+        &EmailLinkVerify {
+            id: EmailCodeId::new("e3a10000-0000-4000-8000-000000000001"),
+            secret: "kQ2v7Xc1".repeat(5) + "kQ2",
+        },
+    );
+    push(
+        out,
+        "email_register".into(),
+        &EmailRegister { name: "Ana".into() },
+    );
+    for outcome in EmailOutcome::ALL {
+        let needs_name = *outcome == EmailOutcome::NeedsName;
+        let verified = EmailVerified {
+            server_time: NOW,
+            outcome: (*outcome).into(),
+            next: if *outcome == EmailOutcome::EmailAdded {
+                "/settings/account".into()
+            } else {
+                "/invitations/1a710000-0000-4000-8000-000000000002".into()
+            },
+            name_suggestion: needs_name
+                .then(|| rules::email::name_from_address("ana.diaz@example.com")),
+            person: (!needs_name).then(ana),
+        };
+        push(out, format!("email_verified.{outcome}"), &verified);
+    }
+    let account = |email: bool, github: bool| {
+        let facts = actions::AccountFacts {
+            methods: rules::people::Methods { email, github },
+            email: EmailService::On,
+            github_on: true,
+        };
+        One {
+            server_time: NOW,
+            view: AccountMethods {
+                person: ana(),
+                email: email.then(|| EmailMethod {
+                    email: "Ana@Example.com".into(),
+                    verified_at: at(-60 * 24),
+                }),
+                github: github.then(|| GithubMethod {
+                    login: "ana".into(),
+                }),
+                actions: action_views(actions::account_actions(&facts, Surface::Browser)),
+            },
+        }
+    };
+    push(out, "account.both".into(), &account(true, true));
+    push(out, "account.email_only".into(), &account(true, false));
+    push(out, "account.github_only".into(), &account(false, true));
+    push(
+        out,
+        "account_email_remove".into(),
+        &AccountEmailRemove {
+            email: "Ana@Example.com".into(),
+        },
+    );
+    push(
+        out,
+        "account_github_remove".into(),
+        &AccountGithubRemove {
+            login: "ana".into(),
+        },
+    );
+    for status in SignInStatus::ALL {
+        let approval = One {
+            server_time: NOW,
+            view: SignInApproval {
+                code: "WDJB-MJHT".into(),
+                machine_name: "Ana's MacBook".into(),
+                status: (*status).into(),
+                expires_at: if *status == SignInStatus::Expired {
+                    at(-1)
+                } else {
+                    at(9)
+                },
+                person: ana(),
+                actions: action_views(actions::sign_in_actions(*status, Surface::Browser)),
+            },
+        };
+        push(out, format!("sign_in_approval.{status}"), &approval);
+    }
+    push(
+        out,
+        "sign_in_decide".into(),
+        &SignInDecide {
+            decision: SignInDecision::Approve.into(),
+        },
+    );
+    push(
+        out,
+        "sign_in_start_answer".into(),
+        &SignInAnswer {
+            server_time: NOW,
+            code: "WDJB-MJHT".into(),
+            approve_url: rules::people::device_url("https://app.rondun.com", "WDJB-MJHT"),
+            expires_at: Time::from(rules::Millis::from(NOW) + rules::people::SIGN_IN_LIFETIME),
+        },
+    );
+    push(
+        out,
+        "invitation_create.by_email".into(),
+        &InvitationCreate {
+            id: InvitationId::new("1a710000-0000-4000-8000-000000000002"),
+            role: InvitedRole::Member.into(),
+            email: Some("Bob@example.com".into()),
+        },
+    );
+    push(
+        out,
+        "invitation.by_email".into(),
+        &one(email_invitation(30, 1, MailState::Sent)),
+    );
+    push(
+        out,
+        "invitation.by_email_just_sent".into(),
+        &one(email_invitation(2, 2, MailState::Pending)),
+    );
+    push(
+        out,
+        "invitation.by_email_failed".into(),
+        &one(email_invitation(30, 1, MailState::Failed)),
+    );
+    push(
+        out,
+        "invitation_resend".into(),
+        &InvitationResend { sent_count: 1 },
+    );
+    push(
+        out,
+        "invitation_preview_request".into(),
+        &InvitationPreviewRequest {
+            secret: "Zq8".repeat(14),
+        },
+    );
+    // The invitation page, for Bob's address, as three readers see it.
+    let preview = |reader: Option<(PersonRef, &str)>| {
+        let facts = actions::AcceptFacts {
+            state: rules::people::InvitationState::Open,
+            expires_at: at(60 * 24 * 7).into(),
+            now: NOW.into(),
+            signed_in: reader.is_some(),
+            invited: Some("bob@example.com"),
+            reader_email: reader.as_ref().map(|r| r.1),
+            inviter_role: Some(Role::Owner),
+            team_is_personal: false,
+        };
+        One {
+            server_time: NOW,
+            view: InvitationPreview {
+                id: InvitationId::new("1a710000-0000-4000-8000-000000000002"),
+                team: team().id,
+                team_name: team().name,
+                role: Role::Member.into(),
+                invited_by: ana(),
+                status: InvitationStatus::Open.into(),
+                expires_at: at(60 * 24 * 7),
+                email: Some("Bob@example.com".into()),
+                reader: reader.map(|r| r.0),
+                actions: action_views(actions::accept_actions(&facts, Surface::Browser)),
+            },
+        }
+    };
+    push(out, "invitation_preview.signed_out".into(), &preview(None));
+    push(
+        out,
+        "invitation_preview.for_reader".into(),
+        &preview(Some((bob(), "bob@example.com"))),
+    );
+    push(
+        out,
+        "invitation_preview.wrong_email".into(),
+        &preview(Some((ana(), "ana@example.com"))),
+    );
+    let mut wrong_email = ErrorBody::from_refusal(
+        &rules::people::invitation_step(
+            rules::people::InvitationState::Open,
+            rules::people::InvitationMove::Accept {
+                now: NOW.into(),
+                expires_at: at(60).into(),
+                inviter_role: Some(Role::Owner),
+                invited: Some("bob@example.com"),
+                accepter: Some("ana@example.com"),
+            },
+        )
+        .unwrap_err(),
+        None,
+    );
+    wrong_email.current = None;
+    push(out, "error.invitation_wrong_email".into(), &wrong_email);
+    let exists = ErrorBody::from_refusal(
+        &rules::people::may_invite_address("Bob@example.com", false, true).unwrap_err(),
+        Some(Current::Invitation(email_invitation(
+            30,
+            1,
+            MailState::Sent,
+        ))),
+    );
+    push(out, "error.invitation_exists".into(), &exists);
 }
 
 #[cfg(test)]
@@ -1747,6 +2032,60 @@ mod tests {
         let cloud = &all.iter().find(|e| e.name == "cloud.trial").unwrap().json;
         assert_eq!(cloud["access"], "trial");
         assert!(cloud["trial_ends"].is_i64());
+    }
+
+    #[test]
+    fn invitations_by_email_show_what_each_reader_may_do() {
+        let all = all();
+        let ex = |name: &str| all.iter().find(|e| e.name == name).unwrap().json.clone();
+        let members = ex("members");
+        assert_eq!(members["actions"][0]["action"], "invite");
+        assert_eq!(members["actions"][1]["action"], "invite_by_email");
+        assert_eq!(members["actions"][1]["allowed"], true);
+        let by_email = &members["invitations"][1];
+        assert_eq!(by_email["email_display"], "Bob@example.com");
+        assert_eq!(by_email["actions"][0]["action"], "resend_invitation");
+        assert_eq!(by_email["actions"][0]["allowed"], true);
+        assert!(by_email.get("secret").is_none());
+        let soon = ex("invitation.by_email_just_sent");
+        assert_eq!(soon["actions"][0]["allowed"], false);
+        assert_eq!(soon["mail"], "pending");
+        assert_eq!(soon["resend_after"], at(8).0);
+        let link = ex("invitation.open");
+        assert_eq!(link["sent_count"], 0);
+        assert_eq!(link["actions"].as_array().unwrap().len(), 1);
+        let reason = |name: &str| ex(name)["actions"][0]["reason"].clone();
+        assert_eq!(reason("invitation_preview.signed_out"), "Sign in to join.");
+        assert_eq!(
+            reason("invitation_preview.for_reader"),
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            reason("invitation_preview.wrong_email"),
+            rules::Code::WrongEmail.label()
+        );
+        let wrong = ex("error.invitation_wrong_email");
+        assert_eq!(
+            wrong["error"]["message"],
+            "This invitation is for bob@example.com. Sign in with that address."
+        );
+        let exists = ex("error.invitation_exists");
+        assert_eq!(exists["current"]["about"], "invitation");
+        assert_eq!(exists["current"]["email_display"], "Bob@example.com");
+        assert_eq!(
+            ex("sign_in_approval.waiting")["actions"][0]["allowed"],
+            true
+        );
+        assert_eq!(ex("sign_in_approval.used")["actions"][0]["allowed"], false);
+        assert_eq!(
+            ex("auth_methods.paused")["email_note"],
+            rules::email::EMAIL_PAUSED_SIGN_IN
+        );
+        assert!(ex("auth_methods.on").get("email_note").is_none());
+        assert_eq!(
+            ex("email_verified.needs_name")["name_suggestion"],
+            "ana.diaz"
+        );
     }
 
     #[test]

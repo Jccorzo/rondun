@@ -1,0 +1,31 @@
+{
+  "actions": [
+    {
+      "action": "add_email",
+      "allowed": true
+    },
+    {
+      "action": "remove_email",
+      "allowed": false,
+      "reason": "No email address is connected."
+    },
+    {
+      "action": "connect_github",
+      "allowed": false,
+      "reason": "Another GitHub account is connected. Remove it first."
+    },
+    {
+      "action": "remove_github",
+      "allowed": false,
+      "reason": "This is your only way to sign in. Add another one first."
+    }
+  ],
+  "github": {
+    "login": "ana"
+  },
+  "person": {
+    "id": "a0a00000-0000-4000-8000-000000000001",
+    "name": "Ana"
+  },
+  "server_time": 1797163200000
+}
