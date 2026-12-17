@@ -2486,6 +2486,14 @@
         "error": {
           "$ref": "#/$defs/ErrorDetail"
         },
+        "retry_after_ms": {
+          "description": "For `rate_limited` (429): how long to wait before trying again, in milliseconds, from\n`rules::limit::refusal`. The server also sends the `Retry-After` header in whole seconds\n(`rules::limit::retry_after_seconds`). Left out for every other code and by older servers.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "team_copy": {
           "anyOf": [
             {

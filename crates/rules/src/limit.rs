@@ -189,8 +189,8 @@ pub const TOO_MANY_SIGN_INS: &str = "Too many sign-ins from your network. Try ag
 /// The refusal of a request past `kind`'s limit at `now`: `rate_limited` (for `MailPerDay`,
 /// `email_off`, because waiting a little doesn't help), and the wait, which the answer carries
 /// as `retry_after_ms`.
-pub fn refusal(kind: RateKind, window: Millis, now: Millis) -> (Refusal, Millis) {
-    let wait = retry_after(window, now);
+pub fn refusal(kind: RateKind, now: Millis) -> (Refusal, Millis) {
+    let wait = retry_after(kind.limit().window, now);
     let code = if kind == RateKind::MailPerDay {
         Code::EmailOff
     } else {
@@ -274,14 +274,14 @@ mod tests {
     #[test]
     fn a_refusal_says_how_long_to_wait() {
         let now = Millis::hours(10) + Millis::minutes(52);
-        let (r, wait) = refusal(RateKind::CodesPerAddressHour, Millis::HOUR, now);
+        let (r, wait) = refusal(RateKind::CodesPerAddressHour, now);
         assert_eq!(r.code, Code::RateLimited);
         assert_eq!(wait, Millis::minutes(8));
         assert_eq!(
             r.message,
             "Too many codes were sent to this address. Try again in 8 minutes."
         );
-        let (r, _) = refusal(RateKind::MailPerDay, Millis::DAY, now);
+        let (r, _) = refusal(RateKind::MailPerDay, now);
         assert_eq!(r.code, Code::EmailOff);
         assert_eq!(r.message, crate::email::EMAIL_PAUSED);
     }

@@ -312,6 +312,7 @@ pub fn sort<T: DeserializeOwned>(status: u16, bytes: &[u8]) -> Reply<T> {
             },
             current: None,
             team_copy: None,
+            retry_after_ms: None,
         })
     };
     match status {

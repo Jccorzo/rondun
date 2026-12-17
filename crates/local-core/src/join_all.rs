@@ -262,5 +262,6 @@ pub fn body_of(r: &LocalJoinResult) -> Option<ErrorBody> {
         error: e.clone(),
         current: None,
         team_copy: r.team_copy.clone().map(Box::new),
+        retry_after_ms: None,
     })
 }

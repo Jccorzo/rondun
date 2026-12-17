@@ -1,6 +1,7 @@
 {
   "error": {
     "code": "rate_limited",
-    "message": "Too many tries. Wait a little and try again."
-  }
+    "message": "Too many codes were sent to this address. Try again in 35 minutes."
+  },
+  "retry_after_ms": 2100000
 }

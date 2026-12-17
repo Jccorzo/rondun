@@ -759,7 +759,7 @@ mod compat_tests {
         let error: crate::ErrorBody =
             serde_json::from_value(json!({"error": {"code": "wrong_state", "message": "No."}}))
                 .unwrap();
-        assert_eq!(error.team_copy, None);
+        assert_eq!((error.team_copy, error.retry_after_ms), (None, None));
         let settings: MachineSettings = serde_json::from_value(json!({
             "version": 1, "continue_with": "ask", "team_features": "on",
             "share_counts": "off", "pilot_phase": "none"
@@ -827,6 +827,8 @@ mod compat_tests {
         assert_eq!(old.name, "notes");
         let old: OldErrorBody = serde_json::from_value(example("error.move_team_has_it")).unwrap();
         assert!(old.current.is_none());
+        let old: OldErrorBody = serde_json::from_value(example("error.rate_limited")).unwrap();
+        assert_eq!(old.error.code.as_str(), "rate_limited");
         // An older client parses `me` with teams that have a cloud.
         #[derive(serde::Deserialize)]
         #[allow(dead_code)]

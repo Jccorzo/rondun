@@ -936,6 +936,14 @@ fn error(code: rules::Code) -> ErrorBody {
         ))),
         _ => None,
     };
+    if code == rules::Code::RateLimited {
+        // Five codes for one address this hour, asked for again 25 minutes into the hour.
+        let (r, wait) = rules::limit::refusal(
+            rules::limit::RateKind::CodesPerAddressHour,
+            rules::Millis::from(NOW) + rules::Millis::minutes(25),
+        );
+        return ErrorBody::from_refusal(&r, None).with_retry_after(wait);
+    }
     let refusal = match code {
         rules::Code::ItemTaken => rules::Refusal::with_message(
             code,
@@ -1739,6 +1747,26 @@ mod tests {
         let cloud = &all.iter().find(|e| e.name == "cloud.trial").unwrap().json;
         assert_eq!(cloud["access"], "trial");
         assert!(cloud["trial_ends"].is_i64());
+    }
+
+    #[test]
+    fn a_rate_limited_answer_says_how_long_to_wait() {
+        let e = error(rules::Code::RateLimited);
+        let json = serde_json::to_value(&e).unwrap();
+        assert_eq!(json["error"]["code"], "rate_limited");
+        assert_eq!(json["retry_after_ms"], 35 * 60_000);
+        assert_eq!(
+            json["error"]["message"],
+            "Too many codes were sent to this address. Try again in 35 minutes."
+        );
+        assert_eq!(e.http_status(), 429);
+        assert_eq!(
+            rules::limit::retry_after_seconds(rules::Millis(35 * 60_000)),
+            2100
+        );
+        // Every other answer leaves it out.
+        let other = serde_json::to_value(error(rules::Code::NotFound)).unwrap();
+        assert!(other.get("retry_after_ms").is_none());
     }
 
     #[test]

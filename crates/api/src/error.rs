@@ -19,6 +19,11 @@ pub struct ErrorBody {
     /// can't read the body at all; one that doesn't know this field skips it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_copy: Option<Box<crate::views::TeamCopy>>,
+    /// For `rate_limited` (429): how long to wait before trying again, in milliseconds, from
+    /// `rules::limit::refusal`. The server also sends the `Retry-After` header in whole seconds
+    /// (`rules::limit::retry_after_seconds`). Left out for every other code and by older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<i64>,
 }
 
 /// The code and its sentence.
@@ -70,7 +75,14 @@ impl ErrorBody {
             },
             current,
             team_copy: None,
+            retry_after_ms: None,
         }
+    }
+
+    /// The body for a refusal that may be tried again after `wait` (`rate_limited`).
+    pub fn with_retry_after(mut self, wait: rules::Millis) -> ErrorBody {
+        self.retry_after_ms = Some(wait.0.max(0));
+        self
     }
 
     /// The HTTP status for this body: the code's, or 409 for a code this version doesn't know.

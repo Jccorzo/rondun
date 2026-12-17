@@ -2150,6 +2150,7 @@ mod tests {
                 },
             ))),
             team_copy: None,
+            retry_after_ms: None,
         })
     }
 
@@ -2299,6 +2300,7 @@ mod tests {
                 },
             ))),
             team_copy: None,
+            retry_after_ms: None,
         };
         let r = s
             .settle_write("w-1", SyncMove::Stale, &WriteAnswer::Refused(body))

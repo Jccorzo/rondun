@@ -883,6 +883,7 @@ fn refuse(code: rules::Code, message: &str, current: Option<Current>) -> (u16, s
         },
         current,
         team_copy: None,
+        retry_after_ms: None,
     };
     (
         body.http_status(),

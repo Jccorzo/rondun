@@ -332,6 +332,7 @@ async fn create_team(
                 },
                 current: None,
                 team_copy: None,
+                retry_after_ms: None,
             }),
         ),
     }
@@ -395,6 +396,7 @@ async fn forward(server: &Server, req: &SocketRequest, path: &str) -> (u16, serd
                 },
                 current: None,
                 team_copy: None,
+                retry_after_ms: None,
             }),
         ),
     }

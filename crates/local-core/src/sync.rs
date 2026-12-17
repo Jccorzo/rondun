@@ -263,6 +263,7 @@ impl<L: Local> Sync<L> {
                                 error: error.clone(),
                                 current: None,
                                 team_copy: None,
+                                retry_after_ms: None,
                             };
                             self.waits.ended(team, body, self.now);
                         }
@@ -282,6 +283,7 @@ impl<L: Local> Sync<L> {
                             }),
                             current: None,
                             team_copy: None,
+                            retry_after_ms: None,
                         };
                         self.local.settle(row.seq, Settled::Refused(body))?;
                         round.refused += 1;
