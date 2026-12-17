@@ -12,8 +12,10 @@
 //! On a move to a team the person chooses what teammates see of the past ([`MoveHistory`]).
 //! With "only from now on", what was already closed at the move is stamped private to the
 //! person who moved it ([`stamped_at_move`]) and every read keeps it from others
-//! ([`visible_to`], whose SQL twin is `sql::VISIBLE_TO`). Files under `personal/` stay their
-//! owner's in every case (`project_file::Visibility`).
+//! ([`visible_to`], whose SQL twin is `sql::VISIBLE_TO`); a closed record that reaches the
+//! server later through the old team's path is stamped when it arrives
+//! ([`stamped_on_late_arrival`]). Files under `personal/` stay their owner's in every case
+//! (`project_file::Visibility`).
 
 use crate::item::{Source, TrackerState};
 use crate::message::MessageState;
@@ -267,6 +269,29 @@ pub fn closed_at_move(record: PastRecord) -> bool {
 /// private if it wakes up later.
 pub fn stamped_at_move(history: MoveHistory, record: PastRecord) -> bool {
     history == MoveHistory::FromNow && closed_at_move(record)
+}
+
+/// Whether a record that first reaches the server through the old team's path after a move is
+/// stamped private to its person. After a move a machine that was offline still sends the rows
+/// it queued under the old team (the person's own workspace); the server stores them in the
+/// repository's team now. With "from now on", a row that arrives already closed is stamped,
+/// by the same test as at the move ([`closed_at_move`]): a session that ended offline, a work
+/// item made and closed offline, a closed message. A note that arrives late counts as written
+/// before the move. Open work that arrives late is shared, as at the move. With
+/// [`MoveHistory::All`] nothing is stamped.
+///
+/// The server calls it when it stores a row that came through the old path, in that write's
+/// transaction, and sets `private_to` to the row's person (the workspace's one member). A
+/// session's `long_quiet` is read against that transaction's `now()`. Like a stamp at the move,
+/// it is never undone.
+pub fn stamped_on_late_arrival(history: MoveHistory, record: PastRecord) -> bool {
+    let record = match record {
+        PastRecord::Note { .. } => PastRecord::Note {
+            written_before_move: true,
+        },
+        other => other,
+    };
+    stamped_at_move(history, record)
 }
 
 /// Whether `reader` sees a record whose `private_to` is the given person: everyone sees a record
@@ -536,6 +561,39 @@ mod tests {
         assert!(stamped_at_move(MoveHistory::FromNow, quiet));
         assert!(!stamped_at_move(MoveHistory::All, quiet));
         assert_eq!(item(Source::Github, TrackerState::Closed).sql_args(), None);
+    }
+
+    #[test]
+    fn a_late_row_is_stamped_when_it_arrives_closed() {
+        use MoveHistory::{All, FromNow};
+        use PastRecord as P;
+        let session = |state, long_quiet| P::Session { state, long_quiet };
+        let item = |source, tracker| P::Item { source, tracker };
+        let late = |r| stamped_on_late_arrival(FromNow, r);
+        assert!(late(session(SessionState::Ended, false)));
+        assert!(late(session(SessionState::Revoked, false)));
+        assert!(!late(session(SessionState::Working, false)));
+        assert!(late(session(SessionState::Paused, true)));
+        assert!(late(item(Source::Local, TrackerState::Closed)));
+        assert!(!late(item(Source::Local, TrackerState::Open)));
+        assert!(!late(item(Source::Github, TrackerState::Closed)));
+        assert!(late(P::Message(MessageState::Answered)));
+        assert!(!late(P::Message(MessageState::Open)));
+        for written_before_move in [false, true] {
+            assert!(late(P::Note {
+                written_before_move
+            }));
+        }
+        for record in [
+            session(SessionState::Ended, true),
+            item(Source::Local, TrackerState::Gone),
+            P::Message(MessageState::Sent),
+            P::Note {
+                written_before_move: true,
+            },
+        ] {
+            assert!(!stamped_on_late_arrival(All, record), "{record:?}");
+        }
     }
 
     #[test]
