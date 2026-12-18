@@ -365,8 +365,8 @@ pub fn read_in_place(
             return Err(stale());
         }
     }
-    let executable = platform::is_executable(&m)
-        .unwrap_or_else(|| row.as_ref().is_some_and(|r| r.executable));
+    let executable =
+        platform::is_executable(&m).unwrap_or_else(|| row.as_ref().is_some_and(|r| r.executable));
     let written = store.record_change(
         &DiskChange {
             project: project.to_owned(),

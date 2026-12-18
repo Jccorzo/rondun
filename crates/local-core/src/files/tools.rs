@@ -593,9 +593,8 @@ pub fn file_get(
     let (f, r) = reachable(store, repository, &t, &input.path)?;
     // A sandbox fetches no big file by itself, and a tool's call can't wait for one: the agent
     // runs the command, which fetches it in the foreground.
-    let run = (sandbox && away(&f)).then(|| {
-        rules::project_presence::sandbox_get_command(&f.path, input.project.as_deref())
-    });
+    let run = (sandbox && away(&f))
+        .then(|| rules::project_presence::sandbox_get_command(&f.path, input.project.as_deref()));
     let row = if away(&f) && !sandbox {
         store.get_asked(&f.id)?
     } else {
