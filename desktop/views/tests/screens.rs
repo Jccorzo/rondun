@@ -280,45 +280,35 @@ fn now_team() {
 }
 
 fn sidebar_sections() {
-    let mut scene = scenes::now_team();
-    let toggle = |scene: &mut Scene, action: Action| {
-        scene.send(action.msg(scene.now, || unreachable!()).unwrap());
-    };
-    let mut one_project = scenes::files_up_to_date();
-    toggle(&mut one_project, Action::ToggleSidebarProjects);
     check_without(
-        "sidebar-projects-collapsed",
-        one_project,
-        &["Expand Projects, 1"],
+        "sidebar-projects-screen",
+        scenes::files_up_to_date(),
+        &["Projects", "Collapse Agents Now, 5"],
         &["Sidebar projects"],
     );
-
-    toggle(&mut scene, Action::ToggleSidebarProjects);
-    assert!(!scene.model.shell_props().agents_now_collapsed);
-    toggle(&mut scene, Action::ToggleAgentsNow);
+    let mut scene = scenes::now_team();
+    let toggle = |scene: &mut Scene| {
+        scene.send(
+            Action::ToggleAgentsNow
+                .msg(scene.now, || unreachable!())
+                .unwrap(),
+        );
+    };
+    toggle(&mut scene);
     check_without(
         "sidebar-collapsed",
         scene,
-        &["Expand Projects, 0", "Expand Agents Now, 5"],
-        &["Ben, 2 sessions"],
+        &["Projects", "Expand Agents Now, 5"],
+        &["Ben, 2 sessions", "Sidebar projects"],
     );
-
     let mut scene = scenes::now_team();
-    toggle(&mut scene, Action::ToggleAgentsNow);
-    assert!(!scene.model.shell_props().sidebar_projects_collapsed);
-    toggle(&mut scene, Action::ToggleSidebarProjects);
-    toggle(&mut scene, Action::ToggleAgentsNow);
-    assert!(scene.model.shell_props().sidebar_projects_collapsed);
-    toggle(&mut scene, Action::ToggleSidebarProjects);
-    check(
+    toggle(&mut scene);
+    toggle(&mut scene);
+    check_without(
         "sidebar-expanded",
         scene,
-        &[
-            "Collapse Projects",
-            "Sidebar projects",
-            "Collapse Agents Now",
-            "Ben, 2 sessions",
-        ],
+        &["Projects", "Collapse Agents Now", "Ben, 2 sessions"],
+        &["Sidebar projects"],
     );
 }
 

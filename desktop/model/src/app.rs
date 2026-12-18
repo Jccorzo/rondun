@@ -726,7 +726,6 @@ pub enum Msg {
     },
     /// Sidebar workspace / team switcher & native team creation.
     ToggleTeamMenu,
-    ToggleSidebarProjects,
     ToggleAgentsNow,
     CloseTeamMenu,
     DismissOverlay,
@@ -1013,7 +1012,6 @@ pub struct AppModel {
     /// Active workspace filter (`All`, `Team(id)`, or `LocalOnly`).
     pub workspace_filter: WorkspaceFilter,
     pub team_menu_open: bool,
-    pub sidebar_projects_collapsed: bool,
     pub agents_now_collapsed: bool,
     /// Last error from a repository management action (Move / Unlink / Join / Leave).
     pub repo_manage_error: Option<String>,
@@ -1119,7 +1117,6 @@ impl AppModel {
             ob_show_cli: false,
             workspace_filter: WorkspaceFilter::All,
             team_menu_open: false,
-            sidebar_projects_collapsed: false,
             agents_now_collapsed: false,
             me: MeLink::Down,
             invite_asking: false,
@@ -3541,9 +3538,6 @@ impl AppModel {
                 provider,
             } => {
                 self.launch_plan_in_provider(&mut out, &project, &file_path, provider, true);
-            }
-            Msg::ToggleSidebarProjects => {
-                self.sidebar_projects_collapsed = !self.sidebar_projects_collapsed
             }
             Msg::ToggleAgentsNow => self.agents_now_collapsed = !self.agents_now_collapsed,
             Msg::ToggleTeamMenu => {
