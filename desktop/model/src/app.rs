@@ -238,6 +238,8 @@ pub enum Target {
     JoinAll,
     /// A team's people and invitations (`members`).
     Members(TeamId),
+    /// Only the number of team members is needed by Agents Now.
+    AgentMembers(TeamId),
     /// A write of the People screen.
     PeopleWrite(TeamId),
     /// Big files: Get, Free, Cancel, transfers, the setting, adding a file.
@@ -1013,6 +1015,7 @@ pub struct AppModel {
     pub workspace_filter: WorkspaceFilter,
     pub team_menu_open: bool,
     pub agents_now_collapsed: bool,
+    pub(crate) agent_team_sizes: BTreeMap<TeamId, Load<usize>>,
     /// Last error from a repository management action (Move / Unlink / Join / Leave).
     pub repo_manage_error: Option<String>,
     /// Last error moving a plan/doc between projects.
@@ -1118,6 +1121,7 @@ impl AppModel {
             workspace_filter: WorkspaceFilter::All,
             team_menu_open: false,
             agents_now_collapsed: false,
+            agent_team_sizes: BTreeMap::new(),
             me: MeLink::Down,
             invite_asking: false,
             repo_manage_error: None,
@@ -1683,6 +1687,7 @@ impl AppModel {
     fn sync_boards(&mut self, out: &mut Vec<Out>, now: Millis) {
         let ids = self.all_board_repositories();
         self.boards.retain(|k, _| ids.contains(k));
+        self.refresh_agent_team_sizes(out, &ids, now);
         for r in ids {
             if !self.boards.get(&r).is_some_and(Load::is_waiting) {
                 self.read_board(out, r, now);
@@ -3250,6 +3255,9 @@ impl AppModel {
             } => {
                 let was_signed_in = self.account.signed_in().is_some();
                 self.account.answered(generation, read, failed);
+                if self.account.signed_in().is_none() {
+                    self.agent_team_sizes.clear();
+                }
                 self.last_account_read = self.now;
                 if self.account.read_again() {
                     self.recheck_account(&mut out);
@@ -4984,6 +4992,14 @@ impl AppModel {
             Target::JoinAll => {
                 let r = parse::<api::local::LocalJoinAllAnswer>(result).map_err(|(f, _)| f);
                 self.move_answered(out, id, r, now);
+            }
+            Target::AgentMembers(team) => {
+                if let Some(size) = self.agent_team_sizes.get_mut(&team) {
+                    let count = parse::<api::requests::MembersAnswer>(result)
+                        .map(|answer| answer.members.len())
+                        .map_err(|(failure, _)| failure);
+                    *size = std::mem::take(size).answer(id, count, now);
+                }
             }
             Target::Members(team) => {
                 let r = parse::<api::requests::MembersAnswer>(result).map_err(|(f, _)| f);

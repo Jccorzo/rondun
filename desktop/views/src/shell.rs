@@ -2490,7 +2490,8 @@ fn agents_now(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>)
                                                 )
                                                 .child(
                                                     div()
-                                                        .truncate()
+                                                        .whitespace_normal()
+                                                        .line_clamp(2)
                                                         .text_size(px(11.))
                                                         .text_color(c(pal.ink_3))
                                                         .child(l.meta.clone()),

@@ -423,7 +423,7 @@ fn a_teammates_waiting_session_is_their_turn_and_never_reads_your_turn() {
         .flat_map(|p| &p.lines)
         .find(|l| l.session == "ben")
         .unwrap();
-    assert_eq!(line.meta, "Claude Code · Waiting for its person");
+    assert_eq!(line.meta, "Ben · Claude Code · Waiting for its person");
     assert_eq!(line.tone, crate::style::Tone::Wait);
     let menu = crate::menu::menu_rich(
         &m.rows(),

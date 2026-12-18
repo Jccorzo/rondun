@@ -15,6 +15,44 @@ use rules::actions::{Action as Do, Actor, Surface, TeamFacts};
 use rules::email::EmailService;
 
 impl AppModel {
+    /// Refresh once per team when the account or repository list changes, never per session.
+    pub(super) fn refresh_agent_team_sizes(
+        &mut self,
+        out: &mut Vec<Out>,
+        repos: &[api::RepositoryId],
+        now: Millis,
+    ) {
+        let Some(me) = self.account.signed_in() else {
+            return;
+        };
+        let teams: std::collections::BTreeSet<_> = repos
+            .iter()
+            .filter_map(|repo| self.repo_team(repo))
+            .filter(|id| me.teams.iter().any(|t| t.id == *id && !t.is_personal))
+            .collect();
+        self.agent_team_sizes.retain(|id, _| teams.contains(id));
+        for team in teams {
+            let size = self.agent_team_sizes.entry(team.clone()).or_default();
+            if size.is_waiting()
+                || self
+                    .people
+                    .as_ref()
+                    .is_some_and(|p| p.team == team && p.list.is_waiting())
+            {
+                continue;
+            }
+            let id = self.ask(
+                out,
+                Target::AgentMembers(team.clone()),
+                "members",
+                &[team.as_str()],
+                None,
+            );
+            let size = self.agent_team_sizes.entry(team).or_default();
+            *size = std::mem::take(size).request(id, now);
+        }
+    }
+
     /// Opens a team's People screen and reads its list. Back goes to where it was opened from.
     pub(super) fn open_people(&mut self, out: &mut Vec<Out>, team: TeamId, now: Millis) {
         self.team_menu_open = false;
@@ -87,6 +125,15 @@ impl AppModel {
         result: Result<api::requests::MembersAnswer, Failure>,
         now: Millis,
     ) {
+        // A newer People read also updates the sidebar, even if an older request is in flight.
+        if let Ok(answer) = &result
+            && let Some(size) = self.agent_team_sizes.get_mut(team)
+            && id > size.generation()
+        {
+            *size = std::mem::take(size)
+                .request(id, now)
+                .answer(id, Ok(answer.members.len()), now);
+        }
         let again = self
             .people
             .as_mut()

@@ -1534,3 +1534,36 @@ fn invite_people_in_a_chosen_team_opens_that_team() {
         "its People screen says what may be done there"
     );
 }
+
+#[test]
+fn sidebar_names_follow_team_size_even_when_only_my_agent_is_running() {
+    let mut m = connected(&[("working", "mine")]);
+    let api::local::AccountAnswer::SignedIn { server, mut me } = signed_in_answer() else {
+        unreachable!()
+    };
+    me.teams = vec![team(ACME, "Acme", Role::Owner, false)];
+    m.repositories.data_mut().unwrap().repositories[0].team = Some(TeamId::new(ACME));
+    let board = m.boards.values_mut().next().unwrap().data_mut().unwrap();
+    board.sessions[0].person = Some(me.person.clone());
+    let mut out = vec![];
+    m.read_account(&mut out);
+    let out = m.update(Msg::AccountRead {
+        generation: account_read(&out),
+        read: Ok(api::local::AccountAnswer::SignedIn { server, me }),
+        failed: None,
+    });
+    let mut roster = members(Role::Owner, false, vec![], T0);
+    answer(&mut m, &ask_for(&out, "/members"), roster.clone());
+    let agent = || m.agents_now().people[0].lines[0].meta.clone();
+    assert!(agent().starts_with("Ana · Claude Code · "), "{}", agent());
+
+    roster["members"].as_array_mut().unwrap().pop();
+    let mut out = vec![];
+    m.sync_boards(&mut out, T0);
+    answer(&mut m, &ask_for(&out, "/members"), roster);
+    assert!(
+        m.agents_now().people[0].lines[0]
+            .meta
+            .starts_with("Claude Code · ")
+    );
+}
