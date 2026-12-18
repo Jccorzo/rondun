@@ -696,6 +696,7 @@ pub struct ButtonProps {
 /// One member.
 #[derive(Clone, Debug, PartialEq, Eq, Default, HotValue)]
 pub struct MemberRowProps {
+    pub email: Option<String>,
     pub name: String,
     pub role: String,
     /// This is the person signed in on this computer.
@@ -737,8 +738,6 @@ pub struct EmailFormProps {
 /// The People screen.
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct PeopleProps {
-    /// "← Settings": where Back goes.
-    pub back_label: String,
     pub team: String,
     /// Grey rows until the first answer.
     pub loading: bool,
@@ -831,6 +830,7 @@ impl People {
             .iter()
             .map(|m| MemberRowProps {
                 name: m.person.name.clone(),
+                email: m.email_display.clone(),
                 role: m
                     .role
                     .known()

@@ -2595,6 +2595,7 @@ impl AppModel {
             Msg::Show { section, now } => {
                 self.team_menu_open = false;
                 self.onboarding_return = false;
+                self.people = None;
                 self.screen = Screen::Section(section);
                 if section == Section::Tools && !self.tools.is_waiting() {
                     self.read_tools(&mut out, now);
@@ -3331,6 +3332,16 @@ impl AppModel {
                 {
                     self.workspace_filter = WorkspaceFilter::All;
                 }
+                if self
+                    .people
+                    .as_ref()
+                    .is_some_and(|p| self.account.lacks_team(&p.team))
+                {
+                    self.people = None;
+                    if let Screen::People(back) = self.screen {
+                        self.screen = Screen::Section(back);
+                    }
+                }
                 if self.account.signed_in().is_some() {
                     if self.connection.may_write() {
                         let now = self.now;
@@ -3683,9 +3694,11 @@ impl AppModel {
                     None => WorkspaceFilter::All,
                 };
                 self.team_menu_open = false;
+                self.follow_people_workspace(&mut out);
             }
             Msg::SelectLocalWorkspace => {
                 self.workspace_filter = WorkspaceFilter::LocalOnly;
+                self.follow_people_workspace(&mut out);
                 self.team_menu_open = false;
             }
             Msg::MoveRepoProject {

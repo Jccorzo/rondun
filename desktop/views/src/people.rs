@@ -263,14 +263,25 @@ fn member_row(i: usize, m: &MemberRowProps, pal: &Palette) -> AnyElement {
         .items_center()
         .when(i > 0, |r| r.border_t_1().border_color(c(pal.line)))
         .child(
-            div()
+            v_flex()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_size(brand::TEXT_13)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c(pal.ink))
-                .child(m.name.clone()),
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(brand::TEXT_13)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(pal.ink))
+                        .child(m.name.clone()),
+                )
+                .when_some(m.email.clone(), |el, email| {
+                    el.child(
+                        div()
+                            .text_size(brand::TEXT_12)
+                            .text_color(c(pal.ink_2))
+                            .child(email),
+                    )
+                }),
         )
         .when(m.you, |el| el.child(parts::quiet("you", pal)))
         .child(pill(&m.role, pal))
@@ -514,12 +525,6 @@ pub fn render_people(
                 .items_center()
                 .border_b_1()
                 .border_color(c(pal.line))
-                .child(parts::ghost(
-                    "people-back",
-                    props.back_label.clone(),
-                    Action::Back,
-                    &on_action,
-                ))
                 .child(parts::title(format!("People · {}", props.team), pal))
                 .child(div().flex_1())
                 .when_some(props.web_url.clone(), |el, url| {

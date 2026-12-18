@@ -190,6 +190,8 @@ fn the_screen_loads_then_lists_members_and_open_invitations() {
     );
     let p = props(&m, T0);
     assert!(!p.loading && p.failed.is_none());
+    assert_eq!(p.members[0].email.as_deref(), Some("ana@example.com"));
+    assert_eq!(p.members[1].email, None);
     let names: Vec<(&str, &str, bool)> = p
         .members
         .iter()
@@ -791,7 +793,7 @@ fn losing_the_core_ends_a_write_with_no_answer_and_nothing_reported_done() {
 }
 
 #[test]
-fn the_team_menu_and_settings_open_the_people_screen() {
+fn the_team_menu_and_sidebar_open_the_people_screen() {
     let a = crate::props::Action::OpenPeople(ACME.into());
     assert_eq!(
         a.msg(T0, String::new),
@@ -1567,4 +1569,34 @@ fn sidebar_names_follow_team_size_even_when_only_my_agent_is_running() {
             .meta
             .starts_with("Claude Code · ")
     );
+}
+
+#[test]
+fn people_follows_the_workspace_and_keeps_invitation_drafts_separate() {
+    let mut m = menu(vec![
+        team(ACME, "Acme", Role::Member, false),
+        team(BETA, "Beta", Role::Owner, false),
+        team(OWN, "Ana", Role::Owner, true),
+    ]);
+    assert!(m.shell_props().people_team.is_none());
+    m.update(Msg::SelectTeam(Some(TeamId::new(ACME))));
+    assert_eq!(m.shell_props().people_team.as_deref(), Some(ACME));
+    m.update(Msg::OpenPeople {
+        team: TeamId::new(ACME),
+        now: T0,
+    });
+    assert!(m.shell_props().people_open);
+    m.update(Msg::SetPeopleEmail("draft@example.com".into()));
+    let out = m.update(Msg::SelectTeam(Some(TeamId::new(BETA))));
+    assert_eq!(asks_ending(&out, &format!("/v0/teams/{BETA}/members")), 1);
+    assert_eq!(m.shell_props().people_team.as_deref(), Some(BETA));
+    assert!(m.people.as_ref().unwrap().email.is_empty());
+    m.update(Msg::SelectLocalWorkspace);
+    assert!(m.people.is_none());
+    assert!(!m.shell_props().people_open);
+    assert!(m.shell_props().people_team.is_none());
+    m.update(Msg::SelectTeam(Some(TeamId::new(OWN))));
+    assert!(m.shell_props().people_team.is_none());
+    let one = menu(vec![team(ACME, "Acme", Role::Member, false)]);
+    assert_eq!(one.shell_props().people_team.as_deref(), Some(ACME));
 }

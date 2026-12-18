@@ -2839,7 +2839,7 @@ fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action
 
 fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let pal = &brand::chrome_palette(pal);
-    let nav_items = [
+    let mut nav_items = vec![
         (
             "Sessions",
             "sessions",
@@ -2876,6 +2876,23 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
             0,
         ),
     ];
+    if props.people_open {
+        for item in &mut nav_items {
+            item.2 = false;
+        }
+    }
+    if let Some(team) = &props.people_team {
+        nav_items.insert(
+            2,
+            (
+                "People",
+                "team",
+                props.people_open,
+                Action::OpenPeople(team.clone()),
+                0,
+            ),
+        );
+    }
     let team_cb = on_action.clone();
     v_flex()
         .w_full()

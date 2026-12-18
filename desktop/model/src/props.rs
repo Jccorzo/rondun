@@ -312,7 +312,7 @@ pub enum Action {
     SetSettingsTab(SettingsTab),
     SelectSettingsRepo(String),
     SetTheme(ThemeChoice),
-    /// The People screen of a team (its id): from the team menu and Settings.
+    /// The People screen of a team (its id): from the sidebar or the team menu.
     OpenPeople(String),
     /// "Invite people…" in All workspaces, with several teams: ask which.
     AskInviteTeam,
@@ -932,6 +932,8 @@ pub struct NewProjectModalProps {
 pub struct ShellProps {
     pub product: String,
     pub section: Section,
+    pub people_open: bool,
+    pub people_team: Option<String>,
     /// The number that needs the person, from the core; 0 shows none.
     pub needs_you: u32,
     /// The connection banner, if any.
@@ -1858,7 +1860,15 @@ impl AppModel {
             .map(|v| v.project.name.clone())
             .unwrap_or_default();
 
+        let people_open = matches!(self.screen, Screen::People(_));
+        let people_team = if people_open {
+            self.people.as_ref().map(|p| p.team.as_str().to_owned())
+        } else {
+            self.directory_team().map(|id| id.as_str().to_owned())
+        };
         ShellProps {
+            people_open,
+            people_team,
             product: crate::PRODUCT.into(),
             section,
             needs_you: self.needs_you(),

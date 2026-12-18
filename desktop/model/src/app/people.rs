@@ -53,6 +53,35 @@ impl AppModel {
         }
     }
 
+    /// Anyone in a shared team can see its directory, even without permission to invite.
+    pub(crate) fn directory_team(&self) -> Option<&TeamId> {
+        let mut teams = self
+            .account
+            .signed_in()?
+            .teams
+            .iter()
+            .filter(|t| !t.is_personal);
+        match &self.workspace_filter {
+            super::WorkspaceFilter::Team(id) => teams.find(|t| &t.id == id).map(|t| &t.id),
+            super::WorkspaceFilter::LocalOnly => None,
+            super::WorkspaceFilter::All => {
+                let first = teams.next()?;
+                teams.next().is_none().then_some(&first.id)
+            }
+        }
+    }
+
+    pub(super) fn follow_people_workspace(&mut self, out: &mut Vec<Out>) {
+        if let Screen::People(back) = self.screen {
+            if let Some(team) = self.directory_team().cloned() {
+                self.open_people(out, team, self.now);
+            } else {
+                self.people = None;
+                self.screen = Screen::Section(back);
+            }
+        }
+    }
+
     /// Opens a team's People screen and reads its list. Back goes to where it was opened from.
     pub(super) fn open_people(&mut self, out: &mut Vec<Out>, team: TeamId, now: Millis) {
         self.team_menu_open = false;
@@ -280,23 +309,13 @@ impl AppModel {
             ) => Some(crate::account::web_origin(server)),
             _ => None,
         };
-        let mut props = p.props(
+        p.props(
             &team,
             me.map(|m| &m.person.id),
             web.as_deref(),
             self.connection.may_write(),
             now,
             self.offset,
-        );
-        props.back_label = match &self.screen {
-            Screen::People(Section::History) => "← History",
-            Screen::People(Section::Plans) => "← Plans",
-            Screen::People(Section::Files) => "← Projects",
-            Screen::People(Section::Tools) => "← Tools",
-            Screen::People(Section::Settings) => "← Settings",
-            _ => "← Sessions",
-        }
-        .into();
-        props
+        )
     }
 }
