@@ -105,6 +105,17 @@ pub fn cancel(
     Ok(f)
 }
 
+/// Tells how far one big file's bytes are: its path, the bytes done, and its size.
+pub type Progress = fn(&str, i64, i64);
+
+/// How long one transfer may go on now, and who hears how far it is. What isn't done at `until`
+/// goes on in a later pass from where it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Moving {
+    pub until: std::time::Instant,
+    pub progress: Option<Progress>,
+}
+
 /// How one fetch ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fetched {
@@ -138,6 +149,7 @@ pub async fn fetch_version(
     team: &str,
     p: &ProjectRow,
     f: &FileRow,
+    moving: Moving,
 ) -> Result<Fetched, FilesError> {
     let folder = super::folder_of(folders, p);
     let version = f.head_version;
@@ -206,8 +218,12 @@ pub async fn fetch_version(
         let id = f.id.clone();
         let got = {
             let store = &mut *store;
-            bucket::get_range_into(server, &link.url, &part, held, total as u64, |n| {
+            let range = (held, total as u64);
+            bucket::get_range_into(server, &link.url, &part, range, moving.until, |n| {
                 let _ = store.transfer_progress(&id, n as i64);
+                if let Some(tell) = moving.progress {
+                    tell(&f.path, n as i64, total);
+                }
                 // A Cancel meanwhile stops it.
                 store.file(&id).is_ok_and(|r| still_wanted(&r, version))
             })
@@ -226,6 +242,8 @@ pub async fn fetch_version(
                 let _ = std::fs::remove_file(&part);
                 return Ok(Fetched::Dropped);
             }
+            // Its time in this pass ran out: the part file stays for the next.
+            Err(BucketError::Late) => return Ok(Fetched::Later),
             Err(_) => return Ok(Fetched::Later),
         }
     }

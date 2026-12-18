@@ -331,8 +331,10 @@ fn go(what: What) -> Result<(), Stop> {
             let id = file_id(&mut c, &p, &path)?;
             let v = views::get_file(&mut c.store, &c.folders, &p.id, &id).map_err(said)?;
             let coming = presence(&v) == Some(Presence::Coming);
-            if coming {
-                // Fetched now when this machine is signed in; else the core fetches it.
+            // In a cloud sandbox, fetched now in the foreground, with the cloud key; else now
+            // when this machine is signed in, or by the core.
+            let sandbox = coming && move_asked(&mut c, &p, &v.path)?;
+            if coming && !sandbox {
                 pass_one(&mut c, &p)?;
             }
             let row = c.store.file(&id).map_err(said)?;
@@ -341,14 +343,18 @@ fn go(what: What) -> Result<(), Stop> {
                 println!("{}: {}: {}", path, Presence::Here.label(), at.display());
             } else if coming && row.presence == Some(Presence::NotHere) {
                 // The fetch failed for good (the bytes didn't match, or the version is gone).
-                let why = row
-                    .fetch_failed
-                    .map_or("It couldn't be fetched.", |w| w.label());
-                eprintln!(
-                    "rondun: {path}: {}. {why} Ask again with rondun files get.",
-                    Presence::NotHere.label()
+                let why = row.fetch_failed.map_or(
+                    "It couldn't be fetched. Ask again with rondun files get.",
+                    |w| w.label(),
                 );
+                eprintln!("rondun: {path}: {}. {why}", Presence::NotHere.label());
                 return Err(Stop(Exit::Conflict));
+            } else if sandbox {
+                eprintln!(
+                    "rondun: {path}: {}, not all of it yet. Run the same command again to go on.",
+                    Presence::Coming.label()
+                );
+                return Err(Stop(Exit::ServerNotReached));
             } else {
                 println!(
                     "{}: {}. The core fetches it.",
@@ -381,26 +387,48 @@ fn go(what: What) -> Result<(), Stop> {
             };
             // A path outside the project is refused before anything is read at it.
             rules::project_file::check_path(&path).map_err(|r| said(FilesError::Refused(r)))?;
-            let seen = seen_now(&mut c, &p, &path)?;
-            let row = files::put::put(
-                &mut c.store,
-                &c.folders,
-                &p.id,
-                &api::project_media::LocalFilePut {
-                    from: from.to_string_lossy().into_owned(),
-                    path: path.clone(),
-                    seen,
-                },
-                rules::project_file::VersionSource::Folder,
-                now(),
-            )
+            let at = files::folder_of(&c.folders, &p).join(&path);
+            // The file at its place already (a sandbox's agent wrote it there): read as it is.
+            let in_place = std::fs::canonicalize(&from)
+                .ok()
+                .is_some_and(|f| std::fs::canonicalize(&at).ok() == Some(f));
+            let row = if in_place {
+                files::put::read_in_place(&mut c.store, &c.folders, &p.id, &path, now())
+            } else {
+                let seen = seen_now(&mut c, &p, &path)?;
+                files::put::put(
+                    &mut c.store,
+                    &c.folders,
+                    &p.id,
+                    &api::project_media::LocalFilePut {
+                        from: from.to_string_lossy().into_owned(),
+                        path: path.clone(),
+                        seen,
+                    },
+                    rules::project_file::VersionSource::Folder,
+                    now(),
+                )
+            }
             .map_err(said)?;
-            println!(
-                "{}: saved, {}. The core sends it.",
+            let size = rules::project_file::size_words(row.disk_size.unwrap_or_default());
+            // In a cloud sandbox, whose passes send no big file by themselves: sent now.
+            if !move_asked(&mut c, &p, &row.path)? {
+                println!("{}: saved, {size}. The core sends it.", row.path);
+                return Ok(());
+            }
+            let row = c.store.file(&row.id).map_err(said)?;
+            if row.sync == rules::project_file::FileSync::Synced {
+                println!("{}: saved and sent, {size}.", row.path);
+                return Ok(());
+            }
+            eprintln!(
+                "rondun: {}: saved, not sent yet ({}). To go on, run: rondun files put {:?} {:?}",
                 row.path,
-                rules::project_file::size_words(row.disk_size.unwrap_or_default())
+                row.word.label(),
+                at.display().to_string(),
+                row.path
             );
-            Ok(())
+            Err(Stop(Exit::ServerNotReached))
         }
         What::Setting { fetch_up_to } => {
             let mut s = views::files_settings(&mut c.store).map_err(said)?;
@@ -644,6 +672,67 @@ fn bytes_of(text: &str) -> Option<i64> {
         _ => return None,
     };
     n.checked_mul(times)
+}
+
+/// How long `rondun files get|put` may move a big file's bytes in a cloud sandbox.
+const ASKED_TIME: Duration = Duration::from_secs(30 * 60);
+
+/// In a cloud sandbox: the team server, reached with the cloud key as the hooks reach it.
+fn sandbox_server(folders: &platform::Folders) -> Option<local_core::net::Server> {
+    let env = |name: &str| std::env::var(name).ok();
+    if !files::cloud::in_sandbox(folders, env) {
+        return None;
+    }
+    let url = local_core::config::server_url(folders).ok().flatten()?;
+    local_core::net::Server::for_cloud(&url, env(local_core::net::CLOUD_KEY_VARIABLE)).ok()
+}
+
+/// In a cloud sandbox, whose passes move no big file's bytes by themselves: a pass of `p`, in
+/// the foreground, that moves the bytes of the file at `path` (fetches or sends it), with
+/// [`ASKED_TIME`] and how far it is on stderr. `false`: not in a sandbox; nothing ran.
+fn move_asked(c: &mut Ctx, p: &ProjectRow, path: &str) -> Result<bool, Stop> {
+    let Some(server) = sandbox_server(&c.folders) else {
+        return Ok(false);
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(unexpected)?;
+    let options = files::PassOptions {
+        record_deletes: false,
+        read_only: p.read_only,
+        sandbox: true,
+        asked: Some(path.to_owned()),
+        progress: Some(tell_progress),
+        ..files::PassOptions::core(ASKED_TIME)
+    };
+    let r = runtime.block_on(files::pass(
+        &mut c.store,
+        &c.folders,
+        &p.id,
+        Some(&server),
+        &options,
+    ));
+    if let Some(why) = r.stopped.or(r.failed.map(|f| f.refusal())) {
+        eprintln!("rondun: {}", why.message);
+        return Err(Stop(Exit::for_refusal(why.code)));
+    }
+    Ok(true)
+}
+
+/// How far a big file's bytes are, on stderr, at most every two seconds and at the end.
+fn tell_progress(path: &str, done: i64, total: i64) {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let due = last.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+    if due || done >= total {
+        *last = Some(std::time::Instant::now());
+        eprintln!(
+            "{path}: {} of {}",
+            rules::project_file::size_words(done),
+            rules::project_file::size_words(total)
+        );
+    }
 }
 
 /// One pass over one project, with the server when this machine is signed in.

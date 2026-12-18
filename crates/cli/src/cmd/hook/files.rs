@@ -37,9 +37,7 @@ pub struct Ids {
 /// Whether this hook runs in a cloud sandbox: the same test `hook.sh` makes, or the mark
 /// `connect --cloud` leaves.
 pub fn in_sandbox(folders: &Folders, var: impl Fn(&str) -> Option<String>) -> bool {
-    var("RONDUN_CLOUD").is_some_and(|v| !v.is_empty())
-        || var("CLAUDE_CODE_REMOTE").as_deref() == Some("true")
-        || folders.dot().join("cloud").join("installed").is_file()
+    cloud::in_sandbox(folders, var)
 }
 
 fn env(name: &str) -> Option<String> {

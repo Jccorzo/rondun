@@ -26,6 +26,9 @@ pub struct StoreLocal {
     /// This machine's folders, for project files: set once by the program that opened the store
     /// (the core, the MCP server). Without them the file tools answer `unavailable`.
     folders: Arc<std::sync::OnceLock<platform::Folders>>,
+    /// The MCP server of a cloud sandbox, with no core beside it: a big file is fetched only
+    /// by `rondun files get`, so `sync_file_get` answers with that command.
+    sandbox: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn local_err(e: StoreError) -> LocalError {
@@ -90,7 +93,13 @@ impl StoreLocal {
             store: Arc::new(Mutex::new(store)),
             now,
             folders: Arc::new(std::sync::OnceLock::new()),
+            sandbox: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// Answers as the MCP server of a cloud sandbox, which has no core beside it.
+    pub fn in_sandbox(&self, on: bool) {
+        self.sandbox.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Keeps project files in `folders` (plan 07, 5.1). Set once; a second call changes nothing.
@@ -711,9 +720,12 @@ impl crate::local::LocalApi for StoreLocal {
             FilesCall::History(i) => tools::file_history(s, folders, repository, i, now)
                 .map_err(|e| e.refusal())
                 .and_then(|v| json(serde_json::to_value(v))),
-            FilesCall::Get(i) => tools::file_get(s, folders, repository, i, now)
-                .map_err(|e| e.refusal())
-                .and_then(|v| json(serde_json::to_value(v))),
+            FilesCall::Get(i) => {
+                let sandbox = self.sandbox.load(std::sync::atomic::Ordering::Relaxed);
+                tools::file_get(s, folders, repository, i, sandbox, now)
+                    .map_err(|e| e.refusal())
+                    .and_then(|v| json(serde_json::to_value(v)))
+            }
             FilesCall::Write(i) => {
                 let (written, said) =
                     tools::file_write(s, folders, repository, session.session.as_str(), i, now)

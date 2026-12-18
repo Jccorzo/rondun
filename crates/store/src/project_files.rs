@@ -401,17 +401,34 @@ fn hold_for(
             return Ok(Some(HeldBack::OverTop));
         }
         // Never read, or a big file for a server that keeps none: it stays here.
-        if row.disk_sha256.is_none() || (size > MAX_FILE_BYTES as i64 && !bucket) {
+        if row.disk_sha256.is_none() {
+            return Ok(Some(unread(size, bucket)));
+        }
+        if size > MAX_FILE_BYTES as i64 && !bucket {
             return Ok(Some(HeldBack::TooLarge));
         }
     }
     Ok(None)
 }
 
+/// Why a file present without a hash stays here: for a server that keeps big files, only a
+/// sandbox leaves a big one unread, until asked (`rules::project_presence::sends_by_itself`);
+/// else it is too large.
+fn unread(size: i64, bucket: bool) -> HeldBack {
+    if bucket && size > MAX_FILE_BYTES as i64 && size <= TOP_FILE_BYTES {
+        HeldBack::AskToSend
+    } else {
+        HeldBack::TooLarge
+    }
+}
+
 /// Whether a hold is about the file's size: it is decided again whenever the content changes,
 /// even with a write in flight.
 fn size_hold(why: HeldBack) -> bool {
-    matches!(why, HeldBack::TooLarge | HeldBack::OverTop)
+    matches!(
+        why,
+        HeldBack::TooLarge | HeldBack::OverTop | HeldBack::AskToSend
+    )
 }
 
 fn hold_row(tx: &Transaction<'_>, row: &FileRow, why: HeldBack) -> Result<()> {
@@ -539,7 +556,7 @@ fn record_change(tx: &Transaction<'_>, c: &DiskChange, now: Millis) -> Result<Fi
             } else if over_top {
                 Some(HeldBack::OverTop)
             } else if too_large {
-                Some(HeldBack::TooLarge)
+                Some(unread(stat.size, project.bucket))
             } else {
                 None
             };

@@ -90,6 +90,8 @@ pub(super) struct Upload<'a> {
     pub folder: &'a Path,
     pub write: &'a PendingWrite,
     pub session: Option<&'a str>,
+    /// How long it may go on now: the pieces not sent by then go in a later pass.
+    pub moving: super::presence::Moving,
 }
 
 impl Upload<'_> {
@@ -196,6 +198,7 @@ impl Upload<'_> {
                 Pieces::FileChanged => return self.abandon(store).await,
                 Pieces::LinkRefused if rounds < 3 => continue,
                 Pieces::LinkRefused => return Ok(BigSent::Later),
+                Pieces::Late => return Ok(BigSent::Later),
                 Pieces::NoAnswer(why) => {
                     return Ok(BigSent::Sent(Sent::Wait(Wait::NoAnswer(why))));
                 }
@@ -263,7 +266,13 @@ impl Upload<'_> {
         let mut todo = todo.into_iter();
         let mut running = tokio::task::JoinSet::new();
         let mut end = Pieces::Sent;
+        let until = tokio::time::Instant::from_std(self.moving.until);
+        let total = self.write.size.unwrap_or_default();
         loop {
+            // No piece starts after the time given; one going then stops, and is sent again.
+            if matches!(end, Pieces::Sent) && tokio::time::Instant::now() >= until {
+                end = Pieces::Late;
+            }
             while matches!(end, Pieces::Sent) && running.len() < PIECES_AT_ONCE {
                 let Some(link) = todo.next() else {
                     break;
@@ -272,9 +281,11 @@ impl Upload<'_> {
                 running.spawn(async move {
                     let range = link.start.max(0) as u64..link.end.max(0) as u64;
                     let len = link.end - link.start;
-                    let tag =
-                        bucket::put_range(&server, &link.url, &link.headers, &path, range, stat)
-                            .await;
+                    let put =
+                        bucket::put_range(&server, &link.url, &link.headers, &path, range, stat);
+                    let tag = tokio::time::timeout_at(until, put)
+                        .await
+                        .unwrap_or(Err(BucketError::Late));
                     (link.number, len, tag)
                 });
             }
@@ -289,6 +300,9 @@ impl Upload<'_> {
                     tags.insert(number, tag);
                     done += len;
                     store.transfer_progress(&self.write.file_id, done)?;
+                    if let Some(tell) = self.moving.progress {
+                        tell(&self.write.path, done, total);
+                    }
                 }
                 // The first reason to stop is kept; the pieces already going finish.
                 Err(e) if matches!(end, Pieces::Sent) => {
@@ -297,6 +311,7 @@ impl Upload<'_> {
                         BucketError::LinkRefused | BucketError::Answered(_) => Pieces::LinkRefused,
                         BucketError::NoAnswer(why) | BucketError::Io(why) => Pieces::NoAnswer(why),
                         BucketError::Stopped => Pieces::NoAnswer("stopped".into()),
+                        BucketError::Late => Pieces::Late,
                     };
                 }
                 Err(_) => {}
@@ -307,6 +322,8 @@ impl Upload<'_> {
 
 enum Pieces {
     Sent,
+    /// The time given ran out: the rest goes in a later pass.
+    Late,
     FileChanged,
     LinkRefused,
     NoAnswer(String),

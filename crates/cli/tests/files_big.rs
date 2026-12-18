@@ -176,7 +176,8 @@ async fn files_lists_gets_frees_and_puts_big_files_and_changes_the_setting() {
     fake.damage_file_bytes(&bad_id);
     let r = home.run(&["files", "get", "media/bad.mp4", "--project", "shop"]);
     assert!(!r.ok, "{}{}", r.out, r.err);
-    assert!(r.err.contains("couldn't be fetched"), "{}{}", r.out, r.err);
+    let why = rules::ClosedList::label(rules::project_presence::FetchFailure::BadBytes);
+    assert!(r.err.contains(why), "{}{}", r.out, r.err);
     assert_eq!(read(&folder.join("media/bad.mp4")), None);
 
     // Get: fetched now, and its full path said.

@@ -586,16 +586,26 @@ pub fn file_get(
     folders: &platform::Folders,
     repository: &str,
     input: &FileGetInput,
+    sandbox: bool,
     now: Millis,
 ) -> Result<FileGot, FilesError> {
     let t = target(store, folders, repository, input.project.as_deref(), now)?;
     let (f, r) = reachable(store, repository, &t, &input.path)?;
-    let row = if away(&f) { store.get_asked(&f.id)? } else { f };
+    // A sandbox fetches no big file by itself, and a tool's call can't wait for one: the agent
+    // runs the command, which fetches it in the foreground.
+    let run = (sandbox && away(&f)).then(|| {
+        rules::project_presence::sandbox_get_command(&f.path, input.project.as_deref())
+    });
+    let row = if away(&f) && !sandbox {
+        store.get_asked(&f.id)?
+    } else {
+        f
+    };
     let full = folder_of(folders, &t.project).join(&row.path);
     let here = row.on_disk && full.is_file();
     Ok(FileGot {
         file: entry(store, folders, &t.project, &row, r == Reach::Read),
         disk_path: here.then(|| full.to_string_lossy().into_owned()),
-        run: None,
+        run,
     })
 }

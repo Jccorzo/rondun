@@ -480,6 +480,91 @@ async fn a_sandbox_fetches_no_big_file_by_itself() {
     assert_eq!(m.row("media/a.mp4").presence, Some(Presence::NotHere));
 }
 
+/// A sandbox's pass with the file at `path` asked for (`rondun files get|put`).
+fn asked(path: &str) -> PassOptions {
+    PassOptions {
+        asked: Some(path.to_owned()),
+        ..sandbox()
+    }
+}
+
+#[tokio::test]
+async fn a_sandbox_reads_and_sends_a_big_file_only_when_asked() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass_with(&sandbox()).await;
+    let video = big(41);
+    m.put("media/v.mp4", &video);
+    m.put("notes.md", b"small goes");
+    let r = m.pass_with(&sandbox()).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    // Recorded, unread, and waiting with a plain reason; the small file went.
+    let row = m.row("media/v.mp4");
+    assert_eq!(
+        (row.sync, row.held, row.disk_sha256.as_deref()),
+        (FileSync::HeldBack, Some(HeldBack::AskToSend), None)
+    );
+    assert!(on_server(&fake, &project, "notes.md").is_some());
+    assert!(on_server(&fake, &project, "media/v.mp4").is_none());
+    assert!(fake.bucket_requests().is_empty());
+    // Another pass leaves it as it is.
+    m.pass_with(&sandbox()).await;
+    assert_eq!(m.row("media/v.mp4").held, Some(HeldBack::AskToSend));
+    assert!(fake.uploads().is_empty());
+    // Asked for: read now, and sent.
+    let row = local_core::files::put::read_in_place(
+        &mut m.store,
+        &m.folders,
+        &m.project.clone(),
+        "media/v.mp4",
+        rules::Millis(1),
+    )
+    .unwrap();
+    assert_eq!(row.sync, FileSync::Pending);
+    // A hook's pass still leaves it.
+    m.pass_with(&sandbox()).await;
+    assert!(on_server(&fake, &project, "media/v.mp4").is_none());
+    let r = m.pass_with(&asked("media/v.mp4")).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert_eq!(m.row("media/v.mp4").sync, FileSync::Synced);
+    let sent = on_server(&fake, &project, "media/v.mp4").unwrap().id;
+    assert!(fake.file_bytes(&sent).unwrap() == video);
+}
+
+#[tokio::test]
+async fn a_sandbox_fetches_a_big_file_when_asked_and_its_tool_says_how() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass_with(&sandbox()).await;
+    let clip = big(42);
+    fake.save_big_file(&bo, &project, "media/clip.mp4", &clip, 0);
+    m.pass_with(&sandbox()).await;
+    // The agent's tool: the command to run, and nothing waits as coming.
+    let socket = Socket::of(&m);
+    socket.local.in_sandbox(true);
+    let h = socket.session(&m.project);
+    let got = socket.tool(
+        "sync_file_get",
+        json!({"session": h, "path": "media/clip.mp4"}),
+    );
+    assert_eq!(got["run"], "rondun files get media/clip.mp4");
+    assert_eq!(got["file"]["stored"]["presence"], "not_here");
+    assert_eq!(m.row("media/clip.mp4").presence, Some(Presence::NotHere));
+    // The command: Get, then a pass that fetches only that file. A hook's pass doesn't.
+    let id = m.row("media/clip.mp4").id;
+    m.store.get_asked(&id).unwrap();
+    m.pass_with(&sandbox()).await;
+    assert!(fake.bucket_requests().is_empty());
+    let r = m.pass_with(&asked("media/clip.mp4")).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert!(m.read("media/clip.mp4").as_deref() == Some(clip.as_slice()));
+    assert_eq!(m.row("media/clip.mp4").presence, Some(Presence::Here));
+}
+
 #[tokio::test]
 async fn get_cancel_and_free() {
     let fake = FakeServer::start().await;

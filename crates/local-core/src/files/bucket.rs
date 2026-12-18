@@ -39,6 +39,8 @@ pub enum BucketError {
     Io(String),
     /// The caller asked to stop (a Cancel).
     Stopped,
+    /// The time given to this transfer ran out: it goes on later from where it is.
+    Late,
 }
 
 impl std::fmt::Display for BucketError {
@@ -50,6 +52,7 @@ impl std::fmt::Display for BucketError {
             BucketError::FileChanged => write!(f, "the file changed while it was read"),
             BucketError::Io(why) => write!(f, "{why}"),
             BucketError::Stopped => write!(f, "stopped"),
+            BucketError::Late => write!(f, "its time in this pass ran out"),
         }
     }
 }
@@ -77,6 +80,16 @@ fn describe(e: &reqwest::Error) -> String {
 /// The SHA-256 of a file, read as a stream, and its size. `None`: the file's size or time
 /// changed while it was read (`size` and `mtime_ns` are what it should keep), or it went away.
 pub fn hash_file(path: &Path, size: u64, mtime_ns: i64) -> io::Result<Option<String>> {
+    hash_file_until(path, size, mtime_ns, None)
+}
+
+/// [`hash_file`] that gives up at `until` (`None` too): a hash cut short starts again later.
+pub fn hash_file_until(
+    path: &Path,
+    size: u64,
+    mtime_ns: i64,
+    until: Option<std::time::Instant>,
+) -> io::Result<Option<String>> {
     let path = platform::long_path(path);
     let mut file = match std::fs::File::open(&path) {
         Ok(f) => f,
@@ -87,6 +100,9 @@ pub fn hash_file(path: &Path, size: u64, mtime_ns: i64) -> io::Result<Option<Str
     let mut buf = vec![0u8; 1024 * 1024];
     let mut read = 0u64;
     loop {
+        if until.is_some_and(|t| std::time::Instant::now() >= t) {
+            return Ok(None);
+        }
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
@@ -287,14 +303,15 @@ pub async fn get_bytes(server: &Server, url: &str, most: usize) -> Result<Vec<u8
 
 /// Reads a version's bytes from `from` to the end into the part file at `part` (made if
 /// missing, cut to `from` bytes first), calling `progress` with the bytes it holds now as they
-/// come; `progress` answering `false` stops it ([`BucketError::Stopped`]). Returns how many
-/// bytes the part file holds at the end.
+/// come; `progress` answering `false` stops it ([`BucketError::Stopped`]). At `until` it stops
+/// too, keeping what came ([`BucketError::Late`]): the next call goes on from there. Returns how
+/// many bytes the part file holds at the end.
 pub async fn get_range_into(
     server: &Server,
     url: &str,
     part: &Path,
-    from: u64,
-    total: u64,
+    (from, total): (u64, u64),
+    until: std::time::Instant,
     mut progress: impl FnMut(u64) -> bool,
 ) -> Result<u64, BucketError> {
     use tokio::io::AsyncWriteExt as _;
@@ -315,9 +332,10 @@ pub async fn get_range_into(
     if from > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={from}-"));
     }
-    let mut resp = req
-        .send()
+    let until = tokio::time::Instant::from_std(until);
+    let mut resp = tokio::time::timeout_at(until, req.send())
         .await
+        .map_err(|_| BucketError::Late)?
         .map_err(|e| BucketError::NoAnswer(describe(&e)))?;
     let status = resp.status().as_u16();
     // A bucket that ignores the range answers the whole object: start the part again.
@@ -332,12 +350,17 @@ pub async fn get_range_into(
     };
     let mut last_told = held;
     loop {
-        let chunk = match resp.chunk().await {
-            Ok(Some(c)) => c,
-            Ok(None) => break,
-            Err(e) => {
+        let chunk = match tokio::time::timeout_at(until, resp.chunk()).await {
+            Ok(Ok(Some(c))) => c,
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => {
                 file.flush().await.map_err(io)?;
                 return Err(BucketError::NoAnswer(describe(&e)));
+            }
+            Err(_) => {
+                file.flush().await.map_err(io)?;
+                let _ = progress(held);
+                return Err(BucketError::Late);
             }
         };
         if held + chunk.len() as u64 > total {
@@ -345,6 +368,11 @@ pub async fn get_range_into(
         }
         file.write_all(&chunk).await.map_err(io)?;
         held += chunk.len() as u64;
+        if held < total && tokio::time::Instant::now() >= until {
+            file.flush().await.map_err(io)?;
+            let _ = progress(held);
+            return Err(BucketError::Late);
+        }
         if held - last_told >= 4 * 1024 * 1024 {
             last_told = held;
             if !progress(held) {
