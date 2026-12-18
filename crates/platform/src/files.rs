@@ -156,13 +156,38 @@ pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
     }
+    rename_retrying(&from, &to)
+}
+
+/// Changes the letter case of a file's or folder's name (`Notes.md` to `notes.md`) by a rename,
+/// which a file system that folds letter case needs: there the two names are one file, and
+/// deleting the old name deletes it. Fails with [`io::ErrorKind::InvalidInput`] when the two
+/// paths differ by more than letter case. A busy file on Windows is retried for a second, then
+/// the call fails with [`is_busy`] and nothing moved.
+pub fn rename_letter_case(from: &Path, to: &Path) -> io::Result<()> {
+    let fold = |p: &Path| p.to_string_lossy().to_lowercase();
+    if fold(from) != fold(to) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} and {} differ by more than letter case",
+                from.display(),
+                to.display()
+            ),
+        ));
+    }
+    rename_retrying(&long_path(from), &long_path(to))
+}
+
+/// A rename, retried for a second while the file is busy (Windows), then its folder synced.
+fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
     let start = Instant::now();
     loop {
-        match fs::rename(&from, &to) {
+        match fs::rename(from, to) {
             Ok(()) => break,
             Err(e) if crate::sys::rename_may_succeed_later(&e) => {
                 if start.elapsed() >= BUSY_RETRY {
-                    return Err(busy(&from, "is in use by another program"));
+                    return Err(busy(from, "is in use by another program"));
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -459,6 +484,23 @@ mod tests {
         let gone = dir.path().join("gone.mp4");
         let e = move_file(&gone, &dir.path().join("x.mp4")).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_name_changes_its_letter_case_and_nothing_else() {
+        let dir = TestDir::new("letter-case");
+        let file = dir.path().join("Notes.md");
+        fs::write(&file, b"notes").unwrap();
+        let lower = dir.path().join("notes.md");
+        rename_letter_case(&file, &lower).unwrap();
+        let names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["notes.md"]);
+        let e = rename_letter_case(&lower, &dir.path().join("other.md")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read(&lower).unwrap(), b"notes");
     }
 
     #[test]
