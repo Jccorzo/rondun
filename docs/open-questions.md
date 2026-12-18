@@ -1191,6 +1191,36 @@ continued, and steps left. A stopped session shows Continue instead. Decided her
       write the steps first; the two could agree.
     - `plans-*.png` in `docs/screens/` were not drawn again; they show the rows without Start.
 
+PL10. **The model and the effort of a start (2026-12-18).** Where a provider is picked for a
+start, the person can also pick its model and its effort: the Continue panel of a session, "Start
+this plan" in a plan's panel, and New plan. `rondun continue --with <tool>` takes `--model` and
+`--effort` too. "Default" sends nothing: the provider keeps its own setting. Decided here:
+    - `rules::launch` is the one place that says what each provider takes and how it is told
+      (`efforts`, `models`, `choice_args`); the launch script, the plan's start command and the
+      screens all ask it. Claude Code: `--model` and `--effort` (low, medium, high, xhigh, max),
+      read from `claude --help`. Codex: `--model`, and `--config model_reasoning_effort="…"`
+      (low, medium, high, xhigh), read from codex 0.179.0, which has no flag of its own for
+      effort and calls `--config` deprecated. Antigravity and Grok Build take neither from
+      here: no flag of theirs is known, so their starts are as before.
+    - the app lists Claude Code's four aliases (fable, opus, sonnet, haiku), which follow the
+      newest model by themselves. It lists no model for Codex, whose names change with each
+      release; `--model` on the command and in `local_continue_start` takes any one-word name.
+      Open: a text field for another model's name, or a list read from the installed Codex.
+    - a pick is kept per provider while the app runs, and every Start and Continue with that
+      provider uses it, the one-click ones too (a card's Continue, a plan row's Start). The row's
+      Start says the pick to a screen reader; nothing on the button shows it. Open: show it on
+      the button, and keep it between runs (the machine's settings have no field for it).
+    - a second click on Continue with another model or effort writes a new start script; the
+      same pick within 30 seconds reuses the launch, as before
+      (`checkpoint::launch::written_for`).
+    - a review ("Ask <provider> to review") starts with the provider's own setting, and so does
+      a fenced launch.
+    - not checked with a real session: that Codex applies `model_reasoning_effort` given this
+      way (without a login it accepts any value), and each real start in a terminal on a Mac.
+    - `local_continue_start_restores_hands_over_and_reuses_running_launch` (cli) ran on macOS
+      only, which no CI job runs for `cli`. It passes on Linux, so it now runs everywhere but
+      Windows.
+
 ## Bugs found by review and left open (2026-12-16)
 
 A review of the code found these. The ones marked "seen" were checked against the code; the
