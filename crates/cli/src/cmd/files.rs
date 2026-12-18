@@ -334,9 +334,11 @@ fn go(what: What) -> Result<(), Stop> {
             // In a cloud sandbox, fetched now in the foreground, with the cloud key; else now
             // when this machine is signed in, or by the core.
             let sandbox = coming && move_asked(&mut c, &p, &v.path)?;
-            if coming && !sandbox {
-                pass_one(&mut c, &p)?;
-            }
+            let stopped = if coming && !sandbox {
+                pass_one(&mut c, &p)?
+            } else {
+                None
+            };
             let row = c.store.file(&id).map_err(said)?;
             let at = files::folder_of(&c.folders, &p).join(&row.path);
             if row.on_disk && at.is_file() {
@@ -355,6 +357,15 @@ fn go(what: What) -> Result<(), Stop> {
                     Presence::Coming.label()
                 );
                 return Err(Stop(Exit::ServerNotReached));
+            } else if let Some(why) = stopped {
+                // The pass stopped or failed (no answer, signed out, ...): the core may not
+                // fetch it either until that is solved.
+                eprintln!(
+                    "rondun: {path}: {}. {}",
+                    Presence::Coming.label(),
+                    why.message
+                );
+                return Err(Stop(Exit::for_refusal(why.code)));
             } else {
                 println!(
                     "{}: {}. The core fetches it.",
@@ -735,10 +746,11 @@ fn tell_progress(path: &str, done: i64, total: i64) {
     }
 }
 
-/// One pass over one project, with the server when this machine is signed in.
-fn pass_one(c: &mut Ctx, p: &ProjectRow) -> Result<(), Stop> {
+/// One pass over one project, with the server when this machine is signed in. Says why the
+/// pass stopped or failed, if it did.
+fn pass_one(c: &mut Ctx, p: &ProjectRow) -> Result<Option<rules::Refusal>, Stop> {
     let Some(server) = signed_in(&c.folders) else {
-        return Ok(());
+        return Ok(None);
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -752,10 +764,7 @@ fn pass_one(c: &mut Ctx, p: &ProjectRow) -> Result<(), Stop> {
         Some(&server),
         &options,
     ));
-    if let Some(why) = r.stopped {
-        println!("  Stopped: {}", why.message);
-    }
-    Ok(())
+    Ok(r.stopped.or(r.failed.map(|f| f.refusal())))
 }
 
 fn status(c: &mut Ctx) -> Result<(), Stop> {

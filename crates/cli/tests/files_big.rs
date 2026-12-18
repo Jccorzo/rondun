@@ -180,6 +180,30 @@ async fn files_lists_gets_frees_and_puts_big_files_and_changes_the_setting() {
     assert!(r.err.contains(why), "{}{}", r.out, r.err);
     assert_eq!(read(&folder.join("media/bad.mp4")), None);
 
+    // Get while a change can't go, the team server out of reach: the pass stops, and the get
+    // is not a success.
+    std::fs::write(folder.join("notes.md"), "a change").unwrap();
+    // Written a while ago: a file being written now waits for a later scan.
+    std::fs::File::options()
+        .write(true)
+        .open(folder.join("notes.md"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+    fake.set_reachable(false);
+    let r = home.run(&["files", "get", "media/a.mp4", "--project", "shop"]);
+    fake.set_reachable(true);
+    assert!(!r.ok, "{}{}", r.out, r.err);
+    assert!(
+        r.err.starts_with(&format!(
+            "rondun: media/a.mp4: {}. ",
+            Presence::Coming.label()
+        )),
+        "{}{}",
+        r.out,
+        r.err
+    );
+
     // Get: fetched now, and its full path said.
     let out = home.ok(&["files", "get", "media/a.mp4", "--project", "shop"]);
     assert!(
