@@ -2226,6 +2226,23 @@ fn media_examples(out: &mut Vec<Example>) {
             not_text: Some(picture_not_text()),
         },
     );
+    push(
+        out,
+        "remote_file_written".into(),
+        &one(crate::connector::RemoteFileWritten {
+            written: ProjectFileWritten {
+                file: project_file(rules::project_file::FileStatus::Live),
+                created: true,
+                restored: false,
+                unchanged: false,
+            },
+            project: crate::connector::WrittenProject {
+                id: ProjectId::new(PROJECT),
+                name: "shop".into(),
+                repositories: vec![repository().name],
+            },
+        }),
+    );
 }
 
 fn board() -> Board {

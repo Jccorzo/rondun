@@ -332,6 +332,70 @@ pub fn repository_project_actions(actor: &Actor) -> Vec<Allowed> {
     vec![verdict]
 }
 
+/// A project as the connector's `sync_file_write` names it: its id, its name and the names of its
+/// repositories.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedProject<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub repositories: Vec<&'a str>,
+}
+
+/// The repository a connector write names, as the server found it in the team.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteRepository<'a> {
+    pub name: &'a str,
+    /// The project it is in now; `None` while it is in none.
+    pub project: Option<NamedProject<'a>>,
+}
+
+/// The words when the connector's write names neither a repository nor a project.
+pub const PASS_REPOSITORY: &str = "Pass repository: the id of the repository you work in, from sync_places. The file goes to its project. Nothing was saved.";
+
+/// The words when the repository of a connector write is in no project yet.
+pub fn no_project_words(repository: &str) -> String {
+    format!(
+        "The repository {repository} is in no project yet. Put it in one with sync_project_attach first, then write again. Nothing was saved."
+    )
+}
+
+/// The words when a connector write names a project that is not its repository's.
+pub fn other_project_words(repository: &str, own: &NamedProject<'_>, given: &str) -> String {
+    format!(
+        "The repository {repository} is in the project {} ({}, with the repositories {}), not in {given}. Leave project out: the file goes to the project of the repository you pass. Nothing was saved.",
+        own.name,
+        own.id,
+        own.repositories.join(", "),
+    )
+}
+
+/// Which project the connector's `sync_file_write` writes in. With the repository the agent works
+/// in, it is that repository's project, so a project id noted before the repository moved can't
+/// send a file to the wrong project; a project given as well must be the same one. A project
+/// alone is for a session that works in no repository. On a machine, `rondun mcp` writes only
+/// the session's own project in the same way.
+pub fn remote_write_project<'a>(
+    repository: Option<&WriteRepository<'a>>,
+    project: Option<&'a str>,
+) -> Result<&'a str, Refusal> {
+    let Some(repository) = repository else {
+        return project.ok_or_else(|| Refusal::with_message(Code::BadInput, PASS_REPOSITORY));
+    };
+    let Some(own) = &repository.project else {
+        return Err(Refusal::with_message(
+            Code::WrongState,
+            no_project_words(repository.name),
+        ));
+    };
+    match project {
+        Some(given) if !given.eq_ignore_ascii_case(own.id) => Err(Refusal::with_message(
+            Code::NotAllowed,
+            other_project_words(repository.name, own, given),
+        )),
+        _ => Ok(own.id),
+    }
+}
+
 // ---- 3.4 Shortcut ----
 
 /// A shortcut as every reader sees it (the twin of the SQL rule `shortcut_status`). It works only
@@ -945,6 +1009,67 @@ mod tests {
             assert!(!repository_project_actions(&a)[0].allowed);
         }
         assert!(repository_project_actions(&admin)[0].allowed);
+    }
+
+    const SHOP: &str = "9a0e0000-0000-4000-8000-000000000001";
+    const PLANS: &str = "9a0e0000-0000-4000-8000-000000000002";
+
+    fn shop_repository(project: Option<NamedProject<'static>>) -> WriteRepository<'static> {
+        WriteRepository {
+            name: "shop",
+            project,
+        }
+    }
+
+    fn shop_project() -> NamedProject<'static> {
+        NamedProject {
+            id: SHOP,
+            name: "shop",
+            repositories: vec!["shop", "web"],
+        }
+    }
+
+    #[test]
+    fn a_connector_write_with_a_repository_goes_to_its_project() {
+        let repo = shop_repository(Some(shop_project()));
+        assert_eq!(remote_write_project(Some(&repo), None), Ok(SHOP));
+        // The same project given as well, in any letter case, is the same.
+        assert_eq!(remote_write_project(Some(&repo), Some(SHOP)), Ok(SHOP));
+        let upper = SHOP.to_uppercase();
+        assert_eq!(remote_write_project(Some(&repo), Some(&upper)), Ok(SHOP));
+    }
+
+    #[test]
+    fn a_connector_write_to_another_project_than_its_repositorys_is_refused() {
+        let repo = shop_repository(Some(shop_project()));
+        let r = remote_write_project(Some(&repo), Some(PLANS)).unwrap_err();
+        assert_eq!(r.code, Code::NotAllowed);
+        assert_eq!(
+            r.message,
+            format!(
+                "The repository shop is in the project shop ({SHOP}, with the repositories shop, web), not in {PLANS}. Leave project out: the file goes to the project of the repository you pass. Nothing was saved."
+            )
+        );
+    }
+
+    #[test]
+    fn a_connector_write_for_a_repository_in_no_project_says_to_attach_it() {
+        let repo = shop_repository(None);
+        for given in [None, Some(PLANS)] {
+            let r = remote_write_project(Some(&repo), given).unwrap_err();
+            assert_eq!(r.code, Code::WrongState);
+            assert!(r.message.contains("sync_project_attach first"), "{r}");
+            assert!(r.message.contains("The repository shop"), "{r}");
+        }
+    }
+
+    #[test]
+    fn a_connector_write_with_only_a_project_is_for_a_session_with_no_repository() {
+        assert_eq!(remote_write_project(None, Some(PLANS)), Ok(PLANS));
+        let r = remote_write_project(None, None).unwrap_err();
+        assert_eq!(r.code, Code::BadInput);
+        assert_eq!(r.message, PASS_REPOSITORY);
+        assert!(r.message.starts_with("Pass repository"));
     }
 
     #[test]

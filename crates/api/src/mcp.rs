@@ -61,7 +61,7 @@ pub mod descriptions {
     pub const ANSWER: &str = "Answer a question sent to you.";
     /// `sync_file_look`, on both servers.
     pub const FILE_LOOK: &str = "See what one project file is without reading it: its kind, size and facts (such as a picture's pixels or a video's length) in one line, and for a picture, a preview image. Use it for a file that sync_file_read says isn't text.";
-    pub const FILE_WRITE_REMOTE: &str = "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.";
+    pub const FILE_WRITE_REMOTE: &str = "Create or replace one project file with text. Pass `repository`, the repository you work in: the file goes to its project. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.";
 }
 
 /// Every tool.
