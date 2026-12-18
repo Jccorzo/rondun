@@ -17,7 +17,7 @@ use rules::project_upload::{
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use store::Store;
 use testkit::server::{FakeServer, TestPerson, new_id};
 
@@ -563,6 +563,101 @@ async fn a_sandbox_fetches_a_big_file_when_asked_and_its_tool_says_how() {
     assert_eq!(r.stopped, None, "{r:?}");
     assert!(m.read("media/clip.mp4").as_deref() == Some(clip.as_slice()));
     assert_eq!(m.row("media/clip.mp4").presence, Some(Presence::Here));
+}
+
+#[tokio::test]
+async fn an_upload_starts_no_piece_after_its_time_in_the_pass() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put_sparse("media/raw.mov", 70 * 1_048_576, 3);
+    let none = PassOptions {
+        transfer_time: Duration::ZERO,
+        ..options()
+    };
+    let r = m.pass_with(&none).await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert!(pieces_put(&fake).is_empty(), "{:?}", pieces_put(&fake));
+    assert!(on_server(&fake, &project, "media/raw.mov").is_none());
+    m.pass().await;
+    assert_eq!(pieces_put(&fake), [1, 2, 3, 4, 5]);
+    assert!(on_server(&fake, &project, "media/raw.mov").is_some());
+}
+
+#[tokio::test]
+async fn a_long_fetch_goes_on_over_passes_and_never_holds_up_another_project() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mill = fake.add_project(&team, "mill");
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    // This machine follows a second project too.
+    let Reply::Done { answer, .. } = m
+        .server
+        .route::<(), One<Projects>>("projects", &[team.as_str()], None, None)
+        .await
+    else {
+        panic!("the team's projects are listed");
+    };
+    let view = answer
+        .view
+        .projects
+        .into_iter()
+        .find(|p| p.id == mill)
+        .unwrap();
+    let mill_id = m
+        .store
+        .seen_project(&view, &|n: &str| n.to_owned())
+        .unwrap()
+        .id;
+    let o = PassOptions {
+        transfer_time: Duration::from_millis(150),
+        ..options()
+    };
+    m.pass_with(&o).await;
+    // An 8 MiB file on a slow link: about two seconds.
+    let clip: Vec<u8> = (0..8 * 1_048_576u32).map(|i| (i % 249) as u8).collect();
+    fake.save_big_file(&bo, &project, "media/clip.mp4", &clip, 0);
+    fake.pace_bucket_gets(256 * 1024, Duration::from_millis(60));
+    let mut passes = 0;
+    while m.read("media/clip.mp4").is_none() {
+        passes += 1;
+        assert!(passes < 60, "the fetch ends");
+        let started = Instant::now();
+        let r = m.pass_with(&o).await;
+        assert_eq!(r.failed, None, "{r:?}");
+        assert!(
+            started.elapsed() < Duration::from_millis(1200),
+            "a pass took {:?}",
+            started.elapsed()
+        );
+        // The other project syncs meanwhile.
+        let note = format!("note {passes}");
+        fake.save_project_file(&bo, &mill, "notes.md", note.as_bytes(), (passes - 1) as i64);
+        let mill_pass = pass(&mut m.store, &m.folders, &mill_id, Some(&m.server), &o).await;
+        assert_eq!(mill_pass.failed, None, "{mill_pass:?}");
+        let p = m.store.project(&mill_id).unwrap();
+        let at = folder_of(&m.folders, &p).join("notes.md");
+        assert_eq!(std::fs::read(at).unwrap(), note.as_bytes());
+    }
+    assert!(passes >= 3, "it took {passes} passes");
+    assert!(m.read("media/clip.mp4").unwrap() == clip);
+    // Each pass went on from where the last stopped.
+    let starts: Vec<u64> = fake
+        .bucket_requests()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path.starts_with("object/"))
+        .map(|r| {
+            r.range
+                .as_deref()
+                .and_then(|h| h.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok())
+                .unwrap_or(0)
+        })
+        .collect();
+    assert!(starts.len() >= 3, "{starts:?}");
+    assert!(starts.windows(2).all(|w| w[0] < w[1]), "{starts:?}");
 }
 
 #[tokio::test]

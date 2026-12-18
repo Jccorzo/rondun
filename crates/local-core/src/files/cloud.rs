@@ -826,6 +826,7 @@ impl Sandbox for RealSandbox<'_> {
             sandbox: true,
             asked: None,
             progress: None,
+            transfer_time: super::sync::TRANSFER_TIME,
         };
         let report = super::pass(
             self.store,

@@ -52,7 +52,14 @@ pub struct PassOptions {
     pub asked: Option<String>,
     /// Told how far each big file's bytes are, as they go.
     pub progress: Option<super::presence::Progress>,
+    /// How long one big file's bytes may go in this pass (but the file asked for, which has
+    /// the pass's whole time): it goes on in the next pass from where it is, so one long
+    /// transfer never holds up the other files and projects.
+    pub transfer_time: std::time::Duration,
 }
+
+/// How long one big file's bytes go in a core's pass, at most.
+pub const TRANSFER_TIME: std::time::Duration = std::time::Duration::from_secs(8);
 
 impl PassOptions {
     /// The core's pass: everything, with `budget` to spend.
@@ -68,6 +75,7 @@ impl PassOptions {
             sandbox: false,
             asked: None,
             progress: None,
+            transfer_time: TRANSFER_TIME,
         }
     }
 
@@ -341,10 +349,17 @@ impl Pass<'_> {
         Ok(())
     }
 
-    /// How long one transfer may go on now.
-    fn moving(&self) -> super::presence::Moving {
+    /// How long the transfer of the file at `path` may go on now: its share of the pass, or the
+    /// pass's whole time for the file asked for.
+    fn moving(&self, path: &str) -> super::presence::Moving {
+        let share = Instant::now() + self.options.transfer_time;
+        let until = if self.options.asked.as_deref() == Some(path) {
+            self.options.deadline
+        } else {
+            self.options.deadline.min(share)
+        };
         super::presence::Moving {
-            until: self.options.deadline,
+            until,
             progress: self.options.progress,
         }
     }
@@ -385,7 +400,7 @@ impl Pass<'_> {
         }
         // 3. Scan.
         self.at = None;
-        if !self.scan(&p, &folder)? {
+        if !self.scan(&p, &folder).await? {
             return Ok(());
         }
         // 4. Send.
@@ -886,7 +901,7 @@ impl Pass<'_> {
 
     // ---- 3. Scan (5.3) ----
 
-    fn scan(&mut self, p: &ProjectRow, folder: &Path) -> Result<bool, FilesError> {
+    async fn scan(&mut self, p: &ProjectRow, folder: &Path) -> Result<bool, FilesError> {
         let _lock = lock_project(self.folders, &p.id)?;
         // A Free cut short: finished before the scan, so the file's absence is never a delete.
         for f in self.store.files(&p.id)? {
@@ -933,7 +948,16 @@ impl Pass<'_> {
             // reads each whole: a hash cut short would start again, and never end.
             until: self.options.sandbox.then_some(self.options.deadline),
         };
-        let found = scan::scan_with(folder, &known, &self.blobs, depth, now(), &big)?;
+        // Off the async threads: a big file's hash reads all of it.
+        let found = {
+            let (folder, known, blobs) = (folder.to_owned(), known.clone(), self.blobs.clone());
+            let at = now();
+            tokio::task::spawn_blocking(move || {
+                scan::scan_with(&folder, &known, &blobs, depth, at, &big)
+            })
+            .await
+            .map_err(|e| FilesError::Io(std::io::Error::other(e.to_string())))??
+        };
         self.report.scanned += known.len().max(found.findings.len());
         if found.many_gone {
             if self.options.record_deletes {
@@ -1088,7 +1112,7 @@ impl Pass<'_> {
                         folder,
                         write: &write,
                         session: session.as_deref(),
-                        moving: self.moving(),
+                        moving: self.moving(&write.path),
                     };
                     match up.send(self.store, now()).await {
                         Ok(super::upload::BigSent::Sent(sent)) => sent,
@@ -1510,7 +1534,7 @@ impl Pass<'_> {
         let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
             return Ok(());
         };
-        let moving = self.moving();
+        let moving = self.moving(&f.path);
         let fetched =
             super::presence::fetch_version(self.store, self.folders, server, &team, p, f, moving);
         match fetched.await? {
