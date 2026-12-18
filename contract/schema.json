@@ -12102,13 +12102,32 @@
     },
     "RemoteFileWriteInput": {
       "additionalProperties": false,
-      "description": "`sync_file_write`.",
+      "description": "`sync_file_write`. With `repository`, the server writes in that repository's project, and\nrefuses another one (`rules::project::remote_write_project`).",
       "properties": {
         "path": {
           "type": "string"
         },
         "project": {
-          "$ref": "#/$defs/ProjectId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only for a session that works in no repository: the project to write in. Leave it out\nwhen you give repository."
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The repository you work in, from sync_places. The file goes into its project. Give it\nwhenever you work in a repository."
         },
         "seen_version": {
           "description": "The `version` from your last read of this file. Leave out only for a new file.",
@@ -12127,9 +12146,43 @@
       },
       "required": [
         "team",
-        "project",
         "path",
         "text"
+      ],
+      "type": "object"
+    },
+    "RemoteFileWrittenAnswer": {
+      "description": "An answer that is one view with the answering side's time. Its schema is named after the\nview: `One<SessionView>` is `SessionViewAnswer`.",
+      "properties": {
+        "created": {
+          "type": "boolean"
+        },
+        "file": {
+          "$ref": "#/$defs/ProjectFileView"
+        },
+        "project": {
+          "$ref": "#/$defs/WrittenProject",
+          "description": "The project the file went to."
+        },
+        "restored": {
+          "description": "True when the file was deleted and this write brought it back.",
+          "type": "boolean"
+        },
+        "server_time": {
+          "$ref": "#/$defs/Time"
+        },
+        "unchanged": {
+          "description": "True when the file already had this content and nothing was stored.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "server_time",
+        "file",
+        "created",
+        "restored",
+        "unchanged",
+        "project"
       ],
       "type": "object"
     },
@@ -14946,6 +14999,30 @@
         "sent_at",
         "counts",
         "minutes"
+      ],
+      "type": "object"
+    },
+    "WrittenProject": {
+      "description": "The project a file went to, in the answer of the connector's `sync_file_write`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "repositories": {
+          "description": "The names of the repositories in it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "repositories"
       ],
       "type": "object"
     }
@@ -17895,7 +17972,7 @@
     },
     {
       "answer": "ProjectsAnswer",
-      "description": "The team's projects: plans, documents and scripts kept outside git, and the repositories in each. Save a plan or document with sync_file_write in the project that lists the repository you work in; if none does, put it in one with sync_project_attach.",
+      "description": "The team's projects: plans, documents and scripts kept outside git, and the repositories in each. Save a plan or document with sync_file_write and the repository you work in: it goes to that repository's project. If no project lists the repository, put it in one with sync_project_attach.",
       "input": "ProjectsInput",
       "name": "sync_projects"
     },
@@ -17918,8 +17995,8 @@
       "name": "sync_file_read"
     },
     {
-      "answer": "ProjectFileWrittenAnswer",
-      "description": "Create or replace one project file with text. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.",
+      "answer": "RemoteFileWrittenAnswer",
+      "description": "Create or replace one project file with text. Pass `repository`, the repository you work in: the file goes to its project. To replace a file, pass the `version` from your last read of it as `seen_version`. Paths under personal/ are only for your person; other paths are shared with the team. Use it for every plan, proposal, notes or other document for a person that does not belong in git, before you say you are done. Save plans as personal/plans/<name>.md.",
       "input": "RemoteFileWriteInput",
       "name": "sync_file_write"
     },

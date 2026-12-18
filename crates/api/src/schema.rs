@@ -233,6 +233,7 @@ pub fn document() -> Value {
         RemoteFileReadInput,
         RemoteFileRead,
         RemoteFileWriteInput,
+        One<RemoteFileWritten>,
         RemoteFileHistoryInput,
         PairInput,
         PairAnswer,

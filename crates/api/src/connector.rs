@@ -9,7 +9,7 @@
 
 use crate::common::*;
 use crate::mcp::{Tool, descriptions};
-use crate::project::ProjectFileView;
+use crate::project::{ProjectFileView, ProjectFileWritten};
 use crate::requests::{Change, ChangeResult};
 use crate::views::ActionView;
 use crate::word::{OpenWord, Word};
@@ -88,7 +88,7 @@ pub const REMOTE_TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sync_projects",
-        description: "The team's projects: plans, documents and scripts kept outside git, and the repositories in each. Save a plan or document with sync_file_write in the project that lists the repository you work in; if none does, put it in one with sync_project_attach.",
+        description: "The team's projects: plans, documents and scripts kept outside git, and the repositories in each. Save a plan or document with sync_file_write and the repository you work in: it goes to that repository's project. If no project lists the repository, put it in one with sync_project_attach.",
         input: "ProjectsInput",
         answer: "ProjectsAnswer",
     },
@@ -114,7 +114,7 @@ pub const REMOTE_TOOLS: &[Tool] = &[
         name: "sync_file_write",
         description: descriptions::FILE_WRITE_REMOTE,
         input: "RemoteFileWriteInput",
-        answer: "ProjectFileWrittenAnswer",
+        answer: "RemoteFileWrittenAnswer",
     },
     Tool {
         name: "sync_file_history",
@@ -234,16 +234,41 @@ pub struct RemoteFileRead {
     pub not_text: Option<crate::project_media::NotText>,
 }
 
-/// `sync_file_write`.
+/// `sync_file_write`. With `repository`, the server writes in that repository's project, and
+/// refuses another one (`rules::project::remote_write_project`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteFileWriteInput {
     pub team: TeamId,
-    pub project: ProjectId,
+    /// The repository you work in, from sync_places. The file goes into its project. Give it
+    /// whenever you work in a repository.
+    pub repository: Option<RepositoryId>,
+    /// Only for a session that works in no repository: the project to write in. Leave it out
+    /// when you give repository.
+    pub project: Option<ProjectId>,
     pub path: String,
     pub text: String,
     /// The `version` from your last read of this file. Leave out only for a new file.
     pub seen_version: Option<i64>,
+}
+
+/// The project a file went to, in the answer of the connector's `sync_file_write`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WrittenProject {
+    pub id: ProjectId,
+    pub name: String,
+    /// The names of the repositories in it.
+    pub repositories: Vec<String>,
+}
+
+/// What the connector's `sync_file_write` answers: the write, and the project the file went to.
+/// Its schema is `RemoteFileWrittenAnswer`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoteFileWritten {
+    #[serde(flatten)]
+    pub written: ProjectFileWritten,
+    /// The project the file went to.
+    pub project: WrittenProject,
 }
 
 /// `sync_file_history`.
@@ -343,6 +368,52 @@ mod tests {
             assert!(!required.iter().any(|r| r == "session"), "{}", tool.name);
             assert!(tool.name.starts_with("sync_"));
         }
+    }
+
+    #[test]
+    fn a_file_write_takes_the_repository_and_old_callers_still_read() {
+        let team = "7ea30000-0000-4000-8000-000000000001";
+        let id = "9a0e0000-0000-4000-8000-000000000001";
+        let new: RemoteFileWriteInput = serde_json::from_value(serde_json::json!({
+            "team": team, "repository": id, "path": "a.md", "text": "a"
+        }))
+        .unwrap();
+        assert_eq!(new.repository.as_ref().map(RepositoryId::as_str), Some(id));
+        assert_eq!(new.project, None);
+        let old: RemoteFileWriteInput = serde_json::from_value(serde_json::json!({
+            "team": team, "project": id, "path": "a.md", "text": "a"
+        }))
+        .unwrap();
+        assert_eq!(old.repository, None);
+        assert_eq!(old.project.as_ref().map(ProjectId::as_str), Some(id));
+        let schema = remote_input_schema("sync_file_write").unwrap();
+        let required = schema["required"].as_array().unwrap();
+        assert!(!required.iter().any(|r| r == "project" || r == "repository"));
+        assert!(
+            schema["properties"]["repository"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("The file goes into its project")
+        );
+    }
+
+    #[test]
+    fn a_file_write_answer_names_the_project() {
+        let examples = crate::examples::all();
+        let found = examples
+            .iter()
+            .find(|e| e.name == "remote_file_written")
+            .expect("an example");
+        let answer: crate::requests::One<RemoteFileWritten> =
+            serde_json::from_value(found.json.clone()).unwrap();
+        assert_eq!(answer.view.project.name, "shop");
+        assert_eq!(found.json["created"], true);
+        assert_eq!(found.json["project"]["repositories"][0], "shop");
+        let tool = REMOTE_TOOLS
+            .iter()
+            .find(|t| t.name == "sync_file_write")
+            .unwrap();
+        assert_eq!(tool.answer, "RemoteFileWrittenAnswer");
     }
 
     #[test]
