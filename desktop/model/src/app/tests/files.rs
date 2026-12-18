@@ -1381,3 +1381,51 @@ fn every_page_of_the_deleted_files_is_read_before_the_list_shows() {
     let paths: Vec<_> = space(&m).deleted.into_iter().map(|r| r.path).collect();
     assert_eq!(paths, ["a b.png", "z.png"]);
 }
+
+#[test]
+fn github_link_shows_remote_repositories_and_ignores_an_older_list() {
+    let mut p = project("p1", "shop", &[], "ok");
+    p["team"] = "t1".into();
+    let mut m = with_projects(&[], &[p]);
+    let out = m.update(Msg::OpenProject {
+        project: ProjectId::new("p1"),
+        now: T0,
+    });
+    let list = ask_for(&out, "/teams/t1/projects");
+    m.update(Msg::SetGithubAddress(
+        "https://example.org/acme/shop".into(),
+    ));
+    assert!(m.update(Msg::LinkGithub).is_empty());
+    assert!(files_props(&m).open.unwrap().github_error.is_some());
+    m.update(Msg::SetGithubAddress("git@github.com:acme/shop.git".into()));
+    let out = m.update(Msg::LinkGithub);
+    let link = ask_for(&out, "/teams/t1/repositories/github:acme:shop/project");
+    assert_eq!(link.body.as_ref().unwrap()["project"], "p1");
+    assert!(m.update(Msg::LinkGithub).is_empty());
+    let mut reply = json!({"server_time": T0.0, "shortcuts": [], "attached_now": false,
+        "project": {"id":"p2","team":"t1","name":"old","state":"active","seq":1,
+        "live_files":0,"stored_bytes":0,"max_files":100,"max_bytes":1000,"created_at":1,
+        "actions":[],"repositories":[{"id":"r1","name":"acme/shop","home":"team"}]}});
+    answer(&mut m, &link, reply.clone());
+    assert_eq!(
+        files_props(&m).open.unwrap().github_from.as_deref(),
+        Some("old")
+    );
+    let mut switched = m.clone();
+    switched.update(Msg::OpenPlanFile {
+        project: ProjectId::new("p2"),
+        file: api::ProjectFileId::new("f-0"),
+        now: T0,
+    });
+    assert!(switched.files.github.current.is_none());
+    assert!(switched.files.github.address.is_empty());
+    let out = m.update(Msg::LinkGithub);
+    let confirmed = ask_for(&out, "/teams/t1/repositories/github:acme:shop/project");
+    assert_eq!(confirmed.body.as_ref().unwrap()["seen"], "p2");
+    reply["project"]["id"] = "p1".into();
+    answer(&mut m, &confirmed, reply);
+    answer(&mut m, &list, projects(&[]));
+    let open = files_props(&m).open.unwrap();
+    assert!(open.github_address.is_empty());
+    assert_eq!(open.project.repo_details[0].name, "acme/shop");
+}

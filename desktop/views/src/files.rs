@@ -1904,7 +1904,7 @@ fn repo_detail_row(
                             on_action,
                         ))
                     })
-                    .when(enabled && !other_projects.is_empty(), |row| {
+                    .when(enabled && !is_cloud_only && !other_projects.is_empty(), |row| {
                         row.children(other_projects.iter().take(3).map(|(pid, pname)| {
                             parts::ghost(
                                 SharedString::from(format!("move-repo-{}-to-{pid}", r.id)),
@@ -2277,6 +2277,18 @@ fn opened(
                                 on_action,
                             )),
                     )
+                    .when(p.team_id.is_some(), |el| {
+                        let input = slots.try_take("github-address").unwrap_or_else(|| parts::quiet("owner/repository or GitHub URL", pal).into_any_element());
+                        el.child(h_flex().items_center().gap_2()
+                            .child(div().flex_1().min_w_0().child(input))
+                            .child(parts::plain("link-github", o.github_from.as_ref().map_or_else(|| "Link GitHub repository".to_owned(), |name| format!("Move from {name}")),
+                                Action::LinkGithub, on_action).disabled(o.github_busy || o.github_address.trim().is_empty())))
+                            .when_some(o.github_from.clone(), |el, name| el.child(parts::quiet(
+                                format!("Already linked to {name}. Moving it changes which files its agents can access."), pal)))
+                            .when_some(o.github_error.clone(), |el, error| el.child(parts::banner("github-link-error", &error, Tone::Stop, pal)))
+                    })
+                    .when(p.team_id.is_none(), |el| el.child(parts::quiet(
+                        "Add a local clone from disk, or share this project to link a GitHub URL.", pal)))
                     .when_some(o.repo_manage_error.clone(), |el, err| {
                         el.child(parts::banner("repo-manage-error", &err, Tone::Stop, pal))
                     })
@@ -2545,6 +2557,7 @@ fn opened(
             .into_any_element(),
     };
 
+    let team_project = p.team_id.is_some();
     let link_strip_cb = on_action.clone();
     v_flex()
         .size_full()
@@ -2714,7 +2727,8 @@ fn opened(
                                 .hover(|st| st.bg(c(pal.surface_2)).text_color(c(pal.ink)))
                                 .on_click(move |_, window, cx| {
                                     link_strip_cb.emit(
-                                        Action::OpenAddRepoForProject(id.clone()),
+                                        if team_project { Action::SetProjectTab(ProjectTab::Repositories) }
+                                        else { Action::OpenAddRepoForProject(id.clone()) },
                                         window,
                                         cx,
                                     )

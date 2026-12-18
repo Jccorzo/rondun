@@ -251,9 +251,56 @@ pub enum FilesViewMode {
     Deleted,
 }
 
+/// Only the open project's team links. A checkout can have a different local id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GithubLink {
+    pub address: String,
+    pub write: Option<u64>,
+    pub read: Option<u64>,
+    pub current: Option<api::project::ProjectRef>,
+    pub remote: Option<api::project::ProjectView>,
+    pub error: Option<String>,
+}
+
+pub fn github_target(address: &str) -> Option<String> {
+    let input = address.trim().strip_suffix('/').unwrap_or(address.trim());
+    let path = [
+        "https://github.com/",
+        "github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| {
+        input
+            .get(..prefix.len())?
+            .eq_ignore_ascii_case(prefix)
+            .then(|| &input[prefix.len()..])
+    })
+    .unwrap_or(input);
+    let (owner, name) = path.strip_suffix(".git").unwrap_or(path).split_once('/')?;
+    if owner.is_empty()
+        || owner.len() > 39
+        || owner.starts_with('-')
+        || owner.ends_with('-')
+        || !owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || matches!(name, "" | "." | "..")
+        || name.len() > 100
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(format!("github:{owner}:{name}"))
+}
+
 /// Everything Files shows, as the core sent it, and the state of its buttons.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Files {
+    pub github: GithubLink,
     pub projects: Load<LocalProjects>,
     /// The file lists read: of the opened project, and of projects whose counts say a file needs
     /// the person (to name it).
@@ -459,6 +506,13 @@ fn attention_rank(w: Option<FileWord>) -> Option<u8> {
 pub const RECENT: usize = 20;
 
 impl Files {
+    pub(crate) fn select_project(&mut self, project: Option<ProjectId>) {
+        if self.open != project {
+            self.github = GithubLink::default();
+            self.open = project;
+        }
+    }
+
     /// The projects of this computer, as the core sent them.
     pub fn views(&self) -> &[LocalProjectView] {
         self.projects.data().map_or(&[], |p| p.projects.as_slice())
@@ -727,7 +781,7 @@ impl Files {
         shortcuts.sort();
         shortcuts.dedup();
         let team_str = v.team.as_ref().map(|t| t.as_str().to_owned());
-        let repo_details: Vec<ProjectRepoProps> = if !v.repository_details.is_empty() {
+        let mut repo_details: Vec<ProjectRepoProps> = if !v.repository_details.is_empty() {
             v.repository_details
                 .iter()
                 .map(|r| {
@@ -819,6 +873,43 @@ impl Files {
                 })
                 .collect()
         };
+        if let Some(remote) = &self.github.remote
+            && remote.id == v.project.id
+            && v.team.as_ref() == Some(&remote.team)
+        {
+            for repo in &remote.repositories {
+                if v.repositories.iter().any(|r| r.id == repo.id)
+                    || v.repository_details
+                        .iter()
+                        .any(|r| r.team_repository.as_ref() == Some(&repo.id))
+                {
+                    continue;
+                }
+                repo_details.push(ProjectRepoProps {
+                    id: repo.id.as_str().to_owned(),
+                    name: repo.name.clone(),
+                    is_git: true,
+                    home_label: "Team".into(),
+                    mode_tag: "cloud".into(),
+                    remote: None,
+                    checkouts: vec![],
+                    cloud_agents: vec![],
+                    has_local_checkout: false,
+                    team_id: team_str.clone(),
+                    can_unlink: false,
+                    cloud_keys_url: web_origin.map(|base| {
+                        format!(
+                            "{base}/t/{}/r/{}/settings",
+                            remote.team.as_str(),
+                            repo.id.as_str()
+                        )
+                    }),
+                    refused: None,
+                    moving: None,
+                    cloud_ended: None,
+                });
+            }
+        }
         let repo_count = repo_details.len();
         ProjectRowProps {
             id: v.project.id.as_str().to_owned(),
@@ -846,7 +937,7 @@ impl Files {
             team_id: v.team.as_ref().map(|t| t.as_str().to_owned()),
             team_name: v.team_name.clone(),
             is_local_only,
-            repositories: v.repositories.iter().map(|r| r.name.clone()).collect(),
+            repositories: repo_details.iter().map(|r| r.name.clone()).collect(),
             repo_details,
             repo_count,
             shortcuts,
@@ -1075,6 +1166,10 @@ impl Files {
                 when((*t).into(), now, offset)
             });
         Some(OpenProjectProps {
+            github_address: self.github.address.clone(),
+            github_busy: !enabled || self.github.write.is_some(),
+            github_from: self.github.current.as_ref().map(|p| p.name.clone()),
+            github_error: self.github.error.clone(),
             space,
             add: self.media.add_props(id, enabled),
             project: self.project_row(v, enabled, writing, reading, active_sessions, web_origin),
@@ -1635,6 +1730,10 @@ pub struct HistoryProps {
 /// An opened project.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct OpenProjectProps {
+    pub github_address: String,
+    pub github_busy: bool,
+    pub github_from: Option<String>,
+    pub github_error: Option<String>,
     pub project: ProjectRowProps,
     /// Active Option C sub-tab: Docs & Plans, Sessions, or Repositories.
     pub tab: ProjectTab,
