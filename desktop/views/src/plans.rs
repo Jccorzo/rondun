@@ -276,12 +276,72 @@ pub fn render_plans(
     let empty_action = if props.has_projects {
         Action::OpenNewPlan(None, None)
     } else {
-        Action::OpenAddRepo
+        Action::OpenNewProject
     };
     let list: AnyElement = if props.look.loading {
         parts::loading_rows(4, pal)
     } else if let Some(e) = &props.empty {
-        parts::empty(e, empty_action, pal, &on_action)
+        let accent = pal.signal(Tone::Ok);
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .pb_12()
+            .gap_3()
+            .child(
+                v_flex()
+                    .w(px(76.))
+                    .h(px(84.))
+                    .px_3()
+                    .justify_center()
+                    .gap_2()
+                    .rounded(brand::RADIUS_PANEL)
+                    .bg(c(pal.surface))
+                    .border_1()
+                    .border_color(c(pal.line_strong))
+                    .child(div().w(px(28.)).h(px(4.)).rounded_full().bg(c(pal.ink_3)))
+                    .children([32., 24., 30.].into_iter().enumerate().map(|(i, width)| {
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .size(px(10.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(c(pal.line_strong))
+                                    .when(i == 0, |el| {
+                                        el.bg(c(accent.mark))
+                                            .border_color(c(accent.mark))
+                                            .child(UiIcon::on_ink("check", 8.))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(width))
+                                    .h(px(3.))
+                                    .rounded_full()
+                                    .bg(c(pal.line_strong)),
+                            )
+                    })),
+            )
+            .child(parts::title(e.title.clone(), pal).pt_2().text_size(px(19.)))
+            .child(
+                parts::quiet(e.text.clone(), pal)
+                    .text_size(brand::TEXT_13)
+                    .line_height(px(20.))
+                    .max_w(px(330.))
+                    .text_center(),
+            )
+            .when_some(e.button.clone(), |el, label| {
+                el.child(div().pt_1().child(parts::primary(
+                    "empty-button",
+                    label,
+                    empty_action,
+                    &on_action,
+                )))
+            })
+            .into_any_element()
     } else {
         v_flex()
             .w_full()
@@ -322,26 +382,28 @@ pub fn render_plans(
                 .border_b_1()
                 .border_color(c(pal.line))
                 .child(parts::title("Plans", pal))
-                .child(parts::quiet(props.sentence.clone(), pal))
-                .child(div().flex_1())
-                .when(props.has_projects && !props.read_only, |el| {
-                    el.child(parts::plain(
-                        "plans-new-plan",
-                        "+ New plan",
-                        Action::OpenNewPlan(None, None),
-                        &on_action,
-                    ))
-                })
-                .child(
-                    h_flex()
-                        .p(px(3.))
-                        .gap(px(2.))
-                        .rounded(brand::RADIUS_ROW)
-                        .bg(c(pal.surface))
-                        .child(order("By status", PlansOrder::ByStatus))
-                        .child(order("By provider", PlansOrder::ByProvider))
-                        .child(order("By project", PlansOrder::ByProject)),
-                ),
+                .when(!props.groups.is_empty(), |el| {
+                    el.child(parts::quiet(props.sentence.clone(), pal))
+                        .child(div().flex_1())
+                        .when(props.has_projects && !props.read_only, |el| {
+                            el.child(parts::plain(
+                                "plans-new-plan",
+                                "+ New plan",
+                                Action::OpenNewPlan(None, None),
+                                &on_action,
+                            ))
+                        })
+                        .child(
+                            h_flex()
+                                .p(px(3.))
+                                .gap(px(2.))
+                                .rounded(brand::RADIUS_ROW)
+                                .bg(c(pal.surface))
+                                .child(order("By status", PlansOrder::ByStatus))
+                                .child(order("By provider", PlansOrder::ByProvider))
+                                .child(order("By project", PlansOrder::ByProject)),
+                        )
+                }),
         )
         .children(parts::look_line(&props.look, pal).map(|l| div().px_5().pt_2().child(l)))
         .child(

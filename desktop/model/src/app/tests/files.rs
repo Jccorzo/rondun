@@ -1429,3 +1429,38 @@ fn github_link_shows_remote_repositories_and_ignores_an_older_list() {
     assert!(open.github_address.is_empty());
     assert_eq!(open.project.repo_details[0].name, "acme/shop");
 }
+
+#[test]
+fn new_plan_only_lists_selects_and_writes_projects_in_this_workspace() {
+    let mut other = project("other", "Other", &[], "ok");
+    other["team"] = "t2".into();
+    let mut own = project("own", "Own", &[], "ok");
+    own["team"] = "t1".into();
+    let mut m = with_projects(&[], &[other, own]);
+    m.update(Msg::SelectTeam(Some(TeamId::new("t1"))));
+    m.files.open = Some(ProjectId::new("other"));
+    let open = Msg::OpenNewPlan {
+        project: Some(ProjectId::new("other")),
+        title: Some("Test".into()),
+        now: T0,
+    };
+    m.update(open.clone());
+    m.update(Msg::SetNewPlanProject(ProjectId::new("other")));
+    let dialog = m.shell_props().new_plan.unwrap();
+    assert_eq!(dialog.projects.len(), 1);
+    assert_eq!(dialog.selected_project.as_deref(), Some("own"));
+    assert!(dialog.can_submit);
+
+    m.update(Msg::SelectTeam(Some(TeamId::new("empty"))));
+    assert!(!m.plans_props(T0).has_projects);
+    let dialog = m.shell_props().new_plan.unwrap();
+    assert!(dialog.projects.is_empty());
+    assert!(dialog.selected_project.is_none());
+    assert!(dialog.launch_folder.is_none());
+    assert!(!dialog.can_submit);
+    for launch in [true, false] {
+        assert!(asks(&m.update(Msg::CreateNewPlan { launch, now: T0 })).is_empty());
+    }
+    m.update(open);
+    assert!(m.new_plan.project.is_none());
+}

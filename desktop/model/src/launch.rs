@@ -9,6 +9,9 @@ use rules::session::Agent;
 
 use crate::app::AppModel;
 
+/// Provider model IDs paired with their display names.
+pub type ModelList = Vec<(String, String)>;
+
 /// One pick of a model or an effort.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct LaunchPickProps {
@@ -41,6 +44,9 @@ pub struct LaunchOptionsProps {
     pub tool_name: String,
     /// "The provider's own" first, then the models the provider has a lasting name for.
     pub models: Vec<LaunchPickProps>,
+    pub load_label: Option<String>,
+    pub loading: bool,
+    pub load_error: Option<String>,
     /// Any other model, by the name the provider gives it.
     pub model_field: LaunchModelFieldProps,
     /// "The provider's own" first.
@@ -81,7 +87,17 @@ impl AppModel {
 
     /// "Opus, High" for a provider with something picked.
     pub fn launch_words(&self, tool: Agent) -> Option<String> {
-        self.launch_choice(tool).words(tool)
+        let mut shown = self.launch_choice(tool);
+        if let Some(id) = &shown.model
+            && let Some(entries) = self
+                .launch_models
+                .get(&tool)
+                .and_then(crate::load::Load::data)
+            && let Some((_, label)) = entries.iter().find(|(word, _)| word == id)
+        {
+            shown.model = Some(label.clone());
+        }
+        shown.words(tool)
     }
 
     /// Picks `model` for `tool` from its list; `None` goes back to the provider's own. The
@@ -157,6 +173,26 @@ impl AppModel {
             let selected = choice.model.as_deref() == Some(*word);
             model_picks.push(pick("model", Some(word), label, selected));
         }
+        let list = self.launch_models.get(&tool);
+        let loading = list.is_some_and(crate::load::Load::is_waiting);
+        let loaded = list.and_then(crate::load::Load::data);
+        if let Some(entries) = loaded {
+            for (word, label) in entries {
+                model_picks.push(pick(
+                    "model",
+                    Some(word),
+                    label,
+                    choice.model.as_ref() == Some(word),
+                ));
+            }
+            // Refreshing a list must never silently change a previously chosen launch.
+            if let Some(word) = choice.model.as_deref()
+                && self.launch_model_text(tool).is_empty()
+                && !model_picks.iter().any(|p| p.selected)
+            {
+                model_picks.push(pick("model", Some(word), word, true));
+            }
+        }
         let typed = self.launch_model_text(tool);
         let model_field = LaunchModelFieldProps {
             text: typed.to_owned(),
@@ -176,6 +212,20 @@ impl AppModel {
             tool: tool.as_str().to_owned(),
             tool_name: name.to_owned(),
             models: model_picks,
+            loading,
+            load_label: models(tool).is_empty().then(|| {
+                if loading {
+                    "Loading…"
+                } else if loaded.is_some() {
+                    "Refresh models"
+                } else {
+                    "Load models"
+                }
+                .into()
+            }),
+            load_error: list
+                .and_then(crate::load::Load::failure)
+                .map(|f| f.message.clone()),
             model_field,
             efforts: effort_picks,
         }

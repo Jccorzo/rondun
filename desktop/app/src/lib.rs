@@ -7,6 +7,7 @@
 //! app keeps nothing on disk: closing it loses nothing, because the core has it all.
 
 pub mod account;
+mod launch_models;
 pub mod updater;
 pub mod wire;
 
@@ -404,6 +405,17 @@ fn apply(cx: &mut App, msg: Msg) {
     for out in rest {
         match out {
             Out::Ask(_) => {}
+            Out::ReadLaunchModels { tool, generation } => {
+                let tx = cx.global::<Desk>().update_tx.clone();
+                std::thread::spawn(move || {
+                    let result = launch_models::read(tool);
+                    let _ = tx.send(Msg::LaunchModelsRead {
+                        tool,
+                        generation,
+                        result,
+                    });
+                });
+            }
             Out::OpenTerminal { folder, command } => {
                 if let Err(e) = desktop_native::open_terminal(&folder, &command) {
                     cx.show_system_notification(SystemNotification {

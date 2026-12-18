@@ -169,10 +169,10 @@ impl Root {
         let people_email = make("name@example.com", window, cx);
         let new_file_path = make("notes/architecture.md", window, cx);
         let new_file_content = make("Optional first line or heading", window, cx);
-        let new_plan_title = make("Plan title — what are you building?", window, cx);
+        let new_plan_title = make("Plan title", window, cx);
         let new_plan_steps = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Outline the goal, paste Markdown, or list steps (one per line)…")
+                .placeholder("Add steps, one per line, or paste Markdown…")
                 .soft_wrap(true)
                 .auto_grow(6, 12)
         });

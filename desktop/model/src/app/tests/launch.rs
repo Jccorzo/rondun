@@ -408,3 +408,44 @@ fn start_on_a_plans_row_says_what_is_picked_for_its_provider() {
         })
     ));
 }
+
+#[test]
+fn provider_lists_keep_their_own_selection_and_launch_by_id() {
+    let mut m = AppModel::new(Offset(0));
+    for tool in [Agent::Codex, Agent::Antigravity, Agent::Cursor] {
+        let out = m.update(Msg::ReadLaunchModels(tool));
+        let [Out::ReadLaunchModels { generation, .. }] = out.as_slice() else {
+            panic!("one lookup")
+        };
+        assert!(m.update(Msg::ReadLaunchModels(tool)).is_empty());
+        assert!(m.launch_options(tool).loading);
+        let id = format!("{}-model", tool.as_str());
+        m.update(Msg::LaunchModelsRead {
+            tool,
+            generation: *generation,
+            result: Ok(vec![(id.clone(), "Fast".into())]),
+        });
+        let opts = m.launch_options(tool);
+        assert_eq!(labels(&opts.models), ["Default", "Fast"]);
+        assert_eq!(selected(&opts.models), ["Default"]);
+        pick(&mut m, tool, Some(&id), None);
+        assert_eq!(m.launch_args(tool), ["--model", &id]);
+        assert_eq!(m.launch_words(tool).as_deref(), Some("Fast"));
+        assert_eq!(selected(&m.launch_options(tool).models), ["Fast"]);
+        let out = m.update(Msg::ReadLaunchModels(tool));
+        let [Out::ReadLaunchModels { generation, .. }] = out.as_slice() else {
+            panic!("refresh")
+        };
+        m.update(Msg::LaunchModelsRead {
+            tool,
+            generation: *generation,
+            result: Err(Failure::lost()),
+        });
+        assert!(m.launch_options(tool).load_error.is_some());
+        assert_eq!(selected(&m.launch_options(tool).models), ["Fast"]);
+    }
+    assert!(
+        m.update(Msg::ReadLaunchModels(Agent::ClaudeCode))
+            .is_empty()
+    );
+}

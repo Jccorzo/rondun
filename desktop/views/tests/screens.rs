@@ -1325,8 +1325,70 @@ fn files_repos_tab() {
     );
 }
 
+fn plans_empty() {
+    for (name, mut scene, label) in [
+        ("plans-empty", scenes::files_up_to_date(), "+ New plan"),
+        ("plans-no-project", scenes::files_empty(), "+ New project"),
+    ] {
+        scene.send(desktop_model::app::Msg::Show {
+            section: desktop_model::app::Section::Plans,
+            now: scene.now,
+        });
+        check(name, scene, &[label]);
+    }
+}
+
+fn plan_model_names() {
+    use desktop_model::{Msg, Out};
+    let mut scene = scenes::new_plan_modal();
+    let tool = rules::session::Agent::Codex;
+    scene.send(Msg::SetNewPlanProvider(tool));
+    scene.send(Msg::TogglePlanSettings);
+    let out = scene.model.update(Msg::ReadLaunchModels(tool));
+    let [Out::ReadLaunchModels { generation, .. }] = out.as_slice() else {
+        panic!("lookup")
+    };
+    scene.send(Msg::LaunchModelsRead {
+        tool,
+        generation: *generation,
+        result: Ok((1..=16)
+            .map(|i| (format!("model-{i}"), format!("Model {i}")))
+            .collect()),
+    });
+    scene.send(Msg::SetLaunchModel {
+        tool,
+        model: Some("model-2".into()),
+    });
+    check(
+        "plan-model-names",
+        scene,
+        &["Refresh models", "Codex model: Model 2, selected"],
+    );
+}
+
 fn new_plan_modal() {
-    check("new-plan-modal", scenes::new_plan_modal(), &["New plan"]);
+    use desktop_model::app::{Msg, Section};
+    check(
+        "new-plan-modal",
+        scenes::new_plan_modal(),
+        &["New plan", "Provider settings"],
+    );
+    let mut scene = scenes::projects_multi();
+    scene.send(Msg::SelectTeam(None));
+    scene.send(Msg::Show {
+        section: Section::Plans,
+        now: scene.now,
+    });
+    scene.send(Msg::OpenNewPlan {
+        project: None,
+        title: None,
+        now: scene.now,
+    });
+    scene.send(Msg::TogglePlanProjects);
+    check("new-plan-projects", scene, &["Choose project"]);
+    let mut settings = scenes::new_plan_modal();
+    settings.send(Msg::TogglePlanSettings);
+    check("new-plan-settings", settings, &["Provider settings"]);
 }
 
 fn projects_multi() {
@@ -1821,6 +1883,8 @@ const TESTS: &[(&str, fn())] = &[
     ("welcome_try_it", welcome_try_it),
     ("team_popover", team_popover),
     ("files_repos_tab", files_repos_tab),
+    ("plans_empty", plans_empty),
+    ("plan_model_names", plan_model_names),
     ("new_plan_modal", new_plan_modal),
     ("projects_multi", projects_multi),
     ("new_project_modal", new_project_modal),

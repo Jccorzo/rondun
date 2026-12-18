@@ -270,6 +270,10 @@ pub struct Ask {
 /// What the app does after an update.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
+    ReadLaunchModels {
+        tool: Agent,
+        generation: u64,
+    },
     Ask(Ask),
     /// Open a terminal in `folder` that runs `command`.
     OpenTerminal {
@@ -725,6 +729,8 @@ pub enum Msg {
         now: Millis,
     },
     CloseNewPlan,
+    TogglePlanProjects,
+    TogglePlanSettings,
     SetNewPlanProject(ProjectId),
     SetNewPlanTitle(String),
     SetNewPlanSteps(String),
@@ -738,6 +744,12 @@ pub enum Msg {
         project: ProjectId,
         file_path: String,
         provider: Agent,
+    },
+    ReadLaunchModels(Agent),
+    LaunchModelsRead {
+        tool: Agent,
+        generation: u64,
+        result: Result<Vec<(String, String)>, Failure>,
     },
     /// The model a provider is started with from now on; `None` is the provider's own.
     SetLaunchModel {
@@ -959,6 +971,8 @@ pub struct NewFileState {
 /// Modal state for creating and optionally starting a new plan in a coding provider.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewPlanState {
+    pub projects_open: bool,
+    pub settings_open: bool,
     pub open: bool,
     pub project: Option<ProjectId>,
     pub title: String,
@@ -973,6 +987,8 @@ pub struct NewPlanState {
 impl Default for NewPlanState {
     fn default() -> Self {
         Self {
+            projects_open: false,
+            settings_open: false,
             open: false,
             project: None,
             title: String::new(),
@@ -1069,6 +1085,7 @@ pub struct AppModel {
     pub new_file: NewFileState,
     pub new_plan: NewPlanState,
     pub new_project: NewProjectState,
+    pub(crate) launch_models: BTreeMap<Agent, Load<crate::launch::ModelList>>,
     /// The model and the effort picked for each provider's starts (`crate::launch`). Not
     /// saved: the app starts with every provider's own setting.
     pub launch_choices: BTreeMap<Agent, rules::launch::Choice>,
@@ -1176,6 +1193,7 @@ impl AppModel {
             new_file: NewFileState::default(),
             new_plan: NewPlanState::default(),
             new_project: NewProjectState::default(),
+            launch_models: BTreeMap::new(),
             launch_choices: BTreeMap::new(),
             launch_model_typed: BTreeMap::new(),
             approving_tool: None,
@@ -1227,6 +1245,12 @@ impl AppModel {
                 .find(|t| t.repositories.iter().any(|r| &r.id == repository))
                 .map(|t| t.id.clone())
         })
+    }
+
+    pub(crate) fn plan_project(&self, id: &ProjectId) -> Option<&api::project::LocalProjectView> {
+        self.files
+            .views_in(&self.workspace_filter)
+            .find(|v| &v.project.id == id)
     }
 
     /// The selected team id, if the workspace filter targets a specific team.
@@ -3566,21 +3590,19 @@ impl AppModel {
             } => {
                 self.now = now;
                 self.team_menu_open = false;
-                let chosen_project = project.or_else(|| self.files.open.clone()).or_else(|| {
-                    self.files
-                        .views()
-                        .iter()
-                        .find(|v| match &self.workspace_filter {
-                            WorkspaceFilter::All => true,
-                            WorkspaceFilter::Team(t) => v.team.as_ref() == Some(t),
-                            WorkspaceFilter::LocalOnly => {
-                                v.home.known() == Some(rules::repository::Home::Machine)
-                            }
-                        })
-                        .or_else(|| self.files.views().first())
-                        .map(|v| v.project.id.clone())
-                });
+                let chosen_project = project
+                    .into_iter()
+                    .chain(self.files.open.clone())
+                    .find(|id| self.plan_project(id).is_some())
+                    .or_else(|| {
+                        self.files
+                            .views_in(&self.workspace_filter)
+                            .next()
+                            .map(|v| v.project.id.clone())
+                    });
                 self.new_plan = NewPlanState {
+                    projects_open: false,
+                    settings_open: false,
                     open: true,
                     project: chosen_project,
                     title: title.unwrap_or_default(),
@@ -3593,11 +3615,20 @@ impl AppModel {
                 };
             }
             Msg::CloseNewPlan => self.new_plan.open = false,
+            Msg::TogglePlanProjects => {
+                self.new_plan.projects_open = !self.new_plan.projects_open;
+                self.new_plan.settings_open = false;
+            }
+            Msg::TogglePlanSettings => {
+                self.new_plan.settings_open = !self.new_plan.settings_open;
+                self.new_plan.projects_open = false;
+            }
             Msg::SetNewPlanProject(p) => {
-                let is_team = self
-                    .files
-                    .project(&p)
-                    .is_some_and(|v| v.home.known() != Some(rules::repository::Home::Machine));
+                let Some(view) = self.plan_project(&p) else {
+                    return out;
+                };
+                let is_team = view.home.known() != Some(rules::repository::Home::Machine);
+                self.new_plan.projects_open = false;
                 self.new_plan.project = Some(p);
                 if !is_team {
                     self.new_plan.shared = false;
@@ -3614,10 +3645,17 @@ impl AppModel {
             Msg::CreateNewPlan { launch, now } => {
                 self.now = now;
                 let title = self.new_plan.title.trim().to_owned();
-                let Some(project) = self.new_plan.project.clone() else {
-                    self.new_plan.error = Some("Link a repository or project first.".into());
+                let Some(view) = self
+                    .new_plan
+                    .project
+                    .as_ref()
+                    .and_then(|id| self.plan_project(id))
+                else {
+                    self.new_plan.error = Some("Choose a project in this workspace.".into());
                     return out;
                 };
+                let project = view.project.id.clone();
+                let is_team = view.home.known() != Some(rules::repository::Home::Machine);
                 if title.is_empty() {
                     self.new_plan.error = Some("Give this plan a title.".into());
                 } else if self.connection.may_write() && !self.new_plan.busy {
@@ -3628,10 +3666,6 @@ impl AppModel {
                     } else {
                         self.new_plan.date.clone()
                     };
-                    let is_team = self
-                        .files
-                        .project(&project)
-                        .is_some_and(|v| v.home.known() != Some(rules::repository::Home::Machine));
                     let shared = is_team && self.new_plan.shared;
                     let path = plan_file_path(&date, &title, shared);
                     let has_steps = !self.new_plan.steps.trim().is_empty();
@@ -3657,6 +3691,24 @@ impl AppModel {
                 provider,
             } => {
                 self.launch_plan_in_provider(&mut out, &project, &file_path, provider, true);
+            }
+            Msg::ReadLaunchModels(tool) => {
+                if rules::launch::models(tool).is_empty()
+                    && !self.launch_models.get(&tool).is_some_and(Load::is_waiting)
+                {
+                    let generation = self.generation();
+                    let list = self.launch_models.entry(tool).or_default();
+                    *list = std::mem::take(list).request(generation, self.now);
+                    out.push(Out::ReadLaunchModels { tool, generation });
+                }
+            }
+            Msg::LaunchModelsRead {
+                tool,
+                generation,
+                result,
+            } => {
+                let list = self.launch_models.entry(tool).or_default();
+                *list = std::mem::take(list).answer(generation, result, self.now);
             }
             Msg::SetLaunchModel { tool, model } => self.set_launch_model(tool, model),
             Msg::TypeLaunchModel { tool, text } => self.type_launch_model(tool, text),

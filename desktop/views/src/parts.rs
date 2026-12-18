@@ -179,11 +179,33 @@ pub fn launch_options(
         let cb = on_action.clone();
         // The picks wrap under themselves, not under the word that names them.
         let chips = h_flex()
+            .id(SharedString::from(format!("{id}-{tool}-{kind}-picks")))
+            .when(kind == "Model" && o.models.len() > 5, |el| {
+                el.max_h(px(112.)).overflow_y_scroll()
+            })
             .flex_1()
             .min_w_0()
             .gap(px(5.))
             .items_center()
             .flex_wrap()
+            .when_some(
+                o.load_label.clone().filter(|_| kind == "Model"),
+                |el, label| {
+                    let cb = cb.clone();
+                    let provider = tool.clone();
+                    el.child(
+                        Button::new(SharedString::from(format!("{id}-{tool}-load-models")))
+                            .ghost()
+                            .xsmall()
+                            .label(label)
+                            .disabled(o.loading)
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                cb.emit(Action::ReadLaunchModels(provider.clone()), window, cx)
+                            }),
+                    )
+                },
+            )
             .children(picks.iter().enumerate().map(|(i, p)| {
                 let action = if kind == "Model" {
                     Action::SetLaunchModel {
@@ -260,6 +282,9 @@ pub fn launch_options(
             )
         })
         .child(row("Model", &o.models))
+        .when_some(o.load_error.clone(), |el, message| {
+            el.child(quiet(message, pal).pl(px(51.)))
+        })
         .when_some(f.error.as_ref(), |el, error| {
             el.child(
                 div()

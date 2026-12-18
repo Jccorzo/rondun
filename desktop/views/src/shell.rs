@@ -12,7 +12,7 @@ use desktop_model::props::{
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Pixels, Role, SharedString,
     Styled as _, TestSupportExt as _, Window, div, prelude::*, px, relative,
@@ -671,6 +671,117 @@ fn new_file_modal(
         .into_any_element()
 }
 
+fn plan_destination(
+    m: &NewPlanModalProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let project_cb = on_action.clone();
+    let selected = m.projects.iter().find(|p| p.selected);
+    let choose_project = m.projects.len() > 1 || selected.is_none();
+    v_flex()
+        .gap_2()
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .id("plan-project")
+                        .test_support()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .h(px(28.))
+                        .when(choose_project, |el| {
+                            el.role(Role::Button)
+                                .aria_label("Choose project")
+                                .px_2()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .bg(c(pal.surface_2))
+                                .cursor_pointer()
+                                .hover(|st| st.bg(c(pal.line)))
+                                .on_click(move |_, window, cx| {
+                                    project_cb.emit(Action::TogglePlanProjects, window, cx)
+                                })
+                        })
+                        .when_some(selected, |el, p| {
+                            el.child(ProjectBadge::new(p.name.clone(), 18.)).child(
+                                parts::quiet(p.name.clone(), pal)
+                                    .text_color(c(pal.ink))
+                                    .truncate(),
+                            )
+                        })
+                        .when(selected.is_none(), |el| {
+                            el.child(parts::quiet("Choose project", pal))
+                        })
+                        .when(choose_project, |el| {
+                            el.child(UiIcon::muted("chevron-down", 12.))
+                        }),
+                )
+                .child(div().flex_1())
+                .when(m.selected_project_is_team, |el| {
+                    el.child(
+                        h_flex()
+                            .flex_none()
+                            .p(px(2.))
+                            .rounded(brand::RADIUS_ROW)
+                            .bg(c(pal.ground))
+                            .children([(false, "Private"), (true, "Team")].into_iter().map(
+                                |(shared, label)| {
+                                    let cb = on_action.clone();
+                                    Button::new(label)
+                                        .ghost()
+                                        .xsmall()
+                                        .label(label)
+                                        .selected(shared == m.shared)
+                                        .on_click(move |_, window, cx| {
+                                            cb.emit(Action::SetNewPlanShared(shared), window, cx)
+                                        })
+                                },
+                            )),
+                    )
+                }),
+        )
+        .when(choose_project && m.projects_open, |el| {
+            el.child(
+                v_flex()
+                    .id("plan-projects")
+                    .max_h(px(144.))
+                    .overflow_y_scroll()
+                    .p_1()
+                    .rounded(brand::RADIUS_PANEL)
+                    .border_1()
+                    .border_color(c(pal.line))
+                    .bg(c(pal.ground))
+                    .children(m.projects.iter().enumerate().map(|(i, p)| {
+                        let cb = on_action.clone();
+                        let id = p.id.clone();
+                        h_flex()
+                            .id(("new-plan-proj", i))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(p.name.clone()))
+                            .flex_none()
+                            .h(px(30.))
+                            .px_2()
+                            .gap_2()
+                            .items_center()
+                            .rounded(brand::RADIUS_CONTROL)
+                            .cursor_pointer()
+                            .hover(|st| st.bg(c(pal.surface_2)))
+                            .on_click(move |_, window, cx| {
+                                cb.emit(Action::SetNewPlanProject(id.clone()), window, cx)
+                            })
+                            .child(ProjectBadge::new(p.name.clone(), 16.))
+                            .child(parts::quiet(p.name.clone(), pal).flex_1().truncate())
+                            .when(p.selected, |el| el.child(UiIcon::new("check", 12.)))
+                    })),
+            )
+        })
+        .into_any_element()
+}
+
 fn new_plan_modal(
     m: &NewPlanModalProps,
     pal: &Palette,
@@ -681,13 +792,12 @@ fn new_plan_modal(
     let x_cb = on_action.clone();
     let save_cb = on_action.clone();
     let launch_cb = on_action.clone();
-    let priv_cb = on_action.clone();
-    let team_cb = on_action.clone();
     let link_cb = on_action.clone();
     let ok = pal.signal(Tone::Ok);
+    let settings_cb = on_action.clone();
     let title_slot = slots.try_take("new-plan-title").unwrap_or_else(|| {
         let shown = if m.title.is_empty() {
-            "Plan title — what are you building?"
+            "Plan title"
         } else {
             m.title.as_str()
         };
@@ -713,7 +823,7 @@ fn new_plan_modal(
         .and_then(|o| slots.try_take(&format!("new-plan-model-{}", o.tool)));
     let steps_slot = slots.try_take("new-plan-steps").unwrap_or_else(|| {
         let shown = if m.steps.is_empty() {
-            "Outline the goal, paste Markdown, or list steps (one per line)…"
+            "Add steps, one per line, or paste Markdown…"
         } else {
             m.steps.as_str()
         };
@@ -736,10 +846,8 @@ fn new_plan_modal(
         format!("{} steps", m.parsed_step_count)
     } else if m.custom_markdown {
         "Markdown plan".to_owned()
-    } else if has_title {
-        "Blank draft — provider will outline steps".to_owned()
     } else {
-        "One step per line, paste Markdown, or leave blank to plan with your provider".to_owned()
+        "Leave steps blank to plan with your provider.".to_owned()
     };
     let can_submit = m.can_submit;
     let launch_label = if m.busy {
@@ -762,7 +870,9 @@ fn new_plan_modal(
                 .test_support()
                 .role(Role::Dialog)
                 .aria_label("New plan")
-                .w(px(580.))
+                .w(px(560.))
+                .max_w(relative(0.94))
+                .max_h(relative(0.92))
                 .rounded(brand::RADIUS_OVERLAY)
                 .bg(brand::floating_bg(pal.dark))
                 .border_1()
@@ -770,123 +880,16 @@ fn new_plan_modal(
                 .shadow_lg()
                 .overflow_hidden()
                 .on_click(|_, _, cx| cx.stop_propagation())
-                // Top context bar: calm project pills + team visibility toggle (when applicable) + icon close
                 .child(
                     h_flex()
+                        .flex_none()
                         .px_5()
                         .py_3()
-                        .gap_2()
                         .items_center()
-                        .border_b_1()
-                        .border_color(c(pal.line))
-                        .when(m.projects.is_empty(), |el| {
-                            el.child(parts::title("New plan", pal))
-                        })
-                        .when(!m.projects.is_empty(), |el| {
-                            el.child(UiIcon::muted("folder", 13.))
-                                .child(h_flex().gap_1().flex_wrap().flex_1().min_w_0().children(
-                                    m.projects.iter().enumerate().map(|(i, p)| {
-                                        let cb = on_action.clone();
-                                        let id = p.id.clone();
-                                        let selected = p.selected;
-                                        h_flex()
-                                            .id(("new-plan-proj", i))
-                                            .h(px(26.))
-                                            .px(px(7.))
-                                            .gap(px(6.))
-                                            .items_center()
-                                            .rounded(brand::RADIUS_CONTROL)
-                                            .text_size(brand::TEXT_12)
-                                            .cursor_pointer()
-                                            .when(selected, |s| {
-                                                s.bg(c(pal.surface_2))
-                                                    .text_color(c(pal.ink))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                            })
-                                            .when(!selected, |s| {
-                                                s.text_color(c(pal.ink_3))
-                                                    .hover(|st| {
-                                                        st.bg(c(pal.surface))
-                                                            .text_color(c(pal.ink))
-                                                    })
-                                            })
-                                            .on_click(move |_, window, cx| {
-                                                cb.emit(
-                                                    Action::SetNewPlanProject(id.clone()),
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                            .child(ProjectBadge::new(p.name.clone(), 16.))
-                                            .child(p.name.clone())
-                                    }),
-                                ))
-                        })
-                        .when(m.projects.is_empty(), |el| el.child(div().flex_1()))
-                        .when(m.selected_project_is_team, |el| {
-                            el.child(
-                                h_flex()
-                                    .flex_none()
-                                    .p(px(2.))
-                                    .gap(px(2.))
-                                    .rounded(brand::RADIUS_ROW)
-                                    .bg(c(pal.surface))
-                                    .child(
-                                        h_flex()
-                                            .id("new-plan-private")
-                                            .h(px(22.))
-                                            .px(px(8.))
-                                            .items_center()
-                                            .rounded(brand::RADIUS_CONTROL)
-                                            .text_size(brand::TEXT_12)
-                                            .cursor_pointer()
-                                            .when(!m.shared, |s| {
-                                                s.bg(c(pal.surface_2))
-                                                    .text_color(c(pal.ink))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                            })
-                                            .when(m.shared, |s| {
-                                                s.text_color(c(pal.ink_3))
-                                                    .hover(|st| st.text_color(c(pal.ink)))
-                                            })
-                                            .on_click(move |_, window, cx| {
-                                                priv_cb.emit(
-                                                    Action::SetNewPlanShared(false),
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                            .child("Private"),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .id("new-plan-shared")
-                                            .h(px(22.))
-                                            .px(px(8.))
-                                            .items_center()
-                                            .rounded(brand::RADIUS_CONTROL)
-                                            .text_size(brand::TEXT_12)
-                                            .cursor_pointer()
-                                            .when(m.shared, |s| {
-                                                s.bg(c(pal.surface_2))
-                                                    .text_color(c(pal.ink))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                            })
-                                            .when(!m.shared, |s| {
-                                                s.text_color(c(pal.ink_3))
-                                                    .hover(|st| st.text_color(c(pal.ink)))
-                                            })
-                                            .on_click(move |_, window, cx| {
-                                                team_cb.emit(
-                                                    Action::SetNewPlanShared(true),
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                            .child("Team"),
-                                    ),
-                            )
-                        })
+                        .gap_2()
+                        .child(UiIcon::muted("plans", 16.))
+                        .child(parts::title("New plan", pal))
+                        .child(div().flex_1())
                         .child(
                             div()
                                 .id("close-new-plan")
@@ -905,247 +908,286 @@ fn new_plan_modal(
                                 .child(UiIcon::muted("close", 13.)),
                         ),
                 )
-                // Composer body: borderless document-first writing canvas
                 .child(
                     v_flex()
+                        .id("plan-editor")
+                        .min_h_0()
+                        .overflow_y_scroll()
                         .px_5()
-                        .pt_4()
-                        .pb_3()
+                        .pb_4()
                         .gap_3()
                         .when(m.projects.is_empty(), |el| {
                             el.child(parts::banner(
                                 "new-plan-no-project",
-                                "Link a repository or folder first to create a project plan.",
+                                "Create a project in this workspace to save a plan.",
                                 Tone::Wait,
                                 pal,
                             ))
-                            .child(h_flex().child(
-                                Button::new("new-plan-link-repo")
-                                    .primary()
-                                    .small()
-                                    .label("+ Add repo")
-                                    .on_click(move |_, window, cx| {
-                                        link_cb.emit(Action::CloseNewPlan, window, cx);
-                                        link_cb.emit(Action::OpenAddRepo, window, cx);
-                                    }),
-                            ))
+                            .child(
+                                h_flex().child(
+                                    Button::new("new-plan-create-project")
+                                        .primary()
+                                        .small()
+                                        .label("+ New project")
+                                        .on_click(move |_, window, cx| {
+                                            link_cb.emit(Action::CloseNewPlan, window, cx);
+                                            link_cb.emit(Action::OpenNewProject, window, cx);
+                                        }),
+                                ),
+                            )
                         })
                         .when(!m.projects.is_empty(), |el| {
-                            el.child(
-                                v_flex()
-                                    .gap_2()
-                                    .child(div().w_full().child(title_slot))
-                                    .child(div().w_full().h(px(1.)).bg(c(pal.line))),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_h(px(152.))
-                                    .px_1()
-                                    .py_1()
-                                    .rounded(brand::RADIUS_PANEL)
-                                    .bg(c(pal.ground))
-                                    .border_1()
-                                    .border_color(c(pal.line))
-                                    .child(steps_slot),
-                            )
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_3()
-                                    .min_w_0()
-                                    .child(
-                                        h_flex()
-                                            .gap(px(6.))
-                                            .items_center()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .when(m.parsed_step_count > 0, |row| {
-                                                row.child(
-                                                    div()
-                                                        .flex_none()
-                                                        .w(px(6.))
-                                                        .h(px(6.))
-                                                        .rounded_full()
-                                                        .bg(c(ok.mark)),
-                                                )
-                                            })
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .text_size(brand::TEXT_12)
-                                                    .text_color(c(if m.parsed_step_count > 0 {
-                                                        pal.ink_2
-                                                    } else {
-                                                        pal.ink_3
-                                                    }))
-                                                    .child(status_text),
-                                            )
-                                            .when(has_title, |row| {
-                                                row.child(
-                                                    div()
-                                                        .flex_none()
-                                                        .text_size(brand::TEXT_12)
-                                                        .text_color(c(pal.ink_3))
-                                                        .child("·"),
-                                                )
-                                                .child(
-                                                    parts::mono(m.preview_path.clone(), pal)
-                                                        .text_color(c(pal.ink_3))
-                                                        .min_w_0()
-                                                        .truncate(),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(brand::TEXT_12)
-                                            .text_color(c(pal.ink_3))
-                                            .child("⌘↵"),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .pt_1()
-                                    .gap_2()
-                                    .items_center()
-                                    .flex_wrap()
-                                    .child(
-                                        div()
-                                            .text_size(brand::TEXT_12)
-                                            .text_color(c(pal.ink_3))
-                                            .child("Run with"),
-                                    )
-                                    .children(m.providers.iter().enumerate().map(|(i, p)| {
-                                        let cb = on_action.clone();
-                                        let w = p.word.clone();
-                                        let selected = p.selected;
-                                        let connected = p.connected;
-                                        h_flex()
-                                            .id(("new-plan-prov", i))
-                                            .h(px(28.))
-                                            .px(px(10.))
-                                            .gap(px(6.))
-                                            .items_center()
-                                            .rounded(brand::RADIUS_CONTROL)
-                                            .border_1()
-                                            .cursor_pointer()
-                                            .text_size(brand::TEXT_12)
-                                            .when(selected, |el| {
-                                                el.bg(c(pal.surface_2))
-                                                    .border_color(c(pal.line_strong))
-                                                    .text_color(c(pal.ink))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                            })
-                                            .when(!selected, |el| {
-                                                el.bg(c(pal.surface))
-                                                    .border_color(c(pal.line))
-                                                    .text_color(c(pal.ink_2))
-                                                    .hover(|st| {
-                                                        st.bg(c(pal.surface_2))
-                                                            .text_color(c(pal.ink))
-                                                    })
-                                            })
-                                            .when(!connected && !selected, |el| el.opacity(0.5))
-                                            .on_click(move |_, window, cx| {
-                                                cb.emit(
-                                                    Action::SetNewPlanProvider(w.clone()),
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                            .child(ProviderIcon::new(p.word.clone(), 13.))
-                                            .child(p.label.clone())
-                                            .when(connected, |el| {
-                                                el.child(
-                                                    div()
-                                                        .w(px(5.))
-                                                        .h(px(5.))
-                                                        .rounded_full()
-                                                        .bg(c(ok.mark)),
-                                                )
-                                            })
-                                    })),
-                            )
-                        })
-                        .when_some(m.options.as_ref(), |el, o| {
-                            el.child(parts::launch_options(
-                                "new-plan", o, false, model_slot, pal, on_action,
-                            ))
-                        })
-                        .when_some(m.error.clone(), |el, err| {
-                            el.child(parts::banner("new-plan-error", &err, Tone::Stop, pal))
-                        }),
-                )
-                // Footer bar: honest launch hint on left + Save draft & primary [Icon] Start CTA on right
-                .child(
-                    h_flex()
-                        .px_5()
-                        .py_3()
-                        .gap_3()
-                        .items_center()
-                        .justify_between()
-                        .bg(c(pal.surface))
-                        .border_t_1()
-                        .border_color(c(pal.line))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .text_size(brand::TEXT_12)
-                                .text_color(c(pal.ink_3))
-                                .truncate()
-                                .child(m.launch_hint.clone()),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .gap_2()
-                                .items_center()
+                            el.child(plan_destination(m, pal, on_action))
                                 .child(
-                                    Button::new("save-new-plan")
-                                        .ghost()
-                                        .small()
-                                        .label("Save draft")
-                                        .disabled(!can_submit)
-                                        .on_click(move |_, window, cx| {
-                                            save_cb.emit(Action::CreateNewPlan(false), window, cx)
-                                        }),
+                                    v_flex()
+                                        .w_full()
+                                        .p_1()
+                                        .rounded(brand::RADIUS_PANEL)
+                                        .bg(c(pal.ground))
+                                        .border_1()
+                                        .border_color(c(pal.line))
+                                        .child(title_slot)
+                                        .child(div().w_full().min_h(px(132.)).child(steps_slot)),
                                 )
                                 .child(
                                     h_flex()
-                                        .id("launch-new-plan")
-                                        .h(px(30.))
-                                        .px_3()
-                                        .gap(px(6.))
                                         .items_center()
-                                        .rounded(brand::RADIUS_CONTROL)
-                                        .bg(c(pal.ink))
-                                        .text_color(c(pal.on_ink))
-                                        .text_size(brand::TEXT_12)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .when(can_submit, |el| {
-                                            el.cursor_pointer()
-                                                .hover(|st| st.opacity(0.88))
+                                        .justify_between()
+                                        .gap_3()
+                                        .min_w_0()
+                                        .child(
+                                            h_flex()
+                                                .gap(px(6.))
+                                                .items_center()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .when(m.parsed_step_count > 0, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .w(px(6.))
+                                                            .h(px(6.))
+                                                            .rounded_full()
+                                                            .bg(c(ok.mark)),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .text_size(brand::TEXT_12)
+                                                        .text_color(c(if m.parsed_step_count > 0 {
+                                                            pal.ink_2
+                                                        } else {
+                                                            pal.ink_3
+                                                        }))
+                                                        .child(status_text),
+                                                )
+                                                .when(has_title, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .flex_none()
+                                                            .text_size(brand::TEXT_12)
+                                                            .text_color(c(pal.ink_3))
+                                                            .child("·"),
+                                                    )
+                                                    .child(
+                                                        parts::mono(m.preview_path.clone(), pal)
+                                                            .text_color(c(pal.ink_3))
+                                                            .min_w_0()
+                                                            .truncate(),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(brand::TEXT_12)
+                                                .text_color(c(pal.ink_3))
+                                                .child("⌘↵"),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .id("plan-settings")
+                                        .test_support()
+                                        .role(Role::Button)
+                                        .aria_label("Provider settings")
+                                        .cursor_pointer()
+                                        .items_center()
+                                        .gap_2()
+                                        .border_t_1()
+                                        .border_color(c(pal.line))
+                                        .pt_3()
+                                        .on_click(move |_, window, cx| {
+                                            settings_cb.emit(Action::TogglePlanSettings, window, cx)
+                                        })
+                                        .child(parts::quiet("Run with", pal))
+                                        .child(ProviderIcon::new(
+                                            m.selected_provider_word.clone(),
+                                            14.,
+                                        ))
+                                        .child(
+                                            parts::quiet(m.selected_provider_name.clone(), pal)
+                                                .text_color(c(pal.ink)),
+                                        )
+                                        .child(div().flex_1().min_w_0().when_some(
+                                            m.launch_summary.clone(),
+                                            |el, summary| {
+                                                el.child(parts::quiet(summary, pal).truncate())
+                                            },
+                                        ))
+                                        .child(parts::quiet("Provider settings", pal).flex_none())
+                                        .child(UiIcon::muted(
+                                            if m.settings_open {
+                                                "chevron-down"
+                                            } else {
+                                                "chevron-right"
+                                            },
+                                            13.,
+                                        )),
+                                )
+                                .when(m.settings_open, |el| {
+                                    el.child(h_flex().gap_2().items_center().flex_wrap().children(
+                                        m.providers.iter().enumerate().map(|(i, p)| {
+                                            let cb = on_action.clone();
+                                            let w = p.word.clone();
+                                            let selected = p.selected;
+                                            let connected = p.connected;
+                                            h_flex()
+                                                .id(("new-plan-prov", i))
+                                                .h(px(28.))
+                                                .px(px(10.))
+                                                .gap(px(6.))
+                                                .items_center()
+                                                .rounded(brand::RADIUS_CONTROL)
+                                                .border_1()
+                                                .cursor_pointer()
+                                                .text_size(brand::TEXT_12)
+                                                .when(selected, |el| {
+                                                    el.bg(c(pal.surface_2))
+                                                        .border_color(c(pal.line_strong))
+                                                        .text_color(c(pal.ink))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                })
+                                                .when(!selected, |el| {
+                                                    el.bg(c(pal.surface))
+                                                        .border_color(c(pal.line))
+                                                        .text_color(c(pal.ink_2))
+                                                        .hover(|st| {
+                                                            st.bg(c(pal.surface_2))
+                                                                .text_color(c(pal.ink))
+                                                        })
+                                                })
+                                                .when(!connected && !selected, |el| el.opacity(0.5))
                                                 .on_click(move |_, window, cx| {
-                                                    launch_cb.emit(
-                                                        Action::CreateNewPlan(true),
+                                                    cb.emit(
+                                                        Action::SetNewPlanProvider(w.clone()),
                                                         window,
                                                         cx,
                                                     )
                                                 })
-                                        })
-                                        .when(!can_submit, |el| el.opacity(0.4))
-                                        .child(ProviderIcon::new(
-                                            m.selected_provider_word.clone(),
-                                            13.,
-                                        ))
-                                        .child(launch_label),
-                                ),
-                        ),
-                ),
+                                                .child(ProviderIcon::new(p.word.clone(), 13.))
+                                                .child(p.label.clone())
+                                                .when(connected, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .w(px(5.))
+                                                            .h(px(5.))
+                                                            .rounded_full()
+                                                            .bg(c(ok.mark)),
+                                                    )
+                                                })
+                                        }),
+                                    ))
+                                })
+                        })
+                        .when_some(
+                            m.options
+                                .as_ref()
+                                .filter(|_| m.settings_open && !m.projects.is_empty()),
+                            |el, o| {
+                                el.child(parts::launch_options(
+                                    "new-plan", o, false, model_slot, pal, on_action,
+                                ))
+                            },
+                        )
+                        .when_some(m.error.clone(), |el, err| {
+                            el.child(parts::banner("new-plan-error", &err, Tone::Stop, pal))
+                        }),
+                )
+                .when(!m.projects.is_empty(), |el| {
+                    el.child(
+                        h_flex()
+                            .flex_none()
+                            .px_5()
+                            .py_3()
+                            .gap_3()
+                            .items_center()
+                            .justify_between()
+                            .bg(c(pal.surface))
+                            .border_t_1()
+                            .border_color(c(pal.line))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_size(brand::TEXT_12)
+                                    .text_color(c(pal.ink_3))
+                                    .truncate()
+                                    .child(m.launch_hint.clone()),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        Button::new("save-new-plan")
+                                            .ghost()
+                                            .small()
+                                            .label("Save draft")
+                                            .disabled(!can_submit)
+                                            .on_click(move |_, window, cx| {
+                                                save_cb.emit(
+                                                    Action::CreateNewPlan(false),
+                                                    window,
+                                                    cx,
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .id("launch-new-plan")
+                                            .h(px(30.))
+                                            .px_3()
+                                            .gap(px(6.))
+                                            .items_center()
+                                            .rounded(brand::RADIUS_CONTROL)
+                                            .bg(c(pal.ink))
+                                            .text_color(c(pal.on_ink))
+                                            .text_size(brand::TEXT_12)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .when(can_submit, |el| {
+                                                el.cursor_pointer()
+                                                    .hover(|st| st.opacity(0.88))
+                                                    .on_click(move |_, window, cx| {
+                                                        launch_cb.emit(
+                                                            Action::CreateNewPlan(true),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    })
+                                            })
+                                            .when(!can_submit, |el| el.opacity(0.4))
+                                            .child(ProviderIcon::new(
+                                                m.selected_provider_word.clone(),
+                                                13.,
+                                            ))
+                                            .child(launch_label),
+                                    ),
+                            ),
+                    )
+                }),
         )
         .into_any_element()
 }

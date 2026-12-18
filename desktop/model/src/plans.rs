@@ -323,19 +323,15 @@ impl AppModel {
         }
 
         let look = look_of(&self.plans, now, self.offset);
-        let has_projects = !self.files.views().is_empty();
+        let has_projects = self.files.views_in(&self.workspace_filter).next().is_some();
         let empty = (groups.is_empty() && !look.loading).then(|| EmptyProps {
-            title: "No plans yet".into(),
+            title: if has_projects { "Create your first plan" } else { "Start with a project" }.into(),
             text: if has_projects {
-                "A plan made in Claude Code or Codex is saved here when its session saves its work. Other tools save theirs under plans/ in the project. Or write one and hand it to any provider.".into()
+                "Outline the steps yourself or let a provider help. Plans saved from your sessions also appear here.".into()
             } else {
-                "Plans are kept in a project, outside git. Add a repository to make its project, then write a plan or let a provider make one.".into()
+                "Create a project in this workspace to keep your plans and track progress across sessions.".into()
             },
-            button: Some(if has_projects {
-                "+ New plan".into()
-            } else {
-                "+ Add repo".into()
-            }),
+            button: self.connection.may_write().then(|| if has_projects { "+ New plan" } else { "+ New project" }.into()),
         });
         PlansProps {
             look,

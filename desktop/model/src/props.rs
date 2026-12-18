@@ -215,6 +215,8 @@ pub enum Action {
     /// Start a new plan modal & launching saved plans in a coding provider.
     OpenNewPlan(Option<String>, Option<String>),
     CloseNewPlan,
+    TogglePlanProjects,
+    TogglePlanSettings,
     SetNewPlanProject(String),
     SetNewPlanTitle(String),
     SetNewPlanSteps(String),
@@ -226,6 +228,7 @@ pub enum Action {
         file_path: String,
         provider: String,
     },
+    ReadLaunchModels(String),
     /// The model a provider is started with; `None` is the provider's own setting.
     SetLaunchModel {
         tool: String,
@@ -563,6 +566,8 @@ impl Action {
                 now,
             },
             Action::CloseNewPlan => Msg::CloseNewPlan,
+            Action::TogglePlanProjects => Msg::TogglePlanProjects,
+            Action::TogglePlanSettings => Msg::TogglePlanSettings,
             Action::SetNewPlanProject(p) => Msg::SetNewPlanProject(api::ProjectId::new(p)),
             Action::SetNewPlanTitle(t) => Msg::SetNewPlanTitle(t),
             Action::SetNewPlanSteps(s) => Msg::SetNewPlanSteps(s),
@@ -578,6 +583,7 @@ impl Action {
                 file_path,
                 provider: Agent::parse(&provider)?,
             },
+            Action::ReadLaunchModels(tool) => Msg::ReadLaunchModels(Agent::parse(&tool)?),
             Action::SetLaunchModel { tool, model } => Msg::SetLaunchModel {
                 tool: Agent::parse(&tool)?,
                 model,
@@ -850,6 +856,8 @@ pub struct PlanProviderChoice {
 /// Props for the Start a Plan / New Plan composer modal.
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct NewPlanModalProps {
+    pub projects_open: bool,
+    pub settings_open: bool,
     pub projects: Vec<ProjectChoiceProps>,
     pub selected_project: Option<String>,
     /// True when the selected project is shared with a team (visibility toggle only applies then).
@@ -869,6 +877,7 @@ pub struct NewPlanModalProps {
     pub launch_hint: String,
     pub providers: Vec<PlanProviderChoice>,
     pub selected_provider_word: String,
+    pub launch_summary: Option<String>,
     pub selected_provider_name: String,
     pub selected_provider_is_gui: bool,
     /// The model and the effort the selected provider can be started with.
@@ -2094,8 +2103,7 @@ impl AppModel {
     fn new_plan_modal_props(&self) -> NewPlanModalProps {
         let mut projects: Vec<ProjectChoiceProps> = self
             .files
-            .views()
-            .iter()
+            .views_in(&self.workspace_filter)
             .map(|v| ProjectChoiceProps {
                 id: v.project.id.as_str().to_owned(),
                 name: v.project.name.clone(),
@@ -2107,7 +2115,7 @@ impl AppModel {
             .new_plan
             .project
             .as_ref()
-            .and_then(|p| self.files.project(p));
+            .and_then(|p| self.plan_project(p));
         let selected_project_is_team =
             selected_view.is_some_and(|v| v.home.known() != Some(rules::repository::Home::Machine));
         let shared = selected_project_is_team && self.new_plan.shared;
@@ -2120,11 +2128,8 @@ impl AppModel {
         let parsed_step_count =
             crate::work::count_user_plan_steps(&self.new_plan.title, &self.new_plan.steps);
         let custom_markdown = crate::work::has_markdown_structure(&self.new_plan.steps);
-        let launch_folder = self
-            .new_plan
-            .project
-            .as_ref()
-            .and_then(|p| self.launch_folder_for_project(p));
+        let launch_folder =
+            selected_view.and_then(|v| self.launch_folder_for_project(&v.project.id));
         let launch_target_name = launch_folder
             .as_deref()
             .and_then(|f| {
@@ -2170,12 +2175,10 @@ impl AppModel {
             format!("Opens Terminal in {target_label}")
         };
         NewPlanModalProps {
+            projects_open: self.new_plan.projects_open,
+            settings_open: self.new_plan.settings_open,
             projects,
-            selected_project: self
-                .new_plan
-                .project
-                .as_ref()
-                .map(|p| p.as_str().to_owned()),
+            selected_project: selected_view.map(|v| v.project.id.as_str().to_owned()),
             selected_project_is_team,
             title: self.new_plan.title.clone(),
             steps: self.new_plan.steps.clone(),
@@ -2187,11 +2190,12 @@ impl AppModel {
             launch_folder,
             launch_hint,
             providers,
+            launch_summary: self.launch_words(self.new_plan.provider),
             selected_provider_word: self.new_plan.provider.as_str().to_owned(),
             selected_provider_name: self.new_plan.provider.label().to_owned(),
             options: Some(self.launch_options(self.new_plan.provider)),
             selected_provider_is_gui,
-            can_submit: self.new_plan.project.is_some()
+            can_submit: selected_view.is_some()
                 && !self.new_plan.title.trim().is_empty()
                 && !self.new_plan.busy
                 && self.connection.may_write(),
