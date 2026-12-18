@@ -1546,6 +1546,31 @@ pub fn pick_folder() -> Option<String> {
     }
 }
 
+pub fn pick_file() -> Option<String> {
+    let _mtm = MainThreadMarker::new()?;
+    // SAFETY: documented AppKit NSOpenPanel APIs called on the main thread.
+    unsafe {
+        let panel: Retained<AnyObject> = msg_send![class!(NSOpenPanel), openPanel];
+        let _: () = msg_send![&*panel, setCanChooseFiles: true];
+        let _: () = msg_send![&*panel, setCanChooseDirectories: false];
+        let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
+        let _: () = msg_send![&*panel, setCanCreateDirectories: false];
+        let msg = NSString::from_str("Choose a file to add to the project");
+        let _: () = msg_send![&*panel, setMessage: &*msg];
+        let prompt = NSString::from_str("Add");
+        let _: () = msg_send![&*panel, setPrompt: &*prompt];
+        let response: isize = msg_send![&*panel, runModal];
+        // NSModalResponseOK == 1
+        if response != 1 {
+            return None;
+        }
+        let url: Option<Retained<AnyObject>> = msg_send![&*panel, URL];
+        let url = url?;
+        let path: Option<Retained<NSString>> = msg_send![&*url, path];
+        path.map(|s| s.to_string())
+    }
+}
+
 pub fn open_terminal(folder: &str, command: &str) -> io::Result<()> {
     let status = Command::new("/usr/bin/osascript")
         .arg("-e")

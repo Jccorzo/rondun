@@ -48,6 +48,10 @@ mod system {
         None
     }
 
+    pub fn pick_file() -> Option<String> {
+        None
+    }
+
     pub fn open_terminal(_folder: &str, _command: &str) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -145,6 +149,11 @@ impl StatusItem {
 /// `None` if cancelled or unsupported.
 pub fn pick_folder() -> Option<String> {
     system::pick_folder()
+}
+
+/// Shows the system's file picker; the file chosen, as a full path, or none.
+pub fn pick_file() -> Option<String> {
+    system::pick_file()
 }
 
 /// Opens a terminal in `folder` that runs `command`.

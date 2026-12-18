@@ -503,6 +503,10 @@ fn apply(cx: &mut App, msg: Msg) {
                 let picked = desktop_native::pick_folder();
                 apply(cx, Msg::FolderPicked(picked));
             }
+            Out::PickFile => {
+                let picked = desktop_native::pick_file();
+                apply(cx, Msg::ProjectFilePicked(picked));
+            }
             Out::SetTheme(choice) => {
                 if let Some((handle, _)) = cx.global::<Desk>().window.clone() {
                     let _ = handle.update(cx, |_, window, cx| match choice {

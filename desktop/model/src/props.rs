@@ -273,6 +273,14 @@ pub enum Action {
     UnlockAddRepoProject,
     CloseAddRepo,
     PickFolder,
+    /// Get, Free or Cancel of a big file: project id, file id, and the action's word.
+    PresenceAct(String, String, String),
+    /// "Fetch files by itself up to", in bytes.
+    SetFetchUpTo(i64),
+    /// Add a file from this machine to the open project, with the file picker.
+    PickProjectFile,
+    /// Files from this machine dropped on the open project's list, as full paths.
+    PutProjectFiles(Vec<String>),
     SetAddRepoFolder(String),
     SetAddRepoTeam(Option<String>),
     SetAddRepoProject(Option<String>),
@@ -624,6 +632,15 @@ impl Action {
             Action::UnlockAddRepoProject => Msg::UnlockAddRepoProject,
             Action::CloseAddRepo => Msg::CloseAddRepo,
             Action::PickFolder => Msg::PickFolder,
+            Action::PresenceAct(project, file, action) => Msg::PresenceAct {
+                project: api::ProjectId::new(project),
+                file: api::ProjectFileId::new(file),
+                action: rules::ClosedList::parse(&action)?,
+                now,
+            },
+            Action::SetFetchUpTo(bytes) => Msg::SetFetchUpTo { bytes, now },
+            Action::PickProjectFile => Msg::PickProjectFile,
+            Action::PutProjectFiles(paths) => Msg::PutProjectFiles { paths, now },
             Action::SetAddRepoFolder(f) => Msg::SetAddRepoFolder(f),
             Action::SetAddRepoTeam(t) => Msg::SetAddRepoTeam(t.map(api::TeamId::new)),
             Action::SetAddRepoProject(p) => Msg::SetAddRepoProject(p.map(api::ProjectId::new)),
@@ -1267,6 +1284,8 @@ pub struct SettingsProps {
     pub notifications: String,
     /// The person won't get notifications: the line shows as a warning.
     pub notifications_off: bool,
+    /// "Fetch files by itself up to", once the core said it.
+    pub fetch_up_to: Option<crate::media::FetchSettingProps>,
 }
 
 /// The start at login line.
@@ -2524,6 +2543,7 @@ impl AppModel {
             }),
             notifications: self.notification_access.line().into(),
             notifications_off: self.notification_access.off(),
+            fetch_up_to: self.files.media.settings_props(self.connection.may_write()),
         }
     }
 
