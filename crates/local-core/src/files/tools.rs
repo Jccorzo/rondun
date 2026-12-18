@@ -473,6 +473,24 @@ pub struct Looked {
     pub message: Option<&'static str>,
 }
 
+/// What a look needs from the store, taken while the store is held; its preview is read or
+/// made after, without the store ([`LookPlan::finish`]): decoding a picture takes seconds.
+#[derive(Debug)]
+pub struct LookPlan {
+    file: FileEntry,
+    line: String,
+    /// The preview to show, when the file has previews.
+    size: Option<PreviewSize>,
+    /// What the bytes are: their SHA-256, the preview cache's key.
+    sha: String,
+    /// Where the bytes are on this machine, when they are.
+    source: Option<std::path::PathBuf>,
+    bytes_size: i64,
+    /// For the file in the folder: the size and time the scan read with `sha`. A file changed
+    /// since gets a preview of what is there now, which the cache doesn't keep under `sha`.
+    scanned: Option<(i64, i64)>,
+}
+
 /// `sync_file_look`: what a file is in one line, and for a picture, its preview. A picture in
 /// the folder gets previews made here (and kept in the cache); one not here shows the preview
 /// the core fetched into the cache. This tool has no network.
@@ -483,11 +501,12 @@ pub fn file_look(
     session: &str,
     input: &FileLookInput,
     now: Millis,
-) -> Result<Looked, FilesError> {
+) -> Result<LookPlan, FilesError> {
     let t = target(store, folders, repository, input.project.as_deref(), now)?;
     let (f, r) = reachable(store, repository, &t, &input.path)?;
     let full = folder_of(folders, &t.project).join(&f.path);
     let blobs = Blobs::new(folders);
+    let mut scanned = None;
     let file = entry(store, folders, &t.project, &f, r == Reach::Read);
     let size = input
         .size
@@ -515,12 +534,18 @@ pub fn file_look(
             let what = stored::what_at(&at);
             (what, v.size.unwrap_or_default(), Some(at), sha.to_owned())
         }
-        None if f.on_disk => (
-            stored::what(&blobs, Some(&full), &f),
-            f.disk_size.unwrap_or_default(),
-            Some(full.clone()),
-            f.disk_sha256.clone().unwrap_or_default(),
-        ),
+        None if f.on_disk => {
+            scanned = Some((
+                f.disk_size.unwrap_or_default(),
+                f.disk_mtime_ns.unwrap_or_default(),
+            ));
+            (
+                stored::what(&blobs, Some(&full), &f),
+                f.disk_size.unwrap_or_default(),
+                Some(full.clone()),
+                f.disk_sha256.clone().unwrap_or_default(),
+            )
+        }
         None => (
             stored::what_of_head(&f),
             stored::size(&f),
@@ -540,43 +565,74 @@ pub fn file_look(
         .unwrap_or_default();
     let line = pm::facts_line(what.kind, &what.media_type, bytes_size, &facts);
     let wants = pm::previews_for(what.kind, &what.media_type).contains(&size);
-    let mut message = None;
-    let jpeg = if !wants {
-        None
-    } else if let Some(at) = super::previews::cached(folders, &sha, size) {
-        std::fs::read(at).ok()
-    } else if let Some(at) = source {
-        // Made here, at most once per version: kept in the cache.
-        match super::previews::make(&at, bytes_size) {
-            Ok((made, _)) => {
-                super::previews::keep(folders, &sha, &made);
-                made.into_iter().find(|(s, _)| *s == size).map(|(_, b)| b)
-            }
-            Err(_) => None,
-        }
-    } else {
-        message = Some(NO_PREVIEW_YET);
-        None
-    };
-    let source = if r == Reach::Read {
+    let how = if r == Reach::Read {
         "Shortcut read"
     } else {
         "MCP read"
     };
-    let _ = store.record_session_access(session, &t.project.id, &f.path, "read", source, now);
-    Ok(Looked {
-        look: FileLook {
-            file,
-            line,
-            image: jpeg.as_ref().map(|b| LookImage {
-                size: size.into(),
-                media_type: pm::PREVIEW_MEDIA_TYPE.to_owned(),
-                bytes: b.len() as i64,
-            }),
-        },
-        jpeg,
-        message,
+    let _ = store.record_session_access(session, &t.project.id, &f.path, "read", how, now);
+    Ok(LookPlan {
+        file,
+        line,
+        size: wants.then_some(size),
+        sha,
+        source,
+        bytes_size,
+        scanned,
     })
+}
+
+impl LookPlan {
+    /// The look with its preview: from the cache, or made from the bytes here and kept.
+    pub fn finish(self, folders: &platform::Folders) -> Looked {
+        let as_scanned = || {
+            self.scanned.is_none_or(|(size, mtime)| {
+                self.source
+                    .as_deref()
+                    .is_some_and(|at| super::bucket::still(at, size, mtime))
+            })
+        };
+        let mut message = None;
+        let jpeg = match self.size {
+            None => None,
+            Some(size) => {
+                let fresh = as_scanned();
+                match super::previews::cached(folders, &self.sha, size).filter(|_| fresh) {
+                    Some(at) => std::fs::read(at).ok(),
+                    // Made here, at most once per version: kept in the cache, if the file
+                    // was still what was scanned all the while.
+                    None => match &self.source {
+                        Some(at) => match super::previews::make(at, self.bytes_size) {
+                            Ok((made, _)) => {
+                                if fresh && as_scanned() {
+                                    super::previews::keep(folders, &self.sha, &made);
+                                }
+                                made.into_iter().find(|(s, _)| *s == size).map(|(_, b)| b)
+                            }
+                            Err(_) => None,
+                        },
+                        None => {
+                            message = Some(NO_PREVIEW_YET);
+                            None
+                        }
+                    },
+                }
+            }
+        };
+        Looked {
+            look: FileLook {
+                image: jpeg.as_ref().zip(self.size).map(|(b, size)| LookImage {
+                    size: size.into(),
+                    media_type: pm::PREVIEW_MEDIA_TYPE.to_owned(),
+                    bytes: b.len() as i64,
+                }),
+                file: self.file,
+                line: self.line,
+            },
+            jpeg,
+            message,
+        }
+    }
 }
 
 /// `sync_file_get`: a file not on this machine is fetched into the folder (`not_here →

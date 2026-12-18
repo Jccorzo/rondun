@@ -751,6 +751,7 @@ impl crate::local::LocalApi for StoreLocal {
             ));
         };
         let repository = session.repository.as_str();
+        // The store is let go before a preview is read or made: decoding takes seconds.
         let looked = self
             .with(|s, now| {
                 crate::files::tools::file_look(
@@ -762,7 +763,8 @@ impl crate::local::LocalApi for StoreLocal {
                     now,
                 )
             })
-            .map_err(|e| e.refusal())?;
+            .map_err(|e| e.refusal())?
+            .finish(folders);
         let mut v = serde_json::to_value(&looked.look)
             .map_err(|e| Refusal::with_message(Code::Internal, e.to_string()))?;
         if let (Some(said), Some(o)) = (looked.message, v.as_object_mut()) {

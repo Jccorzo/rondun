@@ -1356,6 +1356,36 @@ fn jpeg(w: u32, h: u32) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn a_look_at_a_picture_changed_since_the_scan_shows_it_and_keeps_nothing_under_the_old_bytes()
+{
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let wide = png(400, 300);
+    m.put("shots/a.png", &wide);
+    m.pass().await;
+    let old = sha256_hex(&wide);
+    let cached = local_core::files::previews::cache_path(&m.folders, &old, PreviewSize::Large);
+    let _ = std::fs::remove_file(&cached);
+    // Changed after the scan, before any pass reads it again: now taller than wide.
+    m.put("shots/a.png", &png(300, 400));
+    let socket = Socket::of(&m);
+    let h = socket.session(&m.project);
+    let look = socket
+        .mcp()
+        .look(json!({"session": h, "path": "shots/a.png"}))
+        .unwrap();
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(look["content"][1]["data"].as_str().unwrap())
+        .unwrap();
+    let shown = image::load_from_memory(&bytes).unwrap();
+    assert!(shown.height() > shown.width(), "the picture as it is now");
+    assert!(!cached.exists(), "nothing kept under the scanned bytes");
+}
+
+#[tokio::test]
 async fn the_agent_tools_list_read_look_at_and_get_big_files() {
     use base64::Engine as _;
     let fake = FakeServer::start().await;
