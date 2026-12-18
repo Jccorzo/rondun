@@ -1614,9 +1614,10 @@ fn people_list() {
             "Manage on the web ↗",
             "It was sent a moment ago. You can send it again in 8 minutes.",
             "Opened 10 min ago",
-            // Each open invitation says when it runs out, in UTC: the link was made a day ago.
-            "Runs out tomorrow at 12:00 UTC",
-            "Runs out on Tue 15 Dec at 11:30 UTC",
+            // Each open invitation says when it runs out, on the local clock (UTC in this
+            // scene): the link was made a day ago.
+            "Runs out tomorrow at 12:00",
+            "Runs out on Tue 15 Dec at 11:30",
         ],
     );
 }

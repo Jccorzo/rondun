@@ -199,12 +199,12 @@ fn the_screen_loads_then_lists_members_and_open_invitations() {
     assert!(link.resend.is_none() && link.mail.is_none());
     assert!(link.revoke.as_ref().unwrap().enabled);
     // T0 is Sun 13 Dec 12:00 UTC; made then, it runs out 48 hours later.
-    assert_eq!(link.runs_out, "Runs out on Tue 15 Dec at 12:00 UTC");
+    assert_eq!(link.runs_out, "Runs out on Tue 15 Dec at 12:00");
     assert_eq!(link.sent, None);
     let bob = row(&p, "Bob@example.com");
     assert_eq!(bob.mail.as_deref(), Some("Sent"));
     assert_eq!(bob.sent.as_deref(), Some("sent 30 min ago"));
-    assert_eq!(bob.runs_out, "Runs out on Tue 15 Dec at 12:00 UTC");
+    assert_eq!(bob.runs_out, "Runs out on Tue 15 Dec at 12:00");
     assert!(
         bob.resend
             .as_ref()
@@ -1186,7 +1186,7 @@ fn a_late_send_again_shows_the_invitation_the_answer_carries() {
     let p = props(&m, T0);
     let r = row(&p, "bob@example.com");
     assert_eq!(r.sent.as_deref(), Some("sent 1 min ago"));
-    assert_eq!(r.runs_out, "Runs out on Tue 15 Dec at 11:59 UTC");
+    assert_eq!(r.runs_out, "Runs out on Tue 15 Dec at 11:59");
     let reread = ask_for(&out, "/members");
     answer_at(
         &mut m,
@@ -1251,7 +1251,7 @@ fn send_again_shows_the_fresh_48_hours() {
     // The answer's time is on the row at once; the words wait for the list.
     assert_eq!(
         row(&props(&m, late), "bob@example.com").runs_out,
-        "Runs out on Thu 17 Dec at 11:00 UTC"
+        "Runs out on Thu 17 Dec at 11:00"
     );
     let reread = ask_for(&out, "/members");
     m.update(Msg::Answer {
@@ -1263,7 +1263,7 @@ fn send_again_shows_the_fresh_48_hours() {
     let p = props(&m, late);
     assert_eq!(
         row(&p, "bob@example.com").runs_out,
-        "Runs out on Thu 17 Dec at 11:00 UTC"
+        "Runs out on Thu 17 Dec at 11:00"
     );
     assert_eq!(
         p.said.map(|(_, t)| t).as_deref(),
@@ -1273,7 +1273,7 @@ fn send_again_shows_the_fresh_48_hours() {
     let p = props(&m, late + Millis::hours(2));
     assert_eq!(
         row(&p, "bob@example.com").runs_out,
-        "Runs out on Thu 17 Dec at 11:00 UTC"
+        "Runs out on Thu 17 Dec at 11:00"
     );
 }
 
@@ -1374,16 +1374,43 @@ fn an_open_invitation_says_when_it_runs_out_by_the_servers_clock() {
         members(Role::Owner, false, vec![link], T0),
     );
     let line = |now: Millis| row(&props(&m, now), "Invitation link").runs_out.clone();
-    assert_eq!(line(T0), "Runs out on Tue 15 Dec at 12:00 UTC");
-    assert_eq!(
-        line(T0 + Millis::hours(24)),
-        "Runs out tomorrow at 12:00 UTC"
-    );
+    assert_eq!(line(T0), "Runs out on Tue 15 Dec at 12:00");
+    assert_eq!(line(T0 + Millis::hours(24)), "Runs out tomorrow at 12:00");
     assert_eq!(line(T0 + Millis::hours(25)), "Runs out in 23 hours");
     assert_eq!(
         line(T0 + Millis::hours(47) + Millis::minutes(30)),
         "Runs out in 30 minutes"
     );
+}
+
+/// The line is on the person's own clock, like every other time on the desktop: Bogotá reads
+/// the same moment five hours earlier, and a clock twelve hours ahead reads it a day later.
+#[test]
+fn an_open_invitation_says_when_it_runs_out_on_the_local_clock() {
+    let (mut m, read) = opened();
+    let link = invitation(1, None, Millis(0), Role::Owner);
+    answer_at(
+        &mut m,
+        &read,
+        200,
+        members(Role::Owner, false, vec![link], T0),
+    );
+    let line = |m: &AppModel, now: Millis| row(&props(m, now), "Invitation link").runs_out.clone();
+    m.offset = Offset(-300);
+    assert_eq!(line(&m, T0), "Runs out on Tue 15 Dec at 07:00");
+    assert_eq!(
+        line(&m, T0 + Millis::hours(24)),
+        "Runs out tomorrow at 07:00"
+    );
+    // Twelve hours ahead of UTC, the same moment is past midnight: Wednesday, not Tuesday.
+    m.offset = Offset(720);
+    assert_eq!(line(&m, T0), "Runs out on Wed 16 Dec at 00:00");
+    assert_eq!(
+        line(&m, T0 + Millis::hours(24)),
+        "Runs out tomorrow at 00:00"
+    );
+    // Hours and minutes left are the same on every clock.
+    assert_eq!(line(&m, T0 + Millis::hours(25)), "Runs out in 23 hours");
 }
 
 // ---- "Invite people…" in All workspaces ----

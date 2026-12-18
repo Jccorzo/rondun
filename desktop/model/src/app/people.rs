@@ -239,6 +239,7 @@ impl AppModel {
             web.as_deref(),
             self.connection.may_write(),
             now,
+            self.offset,
         );
         props.back_label = match &self.screen {
             Screen::People(Section::History) => "← History",

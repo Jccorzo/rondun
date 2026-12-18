@@ -91,7 +91,7 @@ pub const MONTHS: [&str; 12] = [
 ];
 
 /// When a limit resets, on the person's clock: today, tomorrow or a later day, with `HH:MM`.
-/// Also when an invitation runs out, on the UTC clock (`people::invitation_runs_out_line`).
+/// Also when an invitation runs out (`people::invitation_runs_out_line`).
 pub(crate) enum ResetWhen {
     Today(String),
     Tomorrow(String),

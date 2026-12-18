@@ -92,12 +92,15 @@ pub fn invitation_listed(status: InvitationStatus) -> bool {
 }
 
 /// The line of an open invitation that says when it runs out, from `expires_at` and the
-/// reader's `now`, on the UTC clock so every screen and the email say the same time:
+/// reader's `now`, on the reader's own clock like every other time on a screen:
 ///
 /// - under an hour: "Runs out in 25 minutes" ("Runs out in a minute" under two);
 /// - under a day: "Runs out in 5 hours" ("Runs out in an hour" under two);
-/// - from a day: "Runs out tomorrow at 14:00 UTC", or "Runs out on Sat 19 Dec at 14:00 UTC"
-///   for a later UTC day (an invitation stored with the old 7 days).
+/// - from a day: "Runs out tomorrow at 09:00", or "Runs out on Sat 19 Dec at 09:00" for a later
+///   day (an invitation stored with the old 7 days), the day and the time on the reader's clock.
+///
+/// `offset_minutes`: the reader's offset from UTC at `now`, as for `stop::limit_reset_line`.
+/// The email has no reader's clock, so it says UTC (`email::invitation_runs_out`).
 ///
 /// Minutes and hours are rounded down, so the line never promises more time than is left.
 /// `None` for any status but open, and once `expires_at` is not after `now`: the row is then no
@@ -106,6 +109,7 @@ pub fn invitation_runs_out_line(
     status: InvitationStatus,
     expires_at: Millis,
     now: Millis,
+    offset_minutes: i32,
 ) -> Option<String> {
     use crate::words::fill;
     if status != InvitationStatus::Open || !expires_at.is_after(now) {
@@ -128,7 +132,7 @@ pub fn invitation_runs_out_line(
         }
     } else {
         use crate::stop::ResetWhen;
-        match crate::stop::reset_when(expires_at, now, 0) {
+        match crate::stop::reset_when(expires_at, now, offset_minutes) {
             // A day or more ahead is never today.
             ResetWhen::Today(time) | ResetWhen::Tomorrow(time) => {
                 fill(RUNS_OUT_TOMORROW, &[("time", &time)])
@@ -453,12 +457,12 @@ pub const RUNS_OUT_IN_MINUTES: &str = "Runs out in {n} minutes";
 pub const RUNS_OUT_IN_AN_HOUR: &str = "Runs out in an hour";
 /// [`invitation_runs_out_line`] from 2 to 23 hours; `{n}` rounded down.
 pub const RUNS_OUT_IN_HOURS: &str = "Runs out in {n} hours";
-/// [`invitation_runs_out_line`] a day or more ahead, on the next UTC day; `{time}` is `HH:MM`
-/// in UTC.
-pub const RUNS_OUT_TOMORROW: &str = "Runs out tomorrow at {time} UTC";
-/// [`invitation_runs_out_line`] on a later UTC day; `{day}` is `stop::RESET_DAY` ("Sat 19
-/// Dec"), `{time}` is `HH:MM` in UTC.
-pub const RUNS_OUT_ON: &str = "Runs out on {day} at {time} UTC";
+/// [`invitation_runs_out_line`] a day or more ahead, on the reader's next day; `{time}` is
+/// `HH:MM` on the reader's clock.
+pub const RUNS_OUT_TOMORROW: &str = "Runs out tomorrow at {time}";
+/// [`invitation_runs_out_line`] on a later day; `{day}` is `stop::RESET_DAY` ("Sat 19 Dec"),
+/// `{day}` and `{time}` (`HH:MM`) on the reader's clock.
+pub const RUNS_OUT_ON: &str = "Runs out on {day} at {time}";
 /// [`invitation_outcome`]: accepted, by a person whose name is known.
 pub const INVITATION_ACCEPTED_BY: &str = "{person} accepted this invitation already.";
 /// [`invitation_outcome`]: accepted, by an account that no longer exists.
@@ -1410,7 +1414,8 @@ mod tests {
     fn an_open_invitation_says_when_it_runs_out() {
         // 2026-12-16 17:00 UTC, a Wednesday.
         let now = Millis(1_797_440_400_000);
-        let line = |left: Millis| invitation_runs_out_line(InvitationStatus::Open, now + left, now);
+        let line =
+            |left: Millis| invitation_runs_out_line(InvitationStatus::Open, now + left, now, 0);
         let cases: [(Millis, &str); 14] = [
             (Millis(30_000), "Runs out in a minute"),
             (Millis::minutes(1), "Runs out in a minute"),
@@ -1426,20 +1431,20 @@ mod tests {
                 "Runs out in 3 hours",
             ),
             (Millis::DAY - Millis(1), "Runs out in 23 hours"),
-            // A day ahead is the next UTC day at the same time.
-            (Millis::DAY, "Runs out tomorrow at 17:00 UTC"),
-            // 48 hours, as made: two UTC days ahead.
-            (INVITATION_LIFETIME, "Runs out on Fri 18 Dec at 17:00 UTC"),
+            // A day ahead is the next day at the same time.
+            (Millis::DAY, "Runs out tomorrow at 17:00"),
+            // 48 hours, as made: two days ahead.
+            (INVITATION_LIFETIME, "Runs out on Fri 18 Dec at 17:00"),
             // Stored with the old 7 days.
-            (Millis::days(7), "Runs out on Wed 23 Dec at 17:00 UTC"),
+            (Millis::days(7), "Runs out on Wed 23 Dec at 17:00"),
         ];
         for (left, want) in cases {
             assert_eq!(line(left).as_deref(), Some(want), "{left:?}");
         }
-        // Across midnight UTC: 23:30, with 30 minutes, 25 hours and 48 hours left.
+        // Across midnight: 23:30, with 30 minutes, 25 hours and 48 hours left.
         let late = Millis(1_797_440_400_000 + 6 * 3_600_000 + 30 * 60_000);
         let line =
-            |left: Millis| invitation_runs_out_line(InvitationStatus::Open, late + left, late);
+            |left: Millis| invitation_runs_out_line(InvitationStatus::Open, late + left, late, 0);
         assert_eq!(
             line(Millis::minutes(30)).as_deref(),
             Some("Runs out in 30 minutes")
@@ -1450,24 +1455,46 @@ mod tests {
         );
         assert_eq!(
             line(Millis::DAY).as_deref(),
-            Some("Runs out tomorrow at 23:30 UTC")
+            Some("Runs out tomorrow at 23:30")
         );
         // 25 hours from Wed 23:30 is Fri 00:30: not tomorrow.
         assert_eq!(
             line(Millis::hours(25)).as_deref(),
-            Some("Runs out on Fri 18 Dec at 00:30 UTC")
+            Some("Runs out on Fri 18 Dec at 00:30")
         );
         assert_eq!(
             line(INVITATION_LIFETIME).as_deref(),
-            Some("Runs out on Fri 18 Dec at 23:30 UTC")
+            Some("Runs out on Fri 18 Dec at 23:30")
+        );
+        // On the reader's clock: Bogotá (UTC-5) reads Wed 17:00 UTC as 12:00, and the old
+        // 7 days as Wed 23 Dec 12:00; twelve hours ahead of UTC, 48 hours from Wed 17:00 is
+        // Sat 05:00, a day later than UTC's Fri. Minutes and hours left are the same anywhere.
+        let at = |left: Millis, offset: i32| {
+            invitation_runs_out_line(InvitationStatus::Open, now + left, now, offset)
+        };
+        assert_eq!(
+            at(Millis::DAY, -300).as_deref(),
+            Some("Runs out tomorrow at 12:00")
+        );
+        assert_eq!(
+            at(Millis::days(7), -300).as_deref(),
+            Some("Runs out on Wed 23 Dec at 12:00")
+        );
+        assert_eq!(
+            at(INVITATION_LIFETIME, 720).as_deref(),
+            Some("Runs out on Sat 19 Dec at 05:00")
+        );
+        assert_eq!(
+            at(Millis::hours(5), 720).as_deref(),
+            Some("Runs out in 5 hours")
         );
         // No line once it ran out, nor for any other status.
         assert_eq!(
-            invitation_runs_out_line(InvitationStatus::Open, now, now),
+            invitation_runs_out_line(InvitationStatus::Open, now, now, 0),
             None
         );
         assert_eq!(
-            invitation_runs_out_line(InvitationStatus::Open, now - Millis(1), now),
+            invitation_runs_out_line(InvitationStatus::Open, now - Millis(1), now, 0),
             None
         );
         for status in [
@@ -1476,7 +1503,7 @@ mod tests {
             InvitationStatus::Revoked,
         ] {
             assert_eq!(
-                invitation_runs_out_line(status, now + Millis::HOUR, now),
+                invitation_runs_out_line(status, now + Millis::HOUR, now, 0),
                 None,
                 "{status}"
             );
