@@ -1817,8 +1817,23 @@ pub fn continue_with_model() -> Scene {
     s
 }
 
-/// A plan's panel in Projects: Start this plan, with the model and the effort of each provider
-/// that takes them.
+/// Continue for the stopped session with Antigravity picked: its model by the name typed, and
+/// its effort.
+pub fn continue_with_named_model() -> Scene {
+    let mut s = continue_picking();
+    s.send(Msg::TypeLaunchModel {
+        tool: Agent::Antigravity,
+        text: "Orchestrator (Neon)".into(),
+    });
+    s.send(Msg::SetLaunchEffort {
+        tool: Agent::Antigravity,
+        effort: Some(rules::launch::Effort::High),
+    });
+    s
+}
+
+/// A plan's panel in Projects: Start this plan, with the model and the effort of each
+/// provider.
 pub fn files_plan_start() -> Scene {
     let mut s = files_up_to_date();
     let now = s.now;
@@ -1879,6 +1894,7 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("work-fence-refused", work_fence_refused()),
         ("continue-picking", continue_picking()),
         ("continue-with-model", continue_with_model()),
+        ("continue-with-named-model", continue_with_named_model()),
         ("files-plan-start", files_plan_start()),
         ("continue-waiting", continue_waiting()),
         ("continued", continued()),

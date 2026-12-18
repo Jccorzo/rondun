@@ -700,14 +700,40 @@ fn continue_picking() {
     check(
         "continue-picking",
         scenes::continue_picking(),
-        &["Antigravity"],
+        &[
+            "Antigravity",
+            "Antigravity model: Default, selected",
+            "Antigravity effort: Default, selected",
+        ],
     );
-    // Antigravity takes neither a model nor an effort from here: no picks.
-    let (_, screen) = scenes::continue_picking().props();
+}
+
+fn continue_with_named_model() {
+    let scene = scenes::continue_with_named_model();
+    let (_, screen) = scene.props();
     let desktop_model::props::ScreenProps::Work(w) = screen else {
         panic!("the session's screen");
     };
-    assert!(w.cont.options.is_none());
+    assert_eq!(w.cont.picked_word, "antigravity");
+    let o = w.cont.options.as_ref().expect("Antigravity's picks");
+    // The typed name is the model: no pick of the list is.
+    assert_eq!(o.model_field.text, "Orchestrator (Neon)");
+    assert_eq!(o.model_field.error, None);
+    assert!(o.models.iter().all(|p| !p.selected));
+    check_without(
+        "continue-with-named-model",
+        scene,
+        &[
+            "Antigravity model: Default",
+            "Antigravity effort: None",
+            "Antigravity effort: High, selected",
+            "Antigravity effort: Max",
+        ],
+        &[
+            "Antigravity model: Default, selected",
+            "Antigravity effort: Minimal",
+        ],
+    );
 }
 
 fn continue_with_model() {
@@ -1524,6 +1550,127 @@ fn create_team_input_does_not_reenter_root() {
     );
 }
 
+/// A model's name typed in the Continue panel becomes the provider's model, and a pick of
+/// the list empties the field without the emptied field undoing that pick.
+fn a_typed_model_name_reaches_the_model_and_a_pick_empties_the_field() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let scene = Rc::new(RefCell::new(scenes::continue_picking()));
+    let (shell, screen) = scene.borrow().props();
+    let mut cx = context();
+    let root_slot: Rc<RefCell<Option<gpui_kit::Entity<Root>>>> = Rc::new(RefCell::new(None));
+
+    // What the app does with an action: the model takes it, and the root gets new props.
+    let apply = {
+        let (scene, root_slot) = (scene.clone(), root_slot.clone());
+        move |action: Action, cx: &mut gpui_kit::App| {
+            let now = scene.borrow().now;
+            if let Some(msg) = action.msg(now, || "id".into()) {
+                scene.borrow_mut().send(msg);
+            }
+            let (shell, screen) = scene.borrow().props();
+            if let Some(root) = root_slot.borrow().clone() {
+                root.update(cx, |r, cx| r.set(shell, screen, cx));
+            }
+        }
+    };
+    let on_action = {
+        let apply = apply.clone();
+        UiCallback::new(move |action: Action, _window, cx| apply(action, cx))
+    };
+    let root_for_open = root_slot.clone();
+    let window: AnyWindowHandle = cx
+        .open_window(
+            size(px(brand::WINDOW_W), px(brand::WINDOW_H)),
+            move |window, cx| {
+                let view = cx.new(|_| Root::new(shell, screen, on_action));
+                *root_for_open.borrow_mut() = Some(view.clone());
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            },
+        )
+        .expect("the window opens headless")
+        .into();
+    let settle = |cx: &mut HeadlessAppContext| {
+        for _ in 0..4 {
+            cx.advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+            cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+    };
+    settle(&mut cx);
+
+    let root = root_slot.borrow().clone().unwrap();
+    let field = |cx: &mut HeadlessAppContext, tool: &str| {
+        cx.update_window(window, |_, _, cx| {
+            root.read(cx).launch_model_input(tool).expect("the field")
+        })
+        .unwrap()
+    };
+    let agy = field(&mut cx, "antigravity");
+    cx.update_window(window, |_, window, cx| {
+        agy.update(cx, |s, cx| s.insert("Orchestrator (Neon)", window, cx));
+    })
+    .unwrap();
+    settle(&mut cx);
+    let choice = |tool| scene.borrow().model.launch_choice(tool);
+    assert_eq!(
+        choice(rules::session::Agent::Antigravity).model.as_deref(),
+        Some("Orchestrator (Neon)")
+    );
+
+    // "Default" is picked: the field empties, and the provider's own model stays picked.
+    cx.update(|cx| {
+        apply(
+            Action::SetLaunchModel {
+                tool: "antigravity".into(),
+                model: None,
+            },
+            cx,
+        )
+    });
+    settle(&mut cx);
+    let text = cx
+        .update_window(window, |_, _, cx| agy.read(cx).value().to_string())
+        .unwrap();
+    assert_eq!(text, "");
+    assert!(choice(rules::session::Agent::Antigravity).is_default());
+
+    // Typed again, then a pick of Claude Code's list while its field holds a name: the pick
+    // is the model, whatever the emptied field reports.
+    cx.update(|cx| apply(Action::PickTool("claude-code".into()), cx));
+    settle(&mut cx);
+    let claude = field(&mut cx, "claude-code");
+    cx.update_window(window, |_, window, cx| {
+        claude.update(cx, |s, cx| s.insert("claude-opus-4-7", window, cx));
+    })
+    .unwrap();
+    settle(&mut cx);
+    assert_eq!(
+        choice(rules::session::Agent::ClaudeCode).model.as_deref(),
+        Some("claude-opus-4-7")
+    );
+    cx.update(|cx| {
+        apply(
+            Action::SetLaunchModel {
+                tool: "claude-code".into(),
+                model: Some("sonnet".into()),
+            },
+            cx,
+        )
+    });
+    settle(&mut cx);
+    let text = cx
+        .update_window(window, |_, _, cx| claude.read(cx).value().to_string())
+        .unwrap();
+    assert_eq!(text, "");
+    assert_eq!(
+        choice(rules::session::Agent::ClaudeCode).model.as_deref(),
+        Some("sonnet")
+    );
+}
+
 fn now_files_need_you() {
     check(
         "now-files-need-you",
@@ -1624,6 +1771,7 @@ const TESTS: &[(&str, fn())] = &[
     ("work_fence_refused", work_fence_refused),
     ("continue_picking", continue_picking),
     ("continue_with_model", continue_with_model),
+    ("continue_with_named_model", continue_with_named_model),
     ("files_plan_start", files_plan_start),
     ("continue_waiting", continue_waiting),
     ("continued", continued),
@@ -1683,6 +1831,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "create_team_input_does_not_reenter_root",
         create_team_input_does_not_reenter_root,
+    ),
+    (
+        "a_typed_model_name_reaches_the_model_and_a_pick_empties_the_field",
+        a_typed_model_name_reaches_the_model_and_a_pick_empties_the_field,
     ),
     ("now_files_need_you", now_files_need_you),
     ("move_team_has_it", move_team_has_it),

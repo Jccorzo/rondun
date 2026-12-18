@@ -82,6 +82,8 @@ struct LastSynced {
     new_plan_steps: String,
     new_project_name: String,
     new_project_search: String,
+    /// One for each field of `Inputs::launch_models`.
+    launch_models: Vec<String>,
 }
 
 struct Inputs {
@@ -96,6 +98,8 @@ struct Inputs {
     new_plan_steps: Entity<TextareaState>,
     new_project_name: Entity<InputState>,
     new_project_search: Entity<InputState>,
+    /// The field for each provider's model: the provider's word and its field.
+    launch_models: Vec<(String, Entity<InputState>)>,
     last_synced: LastSynced,
     was_new_plan_open: bool,
     was_new_project_open: bool,
@@ -140,6 +144,14 @@ impl Root {
         self.inputs.as_ref().map(|i| i.create_team_name.clone())
     }
 
+    /// The field where the model of the provider with the word `tool` is typed.
+    #[cfg(feature = "test-support")]
+    pub fn launch_model_input(&self, tool: &str) -> Option<Entity<InputState>> {
+        let inputs = self.inputs.as_ref()?;
+        let (_, field) = inputs.launch_models.iter().find(|(word, _)| word == tool)?;
+        Some(field.clone())
+    }
+
     fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Root>) {
         if self.inputs.is_some() {
             return;
@@ -163,6 +175,14 @@ impl Root {
         });
         let new_project_name = make("e.g. mobile-app", window, cx);
         let new_project_search = make("Search repositories…", window, cx);
+        let launch_models: Vec<(String, Entity<InputState>)> =
+            desktop_model::launch::model_fields()
+                .into_iter()
+                .map(|(tool, placeholder)| {
+                    let field = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                    (tool, field)
+                })
+                .collect();
 
         let mut subs = Vec::new();
         let bind =
@@ -322,6 +342,22 @@ impl Root {
             cx,
         );
 
+        for (tool, field) in &launch_models {
+            let cb = self.on_action.clone();
+            let tool = tool.clone();
+            subs.push(
+                cx.subscribe_in(field, window, move |_root, state, event, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = state.read(cx).value().to_string();
+                        let (cb, tool) = (cb.clone(), tool.clone());
+                        window.defer(cx, move |window, cx| {
+                            cb.emit(Action::TypeLaunchModel { tool, text }, window, cx);
+                        });
+                    }
+                }),
+            );
+        }
+
         self.inputs = Some(Inputs {
             file_search,
             add_repo_folder,
@@ -334,7 +370,11 @@ impl Root {
             new_plan_steps,
             new_project_name,
             new_project_search,
-            last_synced: LastSynced::default(),
+            last_synced: LastSynced {
+                launch_models: vec![String::new(); launch_models.len()],
+                ..LastSynced::default()
+            },
+            launch_models,
             was_new_plan_open: false,
             was_new_project_open: false,
             _subs: subs,
@@ -490,7 +530,42 @@ impl Root {
             });
         }
         inputs.was_new_project_open = is_new_project_open;
+        // A model's field follows the model only where its provider's picks are in view.
+        for (i, (tool, field)) in inputs.launch_models.iter().enumerate() {
+            if let Some(want) = launch_model_text(&self.shell, &self.screen, tool) {
+                sync(
+                    field,
+                    &mut inputs.last_synced.launch_models[i],
+                    want,
+                    window,
+                    cx,
+                );
+            }
+        }
     }
+}
+
+/// What `tool`'s model field holds, where the provider's picks are shown: the New plan
+/// dialog, the Continue panel, or the open plan's Start.
+fn launch_model_text<'a>(
+    shell: &'a ShellProps,
+    screen: &'a ScreenProps,
+    tool: &str,
+) -> Option<&'a str> {
+    let in_dialog = shell.new_plan.as_ref().and_then(|m| m.options.as_ref());
+    let on_screen = match screen {
+        ScreenProps::Work(w) => w.cont.options.as_ref(),
+        ScreenProps::Files(f) => f
+            .open
+            .as_ref()
+            .and_then(|o| o.start_options.iter().find(|opt| opt.tool == tool)),
+        _ => None,
+    };
+    [in_dialog, on_screen]
+        .into_iter()
+        .flatten()
+        .find(|o| o.tool == tool)
+        .map(|o| o.model_field.text.as_str())
 }
 
 /// The key of the Sessions screen a keystroke is, if any: 1 to 9 and the arrows without a
@@ -608,6 +683,21 @@ impl Render for Root {
                         .into_any_element(),
                 );
         }
+        if let Some(inputs) = &self.inputs {
+            // The New plan dialog draws the field while it is open; the screen under it
+            // shows the text and can't change it.
+            let place = if self.shell.new_plan.is_some() {
+                "new-plan-model"
+            } else {
+                "launch-model"
+            };
+            for (tool, field) in &inputs.launch_models {
+                slots = slots.with(
+                    format!("{place}-{tool}"),
+                    Input::new(field).small().w_full().into_any_element(),
+                );
+            }
+        }
         let key_cb = self.on_action.clone();
         let new_plan_can_submit = self.shell.new_plan.as_ref().is_some_and(|m| m.can_submit);
         let new_project_can_submit = self
@@ -621,7 +711,7 @@ impl Render for Root {
         // Projects draws the undo line too: Cmd+Z works there.
         let on_projects = matches!(self.screen, ScreenProps::Files(_));
         let text_fields: Vec<FocusHandle> = self.inputs.as_ref().map_or(Vec::new(), |i| {
-            vec![
+            let mut fields = vec![
                 i.file_search.read(cx).focus_handle(cx),
                 i.add_repo_folder.read(cx).focus_handle(cx),
                 i.add_repo_project.read(cx).focus_handle(cx),
@@ -633,7 +723,13 @@ impl Render for Root {
                 i.new_plan_steps.read(cx).focus_handle(cx),
                 i.new_project_name.read(cx).focus_handle(cx),
                 i.new_project_search.read(cx).focus_handle(cx),
-            ]
+            ];
+            fields.extend(
+                i.launch_models
+                    .iter()
+                    .map(|(_, field)| field.read(cx).focus_handle(cx)),
+            );
+            fields
         });
         // Nothing has the focus at first: the window's own handle takes it, so keys arrive.
         if window.focused(cx).is_none() {

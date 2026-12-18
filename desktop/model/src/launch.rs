@@ -4,7 +4,7 @@
 
 use hot_ui::HotValue;
 use rules::ClosedList;
-use rules::launch::{Choice, Effort, choice_args, efforts, models};
+use rules::launch::{Choice, Effort, check_model, choice_args, efforts, models, models_command};
 use rules::session::Agent;
 
 use crate::app::AppModel;
@@ -20,20 +20,52 @@ pub struct LaunchPickProps {
     pub spoken: String,
 }
 
+/// The field where a model's name is typed: the way to name a model no pick lists.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct LaunchModelFieldProps {
+    /// What is in the field, as it was typed.
+    pub text: String,
+    /// What the empty field reads ([`model_placeholder`]).
+    pub placeholder: String,
+    /// Why the typed name is not used; the provider then starts with its own model.
+    pub error: Option<String>,
+    /// What a screen reader reads: "Antigravity model's name".
+    pub spoken: String,
+}
+
 /// What one provider can be started with, and what is picked.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct LaunchOptionsProps {
     /// The provider's closed word and its name.
     pub tool: String,
     pub tool_name: String,
-    /// "The provider's own" first. Empty when the provider has no list of models to offer.
+    /// "The provider's own" first, then the models the provider has a lasting name for.
     pub models: Vec<LaunchPickProps>,
-    /// "The provider's own" first. Empty when the provider takes no effort.
+    /// Any other model, by the name the provider gives it.
+    pub model_field: LaunchModelFieldProps,
+    /// "The provider's own" first.
     pub efforts: Vec<LaunchPickProps>,
 }
 
 /// The first pick of every list: nothing is sent.
 const OWN: &str = "Default";
+
+/// What the empty model field of `tool` reads: where its names come from.
+pub fn model_placeholder(tool: Agent) -> String {
+    match models_command(tool) {
+        Some(command) => format!("A name from {command}"),
+        None if models(tool).is_empty() => "A model's name".to_owned(),
+        None => "Another model's name".to_owned(),
+    }
+}
+
+/// Every provider's model field: the provider's word, and what the empty field reads.
+pub fn model_fields() -> Vec<(String, String)> {
+    Agent::ALL
+        .iter()
+        .map(|tool| (tool.as_str().to_owned(), model_placeholder(*tool)))
+        .collect()
+}
 
 impl AppModel {
     /// What the person picked for `tool`; nothing picked is the provider's own setting.
@@ -52,12 +84,39 @@ impl AppModel {
         self.launch_choice(tool).words(tool)
     }
 
-    /// Picks `model` for `tool`; `None` goes back to the provider's own. A pick the provider
-    /// can't be started with changes nothing.
+    /// Picks `model` for `tool` from its list; `None` goes back to the provider's own. The
+    /// field empties: the pick is the model now. A name that can't be sent changes nothing.
     pub(crate) fn set_launch_model(&mut self, tool: Agent, model: Option<String>) {
         let mut choice = self.launch_choice(tool);
         choice.model = model;
+        if self.keep_launch_choice(tool, choice) {
+            self.launch_model_typed.remove(&tool);
+        }
+    }
+
+    /// What is typed in `tool`'s model field. The name is the model while it can be sent
+    /// (`rules::launch::check_model`); an empty field, or a name that can't, is the
+    /// provider's own model. The same text again changes nothing: a field the app filled
+    /// reports it back.
+    pub(crate) fn type_launch_model(&mut self, tool: Agent, text: String) {
+        if self.launch_model_text(tool) == text {
+            return;
+        }
+        let name = text.trim();
+        let mut choice = self.launch_choice(tool);
+        choice.model = (!name.is_empty() && check_model(name).is_ok()).then(|| name.to_owned());
         self.keep_launch_choice(tool, choice);
+        if text.is_empty() {
+            self.launch_model_typed.remove(&tool);
+        } else {
+            self.launch_model_typed.insert(tool, text);
+        }
+    }
+
+    fn launch_model_text(&self, tool: Agent) -> &str {
+        self.launch_model_typed
+            .get(&tool)
+            .map_or("", String::as_str)
     }
 
     /// Picks `effort` for `tool`; `None` goes back to the provider's own.
@@ -67,20 +126,21 @@ impl AppModel {
         self.keep_launch_choice(tool, choice);
     }
 
-    fn keep_launch_choice(&mut self, tool: Agent, choice: Choice) {
+    /// Keeps `choice` when `tool` can be started with it, and says whether it did.
+    fn keep_launch_choice(&mut self, tool: Agent, choice: Choice) -> bool {
         if choice_args(tool, &choice).is_err() {
-            return;
+            return false;
         }
         if choice.is_default() {
             self.launch_choices.remove(&tool);
         } else {
             self.launch_choices.insert(tool, choice);
         }
+        true
     }
 
-    /// The picks to show for `tool`, or `None` for a provider that takes neither a model from
-    /// a list nor an effort.
-    pub fn launch_options(&self, tool: Agent) -> Option<LaunchOptionsProps> {
+    /// The picks to show for `tool`: its model and its effort.
+    pub fn launch_options(&self, tool: Agent) -> LaunchOptionsProps {
         let choice = self.launch_choice(tool);
         let name = tool.label();
         let pick = |kind: &str, word: Option<&str>, label: &str, selected: bool| LaunchPickProps {
@@ -92,27 +152,32 @@ impl AppModel {
                 if selected { ", selected" } else { "" }
             ),
         };
-        let mut model_picks = Vec::new();
-        if !models(tool).is_empty() {
-            model_picks.push(pick("model", None, OWN, choice.model.is_none()));
-            for (word, label) in models(tool) {
-                let selected = choice.model.as_deref() == Some(*word);
-                model_picks.push(pick("model", Some(word), label, selected));
-            }
+        let mut model_picks = vec![pick("model", None, OWN, choice.model.is_none())];
+        for (word, label) in models(tool) {
+            let selected = choice.model.as_deref() == Some(*word);
+            model_picks.push(pick("model", Some(word), label, selected));
         }
-        let mut effort_picks = Vec::new();
-        if !efforts(tool).is_empty() {
-            effort_picks.push(pick("effort", None, OWN, choice.effort.is_none()));
-            for e in efforts(tool) {
-                let selected = choice.effort == Some(*e);
-                effort_picks.push(pick("effort", Some(e.as_str()), e.label(), selected));
-            }
+        let typed = self.launch_model_text(tool);
+        let model_field = LaunchModelFieldProps {
+            text: typed.to_owned(),
+            placeholder: model_placeholder(tool),
+            error: (!typed.trim().is_empty())
+                .then(|| check_model(typed.trim()).err())
+                .flatten()
+                .map(|refusal| refusal.message),
+            spoken: format!("{name} model's name"),
+        };
+        let mut effort_picks = vec![pick("effort", None, OWN, choice.effort.is_none())];
+        for e in efforts(tool) {
+            let selected = choice.effort == Some(*e);
+            effort_picks.push(pick("effort", Some(e.as_str()), e.label(), selected));
         }
-        (!model_picks.is_empty() || !effort_picks.is_empty()).then(|| LaunchOptionsProps {
+        LaunchOptionsProps {
             tool: tool.as_str().to_owned(),
             tool_name: name.to_owned(),
             models: model_picks,
+            model_field,
             efforts: effort_picks,
-        })
+        }
     }
 }

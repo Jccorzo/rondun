@@ -229,6 +229,11 @@ pub enum Action {
         tool: String,
         model: Option<String>,
     },
+    /// What is typed in a provider's model field.
+    TypeLaunchModel {
+        tool: String,
+        text: String,
+    },
     /// The effort a provider is started with; `None` is the provider's own setting.
     SetLaunchEffort {
         tool: String,
@@ -572,6 +577,10 @@ impl Action {
             Action::SetLaunchModel { tool, model } => Msg::SetLaunchModel {
                 tool: Agent::parse(&tool)?,
                 model,
+            },
+            Action::TypeLaunchModel { tool, text } => Msg::TypeLaunchModel {
+                tool: Agent::parse(&tool)?,
+                text,
             },
             Action::SetLaunchEffort { tool, effort } => Msg::SetLaunchEffort {
                 tool: Agent::parse(&tool)?,
@@ -2136,7 +2145,10 @@ impl AppModel {
                 .cmp(&a.connected)
                 .then_with(|| a.label.cmp(&b.label))
         });
-        let selected_provider_is_gui = self.new_plan.provider == Agent::Antigravity;
+        // Antigravity's app opens with the prompt copied; with a model or an effort picked,
+        // its command starts in the terminal, where it can be told them.
+        let selected_provider_is_gui = self.new_plan.provider == Agent::Antigravity
+            && self.launch_choice(Agent::Antigravity).is_default();
         let target_label = launch_target_name.as_deref().unwrap_or("project folder");
         let launch_hint = if selected_provider_is_gui {
             format!("Copies prompt & opens {target_label}")
@@ -2163,7 +2175,7 @@ impl AppModel {
             providers,
             selected_provider_word: self.new_plan.provider.as_str().to_owned(),
             selected_provider_name: self.new_plan.provider.label().to_owned(),
-            options: self.launch_options(self.new_plan.provider),
+            options: Some(self.launch_options(self.new_plan.provider)),
             selected_provider_is_gui,
             can_submit: self.new_plan.project.is_some()
                 && !self.new_plan.title.trim().is_empty()
@@ -2362,7 +2374,7 @@ impl AppModel {
             open.start_options = open
                 .start_providers
                 .iter()
-                .filter_map(|(word, _)| self.launch_options(Agent::parse(word)?))
+                .filter_map(|(word, _)| Some(self.launch_options(Agent::parse(word)?)))
                 .collect();
         }
         p.undo = self.undo_line_props(now);
@@ -3161,7 +3173,7 @@ impl AppModel {
                 busy_label,
                 options: picked
                     .filter(|_| phase == ContinuePhase::Picking)
-                    .and_then(|t| self.launch_options(t)),
+                    .map(|t| self.launch_options(t)),
             },
             read_only: !self.connection.may_write(),
             plan,

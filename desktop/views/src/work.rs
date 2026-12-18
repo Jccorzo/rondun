@@ -548,6 +548,7 @@ fn continue_panel(
     p: &ContinueProps,
     read_only: bool,
     pal: &Palette,
+    slots: &mut UiSlots,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
     let panel = v_flex()
@@ -863,7 +864,10 @@ fn continue_panel(
         .children(message)
         .when(can_pick, |el| el.child(pair_rows))
         .when_some(p.options.as_ref().filter(|_| can_pick), |el, o| {
-            el.child(parts::launch_options("continue", o, false, pal, on_action))
+            let field = slots.try_take(&format!("launch-model-{}", o.tool));
+            el.child(parts::launch_options(
+                "continue", o, false, field, pal, on_action,
+            ))
         })
         .child(buttons)
         .children(command)
@@ -876,7 +880,7 @@ fn continue_panel(
 pub fn render_work(
     props: &WorkProps,
     pal: &Palette,
-    _slots: &mut UiSlots,
+    slots: &mut UiSlots,
     on_action: UiCallback<Action>,
     _window: &mut Window,
     _cx: &mut App,
@@ -1037,7 +1041,7 @@ pub fn render_work(
     let tab_body: AnyElement = match props.tab {
         WorkTab::Plan => plan_tab(&props.plan_detail, &props.facts, pal, &on_action),
         WorkTab::Files => workspace_tab(&props.workspace_detail, pal, &on_action),
-        WorkTab::Handover => continue_panel(&props.cont, props.read_only, pal, &on_action),
+        WorkTab::Handover => continue_panel(&props.cont, props.read_only, pal, slots, &on_action),
     };
 
     v_flex()

@@ -740,6 +740,11 @@ pub enum Msg {
         tool: Agent,
         model: Option<String>,
     },
+    /// What is typed in a provider's model field: the name of a model no pick lists.
+    TypeLaunchModel {
+        tool: Agent,
+        text: String,
+    },
     /// The effort a provider is started with from now on; `None` is the provider's own.
     SetLaunchEffort {
         tool: Agent,
@@ -1063,6 +1068,8 @@ pub struct AppModel {
     /// The model and the effort picked for each provider's starts (`crate::launch`). Not
     /// saved: the app starts with every provider's own setting.
     pub launch_choices: BTreeMap<Agent, rules::launch::Choice>,
+    /// What is typed in each provider's model field, as typed.
+    pub launch_model_typed: BTreeMap<Agent, String>,
     /// Provider currently being approved (e.g. Codex hook trust via app-server).
     pub approving_tool: Option<Agent>,
     /// Last approval error for a provider.
@@ -1166,6 +1173,7 @@ impl AppModel {
             new_plan: NewPlanState::default(),
             new_project: NewProjectState::default(),
             launch_choices: BTreeMap::new(),
+            launch_model_typed: BTreeMap::new(),
             approving_tool: None,
             approve_error: None,
             stops: Load::Idle,
@@ -3580,6 +3588,7 @@ impl AppModel {
                 self.launch_plan_in_provider(&mut out, &project, &file_path, provider, true);
             }
             Msg::SetLaunchModel { tool, model } => self.set_launch_model(tool, model),
+            Msg::TypeLaunchModel { tool, text } => self.type_launch_model(tool, text),
             Msg::SetLaunchEffort { tool, effort } => self.set_launch_effort(tool, effort),
             Msg::ToggleAgentsNow => self.agents_now_collapsed = !self.agents_now_collapsed,
             Msg::ToggleTeamMenu => {

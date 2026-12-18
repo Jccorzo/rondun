@@ -542,14 +542,15 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// Shell command to launch a CLI provider directly on a plan file, matching `handover::launch`.
-/// Returns `None` for GUI-first providers (Antigravity) where copying the prompt and opening the
-/// project folder is the cleanest flow.
+/// Returns `None` for Antigravity with nothing chosen: copying the prompt and opening the
+/// project folder is the cleanest flow for its app.
 pub fn plan_start_command(tool: Agent, folder: &str, plan_full_path: &str) -> Option<String> {
     plan_start_command_for(tool, folder, plan_full_path, true, &[])
 }
 
 /// `chosen` is what `rules::launch::choice_args` gave for the model and the effort the person
-/// picked: it goes before the prompt.
+/// picked: it goes before the prompt. Antigravity's app can't be told either, so a pick starts
+/// its command (`agy`) in the terminal, as Continue does.
 pub fn plan_start_command_for(
     tool: Agent,
     folder: &str,
@@ -573,7 +574,11 @@ pub fn plan_start_command_for(
             "GROK_AUTO_PERMISSION_MODE=0 GROK_CLAUDE_AGENTS_ENABLED=false GROK_CLAUDE_HOOKS_ENABLED=false GROK_CLAUDE_MCPS_ENABLED=false GROK_CLAUDE_RULES_ENABLED=false GROK_CLAUDE_SKILLS_ENABLED=false GROK_CLAUDE_SESSIONS_ENABLED=false grok {chosen}{}",
             shell_quote(&prompt)
         )),
-        Agent::Antigravity => None,
+        Agent::Antigravity if chosen.is_empty() => None,
+        Agent::Antigravity => Some(format!(
+            "agy {chosen}--prompt-interactive {}",
+            shell_quote(&prompt)
+        )),
     }
 }
 

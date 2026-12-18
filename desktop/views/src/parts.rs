@@ -131,16 +131,50 @@ pub fn copyable(id: &str, text: &str, pal: &Palette, on_action: &UiCallback<Acti
 }
 
 /// The model and the effort a provider is started with: a row of picks for each, "Default"
-/// (the provider's own setting) first. `named` puts the provider's name above them, where
-/// several providers are offered at once. `id` keeps the picks of two places apart.
+/// (the provider's own setting) first, and after the models the field where another model's
+/// name is typed. `field` is that field, live; without it (a picture, or a place that drew it
+/// already) its text is shown and can't be changed. `named` puts the provider's name above
+/// them, where several providers are offered at once. `id` keeps the picks of two places
+/// apart.
 pub fn launch_options(
     id: &str,
     o: &LaunchOptionsProps,
     named: bool,
+    field: Option<AnyElement>,
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
-    let row = |kind: &'static str, picks: &[LaunchPickProps]| {
+    let f = &o.model_field;
+    let typed = !f.text.is_empty();
+    let field = div()
+        .w(px(190.))
+        .child(field.unwrap_or_else(|| {
+            div()
+                .id(SharedString::from(format!("{id}-{}-model-name", o.tool)))
+                .test_support()
+                .role(Role::TextInput)
+                .aria_label(SharedString::from(f.spoken.clone()))
+                .h(px(24.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(brand::RADIUS_CONTROL)
+                .border_1()
+                .border_color(c(if typed { pal.line_strong } else { pal.line }))
+                .bg(c(pal.ground))
+                .text_size(px(11.5))
+                .text_color(c(if typed { pal.ink } else { pal.ink_3 }))
+                .truncate()
+                .child(if typed {
+                    f.text.clone()
+                } else {
+                    f.placeholder.clone()
+                })
+                .into_any_element()
+        }))
+        .into_any_element();
+    let mut field = Some(field);
+    let mut row = |kind: &'static str, picks: &[LaunchPickProps]| {
         let tool = o.tool.clone();
         let cb = on_action.clone();
         // The picks wrap under themselves, not under the word that names them.
@@ -193,7 +227,8 @@ pub fn launch_options(
                         cb.emit(action.clone(), window, cx)
                     })
                     .child(p.label.clone())
-            }));
+            }))
+            .children(if kind == "Model" { field.take() } else { None });
         h_flex()
             .gap(px(5.))
             .items_start()
@@ -224,10 +259,23 @@ pub fn launch_options(
                     .child(o.tool_name.clone()),
             )
         })
-        .when(!o.models.is_empty(), |el| el.child(row("Model", &o.models)))
-        .when(!o.efforts.is_empty(), |el| {
-            el.child(row("Effort", &o.efforts))
+        .child(row("Model", &o.models))
+        .when_some(f.error.as_ref(), |el, error| {
+            el.child(
+                div()
+                    .id(SharedString::from(format!("{id}-{}-model-error", o.tool)))
+                    .test_support()
+                    .role(Role::Status)
+                    .pl(px(51.))
+                    .text_size(px(11.5))
+                    .text_color(c(pal.signal(Tone::Stop).text))
+                    .child(format!(
+                        "{error} {} starts with its own model.",
+                        o.tool_name
+                    )),
+            )
         })
+        .child(row("Effort", &o.efforts))
         .into_any_element()
 }
 

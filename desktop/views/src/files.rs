@@ -1037,7 +1037,18 @@ fn versions_list(
 }
 
 /// Right-hand File Inspector showing file content, metadata, linked session plan, and versions.
-fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+fn inspector(
+    o: &OpenProjectProps,
+    pal: &Palette,
+    slots: &mut UiSlots,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    // One live field for each provider's model, in the order the providers are offered.
+    let mut model_fields: Vec<Option<AnyElement>> = o
+        .start_options
+        .iter()
+        .map(|opt| slots.try_take(&format!("launch-model-{}", opt.tool)))
+        .collect();
     let project = &o.project;
     let selected = o.selected_file.as_ref();
     let hist = o.history.as_ref();
@@ -1308,8 +1319,11 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
                                         ),
                                     ),
                                 )
-                                .children(o.start_options.iter().map(|opt| {
-                                    parts::launch_options("inspect", opt, true, pal, on_action)
+                                .children(o.start_options.iter().enumerate().map(|(i, opt)| {
+                                    let field = model_fields[i].take();
+                                    parts::launch_options(
+                                        "inspect", opt, true, field, pal, on_action,
+                                    )
                                 })),
                         )
                     },
@@ -2216,7 +2230,7 @@ fn opened(
                             .size(px(420.))
                             .size_range(px(260.)..Pixels::MAX)
                             .fixed()
-                            .child(inspector(o, pal, on_action)),
+                            .child(inspector(o, pal, slots, on_action)),
                     ),
             )
             .into_any_element(),

@@ -19,31 +19,76 @@ fn selected(picks: &[crate::launch::LaunchPickProps]) -> Vec<&str> {
         .collect()
 }
 
+fn typed(m: &mut AppModel, tool: Agent, text: &str) {
+    m.update(Msg::TypeLaunchModel {
+        tool,
+        text: text.to_owned(),
+    });
+}
+
+fn labels(picks: &[crate::launch::LaunchPickProps]) -> Vec<&str> {
+    picks.iter().map(|p| p.label.as_str()).collect()
+}
+
 #[test]
 fn each_provider_offers_what_it_can_be_started_with() {
     let mut m = connected(&[]);
     // Nothing picked: every list starts on the provider's own setting.
-    let claude = m.launch_options(Agent::ClaudeCode).expect("Claude Code");
-    let labels: Vec<&str> = claude.models.iter().map(|p| p.label.as_str()).collect();
-    assert_eq!(labels, ["Default", "Fable", "Opus", "Sonnet", "Haiku"]);
+    let claude = m.launch_options(Agent::ClaudeCode);
+    assert_eq!(
+        labels(&claude.models),
+        ["Default", "Fable", "Opus", "Sonnet", "Haiku"]
+    );
     assert_eq!(selected(&claude.models), ["Default"]);
+    assert_eq!(claude.model_field.placeholder, "Another model's name");
     assert_eq!(claude.efforts.len(), 6);
     assert_eq!(selected(&claude.efforts), ["Default"]);
     assert_eq!(
         claude.efforts[0].spoken,
         "Claude Code effort: Default, selected"
     );
-    // Codex takes an effort, and has no list of models here: its names change too often.
-    let codex = m.launch_options(Agent::Codex).expect("Codex");
-    assert!(codex.models.is_empty());
-    let efforts: Vec<&str> = codex.efforts.iter().map(|p| p.label.as_str()).collect();
-    assert_eq!(efforts, ["Default", "Low", "Medium", "High", "Extra high"]);
-    // The other two take neither from here.
-    assert_eq!(m.launch_options(Agent::Antigravity), None);
-    assert_eq!(m.launch_options(Agent::Cursor), None);
+    // The other three have no lasting list of models: the name is typed.
+    let codex = m.launch_options(Agent::Codex);
+    assert_eq!(labels(&codex.models), ["Default"]);
+    assert_eq!(codex.model_field.placeholder, "A model's name");
+    assert_eq!(
+        labels(&codex.efforts),
+        ["Default", "Low", "Medium", "High", "Extra high"]
+    );
+    let agy = m.launch_options(Agent::Antigravity);
+    assert_eq!(labels(&agy.models), ["Default"]);
+    assert_eq!(agy.model_field.placeholder, "A name from agy models");
+    assert_eq!(agy.model_field.spoken, "Antigravity model's name");
+    assert_eq!(
+        labels(&agy.efforts),
+        [
+            "Default",
+            "None",
+            "Low",
+            "Medium",
+            "High",
+            "Extra high",
+            "Max"
+        ]
+    );
+    let grok = m.launch_options(Agent::Cursor);
+    assert_eq!(grok.model_field.placeholder, "A name from grok models");
+    assert_eq!(
+        labels(&grok.efforts),
+        [
+            "Default",
+            "None",
+            "Minimal",
+            "Low",
+            "Medium",
+            "High",
+            "Extra high",
+            "Max"
+        ]
+    );
 
     pick(&mut m, Agent::ClaudeCode, Some("opus"), Some(Effort::High));
-    let claude = m.launch_options(Agent::ClaudeCode).unwrap();
+    let claude = m.launch_options(Agent::ClaudeCode);
     assert_eq!(selected(&claude.models), ["Opus"]);
     assert_eq!(selected(&claude.efforts), ["High"]);
     assert_eq!(
@@ -60,11 +105,98 @@ fn each_provider_offers_what_it_can_be_started_with() {
 }
 
 #[test]
+fn a_typed_name_is_the_model_while_it_can_be_sent() {
+    let mut m = connected(&[]);
+    // Antigravity names its models as people read them.
+    typed(&mut m, Agent::Antigravity, "Orchestrator (Neon)");
+    m.update(Msg::SetLaunchEffort {
+        tool: Agent::Antigravity,
+        effort: Some(Effort::High),
+    });
+    assert_eq!(
+        m.launch_args(Agent::Antigravity),
+        ["--model", "Orchestrator (Neon)", "--effort", "high"]
+    );
+    let agy = m.launch_options(Agent::Antigravity);
+    assert_eq!(agy.model_field.text, "Orchestrator (Neon)");
+    assert_eq!(agy.model_field.error, None);
+    // No pick of the list is the model: the typed name is.
+    assert!(selected(&agy.models).is_empty());
+    assert_eq!(
+        m.launch_words(Agent::Antigravity).as_deref(),
+        Some("Orchestrator (Neon), High")
+    );
+
+    // A space at the end, while the next word is typed, is not part of the name.
+    typed(&mut m, Agent::Antigravity, "Orchestrator ");
+    assert_eq!(
+        m.launch_choice(Agent::Antigravity).model.as_deref(),
+        Some("Orchestrator")
+    );
+    assert_eq!(
+        m.launch_options(Agent::Antigravity).model_field.text,
+        "Orchestrator "
+    );
+
+    // A name that can't be sent is shown with the reason, and the provider's own model is
+    // used. The effort stays.
+    typed(&mut m, Agent::Antigravity, "--dangerously-skip-permissions");
+    let agy = m.launch_options(Agent::Antigravity);
+    assert_eq!(agy.model_field.text, "--dangerously-skip-permissions");
+    assert!(
+        agy.model_field
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("A model's name is")),
+        "{:?}",
+        agy.model_field.error
+    );
+    assert_eq!(selected(&agy.models), ["Default"]);
+    assert_eq!(m.launch_args(Agent::Antigravity), ["--effort", "high"]);
+
+    // An emptied field is the provider's own model.
+    typed(&mut m, Agent::Cursor, "grok-4.6");
+    assert_eq!(m.launch_args(Agent::Cursor), ["--model", "grok-4.6"]);
+    typed(&mut m, Agent::Cursor, "");
+    assert!(m.launch_choice(Agent::Cursor).is_default());
+    assert!(!m.launch_model_typed.contains_key(&Agent::Cursor));
+}
+
+#[test]
+fn a_pick_of_the_list_empties_the_field_and_the_field_reporting_back_keeps_the_pick() {
+    let mut m = connected(&[]);
+    typed(&mut m, Agent::ClaudeCode, "claude-opus-4-7");
+    assert_eq!(
+        m.launch_args(Agent::ClaudeCode),
+        ["--model", "claude-opus-4-7"]
+    );
+    // A typed name the list has selects its pick too.
+    typed(&mut m, Agent::ClaudeCode, "opus");
+    assert_eq!(
+        selected(&m.launch_options(Agent::ClaudeCode).models),
+        ["Opus"]
+    );
+
+    m.update(Msg::SetLaunchModel {
+        tool: Agent::ClaudeCode,
+        model: Some("sonnet".into()),
+    });
+    let claude = m.launch_options(Agent::ClaudeCode);
+    assert_eq!(claude.model_field.text, "");
+    assert_eq!(selected(&claude.models), ["Sonnet"]);
+    // The emptied field says so: the pick stays.
+    typed(&mut m, Agent::ClaudeCode, "");
+    assert_eq!(
+        m.launch_choice(Agent::ClaudeCode).model.as_deref(),
+        Some("sonnet")
+    );
+}
+
+#[test]
 fn a_pick_the_provider_cant_take_changes_nothing() {
     let mut m = connected(&[]);
-    pick(&mut m, Agent::Antigravity, Some("opus"), Some(Effort::Low));
-    pick(&mut m, Agent::Cursor, Some("grok"), None);
-    // Codex has no "max".
+    // Antigravity has no "minimal", Codex no "max".
+    pick(&mut m, Agent::Antigravity, None, Some(Effort::Minimal));
     pick(&mut m, Agent::Codex, None, Some(Effort::Max));
     // Never a flag in a model's place.
     pick(
@@ -127,7 +259,10 @@ fn continue_with_nothing_picked_sends_neither() {
     let Screen::Work(w) = &m.screen else {
         panic!("Work")
     };
-    assert_eq!(m.work_props(w, T0).cont.options, None);
+    let shown = m.work_props(w, T0).cont.options.expect("its picks");
+    assert_eq!(shown.tool, "antigravity");
+    assert_eq!(selected(&shown.models), ["Default"]);
+    assert_eq!(selected(&shown.efforts), ["Default"]);
     let out = m.update(Msg::StartLocalContinue { now: T0 });
     let body = ask_for(&out, "/local/continue/start").body.expect("a body");
     let fields = body.as_object().unwrap();
@@ -173,6 +308,49 @@ fn a_plans_start_command_carries_the_pick_before_the_prompt() {
             "codex --cd /w --sandbox workspace-write --config 'model_reasoning_effort=\"low\"' 'Read"
         ),
         "{codex}"
+    );
+    // Grok Build takes both as flags of its own.
+    let grok = plan_start_command_for(
+        Agent::Cursor,
+        "/w",
+        "/w/p.md",
+        true,
+        &[
+            "--model".into(),
+            "grok-4.6".into(),
+            "--effort".into(),
+            "high".into(),
+        ],
+    )
+    .unwrap();
+    assert!(
+        grok.contains(" grok --model grok-4.6 --effort high 'Read and implement"),
+        "{grok}"
+    );
+    // Antigravity's app can't be told a model: a pick starts its command in the terminal,
+    // with the pick before the flag that carries the prompt.
+    assert_eq!(
+        plan_start_command_for(Agent::Antigravity, "/w", "/w/p.md", true, &[]),
+        None
+    );
+    let agy = plan_start_command_for(
+        Agent::Antigravity,
+        "/w",
+        "/w/p.md",
+        true,
+        &[
+            "--model".into(),
+            "Orchestrator (Neon)".into(),
+            "--effort".into(),
+            "high".into(),
+        ],
+    )
+    .unwrap();
+    assert!(
+        agy.starts_with(
+            "agy --model 'Orchestrator (Neon)' --effort high --prompt-interactive 'Read and implement"
+        ),
+        "{agy}"
     );
     // Nothing picked: the command is as it was.
     let plain = plan_start_command_for(Agent::ClaudeCode, "/w", "/w/p.md", true, &[]).unwrap();

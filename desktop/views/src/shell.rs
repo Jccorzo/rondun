@@ -705,6 +705,12 @@ fn new_plan_modal(
             .child(shown.to_owned())
             .into_any_element()
     });
+    // The dialog has its own key for the model's field: the screen under it may show the
+    // same provider's picks, and one field is drawn once.
+    let model_slot = m
+        .options
+        .as_ref()
+        .and_then(|o| slots.try_take(&format!("new-plan-model-{}", o.tool)));
     let steps_slot = slots.try_take("new-plan-steps").unwrap_or_else(|| {
         let shown = if m.steps.is_empty() {
             "Outline the goal, paste Markdown, or list steps (one per line)…"
@@ -1065,7 +1071,9 @@ fn new_plan_modal(
                             )
                         })
                         .when_some(m.options.as_ref(), |el, o| {
-                            el.child(parts::launch_options("new-plan", o, false, pal, on_action))
+                            el.child(parts::launch_options(
+                                "new-plan", o, false, model_slot, pal, on_action,
+                            ))
                         })
                         .when_some(m.error.clone(), |el, err| {
                             el.child(parts::banner("new-plan-error", &err, Tone::Stop, pal))
