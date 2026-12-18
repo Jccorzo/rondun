@@ -6,7 +6,7 @@
 //! on a blocking thread, never on the core's async threads, after the picture's size in pixels
 //! was read from its header and passed `may_make_previews`, and with the decoder's own limits
 //! set to the same bounds. A picture that can't be decoded, or is over the bounds, gets
-//! `made: false`.
+//! `made: false`; a file that can't be read now (gone, busy, a read error) is tried again later.
 //!
 //! The cache is `<data>/files/previews/<sha256 of the version, first 2>/<sha256>.<size>.jpg`. It
 //! holds at most [`CACHE_MAX_BYTES`]: past that, the files used longest ago go first. It holds
@@ -52,25 +52,54 @@ pub fn picture_size(path: &Path) -> Option<(u32, u32)> {
 /// Previews made, largest first, and the picture's width and height.
 pub type Made = (Vec<(PreviewSize, Vec<u8>)>, (u32, u32));
 
-/// The two previews of the picture at `path` (`size` bytes), largest first, and its size in
-/// pixels. `None`: it can't be made (not a picture this build decodes, over the bounds, broken,
-/// or a preview over its most bytes). Blocking: call it from a blocking thread.
-pub fn make(path: &Path, size: i64) -> Option<Made> {
-    let (w, h) = picture_size(path)?;
-    if !pm::may_make_previews(i64::from(w), i64::from(h), size) {
-        return None;
+/// Why previews weren't made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unmade {
+    /// The picture can't give previews: not a picture this build decodes, over the bounds,
+    /// broken, or a preview over its most bytes. The server is told (`made: false`).
+    Cannot,
+    /// Not now: the file couldn't be read (gone, busy, a read error). Tried again later; the
+    /// server is told nothing.
+    NotNow,
+}
+
+/// An error of the `image` crate: a read that failed is passing; bytes that end too soon or
+/// make no sense, and anything else, are the picture's.
+fn unmade(e: &image::ImageError) -> Unmade {
+    match e {
+        image::ImageError::IoError(io)
+            if !matches!(
+                io.kind(),
+                std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::InvalidData
+            ) =>
+        {
+            Unmade::NotNow
+        }
+        _ => Unmade::Cannot,
     }
-    let mut reader = image::ImageReader::open(platform::long_path(path))
-        .ok()?
-        .with_guessed_format()
-        .ok()?;
+}
+
+/// The two previews of the picture at `path` (`size` bytes), largest first, and its size in
+/// pixels. Blocking: call it from a blocking thread.
+pub fn make(path: &Path, size: i64) -> Result<Made, Unmade> {
+    let open = || {
+        image::ImageReader::open(platform::long_path(path))
+            .map_err(|_| Unmade::NotNow)?
+            .with_guessed_format()
+            .map_err(|_| Unmade::NotNow)
+    };
+    let (w, h) = open()?.into_dimensions().map_err(|e| unmade(&e))?;
+    if !pm::may_make_previews(i64::from(w), i64::from(h), size) {
+        return Err(Unmade::Cannot);
+    }
+    let mut reader = open()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(w);
     limits.max_image_height = Some(h);
     // About 4 bytes a pixel, with room for the decoder's own buffers.
     limits.max_alloc = Some(PREVIEW_SOURCE_MAX_PIXELS as u64 * 5);
     reader.limits(limits);
-    let picture = reader.decode().ok()?;
+    let picture = reader.decode().map_err(|e| unmade(&e))?;
     let mut out = Vec::new();
     for &which in &[PreviewSize::Large, PreviewSize::Small] {
         let (pw, ph) = pm::preview_dimensions(picture.width(), picture.height(), which);
@@ -86,13 +115,13 @@ pub fn make(path: &Path, size: i64) -> Option<Made> {
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, PREVIEW_JPEG_QUALITY)
             .encode_image(&image::DynamicImage::ImageRgb8(rgb))
-            .ok()?;
+            .map_err(|_| Unmade::Cannot)?;
         if jpeg.len() as i64 > which.max_bytes() {
-            return None;
+            return Err(Unmade::Cannot);
         }
         out.push((which, jpeg));
     }
-    Some((out, (w, h)))
+    Ok((out, (w, h)))
 }
 
 /// How sending one version's previews ended.
@@ -102,8 +131,21 @@ pub enum PreviewsSent {
     Made(Box<ProjectFileVersionView>),
     /// They couldn't be made: the server was told (`made: false`).
     Failed(Box<ProjectFileVersionView>),
-    /// No answer, or a refusal: tried again in a later pass.
+    /// No answer, a refusal, or the file couldn't be read now: tried again in a later pass.
     Later,
+    /// The server refused it for good for this version (`not_allowed`: this machine may not
+    /// write the file): not tried again for it.
+    NotAllowed,
+}
+
+/// `Later`, or `NotAllowed` when the server refused with `not_allowed`.
+fn later<T>(reply: &Reply<T>) -> PreviewsSent {
+    match reply {
+        Reply::Refused { body, .. } if body.error.code.known() == Some(rules::Code::NotAllowed) => {
+            PreviewsSent::NotAllowed
+        }
+        _ => PreviewsSent::Later,
+    }
 }
 
 /// Makes the previews of the version `version` of a file from its bytes at `path` and sends
@@ -117,10 +159,11 @@ pub async fn send(
     size: i64,
 ) -> PreviewsSent {
     let at = path.to_owned();
-    let made = tokio::task::spawn_blocking(move || make(&at, size))
-        .await
-        .ok()
-        .flatten();
+    let made = match tokio::task::spawn_blocking(move || make(&at, size)).await {
+        Ok(Ok(made)) => Some(made),
+        Ok(Err(Unmade::Cannot)) => None,
+        Ok(Err(Unmade::NotNow)) | Err(_) => return PreviewsSent::Later,
+    };
     let [team, project, file] = params;
     let v = version.to_string();
     let route = [team, project, file, v.as_str()];
@@ -139,7 +182,7 @@ pub async fn send(
             .await;
         return match reply {
             Reply::Done { answer, .. } => PreviewsSent::Failed(Box::new(answer.view)),
-            _ => PreviewsSent::Later,
+            r => later(&r),
         };
     };
     let begin = ProjectFilePreviewsBegin {
@@ -155,8 +198,9 @@ pub async fn send(
     let reply: Reply<One<ProjectFilePreviews>> = server
         .route("project_file_previews", &route, None, Some(&begin))
         .await;
-    let Reply::Done { answer, .. } = reply else {
-        return PreviewsSent::Later;
+    let answer = match reply {
+        Reply::Done { answer, .. } => answer,
+        r => return later(&r),
     };
     if answer.view.links.is_empty() {
         // Ready already: another machine sent them.
@@ -198,7 +242,7 @@ pub async fn send(
             keep(folders, sha256, &previews);
             PreviewsSent::Made(Box::new(answer.view))
         }
-        _ => PreviewsSent::Later,
+        r => later(&r),
     }
 }
 
@@ -243,6 +287,22 @@ pub fn cache_path_in(dir: &Path, sha256: &str, size: PreviewSize) -> PathBuf {
     let head = sha256.get(..2).unwrap_or("00");
     dir.join(head)
         .join(format!("{sha256}.{}.jpg", rules::ClosedList::as_str(size)))
+}
+
+/// The mark, in the cache, of bytes whose previews the team server refused as `not_allowed`:
+/// this machine may not write the file. While it is there, no previews of these bytes are made
+/// or sent again. It is kept by the bytes' SHA-256, not the file's row, because the team's
+/// changes feed can bring the version's `waiting` state back to the row.
+pub fn not_allowed_mark(folders: &platform::Folders, sha256: &str) -> PathBuf {
+    let sha256 = if super::blobs::is_sha256(sha256) {
+        sha256
+    } else {
+        "none"
+    };
+    let head = sha256.get(..2).unwrap_or("00");
+    cache_dir(folders)
+        .join(head)
+        .join(format!("{sha256}.not-allowed"))
 }
 
 /// A cached preview, if there is one: its path, marked as used now.
@@ -384,6 +444,16 @@ mod tests {
         std::fs::write(&at, png(2000, 1000)).unwrap();
         let size = std::fs::metadata(&at).unwrap().len() as i64;
         let (made, dims) = make(&at, size).expect("previews");
+        // A file that can't be read now is tried again; a broken one gets no previews.
+        assert_eq!(
+            make(&dir.join("gone.png"), size).err(),
+            Some(Unmade::NotNow)
+        );
+        std::fs::write(dir.join("broken.png"), b"\x89PNG\r\n\x1a\nnot a picture").unwrap();
+        assert_eq!(
+            make(&dir.join("broken.png"), size).err(),
+            Some(Unmade::Cannot)
+        );
         assert_eq!(dims, (2000, 1000));
         assert_eq!(made.len(), 2);
         for (which, jpeg) in &made {
@@ -404,14 +474,17 @@ mod tests {
         let mut bytes = png(64, 64);
         bytes.truncate(bytes.len() / 2);
         std::fs::write(&at, &bytes).unwrap();
-        assert_eq!(make(&at, bytes.len() as i64), None);
+        assert_eq!(make(&at, bytes.len() as i64).err(), Some(Unmade::Cannot));
         let text = dir.join("notes.png");
         std::fs::write(&text, b"not a picture").unwrap();
-        assert_eq!(make(&text, 13), None);
+        assert_eq!(make(&text, 13).err(), Some(Unmade::Cannot));
         // Over the bytes a machine reads to make previews.
         let ok = dir.join("ok.png");
         std::fs::write(&ok, png(8, 8)).unwrap();
-        assert_eq!(make(&ok, pm::PREVIEW_SOURCE_MAX_BYTES + 1), None);
+        assert_eq!(
+            make(&ok, pm::PREVIEW_SOURCE_MAX_BYTES + 1).err(),
+            Some(Unmade::Cannot)
+        );
     }
 
     #[test]

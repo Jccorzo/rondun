@@ -1560,6 +1560,9 @@ impl Pass<'_> {
                     && f.head_kind.is_some_and(|k| {
                         !pm::previews_for(k, f.head_media_type.as_deref().unwrap_or("")).is_empty()
                     })
+                    && f.head_sha256.as_deref().is_none_or(|sha| {
+                        !super::previews::not_allowed_mark(self.folders, sha).exists()
+                    })
             })
             .take(PREVIEWS_PER_PASS)
             .collect();
@@ -1595,6 +1598,14 @@ impl Pass<'_> {
                         .set_head_preview(&f.id, v.version, state, facts)?;
                 }
                 super::previews::PreviewsSent::Later => self.report.left += 1,
+                // This machine may not write the file: no more tries for these bytes.
+                super::previews::PreviewsSent::NotAllowed => {
+                    let mark = super::previews::not_allowed_mark(self.folders, &sha);
+                    if let Some(dir) = mark.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = platform::replace_file(&mark, b"");
+                }
             }
         }
         self.fetch_previews(p, server, &team).await;

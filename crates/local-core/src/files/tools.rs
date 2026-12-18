@@ -548,11 +548,11 @@ pub fn file_look(
     } else if let Some(at) = source {
         // Made here, at most once per version: kept in the cache.
         match super::previews::make(&at, bytes_size) {
-            Some((made, _)) => {
+            Ok((made, _)) => {
                 super::previews::keep(folders, &sha, &made);
                 made.into_iter().find(|(s, _)| *s == size).map(|(_, b)| b)
             }
-            None => None,
+            Err(_) => None,
         }
     } else {
         message = Some(NO_PREVIEW_YET);

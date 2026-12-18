@@ -1329,3 +1329,25 @@ async fn a_big_change_held_read_only_is_moved_aside_never_overwritten() {
         );
     }
 }
+
+#[tokio::test]
+async fn previews_refused_as_not_allowed_are_not_tried_again_for_that_version() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("p.png", &png(64, 64));
+    fake.refuse_once(
+        "project_file_previews",
+        rules::Refusal::with_message(
+            rules::Code::NotAllowed,
+            "A shortcut is read only. Write in this repository's project.",
+        ),
+    );
+    let r = m.pass().await;
+    assert_eq!(r.failed, None, "{r:?}");
+    m.pass().await;
+    m.pass().await;
+    assert_eq!(fake.count("project_file_previews"), 1, "not asked again");
+    assert_eq!(fake.count("project_file_previews_commit"), 0);
+}
