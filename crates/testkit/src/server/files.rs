@@ -50,6 +50,8 @@ pub(super) struct Version {
     pub object: Option<String>,
     /// What it is, read from its first bytes; `None` for a delete.
     pub meta: Option<super::big_files::Meta>,
+    /// Purged: its bytes are gone; a version in the bucket keeps its object's name.
+    pub purged: bool,
 }
 
 /// What a write or a commit finds ([`World::write_target`]).
@@ -270,7 +272,12 @@ impl World {
             write: v.write.clone(),
             version: v.version,
             kind: v.kind.into(),
-            status: VersionStatus::Stored.into(),
+            status: if v.purged {
+                VersionStatus::Purged
+            } else {
+                VersionStatus::Stored
+            }
+            .into(),
             base_version: v.base,
             size: v
                 .content
@@ -485,6 +492,7 @@ impl World {
             machine: machine.cloned(),
             object: None,
             meta,
+            purged: false,
         };
         self.apply_write(outcome, project, file, &req.path, found, template, now)
     }
@@ -741,6 +749,7 @@ impl World {
             size: 0,
             object: None,
             meta: None,
+            purged: false,
         });
         f.state = FileState::Deleted;
         f.deleted_at = Some(now);
@@ -860,6 +869,7 @@ impl World {
                     size: 0,
                     object: None,
                     meta: None,
+                    purged: false,
                 });
                 c.state = FileState::Deleted;
                 c.deleted_at = Some(now);
@@ -1110,10 +1120,32 @@ pub(super) fn route(
             let wanted: Option<i64> = m.query_value("version").and_then(|v| v.parse().ok());
             let v = match wanted {
                 Some(n) => f.versions.iter().find(|v| v.version == n),
-                None => Some(f.head()),
+                None => f
+                    .versions
+                    .iter()
+                    .rev()
+                    .find(|v| v.kind != VersionKind::Delete),
             };
-            match v.and_then(|v| v.content.as_ref().map(|c| (v, c))) {
-                Some((v, content)) => one(
+            let Some(v) = v else {
+                return Some(refusal(Refusal::new(Code::NotFound)));
+            };
+            if v.kind == VersionKind::Delete {
+                return Some(refusal(Refusal::with_message(
+                    Code::NotFound,
+                    "That version is a delete: it has no content.",
+                )));
+            }
+            // The server checks the place before the status: a purged version in the bucket
+            // gets this answer too.
+            if v.object.is_some() {
+                return Some(refusal(Refusal::with_message(
+                    Code::WrongState,
+                    "This version is in file storage, not in the database: read it with its \
+                     link (project_file_link).",
+                )));
+            }
+            match &v.content {
+                Some(content) => one(
                     200,
                     ProjectFileContent {
                         file: w.file_view(&file, now),
@@ -1122,7 +1154,10 @@ pub(super) fn route(
                     },
                     now,
                 ),
-                None => refusal(Refusal::new(Code::NotFound)),
+                None => refusal(Refusal::with_message(
+                    Code::Expired,
+                    "This version is no longer kept.",
+                )),
             }
         }
         "project_file_versions" => {
@@ -1199,15 +1234,30 @@ pub(super) fn route(
             }
             let mut freed = 0;
             let mut objects = Vec::new();
-            for v in f.versions.iter_mut().filter(|v| whole || v.version != head) {
+            for v in f
+                .versions
+                .iter_mut()
+                .filter(|v| (whole || v.version != head) && !v.purged && v.sha256.is_some())
+            {
+                v.purged = true;
                 freed += v.content.take().map_or(0, |c| c.len() as i64);
-                if let Some(o) = v.object.take() {
+                // A version in the bucket keeps its object's name.
+                if let Some(o) = &v.object {
                     freed += v.size;
-                    objects.push(o);
+                    objects.push(o.clone());
                 }
             }
+            // An object goes when no version kept still names it (a conflict copy can).
             for o in objects {
-                w.bucket.remove(&o);
+                let named = w
+                    .files
+                    .files
+                    .values()
+                    .flat_map(|f| &f.versions)
+                    .any(|v| !v.purged && v.object.as_ref() == Some(&o));
+                if !named {
+                    w.bucket.remove(&o);
+                }
             }
             let f = w.files.files.get_mut(&file).expect("file");
             if whole {

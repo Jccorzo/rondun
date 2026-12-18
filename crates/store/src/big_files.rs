@@ -86,6 +86,14 @@ pub(crate) fn note_stored(tx: &Transaction<'_>, id: &str, v: &ProjectFileView) -
         .and_then(|s| s.facts.as_ref())
         .map(serde_json::to_string)
         .transpose()?;
+    // Only a file whose newest version is in the bucket has a presence: one whose newest moved
+    // to the database (or is a delete) loses it first, by the same rule as `settle_presence`.
+    if place != Some(Place::Bucket) {
+        let r = get(tx, id)?;
+        if r.head_version == v.version {
+            leave_bucket(tx, &r)?;
+        }
+    }
     tx.execute(
         "UPDATE project_files SET head_size = ?3, head_place = ?4, head_kind = ?5,
            head_media_type = ?6, head_facts = ?7, head_preview = ?8
@@ -117,34 +125,9 @@ pub(crate) fn note_stored(tx: &Transaction<'_>, id: &str, v: &ProjectFileView) -
 ///   a file that never was here (to fetch as any), or one deleted.
 pub(crate) fn settle_presence(tx: &Transaction<'_>, id: &str, sandbox: bool) -> Result<()> {
     let r = get(tx, id)?;
-    let away = matches!(r.presence, Some(Presence::NotHere | Presence::Coming));
     let in_bucket = r.head_place == Some(Place::Bucket) && !r.head_deleted && r.head_version > 0;
     if !in_bucket {
-        if r.presence.is_none() {
-            return Ok(());
-        }
-        if away && clean(&r) && !r.on_disk {
-            if r.head_deleted {
-                tx.execute(
-                    "UPDATE project_files SET presence = NULL, base_version = head_version,
-                       base_sha256 = NULL, base_deleted = 1 WHERE id = ?1",
-                    [id],
-                )?;
-            } else {
-                tx.execute(
-                    "UPDATE project_files SET presence = NULL, base_version = 0,
-                       base_sha256 = NULL, base_deleted = 0 WHERE id = ?1",
-                    [id],
-                )?;
-            }
-        } else {
-            tx.execute(
-                "UPDATE project_files SET presence = NULL WHERE id = ?1",
-                [id],
-            )?;
-        }
-        end_getting(tx, id)?;
-        return Ok(());
+        return leave_bucket(tx, &r);
     }
     let next = match r.presence {
         Some(p) => presence_step(p, PresenceMove::NewVersion)?,
@@ -167,6 +150,37 @@ pub(crate) fn settle_presence(tx: &Transaction<'_>, id: &str, sandbox: bool) -> 
         )?;
     }
     Ok(())
+}
+
+/// A file whose newest version is not in the bucket (in the database, or a delete) has no
+/// presence. One that was not in the folder is then a file that never was here (to fetch as
+/// any), or one deleted; a fetch of it stops.
+fn leave_bucket(tx: &Transaction<'_>, r: &FileRow) -> Result<()> {
+    if r.presence.is_none() {
+        return Ok(());
+    }
+    let away = matches!(r.presence, Some(Presence::NotHere | Presence::Coming));
+    if away && clean(r) && !r.on_disk {
+        if r.head_deleted {
+            tx.execute(
+                "UPDATE project_files SET presence = NULL, base_version = head_version,
+                   base_sha256 = NULL, base_deleted = 1 WHERE id = ?1",
+                [&r.id],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE project_files SET presence = NULL, base_version = 0,
+                   base_sha256 = NULL, base_deleted = 0 WHERE id = ?1",
+                [&r.id],
+            )?;
+        }
+    } else {
+        tx.execute(
+            "UPDATE project_files SET presence = NULL WHERE id = ?1",
+            [&r.id],
+        )?;
+    }
+    end_getting(tx, &r.id)
 }
 
 fn end_getting(tx: &Transaction<'_>, id: &str) -> Result<()> {
@@ -662,6 +676,30 @@ mod tests {
     }
 
     #[test]
+    fn a_big_file_whose_newest_moves_to_the_database_has_no_presence() {
+        let mut s = store();
+        let p = team_project(&mut s);
+        // One here, one not here.
+        s.record_head(&p, &big_view("f", "v.mp4", 1, 2 * MIB, "aa"), false)
+            .unwrap();
+        s.arrived("f", 1, &stat("aa", 2 * MIB), None, T0).unwrap();
+        s.record_head(&p, &big_view("g", "w.mp4", 1, 100 * MIB, "bb"), false)
+            .unwrap();
+        assert_eq!(s.file("g").unwrap().presence, Some(Presence::NotHere));
+        // A teammate saves small versions of both.
+        s.record_head(&p, &big_view("f", "v.mp4", 2, 10, "a2"), false)
+            .unwrap();
+        s.record_head(&p, &big_view("g", "w.mp4", 2, 10, "b2"), false)
+            .unwrap();
+        let f = s.file("f").unwrap();
+        assert_eq!((f.presence, f.head_place), (None, Some(Place::Database)));
+        assert!(f.on_disk && f.head_version > f.base_version);
+        // The one not here is a file this machine never had: fetched as any.
+        let g = s.file("g").unwrap();
+        assert_eq!((g.presence, g.base_version, g.on_disk), (None, 0, false));
+    }
+
+    #[test]
     fn a_file_with_unsent_changes_is_never_freed() {
         let mut s = store();
         let p = team_project(&mut s);
@@ -737,6 +775,7 @@ mod tests {
         let big = crate::BigPlaced {
             copy_moved_ns: Some(9),
             original_away: true,
+            sandbox: false,
         };
         let r = s.big_conflict_placed("f", &copy, true, big).unwrap();
         // The original is the team's newest, in the bucket and not on disk: nothing to send,
@@ -790,6 +829,7 @@ mod tests {
         let big = crate::BigPlaced {
             copy_moved_ns: None,
             original_away: false,
+            sandbox: false,
         };
         let r = s.big_conflict_placed("f", &copy, false, big).unwrap();
         // The person's newest edit stays, to be sent on the team's newest.

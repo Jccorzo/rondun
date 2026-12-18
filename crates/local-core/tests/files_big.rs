@@ -1131,3 +1131,223 @@ async fn a_put_never_replaces_a_big_file_whose_changes_are_not_sent() {
     assert_eq!(status, 200, "{body}");
     assert!(m.read("a.bin") == Some(big(41)));
 }
+
+/// The conflict copy the server made of a file, by its original's path.
+fn copy_of(fake: &FakeServer, project: &ProjectId, path: &str) -> testkit::server::ServerFile {
+    let of = on_server(fake, project, path).expect("the original").id;
+    fake.project_files(project)
+        .into_iter()
+        .find(|f| f.conflict_of.as_ref() == Some(&of))
+        .expect("a conflict copy")
+}
+
+#[tokio::test]
+async fn a_small_edit_against_a_big_head_keeps_both_and_the_project_goes_on() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("notes.md", b"one");
+    m.pass().await;
+    // Bo saves a big version on version 1; here the file was edited on version 1 too.
+    let theirs = big(50);
+    let (status, body) = fake.save_big_file(&bo, &project, "notes.md", &theirs, 1);
+    assert_eq!(status, 200, "{body}");
+    m.put("notes.md", b"mine");
+    let r = m.pass().await;
+    assert_eq!((&r.failed, r.conflicts), (&None, 1), "{r:?}");
+    let copy = copy_of(&fake, &project, "notes.md");
+    assert_eq!(m.read(&copy.path).as_deref(), Some(&b"mine"[..]));
+    // The team's newest is in the bucket: it follows the presence rules (here, by itself).
+    let r = m.pass().await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert!(m.read("notes.md").as_deref() == Some(theirs.as_slice()));
+    let row = m.row("notes.md");
+    assert_eq!(
+        (row.sync, row.presence),
+        (FileSync::Synced, Some(Presence::Here))
+    );
+    assert_eq!(m.row(&copy.path).sync, FileSync::Synced);
+    let again = m.pass().await;
+    assert_eq!(
+        (again.sent, again.changed, &again.failed),
+        (0, 0, &None),
+        "{again:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_personal_small_edit_against_a_big_head_not_fetched_by_itself_keeps_both() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let s = m.store.files_settings().unwrap();
+    m.store
+        .change_files_settings(s.version, rules::project_presence::FETCH_UP_TO_MIN)
+        .unwrap();
+    m.put("personal/plans/p.md", b"one");
+    m.pass().await;
+    // Ana's other machine saves a big version of her own file.
+    let theirs = big(51);
+    let (status, body) = fake.save_big_file(&ana, &project, "personal/plans/p.md", &theirs, 1);
+    assert_eq!(status, 200, "{body}");
+    m.put("personal/plans/p.md", b"mine");
+    let r = m.pass().await;
+    assert_eq!((&r.failed, r.conflicts), (&None, 1), "{r:?}");
+    let copy = copy_of(&fake, &project, "personal/plans/p.md");
+    assert!(copy.path.starts_with("personal/"), "{}", copy.path);
+    assert_eq!(m.read(&copy.path).as_deref(), Some(&b"mine"[..]));
+    // Over this machine's setting: not here, and never taken for a delete.
+    let r = m.pass().await;
+    assert_eq!((&r.failed, r.sent), (&None, 0), "{r:?}");
+    let row = m.row("personal/plans/p.md");
+    assert_eq!(
+        (row.sync, row.presence, row.on_disk),
+        (FileSync::Synced, Some(Presence::NotHere), false)
+    );
+    assert_eq!(m.read("personal/plans/p.md"), None);
+    assert_eq!(fake.count("project_file_delete"), 0);
+}
+
+#[tokio::test]
+async fn a_big_edit_against_a_small_head_keeps_both_even_when_the_head_waits() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(52));
+    m.pass().await;
+    // Bo saves a small version; here the big file was edited on version 1.
+    let (status, body) = fake.save_project_file(&bo, &project, "a.bin", b"small now", 1);
+    assert_eq!(status, 200, "{body}");
+    let mut mine = big(52);
+    mine[3] ^= 1;
+    m.put("a.bin", &mine);
+    m.put("other.md", b"goes on");
+    // The team server doesn't give the head's bytes this time: only this file waits.
+    fake.refuse_once(
+        "project_file",
+        rules::Refusal::with_message(rules::Code::Unavailable, "Not now."),
+    );
+    let r = m.pass().await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert!(on_server(&fake, &project, "other.md").is_some());
+    let r = m.pass().await;
+    assert_eq!((&r.failed, r.conflicts), (&None, 1), "{r:?}");
+    let copy = copy_of(&fake, &project, "a.bin");
+    assert!(m.read(&copy.path).as_deref() == Some(mine.as_slice()));
+    assert_eq!(m.read("a.bin").as_deref(), Some(&b"small now"[..]));
+    let again = m.pass().await;
+    assert_eq!(
+        (again.sent, again.changed, &again.failed),
+        (0, 0, &None),
+        "{again:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_version_no_longer_kept_is_not_asked_for_again_and_again() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let s = m.store.files_settings().unwrap();
+    m.store
+        .change_files_settings(s.version, rules::project_presence::FETCH_UP_TO_MIN)
+        .unwrap();
+    fake.save_big_file(&bo, &project, "a.mp4", &big(60), 0);
+    m.pass().await;
+    let id = m.row("a.mp4").id;
+    // Asked for; the team server answers that the version is gone.
+    m.store.get_asked(&id).unwrap();
+    fake.refuse_once(
+        "project_file_link",
+        rules::Refusal::with_message(rules::Code::Expired, "This version is no longer kept."),
+    );
+    let r = m.pass().await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert_eq!(m.row("a.mp4").presence, Some(Presence::NotHere));
+    m.pass().await;
+    assert_eq!(fake.count("project_file_link"), 1, "not asked again");
+    assert!(fake.bucket_requests().is_empty());
+}
+
+/// Every file at the top of the folder whose name starts with `stem` and isn't `stem` itself:
+/// the copies moved aside.
+fn aside_of(m: &mut Machine, name: &str) -> Vec<String> {
+    let stem = name.split('.').next().unwrap().to_owned();
+    std::fs::read_dir(m.folder())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&stem) && n != name && !n.ends_with(".part"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_big_change_held_read_only_is_moved_aside_never_overwritten() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    fake.save_project_file(&bo, &project, "a.bin", b"team a", 0);
+    fake.save_project_file(&bo, &project, "b.bin", b"team b", 0);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let read_only = |pull: bool| PassOptions {
+        read_only: true,
+        push: false,
+        pull,
+        ..sandbox()
+    };
+    m.pass_with(&read_only(true)).await;
+    assert_eq!(m.read("a.bin").as_deref(), Some(&b"team a"[..]));
+    // The agent writes big files over both anyway.
+    let (a, b) = (big(61), big(62));
+    m.put("a.bin", &a);
+    m.put("b.bin", &b);
+    m.pass_with(&read_only(false)).await;
+    // The team saves a small version of one and deletes the other.
+    fake.save_project_file(&bo, &project, "a.bin", b"team a 2", 1);
+    let b_id = on_server(&fake, &project, "b.bin").unwrap().id;
+    fake.delete_project_file(&bo, &b_id);
+    let r = m.pass_with(&read_only(true)).await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert_eq!(m.read("a.bin").as_deref(), Some(&b"team a 2"[..]));
+    assert_eq!(m.read("b.bin"), None);
+    for (name, bytes) in [("a.bin", &a), ("b.bin", &b)] {
+        let aside = aside_of(&mut m, name);
+        assert_eq!(aside.len(), 1, "{name}: {aside:?}");
+        assert!(
+            m.read(&aside[0]).as_deref() == Some(bytes.as_slice()),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn previews_refused_as_not_allowed_are_not_tried_again_for_that_version() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("p.png", &png(64, 64));
+    fake.refuse_once(
+        "project_file_previews",
+        rules::Refusal::with_message(
+            rules::Code::NotAllowed,
+            "A shortcut is read only. Write in this repository's project.",
+        ),
+    );
+    let r = m.pass().await;
+    assert_eq!(r.failed, None, "{r:?}");
+    m.pass().await;
+    m.pass().await;
+    assert_eq!(fake.count("project_file_previews"), 1, "not asked again");
+    assert_eq!(fake.count("project_file_previews_commit"), 0);
+}

@@ -1127,6 +1127,9 @@ pub struct BigPlaced {
     /// The team's newest of the original is in the bucket, and not put in the folder now: the
     /// original is not on disk, `coming` or `not_here` as a new big version is.
     pub original_away: bool,
+    /// A sandbox's pass: the team's newest is `not_here`, never `coming` by itself
+    /// (`rules::project_presence::first_presence`).
+    pub sandbox: bool,
 }
 
 fn conflict_placed(
@@ -1206,7 +1209,7 @@ fn conflict_placed(
         let away = rules::project_presence::first_presence(
             now.file.size.unwrap_or(0).max(0) as u64,
             crate::big_files::settings(tx)?.fetch_up_to,
-            false,
+            big.is_some_and(|b| b.sandbox),
         );
         move_sync(
             tx,

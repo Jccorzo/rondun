@@ -61,7 +61,7 @@ mod cloud;
 mod files;
 mod me_feed;
 mod people;
-pub use big_files::{BucketRequest, SIGNATURE_HEADER, ServerUpload};
+pub use big_files::{BucketRequest, ServerUpload};
 pub use files::ServerFile;
 pub use me_feed::FeedBody;
 

@@ -89,6 +89,10 @@ pub struct PassReport {
     /// The error that ended the pass, if one did. The project then reads as stopped
     /// (`ProjectRow.stopped`) until a pass runs through.
     pub failed: Option<PassFailure>,
+    /// Files left for a later pass because of something about that file alone (a refusal of
+    /// the server for it, a disk that refused it), each with why. The pass went on with the
+    /// others.
+    pub skipped: Vec<PassFailure>,
 }
 
 /// An error that ended a pass, and the file it was at.
@@ -302,7 +306,28 @@ fn this_machine() -> rules::actions::Actor {
     }
 }
 
+/// Whether a version's bytes are in the bucket: never read with `project_file`.
+fn in_bucket(v: &ProjectFileView) -> bool {
+    v.sha256.is_some()
+        && (v.stored.as_ref().and_then(|s| s.place.known()) == Some(Place::Bucket)
+            || v.size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64))
+}
+
 impl Pass<'_> {
+    /// Something about one file alone went wrong: it waits for a later pass, with why, and the
+    /// pass goes on with the others. A store that fails is the whole pass's.
+    fn skip(&mut self, path: &str, e: FilesError) -> Result<(), FilesError> {
+        if let FilesError::Store(e) = e {
+            return Err(FilesError::Store(e));
+        }
+        self.report.left += 1;
+        self.report.skipped.push(PassFailure {
+            path: Some(path.to_owned()),
+            why: e.refusal(),
+        });
+        Ok(())
+    }
+
     fn late(&mut self) -> bool {
         let late = Instant::now() >= self.options.deadline;
         self.report.late |= late;
@@ -1003,10 +1028,14 @@ impl Pass<'_> {
                         write: &write,
                         session: session.as_deref(),
                     };
-                    match up.send(self.store, now()).await? {
-                        super::upload::BigSent::Sent(sent) => sent,
-                        super::upload::BigSent::Dropped | super::upload::BigSent::Later => {
+                    match up.send(self.store, now()).await {
+                        Ok(super::upload::BigSent::Sent(sent)) => sent,
+                        Ok(super::upload::BigSent::Dropped | super::upload::BigSent::Later) => {
                             self.report.left += 1;
+                            continue;
+                        }
+                        Err(e) => {
+                            self.skip(&write.path, e)?;
                             continue;
                         }
                     }
@@ -1136,7 +1165,9 @@ impl Pass<'_> {
                     &WriteAnswer::Refused(body),
                 )?;
                 let row = self.store.file(&write.file_id)?;
-                self.place_conflict(p, folder, &row).await?;
+                if let Err(e) = self.place_conflict(p, folder, &row).await {
+                    self.skip(&row.path, e)?;
+                }
             }
             // A delete that met a newer edit: dropped; the fetch brings the team's file back.
             Sent::Stale {
@@ -1194,7 +1225,9 @@ impl Pass<'_> {
         for f in self.store.files(&p.id)? {
             if f.sync == FileSync::Conflict {
                 self.at = Some(f.path.clone());
-                self.place_conflict(p, folder, &f).await?;
+                if let Err(e) = self.place_conflict(p, folder, &f).await {
+                    self.skip(&f.path, e)?;
+                }
             }
         }
         Ok(())
@@ -1240,6 +1273,9 @@ impl Pass<'_> {
         }
         // 2. or 3. The original: the team's head, fetched before the lock is taken again.
         let head = &now_file.file;
+        if in_bucket(head) {
+            return self.place_over_big_head(p, folder, f, &copy, &sent);
+        }
         let head_bytes = match &head.sha256 {
             Some(sha) if !self.blobs.has(sha) => Some(self.content(p, head).await?),
             Some(sha) => Some(self.blobs.get(sha)?),
@@ -1265,6 +1301,49 @@ impl Pass<'_> {
         }
         self.store
             .conflict_placed(&f.id, &copy, untouched || replaced)?;
+        self.report.conflicts += 1;
+        Ok(())
+    }
+
+    /// The original of a small file's conflict when the team's head is in the bucket: its
+    /// bytes are never read here. The copy holds what was sent (written from the blob folder),
+    /// so a file still as it was sent leaves the folder, and the team's newest follows the
+    /// presence rules (fetched by itself or not here). A file edited again keeps its bytes and
+    /// is sent again. Safe to repeat.
+    fn place_over_big_head(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        f: &FileRow,
+        copy: &ProjectFileView,
+        sent: &str,
+    ) -> Result<(), FilesError> {
+        let _lock = lock_project(self.folders, &p.id)?;
+        let f = self.store.file(&f.id)?;
+        let at = disk_path(folder, &f.path);
+        let on_disk = disk_sha(&at)?;
+        let untouched = on_disk.as_deref() == Some(sent);
+        // An earlier try removed it and stopped before the row moved: that step is done.
+        let removed = on_disk.is_none()
+            && at.symlink_metadata().is_err()
+            && f.on_disk
+            && f.disk_sha256.as_deref() == Some(sent);
+        if untouched {
+            std::fs::remove_file(&at)?;
+            remove_empty_parents(folder, &at);
+        }
+        let to = disk_path(folder, &copy.path);
+        let copy_ns = match disk_sha(&to)? {
+            Some(sha) if sha == sent => Some(scan::mtime_ns(&std::fs::symlink_metadata(&to)?)),
+            _ => None,
+        };
+        let placed = store::BigPlaced {
+            copy_moved_ns: copy_ns,
+            original_away: true,
+            sandbox: self.options.sandbox,
+        };
+        self.store
+            .big_conflict_placed(&f.id, copy, untouched || removed, placed)?;
         self.report.conflicts += 1;
         Ok(())
     }
@@ -1306,8 +1385,13 @@ impl Pass<'_> {
                 let mut whole = true;
                 for view in &page.files {
                     self.at = Some(view.path.clone());
-                    if !self.record_head(p, folder, view)? {
-                        whole = false;
+                    match self.record_head(p, folder, view) {
+                        Ok(true) => {}
+                        Ok(false) => whole = false,
+                        Err(e) => {
+                            self.skip(&view.path, e)?;
+                            whole = false;
+                        }
                     }
                 }
                 if !whole {
@@ -1345,7 +1429,9 @@ impl Pass<'_> {
                 continue;
             }
             self.at = Some(f.path.clone());
-            self.fetch_one(p, &f).await?;
+            if let Err(e) = self.fetch_one(p, &f).await {
+                self.skip(&f.path, e)?;
+            }
         }
         Ok(())
     }
@@ -1405,13 +1491,35 @@ impl Pass<'_> {
                 f.disk_size.unwrap_or_default(),
                 f.disk_mtime_ns.unwrap_or_default(),
             );
+        // The copy may be here already: fetched by itself while the conflict waited.
+        let copy_here = self
+            .store
+            .file(copy.id.as_str())
+            .ok()
+            .filter(|c| c.on_disk && c.disk_sha256.as_deref() == Some(sent))
+            .and_then(|c| {
+                let (size, mtime) = (c.disk_size?, c.disk_mtime_ns?);
+                super::bucket::still(&to, size, mtime).then_some(mtime)
+            });
         let mut moved = None;
         if untouched && to.symlink_metadata().is_err() {
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::rename(&at, &to)?;
+            platform::move_file(&at, &to)?;
             moved = Some(scan::mtime_ns(&std::fs::symlink_metadata(&to)?));
+        } else if untouched && let Some(mtime) = copy_here {
+            // The copy holds the bytes sent: the original's go.
+            std::fs::remove_file(&at)?;
+            moved = Some(mtime);
+        } else if !untouched
+            && at.symlink_metadata().is_err()
+            && f.disk_sha256.as_deref() == Some(sent)
+            && let Ok(m) = std::fs::symlink_metadata(&to)
+            && m.is_file()
+            && Some(m.len() as i64) == f.disk_size
+        {
+            // An earlier try moved it and stopped before the row moved: that step is done.
+            moved = Some(scan::mtime_ns(&m));
+        }
+        if moved.is_some() {
             if let Some(bytes) = &head_bytes {
                 write_whole(&at, bytes, head.executable)?;
             } else {
@@ -1421,6 +1529,7 @@ impl Pass<'_> {
         let placed = store::BigPlaced {
             copy_moved_ns: moved,
             original_away: head_big || head.sha256.is_none(),
+            sandbox: self.options.sandbox,
         };
         self.store
             .big_conflict_placed(&f.id, copy, moved.is_some(), placed)?;
@@ -1450,6 +1559,9 @@ impl Pass<'_> {
                     && f.head_preview == Some(PreviewState::Waiting)
                     && f.head_kind.is_some_and(|k| {
                         !pm::previews_for(k, f.head_media_type.as_deref().unwrap_or("")).is_empty()
+                    })
+                    && f.head_sha256.as_deref().is_none_or(|sha| {
+                        !super::previews::not_allowed_mark(self.folders, sha).exists()
                     })
             })
             .take(PREVIEWS_PER_PASS)
@@ -1486,6 +1598,14 @@ impl Pass<'_> {
                         .set_head_preview(&f.id, v.version, state, facts)?;
                 }
                 super::previews::PreviewsSent::Later => self.report.left += 1,
+                // This machine may not write the file: no more tries for these bytes.
+                super::previews::PreviewsSent::NotAllowed => {
+                    let mark = super::previews::not_allowed_mark(self.folders, &sha);
+                    if let Some(dir) = mark.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = platform::replace_file(&mark, b"");
+                }
             }
         }
         self.fetch_previews(p, server, &team).await;
@@ -1567,7 +1687,7 @@ impl Pass<'_> {
                 let from = disk_path(folder, &local.path);
                 let to = disk_path(folder, &aside);
                 if from.symlink_metadata().is_ok() {
-                    std::fs::rename(&from, &to)?;
+                    platform::move_file(&from, &to)?;
                 }
                 self.store.move_aside(&local.id, &aside)?;
                 Ok(!matches!(
@@ -1607,28 +1727,38 @@ impl Pass<'_> {
                 continue;
             }
             self.at = Some(f.path.clone());
-            if f.head_deleted {
-                self.remove_pulled(p, folder, &f)?;
-                continue;
+            if let Err(e) = self.put_head_in_place(p, folder, &f).await {
+                self.skip(&f.path, e)?;
             }
-            if f.head_place == Some(Place::Bucket) {
-                // A big file here gets the team's newest from the bucket, never in a sandbox.
-                if !self.options.sandbox {
-                    self.fetch_big(p, folder, &f).await?;
-                }
-                continue;
-            }
-            let bytes = match self.content_of(p, &f).await {
-                Ok(Some(b)) => b,
-                // No answer, or bytes that don't match: tried again next pass.
-                Ok(None) | Err(_) => {
-                    self.report.left += 1;
-                    continue;
-                }
-            };
-            self.replace_pulled(p, folder, &f, &bytes)?;
         }
         Ok(())
+    }
+
+    async fn put_head_in_place(
+        &mut self,
+        p: &ProjectRow,
+        folder: &Path,
+        f: &FileRow,
+    ) -> Result<(), FilesError> {
+        if f.head_deleted {
+            return self.remove_pulled(p, folder, f);
+        }
+        if f.head_place == Some(Place::Bucket) {
+            // A big file here gets the team's newest from the bucket, never in a sandbox.
+            if !self.options.sandbox {
+                self.fetch_big(p, folder, f).await?;
+            }
+            return Ok(());
+        }
+        let bytes = match self.content_of(p, f).await {
+            Ok(Some(b)) => b,
+            // No answer, or bytes that don't match: tried again next pass.
+            Ok(None) | Err(_) => {
+                self.report.left += 1;
+                return Ok(());
+            }
+        };
+        self.replace_pulled(p, folder, f, &bytes)
     }
 
     fn replace_pulled(
@@ -1646,6 +1776,7 @@ impl Pass<'_> {
             // The person changed it since the scan: the next scan records it, and it is sent.
             return Ok(());
         }
+        move_unsent_big_aside(folder, &f, &at)?;
         let sha = self.blobs.put(bytes)?;
         // A file open in another program on Windows can't be replaced: tried again next pass.
         if let Err(e) = write_whole(&at, bytes, executable) {
@@ -1678,6 +1809,7 @@ impl Pass<'_> {
         if !self.disk_is_as_scanned(&f, &at)? {
             return Ok(());
         }
+        move_unsent_big_aside(folder, &f, &at)?;
         if f.on_disk {
             match std::fs::remove_file(&at) {
                 Ok(()) => remove_empty_parents(folder, &at),
@@ -1792,8 +1924,18 @@ impl Pass<'_> {
                 None,
             )
             .await;
-        let Reply::Done { answer, .. } = reply else {
-            return Err(FilesError::Refused(Refusal::new(Code::NoAnswer)));
+        let answer = match reply {
+            Reply::Done { answer, .. } => answer,
+            Reply::Refused { body, .. } | Reply::NotMember(body) => {
+                return Err(FilesError::Refused(refusal_of(&body)));
+            }
+            Reply::NoAnswer(why) => {
+                return Err(FilesError::Refused(Refusal::with_message(
+                    Code::NoAnswer,
+                    why,
+                )));
+            }
+            _ => return Err(FilesError::Refused(Refusal::new(Code::NoAnswer))),
         };
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(&answer.view.content)
@@ -1804,6 +1946,21 @@ impl Pass<'_> {
         self.blobs.put(&bytes)?;
         Ok(bytes)
     }
+}
+
+/// A big file here whose bytes the team doesn't have (held back, or changes not sent) is never
+/// overwritten or removed: its bytes are too big for the blob folder, so it moves aside first,
+/// by a rename that never replaces another file. The next scan records the copy as this
+/// machine's.
+fn move_unsent_big_aside(folder: &Path, f: &FileRow, at: &Path) -> Result<(), FilesError> {
+    let big = f.on_disk && f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64);
+    if !big || !(f.unsent() || f.sync == FileSync::HeldBack) {
+        return Ok(());
+    }
+    let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
+    let aside = pf::conflict_path(&f.path, "this machine", now(), taken);
+    platform::move_file(at, &disk_path(folder, &aside))?;
+    Ok(())
 }
 
 fn folder_refusal() -> Refusal {

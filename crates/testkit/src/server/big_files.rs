@@ -11,10 +11,10 @@
 //! The bucket keeps to what the core depends on:
 //!
 //! - a link works until `rules::project_upload::LINK_LIFE` after it was given, by the fake
-//!   clock: later it answers 403, as a bucket answers an expired signature; a `PUT` needs its
-//!   link's header (`x-fake-signature`), or 403 too;
-//! - a piece's `PUT` answers its tag in `ETag`; a commit with a wrong or missing tag finds no
-//!   object (`found: None`), one whose pieces add up to another size is refused and abandoned;
+//!   clock: later it answers 403, as a bucket answers an expired signature; a `PUT` link signs
+//!   its one header, `Content-Length`: a body of another length is refused with 403 too;
+//! - a piece's `PUT` answers its tag in `ETag`; a commit joins the pieces the bucket has, not
+//!   the tags it names: a piece missing finds no object (`found: None`);
 //! - a `GET` takes `Range: bytes=a-b` or `bytes=a-` and answers 206;
 //! - [`FakeServer::cut_next_bucket_put`] closes the next `PUT` without keeping it, and
 //!   [`FakeServer::cut_next_bucket_get`] ends the next `GET` after some bytes: a connection
@@ -41,9 +41,6 @@ use rules::project_upload::{
 use rules::{ClosedList, Code, Millis, Refusal};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
-
-/// The header every link of the fake bucket must be sent with.
-pub const SIGNATURE_HEADER: &str = "x-fake-signature";
 
 /// What a version is, read from its first bytes, and what its sender said.
 #[derive(Clone, Debug)]
@@ -168,14 +165,17 @@ impl World {
     }
 
     fn project_bucket_bytes(&self, project: &ProjectId, now: Option<Millis>) -> i64 {
+        // Every distinct object of a kept version: a conflict copy names its original's.
         let kept: i64 = self
             .files
             .files
             .values()
             .filter(|f| &f.project == project)
             .flat_map(|f| &f.versions)
-            .filter(|v| v.object.is_some())
-            .map(|v| v.size)
+            .filter(|v| !v.purged)
+            .filter_map(|v| v.object.as_ref().map(|o| (o, v.size)))
+            .collect::<HashMap<_, _>>()
+            .values()
             .sum();
         let held: i64 = self
             .files
@@ -218,16 +218,31 @@ impl World {
         })
     }
 
-    /// A link to the fake bucket, good until `LINK_LIFE` from now.
-    fn bucket_url(&self, path: &str, now: Millis) -> (String, Vec<LinkHeader>) {
+    /// A link to the fake bucket, good until `LINK_LIFE` from now. A `PUT` link is for
+    /// exactly `length` bytes: its one header is that `Content-Length`, signed in the URL.
+    fn bucket_url(
+        &self,
+        path: &str,
+        now: Millis,
+        length: Option<i64>,
+    ) -> (String, Vec<LinkHeader>) {
         let expires = (now + LINK_LIFE).0;
-        (
-            format!("{}/files-bucket/{path}?expires={expires}", self.url),
-            vec![LinkHeader {
-                name: SIGNATURE_HEADER.to_owned(),
-                value: path.to_owned(),
-            }],
-        )
+        match length {
+            None => (
+                format!("{}/files-bucket/{path}?expires={expires}", self.url),
+                Vec::new(),
+            ),
+            Some(n) => (
+                format!(
+                    "{}/files-bucket/{path}?expires={expires}&length={n}",
+                    self.url
+                ),
+                vec![LinkHeader {
+                    name: "Content-Length".to_owned(),
+                    value: n.to_string(),
+                }],
+            ),
+        }
     }
 
     fn upload_view(&self, write: &FileWriteId, now: Millis) -> FileUploadView {
@@ -251,7 +266,7 @@ impl World {
             begun_at: u.begun_at.into(),
             abandon_at: pu::abandon_at(u.begun_at).into(),
             received: match (u.sending(), status) {
-                (Sending::Pieces { .. }, UploadStatus::Begun | UploadStatus::Expired) => u
+                (Sending::Pieces { .. }, UploadStatus::Begun) => u
                     .pieces
                     .iter()
                     .map(|(n, (tag, bytes))| PieceReceived {
@@ -277,7 +292,11 @@ impl World {
             out.links = (1..=u.sending().links())
                 .map(|n| {
                     let r = pu::piece_range(u.size as u64, n).expect("a piece of the upload");
-                    let (url, headers) = self.bucket_url(&format!("upload/{write}/{n}"), now);
+                    let (url, headers) = self.bucket_url(
+                        &format!("upload/{write}/{n}"),
+                        now,
+                        Some((r.end - r.start) as i64),
+                    );
                     PieceLink {
                         number: i64::from(n),
                         start: r.start as i64,
@@ -329,6 +348,13 @@ impl World {
                 .any(|v| &v.write == write);
         let status = match self.files.files.get(file) {
             Some(f) if &f.project != project || !self.sees(user, f) => return not_found(),
+            Some(f) if pf::path_key(&f.path) != pf::path_key(&req.path) => {
+                return refusal(Refusal::with_message(
+                    Code::BadInput,
+                    "A file's path never changes: this id has another path. Save it as a new \
+                     file.",
+                ));
+            }
             Some(f) => Some(pf::file_status(
                 f.state,
                 pf::delete_left(f.deleted_at, now),
@@ -411,20 +437,23 @@ impl World {
         if u.state == UploadState::Committed {
             return u.answer.clone().expect("a committed upload has its answer");
         }
-        // The object the bucket would join: every piece, with the tags the sender names.
+        if req.pieces.iter().any(|p| p.number < 1) {
+            return refusal(Refusal::with_message(
+                Code::BadInput,
+                "A piece's number starts at 1.",
+            ));
+        }
+        // The object the bucket joins: the server lists the bucket's own pieces and joins them
+        // when every one is there, each of its size. The sender's tags are not used.
         let joined: Option<Vec<u8>> = match u.sending() {
             Sending::OneRequest => u.pieces.get(&1).map(|(_, b)| b.clone()),
             Sending::Pieces { count } => {
-                let named: BTreeMap<u32, &str> = req
-                    .pieces
-                    .iter()
-                    .map(|p| (p.number as u32, p.tag.as_str()))
-                    .collect();
                 let all = (1..=count).all(|n| {
-                    named
+                    let r = pu::piece_range(u.size as u64, n).expect("a piece of the upload");
+                    u.pieces
                         .get(&n)
-                        .is_some_and(|tag| u.pieces.get(&n).is_some_and(|(t, _)| t == tag))
-                }) && named.len() == count as usize;
+                        .is_some_and(|(_, b)| b.len() as u64 == r.end - r.start)
+                });
                 all.then(|| {
                     u.pieces
                         .values()
@@ -500,6 +529,7 @@ impl World {
             size,
             object: Some(object),
             meta: Some(meta),
+            purged: false,
         };
         let answer = self.apply_write(outcome, &project, file, &path, found, template, now);
         let u = self.files.big.uploads.get_mut(write).expect("upload");
@@ -509,12 +539,37 @@ impl World {
         answer
     }
 
+    /// The version asked for, or the newest that isn't a delete.
     fn version_of(&self, file: &ProjectFileId, version: Option<i64>) -> Option<&Version> {
         let f = self.files.files.get(file)?;
         match version {
             Some(n) => f.versions.iter().find(|v| v.version == n),
-            None => f.versions.last(),
+            None => f
+                .versions
+                .iter()
+                .rev()
+                .find(|v| v.kind != VersionKind::Delete),
         }
+    }
+
+    /// The checks of a version the link and the previews share: missing, a delete, purged.
+    fn version_kept(&self, file: &ProjectFileId, version: Option<i64>) -> Result<&Version, Answer> {
+        let Some(v) = self.version_of(file, version) else {
+            return Err(not_found());
+        };
+        if v.kind == VersionKind::Delete {
+            return Err(refusal(Refusal::with_message(
+                Code::NotFound,
+                "That version is a delete: it has no content.",
+            )));
+        }
+        if v.purged {
+            return Err(refusal(Refusal::with_message(
+                Code::Expired,
+                "This version is no longer kept.",
+            )));
+        }
+        Ok(v)
     }
 
     fn link(
@@ -524,11 +579,6 @@ impl World {
         m: &api::routes::Matched<'_>,
         now: Millis,
     ) -> Answer {
-        let wanted = m.query_value("version").and_then(|v| v.parse().ok());
-        let Some(v) = self.version_of(file, wanted).filter(|v| v.meta.is_some()) else {
-            return not_found();
-        };
-        let meta = v.meta.as_ref().expect("checked");
         let preview = match m.query_value("preview") {
             None => None,
             Some(p) => match PreviewSize::parse(p) {
@@ -536,45 +586,59 @@ impl World {
                 None => {
                     return refusal(Refusal::with_message(
                         Code::BadInput,
-                        "A preview is large or small.",
+                        "`preview` is `large` or `small`.",
                     ));
                 }
             },
         };
+        let wanted = match m.query_value("version").map(str::parse::<i32>) {
+            None => None,
+            Some(Ok(n)) => Some(i64::from(n)),
+            Some(Err(_)) => return not_found(),
+        };
+        let v = match self.version_kept(file, wanted) {
+            Ok(v) => v,
+            Err(a) => return a,
+        };
+        let kind = v.meta.as_ref().map_or(FileKind::Other, |m| m.kind);
         let download = m.query_value("download") == Some("true");
-        let (object, size, sha, media_type, kind) = match preview {
+        let (object, size, sha, media_type) = match preview {
             Some(p) => {
+                if v.meta.as_ref().map(|m| m.preview) != Some(PreviewState::Ready) {
+                    return refusal(Refusal::with_message(
+                        Code::WrongState,
+                        "This version has no preview yet.",
+                    ));
+                }
                 let name =
                     pu::preview_object_name(project.as_str(), file.as_str(), v.write.as_str(), p);
                 match self.bucket.get(&name) {
-                    Some(b) if meta.preview == PreviewState::Ready => (
-                        name,
-                        b.len() as i64,
-                        None,
-                        PREVIEW_MEDIA_TYPE.to_owned(),
-                        FileKind::Picture,
-                    ),
-                    _ => return not_found(),
+                    Some(b) => (name, b.len() as i64, None, PREVIEW_MEDIA_TYPE.to_owned()),
+                    None => {
+                        return refusal(Refusal::with_message(
+                            Code::WrongState,
+                            "This version's preview is not there.",
+                        ));
+                    }
                 }
             }
-            None => match &v.object {
-                Some(o) => (
-                    o.clone(),
-                    v.size,
-                    v.sha256.clone(),
-                    meta.media_type.clone(),
-                    meta.kind,
-                ),
-                None => {
+            None => match (&v.object, &v.meta) {
+                (Some(o), Some(meta)) => {
+                    (o.clone(), v.size, v.sha256.clone(), meta.media_type.clone())
+                }
+                _ => {
                     return refusal(Refusal::with_message(
                         Code::WrongState,
-                        "This version is kept on the team server: read it with project_file.",
+                        "This version is in the database: read it with project_file.",
                     ));
                 }
             },
         };
-        let serve = pm::serve(kind, &media_type);
-        let (url, _) = self.bucket_url(&format!("object/{object}"), now);
+        let serve = match preview {
+            Some(_) => pm::serve(FileKind::Picture, &media_type),
+            None => pm::serve(kind, &media_type),
+        };
+        let (url, _) = self.bucket_url(&format!("object/{object}"), now, None);
         one(
             200,
             ProjectFileLink {
@@ -585,13 +649,30 @@ impl World {
                 expires_at: (now + LINK_LIFE).into(),
                 size,
                 sha256: sha,
-                kind: meta.kind.into(),
+                kind: kind.into(),
                 media_type,
                 inline: serve.inline && !download,
                 content_type: serve.content_type,
             },
             now,
         )
+    }
+
+    /// The checks the previews begin and commit share: the version, then its preview state
+    /// (`None` in the fake: saved before previews).
+    fn previews_version(
+        &self,
+        file: &ProjectFileId,
+        version: i64,
+    ) -> Result<(&Version, &Meta), Answer> {
+        let v = self.version_kept(file, Some(version))?;
+        match &v.meta {
+            Some(m) => Ok((v, m)),
+            None => Err(refusal(Refusal::with_message(
+                Code::WrongState,
+                "This version was saved before previews: it gets none.",
+            ))),
+        }
     }
 
     fn previews_begin(
@@ -602,11 +683,9 @@ impl World {
         req: &ProjectFilePreviewsBegin,
         now: Millis,
     ) -> Answer {
-        let Some(v) = self.version_of(file, Some(version)) else {
-            return not_found();
-        };
-        let Some(meta) = &v.meta else {
-            return not_found();
+        let (v, meta) = match self.previews_version(file, version) {
+            Ok(x) => x,
+            Err(a) => return a,
         };
         let mut out = ProjectFilePreviews {
             version: self.version_view(v),
@@ -617,12 +696,20 @@ impl World {
             Err(r) => return refusal(r),
             Ok(false) => {}
             Ok(true) => {
+                let wanted = pm::previews_for(meta.kind, &meta.media_type);
+                let each_once = req.previews.len() == wanted.len()
+                    && wanted
+                        .iter()
+                        .all(|w| req.previews.iter().filter(|p| p.size.0 == *w).count() == 1);
+                if !each_once {
+                    return refusal(Refusal::with_message(
+                        Code::BadInput,
+                        "Send one preview of each size: large and small.",
+                    ));
+                }
                 for p in &req.previews {
-                    if !(1..=p.size.0.max_bytes()).contains(&p.bytes) {
-                        return refusal(Refusal::with_message(
-                            Code::BadInput,
-                            "A preview is too big.",
-                        ));
+                    if let Err(r) = pm::check_preview(p.size.0, p.bytes, PREVIEW_JPEG) {
+                        return refusal(r);
                     }
                     let name = pu::preview_object_name(
                         project.as_str(),
@@ -630,7 +717,8 @@ impl World {
                         v.write.as_str(),
                         p.size.0,
                     );
-                    let (url, headers) = self.bucket_url(&format!("object/{name}"), now);
+                    let (url, headers) =
+                        self.bucket_url(&format!("object/{name}"), now, Some(p.bytes));
                     out.links.push(PreviewLink {
                         size: p.size.0.into(),
                         url,
@@ -651,18 +739,16 @@ impl World {
         req: &ProjectFilePreviewsCommit,
         now: Millis,
     ) -> Answer {
-        let Some(v) = self.version_of(file, Some(version)) else {
-            return not_found();
-        };
-        let Some(meta) = v.meta.clone() else {
-            return not_found();
+        let (v, meta) = match self.previews_version(file, version) {
+            Ok((v, m)) => (v, m.clone()),
+            Err(a) => return a,
         };
         let write = v.write.clone();
         let mut next = meta.clone();
         match req.made {
             None => {}
             Some(made) => {
-                if made {
+                if made && meta.preview != PreviewState::Ready {
                     for size in pm::previews_for(meta.kind, &meta.media_type) {
                         let name = pu::preview_object_name(
                             project.as_str(),
@@ -670,12 +756,8 @@ impl World {
                             write.as_str(),
                             *size,
                         );
-                        let Some(b) = self.bucket.get(&name) else {
-                            return refusal(Refusal::with_message(
-                                Code::WrongState,
-                                format!("The {} preview isn't in the file storage.", size.as_str()),
-                            ));
-                        };
+                        // A preview that isn't there counts as 0 bytes.
+                        let b = self.bucket.get(&name).map_or(&[][..], Vec::as_slice);
                         let first = &b[..b.len().min(pm::SNIFF_BYTES)];
                         if let Err(r) = pm::check_preview(*size, b.len() as i64, first) {
                             return refusal(r);
@@ -689,18 +771,16 @@ impl World {
                 };
                 match pm::preview_step(meta.preview, mv) {
                     Ok(s) => next.preview = s,
-                    // A retry of a failure after another machine made them answers the same.
-                    Err(_) if !made && meta.preview == PreviewState::Ready => {}
                     Err(r) => return refusal(r),
                 }
             }
         }
+        // Facts are kept only for a version that has none; facts that fail the check are
+        // dropped, never refused.
         if let Some(f) = &req.facts
             && meta.facts.is_none()
+            && pm::check_facts(meta.kind, &f.rules()).is_ok()
         {
-            if let Err(r) = pm::check_facts(meta.kind, &f.rules()) {
-                return refusal(r);
-            }
             next.facts = Some(f.clone());
         }
         let f = self.files.files.get_mut(file).expect("file");
@@ -717,6 +797,9 @@ impl World {
 
 /// The answer to a big-file route, or `None` for any other route. The project is the team's
 /// and active (checked before).
+/// The first bytes of a JPEG picture: what a preview's begin checks its size with.
+const PREVIEW_JPEG: &[u8] = &[0xFF, 0xD8, 0xFF];
+
 pub(super) fn route(
     w: &mut World,
     caller: &Caller,
@@ -764,8 +847,29 @@ pub(super) fn route(
             .get(file)
             .is_some_and(|f| &f.project == project && w.reaches(caller, f))
     };
+    // An upload and previews need the right to write the file: a cloud key that reaches it
+    // only through a shortcut reads it.
+    let writable = |w: &World| {
+        w.files.files.get(file).is_none_or(|f| {
+            caller.scope.as_ref().is_none_or(|s| {
+                rules::project::agent_reach(s, f.project.as_str(), &f.path)
+                    == rules::project::Reach::Write
+            })
+        })
+    };
+    let read_only = || {
+        Some(refusal(Refusal::with_message(
+            Code::NotAllowed,
+            "A shortcut is read only. Write in this repository's project.",
+        )))
+    };
     let version: Option<i64> = m.param("version").and_then(|v| v.parse().ok());
     Some(match name {
+        "project_file_upload" | "project_file_previews" | "project_file_previews_commit"
+            if readable(w) && !writable(w) =>
+        {
+            return read_only();
+        }
         "project_file_upload" => {
             let req: ProjectFileUploadBegin = parse!();
             w.upload_begin(
@@ -836,19 +940,24 @@ pub(super) async fn serve_bucket(
         .strip_prefix("/files-bucket/")
         .unwrap_or_default()
         .to_owned();
-    let expires: Option<i64> = uri.query().and_then(|q| {
-        q.split('&')
-            .find_map(|kv| kv.strip_prefix("expires="))
-            .and_then(|v| v.parse().ok())
-    });
+    let query = |k: &str| -> Option<i64> {
+        uri.query().and_then(|q| {
+            q.split('&')
+                .find_map(|kv| kv.strip_prefix(k)?.strip_prefix('='))
+                .and_then(|v| v.parse().ok())
+        })
+    };
+    let expires = query("expires");
+    let length = query("length");
     let header = |n: &str| {
         req.headers()
             .get(n)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned)
     };
-    // A `PUT` link is signed with its header too; a `GET` link carries everything in its URL.
-    let signed = method != "PUT" || header(SIGNATURE_HEADER).as_deref() == Some(path.as_str());
+    // A `PUT` link signs its `Content-Length`, as S3 signs `content-length;host`: a body of
+    // another length is refused. A `GET` link carries everything in its URL.
+    let said_length: Option<i64> = header("content-length").and_then(|v| v.parse().ok());
     let range = header("range");
     let body = req
         .into_body()
@@ -856,6 +965,8 @@ pub(super) async fn serve_bucket(
         .await
         .map(|b| b.to_bytes().to_vec())
         .unwrap_or_default();
+    let signed = method != "PUT"
+        || (length.is_some() && said_length == length && length == Some(body.len() as i64));
     let now = clock.now();
     let mut w = world.lock().expect("world lock");
     let mut log = BucketRequest {
