@@ -1,7 +1,6 @@
-//! macOS: the menu bar item (`NSStatusItem` with a transient `NSPopover`), `NSOpenPanel` folder
-//! picker, Terminal.app, and reduced motion.
+//! macOS: the menu bar item (`NSStatusItem` with a transient `NSPopover`), Terminal.app, and reduced motion.
 //!
-//! `NSStatusBar`, `NSStatusItem`, `NSPopover`, `NSViewController`, `NSOpenPanel`, `NSView`,
+//! `NSStatusBar`, `NSStatusItem`, `NSPopover`, `NSViewController`, `NSView`,
 //! `NSScrollView`, `NSBox`, `NSButton`, `NSTextField`, `NSImage`, `NSImageView`, `NSColor`,
 //! `NSFont`, `NSData`, and `NSTrackingArea` are reached by class name: their `objc2-app-kit`
 //! features are not among the ones GPUI turns on, and a new feature would compile GPUI's copy of
@@ -1517,57 +1516,6 @@ impl Drop for StatusItem {
             let bar: *mut AnyObject = msg_send![class!(NSStatusBar), systemStatusBar];
             let _: () = msg_send![bar, removeStatusItem: &*self.item];
         }
-    }
-}
-
-/// Opens the native macOS folder picker (`NSOpenPanel`) on the main thread.
-pub fn pick_folder() -> Option<String> {
-    let _mtm = MainThreadMarker::new()?;
-    // SAFETY: documented AppKit NSOpenPanel APIs called on the main thread.
-    unsafe {
-        let panel: Retained<AnyObject> = msg_send![class!(NSOpenPanel), openPanel];
-        let _: () = msg_send![&*panel, setCanChooseFiles: false];
-        let _: () = msg_send![&*panel, setCanChooseDirectories: true];
-        let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
-        let _: () = msg_send![&*panel, setCanCreateDirectories: true];
-        let msg = NSString::from_str("Choose a repository or folder to track in rondun");
-        let _: () = msg_send![&*panel, setMessage: &*msg];
-        let prompt = NSString::from_str("Choose");
-        let _: () = msg_send![&*panel, setPrompt: &*prompt];
-        let response: isize = msg_send![&*panel, runModal];
-        // NSModalResponseOK == 1
-        if response != 1 {
-            return None;
-        }
-        let url: Option<Retained<AnyObject>> = msg_send![&*panel, URL];
-        let url = url?;
-        let path: Option<Retained<NSString>> = msg_send![&*url, path];
-        path.map(|s| s.to_string())
-    }
-}
-
-pub fn pick_file() -> Option<String> {
-    let _mtm = MainThreadMarker::new()?;
-    // SAFETY: documented AppKit NSOpenPanel APIs called on the main thread.
-    unsafe {
-        let panel: Retained<AnyObject> = msg_send![class!(NSOpenPanel), openPanel];
-        let _: () = msg_send![&*panel, setCanChooseFiles: true];
-        let _: () = msg_send![&*panel, setCanChooseDirectories: false];
-        let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
-        let _: () = msg_send![&*panel, setCanCreateDirectories: false];
-        let msg = NSString::from_str("Choose a file to add to the project");
-        let _: () = msg_send![&*panel, setMessage: &*msg];
-        let prompt = NSString::from_str("Add");
-        let _: () = msg_send![&*panel, setPrompt: &*prompt];
-        let response: isize = msg_send![&*panel, runModal];
-        // NSModalResponseOK == 1
-        if response != 1 {
-            return None;
-        }
-        let url: Option<Retained<AnyObject>> = msg_send![&*panel, URL];
-        let url = url?;
-        let path: Option<Retained<NSString>> = msg_send![&*url, path];
-        path.map(|s| s.to_string())
     }
 }
 

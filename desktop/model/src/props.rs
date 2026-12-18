@@ -204,6 +204,8 @@ pub enum Action {
     /// Project file tree, search & create file.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
+    SetGithubAddress(String),
+    LinkGithub,
     SetFileSearch(String),
     OpenNewFile,
     CloseNewFile,
@@ -547,6 +549,8 @@ impl Action {
             Action::CancelFreeSpace => Msg::CancelFreeSpace,
             Action::SetFilesViewMode(mode) => Msg::SetFilesViewMode(mode),
             Action::ToggleDir(dir) => Msg::ToggleDir(dir),
+            Action::SetGithubAddress(value) => Msg::SetGithubAddress(value),
+            Action::LinkGithub => Msg::LinkGithub,
             Action::SetFileSearch(q) => Msg::SetFileSearch(q),
             Action::OpenNewFile => Msg::OpenNewFile,
             Action::CloseNewFile => Msg::CloseNewFile,

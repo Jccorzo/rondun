@@ -72,6 +72,7 @@ pub fn render_window(
 #[derive(Default)]
 struct LastSynced {
     file_search: String,
+    github_address: String,
     add_repo_folder: String,
     add_repo_project: String,
     create_team_name: String,
@@ -88,6 +89,7 @@ struct LastSynced {
 
 struct Inputs {
     file_search: Entity<InputState>,
+    github_address: Entity<InputState>,
     add_repo_folder: Entity<InputState>,
     add_repo_project: Entity<InputState>,
     create_team_name: Entity<InputState>,
@@ -159,6 +161,7 @@ impl Root {
         let make = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Root>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
+        let github_address = make("owner/repository or GitHub URL", window, cx);
         let file_search = make("Filter files…", window, cx);
         let add_repo_folder = make("/Users/you/Code/my-repo or any folder", window, cx);
         let add_repo_project = make("New project name (e.g. shop)", window, cx);
@@ -218,6 +221,15 @@ impl Root {
                     },
                 ));
             };
+        bind(
+            &mut subs,
+            &github_address,
+            Action::SetGithubAddress,
+            Some(Action::LinkGithub),
+            self.on_action.clone(),
+            window,
+            cx,
+        );
         bind(
             &mut subs,
             &file_search,
@@ -360,6 +372,7 @@ impl Root {
 
         self.inputs = Some(Inputs {
             file_search,
+            github_address,
             add_repo_folder,
             add_repo_project,
             create_team_name,
@@ -398,6 +411,17 @@ impl Root {
                 }
             }
         };
+        let github_want = match &self.screen {
+            ScreenProps::Files(f) => f.open.as_ref().map_or("", |o| o.github_address.as_str()),
+            _ => "",
+        };
+        sync(
+            &inputs.github_address,
+            &mut inputs.last_synced.github_address,
+            github_want,
+            window,
+            cx,
+        );
         let search_want = match &self.screen {
             ScreenProps::Files(f) => f.open.as_ref().map_or("", |o| o.search.as_str()),
             _ => "",
@@ -603,6 +627,14 @@ impl Render for Root {
         if let Some(inputs) = &self.inputs {
             slots = slots
                 .with(
+                    "github-address",
+                    Input::new(&inputs.github_address)
+                        .small()
+                        .cleanable(true)
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
                     "file-search",
                     Input::new(&inputs.file_search)
                         .small()
@@ -713,6 +745,7 @@ impl Render for Root {
         let text_fields: Vec<FocusHandle> = self.inputs.as_ref().map_or(Vec::new(), |i| {
             let mut fields = vec![
                 i.file_search.read(cx).focus_handle(cx),
+                i.github_address.read(cx).focus_handle(cx),
                 i.add_repo_folder.read(cx).focus_handle(cx),
                 i.add_repo_project.read(cx).focus_handle(cx),
                 i.create_team_name.read(cx).focus_handle(cx),

@@ -219,6 +219,8 @@ pub enum Target {
     RepoSettings(RepositoryId),
     /// Move, unlink, join, or leave a repository from the Project → Repositories tab.
     RepoManage,
+    GithubLink(ProjectId),
+    TeamProjects(ProjectId),
     /// Open and recent stops on this machine (`GET /v0/local/stops`).
     Stops,
     /// Mark one stop as notified (`POST /v0/local/stops/{stop}/notified`).
@@ -706,6 +708,8 @@ pub enum Msg {
     /// Project file tree & search & file creation.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
+    SetGithubAddress(String),
+    LinkGithub,
     SetFileSearch(String),
     OpenNewFile,
     CloseNewFile,
@@ -1464,6 +1468,21 @@ impl AppModel {
         self.files.changed_since_read = false;
         self.files.projects = std::mem::take(&mut self.files.projects).request(g, now);
         g
+    }
+
+    fn read_team_links(&mut self, out: &mut Vec<Out>) {
+        if let Some(project) = self.files.open.clone()
+            && let Some(team) = self.files.project(&project).and_then(|v| v.team.clone())
+            && self.files.github.write.is_none()
+        {
+            self.files.github.read = Some(self.ask(
+                out,
+                Target::TeamProjects(project),
+                "projects",
+                &[team.as_str()],
+                None,
+            ));
+        }
     }
 
     fn read_files(&mut self, out: &mut Vec<Out>, project: ProjectId, now: Millis) -> u64 {
@@ -2599,7 +2618,7 @@ impl AppModel {
                 if section == Section::Files {
                     self.read_transfers(&mut out, now);
                     // The tab shows every project; a project opened before is closed.
-                    self.files.open = None;
+                    self.files.select_project(None);
                     self.files.history = None;
                     self.files.search.clear();
                     if !self.files.projects.is_waiting() {
@@ -2719,7 +2738,7 @@ impl AppModel {
             }
             Msg::Back => {
                 if self.screen == Screen::Section(Section::Files) && self.files.open.is_some() {
-                    self.files.open = None;
+                    self.files.select_project(None);
                     self.files.history = None;
                     self.files.search.clear();
                     return out;
@@ -3077,7 +3096,8 @@ impl AppModel {
                         self.files.view_mode = FilesViewMode::Tree;
                     }
                 }
-                self.files.open = Some(project.clone());
+                self.files.select_project(Some(project.clone()));
+                self.read_team_links(&mut out);
                 self.file_move_error = None;
                 self.confirm_delete_project = None;
                 self.delete_project_error = None;
@@ -3106,7 +3126,8 @@ impl AppModel {
             }
             Msg::OpenPlanFile { project, file, now } => {
                 self.screen = Screen::Section(Section::Files);
-                self.files.open = Some(project.clone());
+                self.files.select_project(Some(project.clone()));
+                self.read_team_links(&mut out);
                 self.file_move_error = None;
                 self.confirm_delete_project = None;
                 self.delete_project_error = None;
@@ -3352,7 +3373,46 @@ impl AppModel {
             }
             Msg::SetDemoPhase(phase) => self.ob_demo_phase = phase,
             Msg::ToggleOnboardingCli => self.ob_show_cli = !self.ob_show_cli,
-            Msg::SetProjectTab(tab) => self.files.tab = tab,
+            Msg::SetProjectTab(tab) => {
+                self.files.tab = tab;
+                if tab == crate::files::ProjectTab::Repositories {
+                    self.read_team_links(&mut out);
+                }
+            }
+            Msg::SetGithubAddress(value) => {
+                if self.files.github.write.is_none() {
+                    self.files.github.address = value;
+                    self.files.github.current = None;
+                    self.files.github.error = None;
+                }
+            }
+            Msg::LinkGithub => {
+                if self.connection.may_write()
+                    && self.files.github.write.is_none()
+                    && let Some(project) = self.files.open.clone()
+                    && let Some(team) = self.files.project(&project).and_then(|v| v.team.clone())
+                {
+                    if let Some(target) = crate::files::github_target(&self.files.github.address) {
+                        let body = RepositoryProjectSet {
+                            project: project.clone(),
+                            name: None,
+                            seen: self.files.github.current.take().map(|p| p.id),
+                        };
+                        self.files.github.error = None;
+                        self.files.github.read = None;
+                        self.files.github.write = Some(self.ask(
+                            &mut out,
+                            Target::GithubLink(project),
+                            "repository_project_set",
+                            &[team.as_str(), &target],
+                            Some(serde_json::to_value(body).expect("JSON")),
+                        ));
+                    } else {
+                        self.files.github.error =
+                            Some("Enter owner/repository or a GitHub repository URL.".into());
+                    }
+                }
+            }
             Msg::SetPlansOrder(order) => self.plans_order = order,
             Msg::SetFilesViewMode(mode) => {
                 self.files.view_mode = mode;
@@ -4469,7 +4529,7 @@ impl AppModel {
                     self.files.lists.retain(|k, _| ids.contains(k));
                     self.files.acts.retain(|(k, _), _| ids.contains(k));
                     if self.files.open.as_ref().is_some_and(|o| !ids.contains(o)) {
-                        self.files.open = None;
+                        self.files.select_project(None);
                         self.files.history = None;
                     }
                     self.read_wanted_lists(out, now);
@@ -4803,7 +4863,7 @@ impl AppModel {
                         self.new_plan.steps.clear();
                         self.new_plan.error = None;
                         self.screen = Screen::Section(Section::Files);
-                        self.files.open = Some(project.clone());
+                        self.files.select_project(Some(project.clone()));
                         self.files.tab = crate::files::ProjectTab::Docs;
                         self.read_files(out, project.clone(), now);
                         self.read_projects(out, now);
@@ -4836,7 +4896,7 @@ impl AppModel {
             } => match parse::<One<api::project::LocalFileView>>(result) {
                 Ok(one) => {
                     self.file_move_error = None;
-                    self.files.open = Some(target_project.clone());
+                    self.files.select_project(Some(target_project.clone()));
                     self.files.tab = crate::files::ProjectTab::Docs;
                     self.read_projects(out, now);
                     self.read_files(out, from_project, now);
@@ -4894,7 +4954,7 @@ impl AppModel {
                         self.new_project.selected_repos.clear();
                         self.new_project.error = None;
                         self.screen = Screen::Section(Section::Files);
-                        self.files.open = Some(project.clone());
+                        self.files.select_project(Some(project.clone()));
                         self.files.tab = crate::files::ProjectTab::Docs;
                         self.read_projects(out, now);
                         self.read_repositories(out, now);
@@ -4912,7 +4972,7 @@ impl AppModel {
                         self.confirm_delete_project = None;
                         self.delete_project_error = None;
                         if self.files.open.as_ref() == Some(&project) {
-                            self.files.open = None;
+                            self.files.select_project(None);
                             self.files.history = None;
                             self.files.search.clear();
                         }
@@ -4934,6 +4994,34 @@ impl AppModel {
                     .map_err(|(f, _)| f);
                 let load = self.repo_settings.remove(&repo).unwrap_or_default();
                 self.repo_settings.insert(repo, load.answer(id, r, now));
+            }
+            Target::TeamProjects(project) => {
+                if self.files.github.read == Some(id) {
+                    self.files.github.read = None;
+                    if let Ok(answer) = parse::<One<api::project::Projects>>(result) {
+                        self.files.github.remote =
+                            answer.view.projects.into_iter().find(|p| p.id == project);
+                    }
+                }
+            }
+            Target::GithubLink(project) => {
+                if self.files.github.write == Some(id) {
+                    self.files.github.write = None;
+                    match parse::<One<api::project::RepositoryProject>>(result) {
+                        Ok(answer) if answer.view.project.id == project => {
+                            self.files.github.address.clear();
+                            self.files.github.remote = Some(answer.view.project);
+                        }
+                        Ok(answer) => {
+                            let other = answer.view.project;
+                            self.files.github.current = Some(api::project::ProjectRef {
+                                id: other.id,
+                                name: other.name,
+                            });
+                        }
+                        Err((failure, _)) => self.files.github.error = Some(failure.message),
+                    }
+                }
             }
             Target::RepoManage => match parse::<serde_json::Value>(result) {
                 Ok(_) => {

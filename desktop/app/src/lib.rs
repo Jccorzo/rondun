@@ -499,13 +499,34 @@ fn apply(cx: &mut App, msg: Msg) {
                 }
             }
             Out::RestartCore => restart_core(cx.global::<Desk>().folders.clone()),
-            Out::PickFolder => {
-                let picked = desktop_native::pick_folder();
-                apply(cx, Msg::FolderPicked(picked));
-            }
-            Out::PickFile => {
-                let picked = desktop_native::pick_file();
-                apply(cx, Msg::ProjectFilePicked(picked));
+            Out::PickFolder | Out::PickFile => {
+                // A synchronous panel runs a nested macOS event loop while GPUI still
+                // holds the app update. Deliver the selection in a separate update.
+                let folder = matches!(out, Out::PickFolder);
+                let project = cx.global::<Desk>().model.files.open.clone();
+                let picker = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                    directories: folder,
+                    files: !folder,
+                    multiple: false,
+                    prompt: Some(if folder { "Choose" } else { "Add" }.into()),
+                });
+                cx.spawn(async move |cx| {
+                    let picked = picker
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten()
+                        .and_then(|mut paths| paths.pop())
+                        .and_then(|path| path.into_os_string().into_string().ok());
+                    cx.update(|cx| {
+                        if folder {
+                            send(cx, Msg::FolderPicked(picked));
+                        } else if cx.global::<Desk>().model.files.open == project {
+                            send(cx, Msg::ProjectFilePicked(picked));
+                        }
+                    });
+                })
+                .detach();
             }
             Out::SetTheme(choice) => {
                 if let Some((handle, _)) = cx.global::<Desk>().window.clone() {

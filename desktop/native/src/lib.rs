@@ -44,14 +44,6 @@ mod system {
         pub fn set(&mut self, _menu: &Menu, _lines: &[MenuLine], _badge: &str) {}
     }
 
-    pub fn pick_folder() -> Option<String> {
-        None
-    }
-
-    pub fn pick_file() -> Option<String> {
-        None
-    }
-
     pub fn open_terminal(_folder: &str, _command: &str) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -143,17 +135,6 @@ impl StatusItem {
     pub fn action(&self, i: usize) -> Option<MenuAction> {
         action_for_tag(&self.menu, i)
     }
-}
-
-/// Opens the system's folder picker on the main thread; returns the chosen folder path, or
-/// `None` if cancelled or unsupported.
-pub fn pick_folder() -> Option<String> {
-    system::pick_folder()
-}
-
-/// Shows the system's file picker; the file chosen, as a full path, or none.
-pub fn pick_file() -> Option<String> {
-    system::pick_file()
 }
 
 /// Opens a terminal in `folder` that runs `command`.

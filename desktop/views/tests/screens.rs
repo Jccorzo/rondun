@@ -1318,7 +1318,11 @@ fn team_popover() {
 }
 
 fn files_repos_tab() {
-    check("files-repos-tab", scenes::files_repos_tab(), &[]);
+    check(
+        "files-repos-tab",
+        scenes::files_repos_tab(),
+        &["Link GitHub repository"],
+    );
 }
 
 fn new_plan_modal() {
