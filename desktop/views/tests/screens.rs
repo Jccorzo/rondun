@@ -994,11 +994,11 @@ fn files_big_picture() {
             "Cancel",
             "Free design/hero.png",
         ],
-        &["Copy"],
+        &["Copy", "Picture, no preview"],
     );
 }
 
-/// A video not on this machine: Get, and nothing to open.
+/// A video not on this machine: Get, nothing to open, and its kind's picture for a preview.
 fn files_big_video() {
     check_without(
         "files-big-video",
@@ -1008,6 +1008,7 @@ fn files_big_video() {
             "Get",
             "Get media/launch-video.mov",
             "It isn't on this machine.",
+            "Video, no preview",
         ],
         &["Open", "Show in Finder"],
     );
