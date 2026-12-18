@@ -137,6 +137,8 @@ pub(super) struct Big {
     /// Bytes counted in a team's bucket beyond its files (`fill_team_bucket`).
     filled: HashMap<TeamId, i64>,
     cut: Option<Cut>,
+    /// Every `GET` of an object sends this many bytes, then waits this long, and so on.
+    pace: Option<(usize, std::time::Duration)>,
     log: Vec<BucketRequest>,
 }
 
@@ -1070,6 +1072,24 @@ pub(super) async fn serve_bucket(
                 }
                 return Ok(r.body(Either::Right(FeedBody::of(rx))).expect("response"));
             }
+            if let Some((chunk, every)) = w.files.big.pace {
+                w.files.big.log.push(log);
+                headers.push(("content-length", part.len().to_string()));
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                tokio::spawn(async move {
+                    for piece in part.chunks(chunk.max(1)) {
+                        if tx.send(Bytes::from(piece.to_vec())).is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(every).await;
+                    }
+                });
+                let mut r = Response::builder().status(status);
+                for (k, v) in &headers {
+                    r = r.header(*k, v);
+                }
+                return Ok(r.body(Either::Right(FeedBody::of(rx))).expect("response"));
+            }
             w.files.big.log.push(log);
             Ok(answer(status, part, &headers))
         }
@@ -1104,6 +1124,12 @@ impl FakeServer {
     /// The next `GET` from the bucket sends `after` bytes, then closes the connection.
     pub fn cut_next_bucket_get(&self, after: usize) {
         self.with(|w| w.files.big.cut = Some(Cut::Get { after }));
+    }
+
+    /// Every `GET` of an object from now on sends `chunk` bytes, then waits `every`, and so
+    /// on: a slow link.
+    pub fn pace_bucket_gets(&self, chunk: usize, every: std::time::Duration) {
+        self.with(|w| w.files.big.pace = Some((chunk, every)));
     }
 
     /// The next `PUT` to the bucket is answered 403, as when its link ran out.
