@@ -1093,3 +1093,41 @@ async fn the_agent_tools_list_read_look_at_and_get_big_files() {
     assert!(std::fs::read(at).unwrap() == clip);
     assert_eq!(got["file"]["stored"]["presence"], "here");
 }
+
+#[tokio::test]
+async fn a_put_never_replaces_a_big_file_whose_changes_are_not_sent() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(40));
+    m.pass().await;
+    // Changed here, not sent yet: its bytes are only in the folder.
+    let mut mine = big(40);
+    mine[5] ^= 1;
+    m.put("a.bin", &mine);
+    let socket = Socket::of(&m);
+    let elsewhere = Temp::new();
+    let from = elsewhere.0.join("b.bin");
+    std::fs::write(&from, big(41)).unwrap();
+    let (status, body) = socket.ask(
+        "local_project_file_put",
+        &[&m.project],
+        Some(json!({"from": from.to_string_lossy(), "path": "a.bin", "seen": sha256_hex(&mine)})),
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["message"], local_core::files::put::BIG_UNSENT);
+    assert!(
+        m.read("a.bin") == Some(mine.clone()),
+        "the file stays as it is"
+    );
+    // Once sent, it is replaced.
+    m.pass().await;
+    let (status, body) = socket.ask(
+        "local_project_file_put",
+        &[&m.project],
+        Some(json!({"from": from.to_string_lossy(), "path": "a.bin", "seen": sha256_hex(&mine)})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(m.read("a.bin") == Some(big(41)));
+}
