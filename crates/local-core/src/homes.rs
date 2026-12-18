@@ -88,7 +88,7 @@ pub async fn pass<L: Local>(
 }
 
 /// The person's teams. A refusal (an older server) is not a stop: nothing is decided.
-async fn me<L: Local>(local: &L, server: &Server) -> Result<Option<MeAnswer>, Stop> {
+pub(crate) async fn me<L: Local>(local: &L, server: &Server) -> Result<Option<MeAnswer>, Stop> {
     match server.route::<(), MeAnswer>("me", &[], None, None).await {
         Reply::Done { answer, .. } => {
             local.cache_me(&answer)?;

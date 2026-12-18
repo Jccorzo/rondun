@@ -194,6 +194,17 @@ pub async fn pass(
     server: Option<&Server>,
     options: &PassOptions,
 ) -> PassReport {
+    pass_with_list(store, folders, project, server, options, None).await
+}
+
+pub(crate) async fn pass_with_list(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    server: Option<&Server>,
+    options: &PassOptions,
+    list: Option<&Projects>,
+) -> PassReport {
     let mut report = PassReport::default();
     let mut p = Pass {
         store,
@@ -204,7 +215,7 @@ pub async fn pass(
         blobs: Blobs::new(folders),
         seq: None,
         at: None,
-        team_projects: Vec::new(),
+        team_projects: std::borrow::Cow::Borrowed(list.map_or(&[], |l| l.projects.as_slice())),
         project: project.to_owned(),
     };
     let result = p.run(project).await;
@@ -245,7 +256,7 @@ struct Pass<'a> {
     /// The file the pass is working on, for the log when it fails.
     at: Option<String>,
     /// The team's projects, as `GET …/projects` listed them in this pass.
-    team_projects: Vec<api::project::ProjectView>,
+    team_projects: std::borrow::Cow<'a, [api::project::ProjectView]>,
     /// The project's id: joining may change it to the team's.
     project: String,
 }
@@ -574,31 +585,27 @@ impl Pass<'_> {
         if self.options.sandbox {
             return self.learn_bucket(p, server, &team).await;
         }
-        let reply: Reply<One<Projects>> = server
-            .route::<(), _>("projects", &[&team], None, None)
-            .await;
-        match reply {
-            Reply::Done { answer, .. } => {
-                self.team_projects = answer.view.projects.clone();
-                if let Some(v) = answer.view.projects.iter().find(|v| v.id.as_str() == p.id) {
-                    self.seq = Some(v.seq);
-                    if self.store.set_project_bucket(&p.id, v.bucket.is_some())? {
-                        return Ok(self.store.project(&p.id)?);
-                    }
-                    Ok(p)
-                } else {
-                    Ok(self
-                        .store
-                        .project_home(&p.id, ProjectHomeMove::Leave, None)?)
-                }
+        // A join can create a project after discovery. Confirm an absence before leaving.
+        if !self.team_projects.iter().any(|v| v.id.as_str() == p.id) {
+            let reply: Reply<One<Projects>> = server
+                .route::<(), _>("projects", &[&team], None, None)
+                .await;
+            match reply {
+                Reply::Done { answer, .. } => self.team_projects = answer.view.projects.into(),
+                Reply::NotMember(_) => self.team_projects = Default::default(),
+                _ => return Ok(p),
             }
-            Reply::NotMember(_) => {
-                Ok(self
-                    .store
-                    .project_home(&p.id, ProjectHomeMove::Leave, None)?)
-            }
-            _ => Ok(p),
         }
+        let Some(v) = self.team_projects.iter().find(|v| v.id.as_str() == p.id) else {
+            return Ok(self
+                .store
+                .project_home(&p.id, ProjectHomeMove::Leave, None)?);
+        };
+        self.seq = Some(v.seq);
+        if self.store.set_project_bucket(&p.id, v.bucket.is_some())? {
+            return Ok(self.store.project(&p.id)?);
+        }
+        Ok(p)
     }
 
     /// A sandbox's key can't list the team's projects: whether the project's server keeps big

@@ -1766,3 +1766,53 @@ async fn old_versions_and_deleted_files_deleted_for_good_are_forgotten_here_too(
     assert_eq!((r.sent, r.stopped.clone()), (0, None), "{r:?}");
     assert!(m.read("gone.md").is_none());
 }
+
+#[tokio::test]
+async fn a_web_project_appears_on_an_empty_machine_and_not_again_after_removal() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("ana");
+    let team = fake.add_team(&ana);
+    let token = fake.add_machine(&ana, &MachineId::new(new_id()), "anas-mac");
+    let server = Server::new(
+        http_client(&NetConfig::default()).unwrap(),
+        &fake.url,
+        Some(token),
+    );
+    let home = Temp::new();
+    let folders = folders(&home.0);
+    let mut store = open_store(&folders);
+    let local = std::sync::Arc::new(local_core::stored::StoreLocal::new(
+        open_store(&folders),
+        local_core::daemon::system_now,
+    ));
+    let core = local_core::run::Core::new(
+        local,
+        Box::new(move || Some(server.clone())),
+        local_core::daemon::system_now,
+    );
+    let _ = core.files.set(local_core::run::FilesCtx::new(
+        open_store(&folders),
+        folders.clone(),
+    ));
+    let mut changed = core.files_changed.subscribe();
+    core.files_round().await;
+    let id = fake.add_project(&team, "shop");
+    core.files_round().await;
+    assert_eq!(changed.try_recv().unwrap(), id);
+    let p = store.project(id.as_str()).unwrap();
+    assert_eq!(p.team_id.as_deref(), Some(team.as_str()));
+    assert!(folder_of(&folders, &p).join(".rondun-project").is_file());
+    core.files_round().await;
+    assert!(changed.try_recv().is_err());
+    let before = fake.count("projects");
+    fake.save_project_file(&ana, &id, "notes.md", b"from web", 0);
+    core.files_round().await;
+    assert_eq!(fake.count("projects"), before + 1);
+    assert_eq!(
+        std::fs::read(folder_of(&folders, &p).join("notes.md")).unwrap(),
+        b"from web"
+    );
+    store.delete_project(id.as_str()).unwrap();
+    core.files_round().await;
+    assert!(store.projects().unwrap().is_empty());
+}

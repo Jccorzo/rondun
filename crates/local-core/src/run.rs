@@ -285,6 +285,64 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         }
     }
 
+    /// A team can have projects even when this computer has no repositories or projects.
+    async fn discover_projects(
+        &self,
+        ctx: &FilesCtx,
+        store: &mut store::Store,
+        server: &Server,
+    ) -> std::collections::HashMap<String, api::project::Projects> {
+        use crate::net::Reply;
+        use api::requests::One;
+        let mut lists = std::collections::HashMap::new();
+        let now = (self.now)();
+        let cached = store.cached_teams(now).unwrap_or_default();
+        let teams: Vec<String> =
+            if cached.is_empty() || cached.iter().any(|t| now - t.updated_at >= Millis::MINUTE) {
+                match crate::homes::me(self.local.as_ref(), server).await {
+                    Ok(Some(me)) => me
+                        .teams
+                        .into_iter()
+                        .map(|t| t.id.as_str().to_owned())
+                        .collect(),
+                    Err(Stop::SignedOut) => {
+                        self.told_signed_out();
+                        return lists;
+                    }
+                    _ => return lists,
+                }
+            } else {
+                cached.into_iter().map(|t| t.id).collect()
+            };
+        for team in teams {
+            let reply: Reply<One<api::project::Projects>> = server
+                .route::<(), _>("projects", &[&team], None, None)
+                .await;
+            let Reply::Done { answer, .. } = reply else {
+                continue;
+            };
+            for view in &answer.view.projects {
+                if view.team.as_str() != team
+                    || view.state.known() != Some(rules::project::ProjectState::Active)
+                {
+                    continue;
+                }
+                match store.discover_project(view) {
+                    Ok(true) => {
+                        let _ = self.files_changed.send(view.id.clone());
+                    }
+                    Ok(false) => {}
+                    Err(e) => (ctx.log)(&format!(
+                        "rondun core: could not add project {}: {e}",
+                        view.id.as_str()
+                    )),
+                }
+            }
+            lists.insert(team, answer.view);
+        }
+        lists
+    }
+
     /// One pass over each followed project's files, signed in or not: a project of this
     /// machine is scanned all the same. Each project whose files moved is said on the socket.
     pub async fn files_round(&self) {
@@ -293,6 +351,10 @@ impl<L: Local + LocalApi + 'static> Core<L> {
         };
         let server = self.server();
         let mut store = ctx.store.lock().await;
+        let lists = match &server {
+            Some(server) => self.discover_projects(ctx, &mut store, server).await,
+            None => Default::default(),
+        };
         let Ok(projects) = store.projects() else {
             return;
         };
@@ -310,8 +372,16 @@ impl<L: Local + LocalApi + 'static> Core<L> {
                 // The team's cloud ended: its files are read, not sent, until it is on again.
                 options.push = false;
             }
-            let r = crate::files::pass(&mut store, &ctx.folders, &p.id, server.as_ref(), &options)
-                .await;
+            let list = p.team_id.as_ref().and_then(|id| lists.get(id));
+            let r = crate::files::sync::pass_with_list(
+                &mut store,
+                &ctx.folders,
+                &p.id,
+                server.as_ref(),
+                &options,
+                list,
+            )
+            .await;
             if let (Some(team), Some(why)) = (&team, &r.stopped)
                 && why.code == rules::Code::CloudEnded
             {
