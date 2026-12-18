@@ -2827,6 +2827,7 @@ fn team_popover(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action
 }
 
 fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let pal = &brand::chrome_palette(pal);
     let nav_items = [
         (
             "Sessions",
@@ -2869,7 +2870,7 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
         .w_full()
         .min_w_0()
         .h_full()
-        .bg(c(pal.surface))
+        .bg(brand::chrome(pal))
         // Workspace / team switcher
         .child(
             h_flex()
@@ -2889,8 +2890,8 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                 .items_center()
                 .rounded(brand::RADIUS_ROW)
                 .cursor_pointer()
-                .when(props.team_menu_open, |el| el.bg(c(pal.surface_2)))
-                .hover(|s| s.bg(c(pal.surface_2)))
+                .when(props.team_menu_open, |el| el.bg(brand::nav_selection(pal)))
+                .hover(|s| s.bg(brand::nav_selection(pal)))
                 .on_click(move |_, window, cx| team_cb.emit(Action::ToggleTeamMenu, window, cx))
                 .child(
                     div()
@@ -2948,14 +2949,14 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                         .items_center()
                         .rounded(brand::RADIUS_ROW)
                         .cursor_pointer()
-                        .when(selected, |el| el.bg(c(pal.surface_2)))
+                        .when(selected, |el| el.bg(brand::nav_selection(pal)))
                         .text_color(if selected { c(pal.ink) } else { c(pal.ink_2) })
                         .font_weight(if selected {
                             FontWeight::MEDIUM
                         } else {
                             FontWeight::NORMAL
                         })
-                        .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                        .hover(|s| s.bg(brand::nav_selection(pal)).text_color(c(pal.ink)))
                         .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
                         .child(if selected {
                             UiIcon::new(icon, 15.)
@@ -3142,8 +3143,8 @@ fn agents_now(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>)
                                             .items_center()
                                             .rounded(brand::RADIUS_ROW)
                                             .cursor_pointer()
-                                            .when(p.on, |el| el.bg(c(pal.surface_2)))
-                                            .hover(|s| s.bg(c(pal.surface_2)))
+                                            .when(p.on, |el| el.bg(brand::nav_selection(pal)))
+                                            .hover(|s| s.bg(brand::nav_selection(pal)))
                                             .on_click(move |_, window, cx| {
                                                 cb.emit(toggle.clone(), window, cx)
                                             })
@@ -3188,7 +3189,7 @@ fn agents_now(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>)
                                         .items_start()
                                         .rounded(brand::RADIUS_ROW)
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(c(pal.surface_2)))
+                                        .hover(|s| s.bg(brand::nav_selection(pal)))
                                         .on_click(move |_, window, cx| {
                                             cb.emit(Action::OpenWork(id.clone()), window, cx)
                                         })
@@ -3242,6 +3243,7 @@ fn agents_now(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>)
 }
 
 fn status_bar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let pal = &brand::chrome_palette(pal);
     let core_dot = c(if props.core_running { pal.ok } else { pal.warn });
     let files_sig = pal.signal(props.files_tone);
     let files_cb = on_action.clone();
@@ -3255,7 +3257,7 @@ fn status_bar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>)
         .px_3()
         .gap_2()
         .items_center()
-        .bg(c(pal.surface))
+        .bg(brand::chrome(pal))
         .border_t_1()
         .border_color(c(pal.line))
         .text_size(px(11.))
@@ -3343,6 +3345,7 @@ pub fn render_shell(
 ) -> AnyElement {
     let screen = slots.try_take("screen").unwrap_or_else(parts::nothing);
     let main_pane = v_flex()
+        .bg(c(pal.ground))
         .flex_1()
         .min_w_0()
         .h_full()
@@ -3406,7 +3409,6 @@ pub fn render_shell(
     v_flex()
         .relative()
         .size_full()
-        .bg(c(pal.ground))
         .text_color(c(pal.ink))
         .font_family(brand::SANS)
         .text_size(brand::TEXT_13)

@@ -587,11 +587,27 @@ fn show_window(cx: &mut App) {
             size(px(brand::WINDOW_W), px(brand::WINDOW_H)),
             cx,
         ))),
+        window_background: if brand::GLASS {
+            gpui_kit::WindowBackgroundAppearance::Blurred
+        } else {
+            gpui_kit::WindowBackgroundAppearance::Opaque
+        },
         app_id: Some(desktop_model::PRODUCT.into()),
         ..Default::default()
     };
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         brand::follow_system(window, cx);
+        if brand::GLASS {
+            // The kit installs its root after this closure. Clear only its fill so
+            // controls can still use the opaque theme background.
+            window.defer(cx, |window, cx| {
+                use gpui_kit::Styled as _;
+                gpui_kit::base::Root::update(window, cx, |root, _, cx| {
+                    root.style().background = Some(gpui_kit::transparent_black().into());
+                    cx.notify();
+                });
+            });
+        }
         // Defer actions out of GPUI event / subscription callbacks so `refresh(cx)` never
         // re-entrantly borrows `Root` and native panels never block mid-dispatch.
         let on_action = UiCallback::new(|action, _window, cx| {
