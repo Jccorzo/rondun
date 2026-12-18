@@ -23,7 +23,7 @@
       "name": "Bob"
     },
     "checkpoint_keep_ms": 2592000000,
-    "checkpoints": "code",
+    "checkpoints": "requests",
     "idle_lease_ms": 7200000,
     "lease_ms": 900000,
     "overlap": "warn",

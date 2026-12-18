@@ -24,12 +24,45 @@ impl CheckpointState {
 }
 
 closed_list! {
-    /// What one checkpoint holds.
+    /// What one checkpoint holds. `requests` and `conversation` each have a conversation part
+    /// (files [`is_conversation_file`] names): `requests` only [`REQUESTS_FILE`], what the person
+    /// typed; `conversation` the whole redacted conversation too.
     pub enum CheckpointMode("checkpoint_mode") {
         Code = "code", "Code",
+        Requests = "requests", "Code and requests",
         Conversation = "conversation", "Code and conversation",
     }
 }
+
+impl CheckpointMode {
+    /// How much it holds, for comparing two modes: code, then requests, then the conversation.
+    pub fn holds(self) -> u8 {
+        match self {
+            CheckpointMode::Code => 1,
+            CheckpointMode::Requests => 2,
+            CheckpointMode::Conversation => 3,
+        }
+    }
+
+    /// Whether it has a conversation part, which only its person and whoever continues the work
+    /// read, and which goes before its code ([`kept`], [`conversation_access`]).
+    pub fn has_conversation(self) -> bool {
+        self != CheckpointMode::Code
+    }
+
+    /// Whether a checkpoint in this mode may hold the file `name`.
+    pub fn may_hold(self, name: &str) -> bool {
+        match self {
+            CheckpointMode::Code => !is_conversation_file(name),
+            CheckpointMode::Requests => !is_conversation_file(name) || name == REQUESTS_FILE,
+            CheckpointMode::Conversation => true,
+        }
+    }
+}
+
+/// The file of a `requests` checkpoint that holds what the person typed, word for word and
+/// redacted. A conversation file ([`is_conversation_file`]): read, kept and deleted as one.
+pub const REQUESTS_FILE: &str = "conversation-requests.json";
 
 /// The largest facts document, in bytes (`octet_length(facts::text) <= 65536`).
 pub const FACTS_MAX_BYTES: usize = 65_536;
@@ -52,14 +85,15 @@ pub const KEEP_AFTER_DONE: Millis = Millis::days(14);
 /// Never kept longer than this after it began: the facts' limit. Facts go with their checkpoint.
 pub const KEEP_AT_MOST: Millis = Millis::days(90);
 /// Code checkpoints kept per session: an older one is gone once the third newer one is stored.
-/// A checkpoint with its conversation is kept while it lasts: its parts build the conversation.
+/// So are `requests` ones: each holds every request of its session so far. A checkpoint with its
+/// conversation is kept while it lasts: its parts build the conversation.
 pub const CODE_KEPT_PER_SESSION: usize = 3;
 /// A member who leaves: their conversations are kept this long, then deleted. Code stays until
 /// its normal date. Joining again within it keeps them.
 pub const CONVERSATION_AFTER_LEAVING: Millis = Millis::days(7);
 
-/// The file of a checkpoint that holds the conversation: its name starts with `conversation`.
-/// A `code` checkpoint has none; every other file is code or facts.
+/// The file of a checkpoint that holds the conversation or a part of it: its name starts with
+/// `conversation`. A `code` checkpoint has none; every other file is code or facts.
 pub fn is_conversation_file(name: &str) -> bool {
     name.starts_with("conversation")
 }
@@ -93,7 +127,7 @@ pub struct KeepFacts {
 pub struct Kept {
     /// Past this the checkpoint is gone ([`readable`]).
     pub until: Millis,
-    /// Past this its conversation is gone, while its code may stay. `None` for a `code` one.
+    /// Past this its conversation part is gone, while its code may stay. `None` for a `code` one.
     pub conversation_until: Option<Millis>,
 }
 
@@ -115,7 +149,7 @@ pub fn kept(f: &KeepFacts) -> Kept {
     if let Some(done) = f.item_done_at {
         until = until.min(done + KEEP_AFTER_DONE.min(keep));
     }
-    if f.mode == CheckpointMode::Code
+    if f.mode != CheckpointMode::Conversation
         && let Some(t) = f.third_newer_stored_at
     {
         until = until.min(t);
@@ -123,7 +157,7 @@ pub fn kept(f: &KeepFacts) -> Kept {
     if let Some(t) = f.code_cut_at {
         until = until.min(t);
     }
-    let conversation_until = (f.mode == CheckpointMode::Conversation).then(|| {
+    let conversation_until = f.mode.has_conversation().then(|| {
         let mut c = until;
         if let Some(t) = f.conversation_cut_at {
             c = c.min(t);
@@ -139,8 +173,8 @@ pub fn kept(f: &KeepFacts) -> Kept {
     }
 }
 
-/// Dropping a checkpoint's conversation while its code stays: `stored` with `conversation`
-/// becomes `stored` with `code`, and the conversation's files go at the next sweep. Repeated, it
+/// Dropping a checkpoint's conversation while its code stays: `stored` with `conversation` or
+/// `requests` becomes `stored` with `code`, and the conversation's files go at the next sweep. Repeated, it
 /// answers the same. Only a stored checkpoint has a conversation to drop.
 pub fn drop_conversation(
     state: CheckpointState,
@@ -178,11 +212,9 @@ pub fn conversation_access(
     match mode {
         CheckpointMode::Code if dropped => ConversationAccess::Deleted,
         CheckpointMode::Code => ConversationAccess::NotSaved,
-        CheckpointMode::Conversation if !kept.conversation_readable(now) => {
-            ConversationAccess::Deleted
-        }
-        CheckpointMode::Conversation if is_saver || continues => ConversationAccess::Included,
-        CheckpointMode::Conversation => ConversationAccess::NotYours,
+        _ if !kept.conversation_readable(now) => ConversationAccess::Deleted,
+        _ if is_saver || continues => ConversationAccess::Included,
+        _ => ConversationAccess::NotYours,
     }
 }
 
@@ -645,6 +677,27 @@ mod tests {
         assert_eq!(kept(&left).conversation_until, Some(Millis::days(117)));
         assert!(kept(&left).conversation_readable(Millis::days(116)));
         assert!(!kept(&left).conversation_readable(Millis::days(117)));
+        // Requests go the same way as a conversation, and like code after three newer ones.
+        for (a, b) in [(f, cut), (f, left)] {
+            let r = |k: KeepFacts| {
+                kept(&KeepFacts {
+                    mode: CheckpointMode::Requests,
+                    ..k
+                })
+            };
+            assert_eq!(r(a), kept(&a));
+            assert_eq!(r(b), kept(&b));
+        }
+        let superseded = KeepFacts {
+            mode: CheckpointMode::Requests,
+            third_newer_stored_at: Some(Millis::days(100) + Millis::HOUR),
+            ..f
+        };
+        assert_eq!(kept(&superseded).until, Millis::days(100) + Millis::HOUR);
+        assert_eq!(
+            kept(&superseded).conversation_until,
+            Some(Millis::days(100) + Millis::HOUR)
+        );
     }
 
     #[test]
@@ -683,6 +736,27 @@ mod tests {
             conversation_access(c, &code, true, true, false, now),
             A::Deleted
         );
+        let asked = kept(&KeepFacts {
+            mode: CheckpointMode::Requests,
+            ..facts()
+        });
+        let r = CheckpointMode::Requests;
+        assert_eq!(
+            conversation_access(r, &asked, false, true, false, now),
+            A::Included
+        );
+        assert_eq!(
+            conversation_access(r, &asked, false, false, true, now),
+            A::Included
+        );
+        assert_eq!(
+            conversation_access(r, &asked, false, false, false, now),
+            A::NotYours
+        );
+        assert_eq!(
+            conversation_access(r, &asked, false, true, false, later),
+            A::Deleted
+        );
     }
 
     #[test]
@@ -695,9 +769,33 @@ mod tests {
             drop_conversation(S::Stored, CheckpointMode::Code),
             Ok(CheckpointMode::Code)
         );
+        assert_eq!(
+            drop_conversation(S::Stored, CheckpointMode::Requests),
+            Ok(CheckpointMode::Code)
+        );
         assert!(drop_conversation(S::Deleting, CheckpointMode::Conversation).is_err());
         assert!(is_conversation_file("conversation.jsonl"));
         assert!(!is_conversation_file("code.bundle"));
+    }
+
+    #[test]
+    fn each_mode_holds_only_its_own_files() {
+        use CheckpointMode as M;
+        assert!(is_conversation_file(REQUESTS_FILE));
+        for m in M::ALL.iter().copied() {
+            assert!(m.may_hold("code.bundle"));
+            assert!(m.may_hold("plan.md"));
+        }
+        assert!(!M::Code.may_hold(REQUESTS_FILE));
+        assert!(!M::Code.may_hold("conversation.json"));
+        assert!(M::Requests.may_hold(REQUESTS_FILE));
+        assert!(!M::Requests.may_hold("conversation.json"));
+        assert!(M::Conversation.may_hold(REQUESTS_FILE));
+        assert!(M::Conversation.may_hold("conversation.json"));
+        assert!(M::Code.holds() < M::Requests.holds());
+        assert!(M::Requests.holds() < M::Conversation.holds());
+        assert!(!M::Code.has_conversation());
+        assert!(M::Requests.has_conversation() && M::Conversation.has_conversation());
     }
 
     #[test]

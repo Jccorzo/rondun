@@ -772,12 +772,12 @@ fn browser_reader() -> Actor {
 }
 
 fn settings() -> SettingsView {
-    use rules::repository::{CheckpointSetting, Overlap, Settings};
+    use rules::repository::{Overlap, Settings};
     let defaults = Settings::default();
     SettingsView {
         repository: repository(),
         overlap: Overlap::Warn.into(),
-        checkpoints: CheckpointSetting::Code.into(),
+        checkpoints: defaults.checkpoints.into(),
         lease_ms: defaults.lease.0,
         idle_lease_ms: defaults.idle_lease.0,
         checkpoint_keep_ms: defaults.keep.0,
