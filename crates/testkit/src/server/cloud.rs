@@ -277,7 +277,7 @@ impl super::FakeServer {
                     name: name.to_owned(),
                     lease: rules::repository::LEASE_DEFAULT,
                     idle_lease: rules::repository::IDLE_LEASE_DEFAULT,
-                    checkpoints: rules::repository::CheckpointSetting::Code,
+                    checkpoints: rules::repository::Settings::default().checkpoints,
                     events: Vec::new(),
                 },
             )

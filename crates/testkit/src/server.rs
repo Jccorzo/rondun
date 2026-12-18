@@ -1552,7 +1552,7 @@ fn join(
                     name: req.name.clone(),
                     lease: rules::repository::LEASE_DEFAULT,
                     idle_lease: rules::repository::IDLE_LEASE_DEFAULT,
-                    checkpoints: rules::repository::CheckpointSetting::Code,
+                    checkpoints: rules::repository::Settings::default().checkpoints,
                     events: Vec::new(),
                 },
             );
@@ -2529,6 +2529,24 @@ fn checkpoint_begin(
             now,
         }
     };
+    // As the server: a mode the repository's setting doesn't allow, or a file the mode doesn't
+    // hold, is refused.
+    let mode = req.mode.0;
+    if w.repositories
+        .get(repo)
+        .is_some_and(|r| !r.checkpoints.allows(mode))
+    {
+        return refusal(rules::Refusal::with_message(
+            rules::Code::NotAllowed,
+            "This repository's setting doesn't save this checkpoint.",
+        ));
+    }
+    if let Some(f) = req.files.iter().find(|f| !mode.may_hold(&f.name)) {
+        return refusal(rules::Refusal::with_message(
+            rules::Code::BadInput,
+            format!("`{}` isn't held by a `{mode}` checkpoint.", f.name),
+        ));
+    }
     match rules::checkpoint::begin(begin_session, existing) {
         Err(r) => return refusal(r),
         Ok(rules::checkpoint::BeginOutcome::Same) => {}
