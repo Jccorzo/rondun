@@ -1676,7 +1676,7 @@ impl Pass<'_> {
                 let from = disk_path(folder, &local.path);
                 let to = disk_path(folder, &aside);
                 if from.symlink_metadata().is_ok() {
-                    std::fs::rename(&from, &to)?;
+                    platform::move_file(&from, &to)?;
                 }
                 self.store.move_aside(&local.id, &aside)?;
                 Ok(!matches!(

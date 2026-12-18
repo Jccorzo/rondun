@@ -251,17 +251,23 @@ impl TwoWay<'_> {
             return Ok((c, m));
         }
         let rename = |root: &Path, from: &str, to: &str| {
-            std::fs::rename(
-                platform::long_path(&root.join(from)),
-                platform::long_path(&root.join(to)),
-            )
+            platform::rename_letter_case(&root.join(from), &root.join(to))
+        };
+        // A busy file keeps its name until a later pass.
+        let busy = |r: std::io::Result<()>| match r {
+            Err(e) if platform::is_busy(&e) => Ok(false),
+            r => r.map(|()| true),
         };
         if agreed == Some(c) {
-            rename(self.canonical, c, m)?;
+            if !busy(rename(self.canonical, c, m))? {
+                return Ok((c, m));
+            }
             self.report.canonical_changed += 1;
             Ok((m, m))
         } else {
-            rename(self.mirror, m, c)?;
+            if !busy(rename(self.mirror, m, c))? {
+                return Ok((c, m));
+            }
             self.report.mirror_changed += 1;
             Ok((c, c))
         }
