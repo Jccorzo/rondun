@@ -733,6 +733,18 @@ fn plans() {
     assert!(first.can_continue);
     assert_eq!(first.session.as_deref(), Some(testkit::core::STOPPED));
     assert!(p.groups[1].rows.iter().all(|r| !r.can_continue));
+    // Continue and Start are never offered together, and a finished plan offers neither.
+    let rows = || p.groups.iter().flat_map(|g| &g.rows);
+    assert!(rows().all(|r| !(r.can_continue && r.start_with.is_some())));
+    assert!(first.start_with.is_none());
+    assert!(p.groups[3].rows.iter().all(|r| r.start_with.is_none()));
+    // The plan written by hand has no session: it offers Start, with the provider it would run.
+    let by_hand = rows()
+        .find(|r| r.title == "Q3 rollout")
+        .expect("Q3 rollout");
+    assert!(by_hand.start_with.is_some());
+    let start = by_hand.start_spoken.clone().expect("what Start says");
+    assert!(start.starts_with("Start Q3 rollout with "), "{start}");
     check(
         "plans",
         scene,
@@ -740,6 +752,7 @@ fn plans() {
             "Plans",
             "Needs you, Checkout fails when the cart is empty, Claude Code, 3 of 6 steps done, shop",
             "Not started, Q3 rollout, Written by hand, 0 of 6 steps done, shop",
+            &start,
         ],
     );
 }

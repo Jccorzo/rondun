@@ -1175,6 +1175,22 @@ PL8. **The private server pins an older contract.** The changes to `rules` and `
 (the list of plans, `check_path` refusing `.git`, and the others whose messages say `Shared:`)
 reach the server at its next `cargo xtask contract-bump`.
 
+PL9. **Start on a plan's row (2026-12-18).** A plan that no session works on shows Start on
+the Plans screen: no session on the boards, or one that ended or went quiet and can't be
+continued, and steps left. A stopped session shows Continue instead. Decided here:
+    - the row has one button, for the provider New plan would pick (the first connected of
+      Claude Code, Codex, Antigravity, Grok Build). The file's panel still has a button for
+      each provider. Open: should the row prefer the tool that wrote the plan?
+    - Start sends the same action as the file's panel, so it is the same start: a terminal in
+      the repository with the prompt, no claim, no brief and no launch row. The command is
+      built in the desktop model (`work::plan_start_command_for`), as a copy of the one in
+      `checkpoint::handover`. If Start should claim an item or pick the provider with limit
+      left, move it to the core beside Continue and the review.
+    - a plan with no list of steps gets the same prompt as one with steps ("work through each
+      unchecked step"), as from the file's panel. New plan's own start asks the provider to
+      write the steps first; the two could agree.
+    - `plans-*.png` in `docs/screens/` were not drawn again; they show the rows without Start.
+
 ## Bugs found by review and left open (2026-12-16)
 
 A review of the code found these. The ones marked "seen" were checked against the code; the

@@ -1,5 +1,5 @@
-//! Plans: every plan on this machine, from every tool, in one list, with its steps' progress
-//! and the session that works on it. Built from the core's `local_plans` and the boards'
+//! Plans: every plan on this machine, from every tool, in one list, with its steps' progress,
+//! the session that works on it, and Start for a plan no session works on. Built from the core's `local_plans` and the boards'
 //! sessions; nothing here is stored.
 
 use api::local::{LocalPlanView, PlanSummary};
@@ -95,6 +95,11 @@ pub struct PlanRowProps {
     /// The tool Continue would start, as a closed word.
     pub suggested_target: Option<String>,
     pub direct_continue: bool,
+    /// The tool Start would run, as a closed word. `None` when a session works on the plan,
+    /// when Continue is offered, or when every step is done.
+    pub start_with: Option<String>,
+    /// What a screen reader reads for Start: "Start Q3 rollout with Claude Code".
+    pub start_spoken: Option<String>,
     /// What a screen reader reads.
     pub spoken: String,
 }
@@ -204,6 +209,13 @@ impl AppModel {
         let session_style = on_board
             .filter(|r| r.group != Group::Ended && stage != PlanStage::Done)
             .map(|r| r.style.clone());
+        let can_continue =
+            stage != PlanStage::Done && session.as_ref().is_some_and(|s| s.can_continue);
+        // Start is for a plan nobody works on: no session on the boards, or one that ended or
+        // went quiet. A stopped session offers Continue instead, which keeps its work.
+        let idle = on_board.is_none_or(|r| matches!(r.group, Group::Quiet | Group::Ended));
+        let start_with = (stage != PlanStage::Done && !can_continue && idle)
+            .then(|| self.default_plan_provider());
         PlanRowProps {
             project_id: p.project.id.as_str().to_owned(),
             file: p.file.as_str().to_owned(),
@@ -230,10 +242,11 @@ impl AppModel {
             session: on_board.map(|r| r.session.0.clone()),
             provenance: session.as_ref().and_then(|s| s.provenance.clone()),
             when: when(p.changed_at.into(), now, self.offset),
-            can_continue: stage != PlanStage::Done
-                && session.as_ref().is_some_and(|s| s.can_continue),
+            can_continue,
             suggested_target: session.as_ref().and_then(|s| s.suggested_target.clone()),
             direct_continue: session.as_ref().is_some_and(|s| s.direct_continue),
+            start_with: start_with.map(|a| a.as_str().to_owned()),
+            start_spoken: start_with.map(|a| format!("Start {} with {}", p.title, a.label())),
             spoken,
         }
     }
