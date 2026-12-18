@@ -152,11 +152,20 @@ fn a_pill_shows_one_group_and_keeps_the_counts() {
     m.update(Msg::SetSessionsFilter(Filter::Quiet));
     let now = m.now_props(T0);
     assert!(now.groups.is_empty());
-    assert_eq!(
-        now.empty.expect("says the group is empty").title,
-        "Nothing in Quiet"
-    );
+    let empty = now.empty.expect("says the group is empty");
+    assert_eq!(empty.title, "No quiet sessions");
+    assert_eq!(empty.action, crate::props::LiveEmptyAction::All);
     assert!(now.selected.is_none());
+}
+
+#[test]
+fn an_empty_person_filter_offers_to_show_everyone() {
+    let mut m = team(&[S("working", "w", "Ben", None)]);
+    m.update(Msg::FilterPerson(Some(Whose::Mine)));
+    let empty = m.now_props(T0).empty.expect("no sessions of my own");
+    assert_eq!(empty.action, crate::props::LiveEmptyAction::Everyone);
+    m.update(Msg::FilterPerson(None));
+    assert!(m.now_props(T0).empty.is_none());
 }
 
 #[test]

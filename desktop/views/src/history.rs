@@ -24,25 +24,18 @@ pub fn render_history(
     v_flex()
         .id("history")
         .size_full()
-        .child(
-            h_flex()
-                .px_5()
-                .py_3()
-                .gap_3()
-                .items_center()
-                .border_b_1()
-                .border_color(c(pal.line))
-                .child(parts::title("Sessions", pal))
-                .child(now::sessions_tabs(
-                    false,
-                    props.live_count,
-                    props.history_count,
-                    pal,
-                    &on_action,
-                ))
-                .child(div().flex_1())
-                .child(parts::quiet(props.sentence.clone(), pal)),
-        )
+        .child(now::sessions_header(
+            false,
+            (props.live_count, props.history_count),
+            if props.empty.is_some() {
+                ""
+            } else {
+                &props.sentence
+            },
+            false,
+            pal,
+            &on_action,
+        ))
         .child(
             div()
                 .id("history-scroll")
@@ -52,9 +45,27 @@ pub fn render_history(
                 .child(
                     v_flex()
                         .w_full()
-                        .child(saved(&props.saved, pal))
+                        .when(
+                            props.empty.is_some() && props.saved.weeks.is_empty(),
+                            |el| el.h_full(),
+                        )
+                        .when(
+                            props.empty.is_none() || !props.saved.weeks.is_empty(),
+                            |el| el.child(saved(&props.saved, pal)),
+                        )
                         .when_some(props.empty.as_ref(), |el, e| {
-                            el.child(parts::empty(e, Action::ShowNow, pal, &on_action))
+                            el.child(now::session_empty(
+                                "history",
+                                &e.title,
+                                &e.text,
+                                parts::plain(
+                                    "empty-button",
+                                    "View live sessions",
+                                    Action::ShowNow,
+                                    &on_action,
+                                ),
+                                pal,
+                            ))
                         })
                         .children(props.rows.iter().map(|r| now::row(r, pal, &on_action))),
                 ),

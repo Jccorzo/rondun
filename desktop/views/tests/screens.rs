@@ -37,8 +37,11 @@ fn context() -> HeadlessAppContext {
 
 /// Opens a window that shows the scene.
 pub fn open(cx: &mut HeadlessAppContext, scene: &Scene) -> AnyWindowHandle {
+    open_at(cx, scene, scene.size())
+}
+
+fn open_at(cx: &mut HeadlessAppContext, scene: &Scene, (w, h): (f32, f32)) -> AnyWindowHandle {
     let (shell, screen) = scene.props();
-    let (w, h) = scene.size();
     let window = cx
         .open_window(size(px(w), px(h)), move |window, cx| {
             let view = cx.new(|_| Root::new(shell, screen, UiCallback::<Action>::noop()));
@@ -661,7 +664,23 @@ fn now_offline() {
 }
 
 fn now_empty() {
-    check("now-empty", scenes::now_empty(), &[]);
+    check("now-empty", scenes::now_empty(), &["No live sessions"]);
+}
+
+fn history_empty() {
+    check(
+        "history-empty",
+        scenes::history_empty(),
+        &["No session history yet"],
+    );
+}
+
+fn now_filter_empty() {
+    check(
+        "now-filter-empty",
+        scenes::now_filter_empty(),
+        &["No replies needed"],
+    );
 }
 
 fn work_stopped() {
@@ -1317,6 +1336,97 @@ fn team_popover() {
     check("team-popover", scenes::team_popover(), &[]);
 }
 
+/// At 800 points the inspector and the file list share just over 570 points.
+fn narrow_tabs() {
+    for (name, scene, labels) in [
+        ("plans-narrow", scenes::plans(), &["By project"][..]),
+        (
+            "settings-narrow",
+            scenes::settings_fetch(),
+            &["Cloud Keys", "Dark"][..],
+        ),
+        (
+            "inspector-narrow",
+            scenes::files_history(),
+            &["Deleted", "Content", "Preview", "Raw"][..],
+        ),
+    ] {
+        let mut cx = context();
+        let window = open_at(&mut cx, &scene, (800., 660.));
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            shoot(&mut cx, window, name, mode);
+            cx.update_window(window, |_, window, _| {
+                for &label in labels {
+                    let bounds = window
+                        .try_find_by_label(label)
+                        .unwrap_or_else(|| panic!("missing {label} in {name}"))
+                        .bounds();
+                    assert!(
+                        bounds.left() >= px(0.)
+                            && bounds.right() <= px(800.)
+                            && bounds.bottom() <= px(660.),
+                        "{name}: {label} outside window {bounds:?}"
+                    );
+                    if label == "Deleted" {
+                        let pane = window
+                            .try_find("file-inspector")
+                            .expect("inspector")
+                            .bounds();
+                        assert!(
+                            bounds.right() <= pane.left(),
+                            "Deleted overlaps the inspector"
+                        );
+                    }
+                }
+            })
+            .unwrap();
+        }
+    }
+}
+
+fn project_and_settings_tabs() {
+    use desktop_model::app::{Msg, SettingsTab};
+    use desktop_model::files::{ContentFormat, FilesViewMode, ProjectTab};
+
+    let mut project = scenes::files_waiting();
+    project.send(Msg::SetProjectTab(ProjectTab::Sessions));
+    check("project-sessions", project, &[]);
+    for (name, mode) in [
+        ("files-attention", FilesViewMode::Attention),
+        ("files-recent", FilesViewMode::Recent),
+    ] {
+        let mut scene = scenes::files_waiting();
+        scene.send(Msg::SetFilesViewMode(mode));
+        check(name, scene, &[]);
+    }
+    let mut raw = scenes::files_fullscreen();
+    raw.send(Msg::SetContentFormat(ContentFormat::Raw));
+    check("files-raw", raw, &["Exit full screen"]);
+    for (name, tab) in [
+        ("settings-account", SettingsTab::Account),
+        ("settings-policies", SettingsTab::Policies),
+        ("settings-keys", SettingsTab::CloudKeys),
+    ] {
+        let mut scene = scenes::settings_repositories();
+        scene.send(Msg::SetSettingsTab {
+            tab,
+            now: scene.now,
+        });
+        assert_eq!(settings(&scene).tab, tab);
+        check(
+            name,
+            scene,
+            &[
+                "General",
+                "Account & Teams",
+                "Repositories",
+                "Policies",
+                "Cloud Keys",
+            ],
+        );
+    }
+}
+
 fn files_repos_tab() {
     check(
         "files-repos-tab",
@@ -1831,6 +1941,8 @@ const TESTS: &[(&str, fn())] = &[
     ("now_limit_reset", now_limit_reset),
     ("now_offline", now_offline),
     ("now_empty", now_empty),
+    ("history_empty", history_empty),
+    ("now_filter_empty", now_filter_empty),
     ("work_stopped", work_stopped),
     ("work_stop_hero", work_stop_hero),
     ("work_launching", work_launching),
@@ -1883,6 +1995,8 @@ const TESTS: &[(&str, fn())] = &[
     ("welcome_try_it", welcome_try_it),
     ("team_popover", team_popover),
     ("files_repos_tab", files_repos_tab),
+    ("narrow_tabs", narrow_tabs),
+    ("project_and_settings_tabs", project_and_settings_tabs),
     ("plans_empty", plans_empty),
     ("plan_model_names", plan_model_names),
     ("new_plan_modal", new_plan_modal),

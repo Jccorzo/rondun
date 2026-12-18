@@ -4,8 +4,7 @@
 use desktop_model::plans::{PlanRowProps, PlansOrder, PlansProps};
 use desktop_model::props::Action;
 use desktop_model::style::Tone;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
@@ -265,12 +264,13 @@ pub fn render_plans(
 ) -> AnyElement {
     let order = |label: &'static str, o: PlansOrder| {
         let cb = on_action.clone();
-        Button::new(SharedString::from(format!("plans-order-{label}")))
-            .ghost()
-            .xsmall()
-            .label(label)
-            .selected(props.order == o)
-            .on_click(move |_, window, cx| cb.emit(Action::SetPlansOrder(o), window, cx))
+        parts::segment(
+            SharedString::from(format!("plans-order-{label}")),
+            label,
+            props.order == o,
+            pal,
+        )
+        .on_click(move |_, window, cx| cb.emit(Action::SetPlansOrder(o), window, cx))
     };
     let dim = props.look.stale_since.is_some();
     let empty_action = if props.has_projects {
@@ -381,28 +381,29 @@ pub fn render_plans(
                 .items_center()
                 .border_b_1()
                 .border_color(c(pal.line))
+                .flex_wrap()
                 .child(parts::title("Plans", pal))
                 .when(!props.groups.is_empty(), |el| {
-                    el.child(parts::quiet(props.sentence.clone(), pal))
-                        .child(div().flex_1())
-                        .when(props.has_projects && !props.read_only, |el| {
-                            el.child(parts::plain(
-                                "plans-new-plan",
-                                "+ New plan",
-                                Action::OpenNewPlan(None, None),
-                                &on_action,
-                            ))
-                        })
-                        .child(
-                            h_flex()
-                                .p(px(3.))
-                                .gap(px(2.))
-                                .rounded(brand::RADIUS_ROW)
-                                .bg(c(pal.surface))
-                                .child(order("By status", PlansOrder::ByStatus))
-                                .child(order("By provider", PlansOrder::ByProvider))
-                                .child(order("By project", PlansOrder::ByProject)),
-                        )
+                    el.child(
+                        parts::quiet(props.sentence.clone(), pal)
+                            .min_w_0()
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .when(props.has_projects && !props.read_only, |el| {
+                        el.child(parts::plain(
+                            "plans-new-plan",
+                            "+ New plan",
+                            Action::OpenNewPlan(None, None),
+                            &on_action,
+                        ))
+                    })
+                    .child(
+                        parts::segments(pal)
+                            .child(order("By status", PlansOrder::ByStatus))
+                            .child(order("By provider", PlansOrder::ByProvider))
+                            .child(order("By project", PlansOrder::ByProject)),
+                    )
                 }),
         )
         .children(parts::look_line(&props.look, pal).map(|l| div().px_5().pt_2().child(l)))

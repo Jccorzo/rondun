@@ -1,4 +1,4 @@
-//! Settings: dedicated 2-column settings view with 5 clear tabs:
+//! Settings sections:
 //! - General (appearance, start at login, notifications, core & updates)
 //! - Account & Teams (GitHub sign-in, personal workspace, team list, native + Create team)
 //! - Repositories (tracked Git repos & folders, project links, team sync, track from disk)
@@ -9,8 +9,8 @@ use desktop_model::app::{SettingsTab, ThemeChoice};
 use desktop_model::moves::{NEW_REPOSITORIES_HEADING, NewRepositoriesProps};
 use desktop_model::props::{Action, SettingsProps};
 use desktop_model::style::Tone;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
@@ -87,12 +87,13 @@ fn section_card(title: &str, pal: &Palette, body: AnyElement) -> AnyElement {
 fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let theme_btn = |label: &'static str, choice: ThemeChoice| {
         let cb = on_action.clone();
-        Button::new(SharedString::from(format!("theme-{label}")))
-            .ghost()
-            .xsmall()
-            .label(label)
-            .selected(props.theme == choice)
-            .on_click(move |_, window, cx| cb.emit(Action::SetTheme(choice), window, cx))
+        parts::segment(
+            SharedString::from(format!("theme-{label}")),
+            label,
+            props.theme == choice,
+            pal,
+        )
+        .on_click(move |_, window, cx| cb.emit(Action::SetTheme(choice), window, cx))
     };
 
     let handover_choices: [(&'static str, &'static str, Option<&'static str>); 5] = [
@@ -122,11 +123,7 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                         )),
                 )
                 .child(
-                    h_flex()
-                        .p(px(3.))
-                        .gap(px(2.))
-                        .rounded(brand::RADIUS_ROW)
-                        .bg(c(pal.surface_2))
+                    parts::segments(pal)
                         .child(theme_btn("System", ThemeChoice::System))
                         .child(theme_btn("Light", ThemeChoice::Light))
                         .child(theme_btn("Dark", ThemeChoice::Dark)),
@@ -148,56 +145,14 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                         )),
                 )
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .children(handover_choices.into_iter().map(|(word, label, icon)| {
-                            let selected = props.continue_with == word;
-                            let disabled = props.continue_with_busy || !props.may_write;
-                            let cb = on_action.clone();
-                            let choice = word.to_owned();
-                            h_flex()
-                                .id(SharedString::from(format!("continue-with-{word}")))
-                                .test_support()
-                                .role(Role::RadioButton)
-                                .aria_label(label)
-                                .h(px(30.))
-                                .px(px(10.))
-                                .gap(px(6.))
-                                .items_center()
-                                .rounded(brand::RADIUS_CONTROL)
-                                .border_1()
-                                .border_color(c(if selected { pal.ink } else { pal.line }))
-                                .bg(c(if selected { pal.surface_2 } else { pal.ground }))
-                                .text_size(brand::TEXT_12)
-                                .font_weight(if selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(c(if disabled {
-                                    pal.ink_3
-                                } else if selected {
-                                    pal.ink
-                                } else {
-                                    pal.ink_2
-                                }))
-                                .when(!disabled, |el| {
-                                    el.cursor_pointer()
-                                        .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
-                                        .on_click(move |_, window, cx| {
-                                            cb.emit(
-                                                Action::SetContinueWith(choice.clone()),
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                })
-                                .when_some(icon, |el, w| {
-                                    el.child(ProviderIcon::muted(w, 13., disabled))
-                                })
-                                .child(label)
-                        })),
+                    h_flex().child(parts::segments(pal).children(handover_choices.into_iter().map(|(word,label,icon)| {
+                        let disabled = props.continue_with_busy || !props.may_write;
+                        let cb = on_action.clone();
+                        parts::segment(SharedString::from(format!("continue-with-{word}")),label,props.continue_with == word,pal)
+                            .role(Role::RadioButton).accessibility_label(label).disabled(disabled)
+                            .when_some(icon, |el,w|el.child(ProviderIcon::muted(w,13.,disabled)))
+                            .on_click(move |_,window,cx|cb.emit(Action::SetContinueWith(word.to_owned()),window,cx))
+                    }))),
                 )
                 .when_some(props.continue_with_error.clone(), |el, err| {
                     el.child(parts::banner("continue-with-error", &err, Tone::Stop, pal))
@@ -933,65 +888,38 @@ pub fn render_settings(
             h_flex()
                 .px_5()
                 .py_3()
-                .gap_2()
+                .gap_3()
                 .items_center()
+                .flex_wrap()
                 .border_b_1()
                 .border_color(c(pal.line))
-                .child(UiIcon::new("settings", 16.))
-                .child(parts::title("Settings", pal)),
+                .child(parts::title("Settings", pal))
+                .child(div().flex_1())
+                .child(
+                    parts::segments(pal).children(tabs.into_iter().map(|(tab, label)| {
+                        let cb = on_action.clone();
+                        parts::segment(
+                            SharedString::from(format!("settings-tab-{label}")),
+                            label,
+                            props.tab == tab,
+                            pal,
+                        )
+                        .role(Role::Tab)
+                        .accessibility_label(label)
+                        .on_click(move |_, window, cx| {
+                            cb.emit(Action::SetSettingsTab(tab), window, cx)
+                        })
+                    })),
+                ),
         )
         .child(
-            h_flex()
+            div()
+                .id("settings-scroll")
                 .flex_1()
                 .min_h_0()
-                .w_full()
-                .child(
-                    v_flex()
-                        .w(px(176.))
-                        .flex_none()
-                        .h_full()
-                        .p_3()
-                        .gap(px(2.))
-                        .border_r_1()
-                        .border_color(c(pal.line))
-                        .children(tabs.into_iter().map(|(tab, label)| {
-                            let selected = props.tab == tab;
-                            let cb = on_action.clone();
-                            h_flex()
-                                .id(SharedString::from(format!("settings-tab-{label}")))
-                                .test_support()
-                                .role(Role::Tab)
-                                .aria_label(label)
-                                .h(px(30.))
-                                .px_3()
-                                .items_center()
-                                .rounded(brand::RADIUS_CONTROL)
-                                .cursor_pointer()
-                                .when(selected, |el| el.bg(c(pal.surface_2)))
-                                .text_size(brand::TEXT_12)
-                                .text_color(if selected { c(pal.ink) } else { c(pal.ink_2) })
-                                .font_weight(if selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
-                                .on_click(move |_, window, cx| {
-                                    cb.emit(Action::SetSettingsTab(tab), window, cx)
-                                })
-                                .child(label)
-                        })),
-                )
-                .child(
-                    div()
-                        .id("settings-scroll")
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_y_scroll()
-                        .p_5()
-                        .child(body),
-                ),
+                .overflow_y_scroll()
+                .p_5()
+                .child(body),
         )
         .into_any_element()
 }
@@ -1010,50 +938,26 @@ fn fetch_up_to(
                 .child(parts::body(f.title.clone(), pal))
                 .child(parts::quiet(f.note.clone(), pal)),
         )
-        .child(
-            h_flex()
-                .gap_2()
-                .flex_wrap()
-                .children(f.choices.iter().map(|choice| {
-                    let selected = choice.selected;
-                    let disabled = !f.enabled;
-                    let cb = on_action.clone();
-                    let bytes = choice.bytes;
-                    h_flex()
-                        .id(SharedString::from(format!("fetch-up-to-{bytes}")))
-                        .test_support()
-                        .role(Role::RadioButton)
-                        .aria_label(SharedString::from(format!("{} {}", f.title, choice.label)))
-                        .h(px(30.))
-                        .px(px(10.))
-                        .items_center()
-                        .rounded(brand::RADIUS_CONTROL)
-                        .border_1()
-                        .border_color(c(if selected { pal.ink } else { pal.line }))
-                        .bg(c(if selected { pal.surface_2 } else { pal.ground }))
-                        .text_size(brand::TEXT_12)
-                        .font_weight(if selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(c(if disabled {
-                            pal.ink_3
-                        } else if selected {
-                            pal.ink
-                        } else {
-                            pal.ink_2
-                        }))
-                        .when(!disabled && !selected, |el| {
-                            el.cursor_pointer()
-                                .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
-                                .on_click(move |_, window, cx| {
-                                    cb.emit(Action::SetFetchUpTo(bytes), window, cx)
-                                })
-                        })
-                        .child(choice.label.clone())
-                })),
-        )
+        .child(h_flex().child(
+            parts::segments(pal).children(f.choices.iter().map(|choice| {
+                let cb = on_action.clone();
+                let bytes = choice.bytes;
+                parts::segment(
+                    SharedString::from(format!("fetch-up-to-{bytes}")),
+                    choice.label.clone(),
+                    choice.selected,
+                    pal,
+                )
+                .role(Role::RadioButton)
+                .accessibility_label(SharedString::from(format!("{} {}", f.title, choice.label)))
+                .disabled(!f.enabled)
+                .when(!choice.selected, |b| {
+                    b.on_click(move |_, window, cx| {
+                        cb.emit(Action::SetFetchUpTo(bytes), window, cx)
+                    })
+                })
+            })),
+        ))
         .when_some(f.said.clone(), |el, err| {
             el.child(parts::banner("fetch-up-to-said", &err, Tone::Stop, pal))
         })

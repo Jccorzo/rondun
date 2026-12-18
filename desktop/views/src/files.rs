@@ -923,32 +923,15 @@ fn format_switch(
     let seg = |suffix: &'static str, label: &'static str, fmt: ContentFormat| {
         let selected = active == fmt;
         let cb = on_action.clone();
-        div()
-            .id(SharedString::from(format!("{id_prefix}-{suffix}")))
-            .px_2()
-            .py(px(3.))
-            .rounded(brand::RADIUS_CONTROL)
-            .cursor_pointer()
-            .text_size(brand::TEXT_12)
-            .when(selected, |el| {
-                el.bg(c(pal.surface_2))
-                    .text_color(c(pal.ink))
-                    .font_weight(FontWeight::MEDIUM)
-            })
-            .when(!selected, |el| {
-                el.text_color(c(pal.ink_2))
-                    .hover(|st| st.text_color(c(pal.ink)))
-            })
-            .on_click(move |_, window, cx| cb.emit(Action::SetContentFormat(fmt), window, cx))
-            .child(label)
+        parts::segment(
+            SharedString::from(format!("{id_prefix}-{suffix}")),
+            label,
+            selected,
+            pal,
+        )
+        .on_click(move |_, window, cx| cb.emit(Action::SetContentFormat(fmt), window, cx))
     };
-    h_flex()
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded(brand::RADIUS_CONTROL)
-        .bg(c(pal.ground))
-        .border_1()
-        .border_color(c(pal.line))
+    parts::segments(pal)
         .child(seg("rendered", "Preview", ContentFormat::Rendered))
         .child(seg("raw", "Raw", ContentFormat::Raw))
         .into_any_element()
@@ -1100,21 +1083,8 @@ fn inspector(
     let tab_btn = |id: &'static str, label: String, tab: InspectorTab| {
         let selected = active_tab == tab;
         let cb = on_action.clone();
-        div()
-            .id(id)
-            .px_2()
-            .py(px(3.))
-            .rounded(brand::RADIUS_CONTROL)
-            .cursor_pointer()
-            .text_size(brand::TEXT_12)
-            .when(selected, |el| {
-                el.bg(c(pal.surface_2))
-                    .text_color(c(pal.ink))
-                    .font_weight(FontWeight::MEDIUM)
-            })
-            .when(!selected, |el| el.text_color(c(pal.ink_2)))
+        parts::segment(id, label, selected, pal)
             .on_click(move |_, window, cx| cb.emit(Action::SetInspectorTab(tab), window, cx))
-            .child(label)
     };
 
     let versions_label = if version_count > 0 {
@@ -1245,140 +1215,6 @@ fn inspector(
                             ))
                         }),
                 )
-                .when_some(f.plan_of.clone(), |el, sid| {
-                    el.child(div().pt_1().child(parts::plain(
-                        "inspect-session",
-                        "Open linked session →",
-                        Action::OpenWork(sid),
-                        on_action,
-                    )))
-                })
-                .when(
-                    hist.is_some_and(|h| h.is_plan) && !start_providers.is_empty(),
-                    |el| {
-                        let plan_progress = hist.and_then(|h| h.plan_progress.clone());
-                        let prompt = desktop_model::work::plan_start_prompt(&full);
-                        el.child(
-                            v_flex()
-                                .mt_1()
-                                .p(px(10.))
-                                .gap_2()
-                                .rounded(brand::RADIUS_ROW)
-                                .bg(c(pal.ground))
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(parts::heading("Start this plan", pal))
-                                        .when_some(plan_progress, |row, pp| {
-                                            row.child(PlanBar::new(pp.done, pp.total, 48., true))
-                                        })
-                                        .child(div().flex_1())
-                                        .child(parts::ghost(
-                                            "inspect-copy-plan-prompt",
-                                            "Copy prompt",
-                                            Action::Copy(prompt),
-                                            on_action,
-                                        )),
-                                )
-                                .child(
-                                    h_flex().gap_1().flex_wrap().children(
-                                        start_providers.iter().enumerate().map(
-                                            |(i, (word, label))| {
-                                                let cb = on_action.clone();
-                                                let pid = project.id.clone();
-                                                let rel = f.path.clone();
-                                                let prov = word.clone();
-                                                h_flex()
-                                                    .id(("start-plan-prov", i))
-                                                    .h(px(26.))
-                                                    .px(px(8.))
-                                                    .gap(px(5.))
-                                                    .items_center()
-                                                    .rounded(brand::RADIUS_CONTROL)
-                                                    .bg(c(pal.surface))
-                                                    .cursor_pointer()
-                                                    .hover(|st| st.bg(c(pal.surface_2)))
-                                                    .text_size(px(11.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(c(pal.ink))
-                                                    .on_click(move |_, window, cx| {
-                                                        cb.emit(
-                                                            Action::StartPlanWithProvider {
-                                                                project: pid.clone(),
-                                                                file_path: rel.clone(),
-                                                                provider: prov.clone(),
-                                                            },
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    })
-                                                    .child(ProviderIcon::new(word.clone(), 12.))
-                                                    .child(label.clone())
-                                            },
-                                        ),
-                                    ),
-                                )
-                                .children(o.start_options.iter().enumerate().map(|(i, opt)| {
-                                    let field = model_fields[i].take();
-                                    parts::launch_options(
-                                        "inspect", opt, true, field, pal, on_action,
-                                    )
-                                })),
-                        )
-                    },
-                )
-                .when(!other_projects.is_empty() && project.enabled, |el| {
-                    el.child(
-                        v_flex()
-                            .mt_1()
-                            .gap_1()
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .items_center()
-                                    .flex_wrap()
-                                    .child(parts::quiet("Move to:", pal))
-                                    .children(other_projects.iter().enumerate().map(
-                                        |(i, (pid, pname))| {
-                                            let cb = on_action.clone();
-                                            let from_p = project.id.clone();
-                                            let fid = f.id.clone();
-                                            let to_p = pid.clone();
-                                            h_flex()
-                                                .id(("move-file-to-proj", i))
-                                                .h(px(23.))
-                                                .px(px(7.))
-                                                .gap(px(4.))
-                                                .items_center()
-                                                .rounded(brand::RADIUS_CONTROL)
-                                                .bg(c(pal.ground))
-                                                .cursor_pointer()
-                                                .hover(|st| st.bg(c(pal.surface_2)))
-                                                .text_size(px(11.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(c(pal.ink))
-                                                .on_click(move |_, window, cx| {
-                                                    cb.emit(
-                                                        Action::MoveProjectFile {
-                                                            from_project: from_p.clone(),
-                                                            file: fid.clone(),
-                                                            to_project: to_p.clone(),
-                                                        },
-                                                        window,
-                                                        cx,
-                                                    )
-                                                })
-                                                .child(UiIcon::muted("project", 11.))
-                                                .child(pname.clone())
-                                        },
-                                    )),
-                            )
-                            .when_some(file_move_error, |box_el, err| {
-                                box_el.child(parts::banner("file-move-error", err, Tone::Stop, pal))
-                            }),
-                    )
-                })
                 .child(
                     h_flex()
                         .pt_1()
@@ -1386,13 +1222,7 @@ fn inspector(
                         .items_center()
                         .flex_wrap()
                         .child(
-                            h_flex()
-                                .gap(px(2.))
-                                .p(px(2.))
-                                .rounded(brand::RADIUS_CONTROL)
-                                .bg(c(pal.ground))
-                                .border_1()
-                                .border_color(c(pal.line))
+                            parts::segments(pal)
                                 .child(tab_btn(
                                     "inspect-tab-content",
                                     "Content".into(),
@@ -1421,7 +1251,157 @@ fn inspector(
                 .min_h_0()
                 .overflow_y_scroll()
                 .p_3()
-                .child(tab_body),
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .when_some(f.plan_of.clone(), |el, sid| {
+                            el.child(div().pt_1().child(parts::plain(
+                                "inspect-session",
+                                "Open linked session →",
+                                Action::OpenWork(sid),
+                                on_action,
+                            )))
+                        })
+                        .when(
+                            active_tab == InspectorTab::Content
+                                && hist.is_some_and(|h| h.is_plan)
+                                && !start_providers.is_empty(),
+                            |el| {
+                                let plan_progress = hist.and_then(|h| h.plan_progress.clone());
+                                let prompt = desktop_model::work::plan_start_prompt(&full);
+                                el.child(
+                                    v_flex()
+                                        .mt_1()
+                                        .p(px(10.))
+                                        .gap_2()
+                                        .rounded(brand::RADIUS_ROW)
+                                        .bg(c(pal.ground))
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .items_center()
+                                                .flex_wrap()
+                                                .child(parts::heading("Start this plan", pal))
+                                                .when_some(plan_progress, |row, pp| {
+                                                    row.child(PlanBar::new(
+                                                        pp.done, pp.total, 48., true,
+                                                    ))
+                                                })
+                                                .child(div().flex_1())
+                                                .child(parts::ghost(
+                                                    "inspect-copy-plan-prompt",
+                                                    "Copy prompt",
+                                                    Action::Copy(prompt),
+                                                    on_action,
+                                                )),
+                                        )
+                                        .child(h_flex().gap_1().flex_wrap().children(
+                                            start_providers.iter().enumerate().map(
+                                                |(i, (word, label))| {
+                                                    let cb = on_action.clone();
+                                                    let pid = project.id.clone();
+                                                    let rel = f.path.clone();
+                                                    let prov = word.clone();
+                                                    h_flex()
+                                                        .id(("start-plan-prov", i))
+                                                        .h(px(26.))
+                                                        .px(px(8.))
+                                                        .gap(px(5.))
+                                                        .items_center()
+                                                        .rounded(brand::RADIUS_CONTROL)
+                                                        .bg(c(pal.surface))
+                                                        .cursor_pointer()
+                                                        .hover(|st| st.bg(c(pal.surface_2)))
+                                                        .text_size(px(11.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(c(pal.ink))
+                                                        .on_click(move |_, window, cx| {
+                                                            cb.emit(
+                                                                Action::StartPlanWithProvider {
+                                                                    project: pid.clone(),
+                                                                    file_path: rel.clone(),
+                                                                    provider: prov.clone(),
+                                                                },
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        })
+                                                        .child(ProviderIcon::new(word.clone(), 12.))
+                                                        .child(label.clone())
+                                                },
+                                            ),
+                                        ))
+                                        .children(o.start_options.iter().enumerate().map(
+                                            |(i, opt)| {
+                                                let field = model_fields[i].take();
+                                                parts::launch_options(
+                                                    "inspect", opt, true, field, pal, on_action,
+                                                )
+                                            },
+                                        )),
+                                )
+                            },
+                        )
+                        .when(!other_projects.is_empty() && project.enabled, |el| {
+                            el.child(
+                                v_flex()
+                                    .mt_1()
+                                    .gap_1()
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .items_center()
+                                            .flex_wrap()
+                                            .child(parts::quiet("Move to:", pal))
+                                            .children(other_projects.iter().enumerate().map(
+                                                |(i, (pid, pname))| {
+                                                    let cb = on_action.clone();
+                                                    let from_p = project.id.clone();
+                                                    let fid = f.id.clone();
+                                                    let to_p = pid.clone();
+                                                    h_flex()
+                                                        .id(("move-file-to-proj", i))
+                                                        .h(px(23.))
+                                                        .px(px(7.))
+                                                        .gap(px(4.))
+                                                        .items_center()
+                                                        .rounded(brand::RADIUS_CONTROL)
+                                                        .bg(c(pal.ground))
+                                                        .cursor_pointer()
+                                                        .hover(|st| st.bg(c(pal.surface_2)))
+                                                        .text_size(px(11.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(c(pal.ink))
+                                                        .on_click(move |_, window, cx| {
+                                                            cb.emit(
+                                                                Action::MoveProjectFile {
+                                                                    from_project: from_p.clone(),
+                                                                    file: fid.clone(),
+                                                                    to_project: to_p.clone(),
+                                                                },
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        })
+                                                        .child(UiIcon::muted("project", 11.))
+                                                        .child(pname.clone())
+                                                },
+                                            )),
+                                    )
+                                    .when_some(file_move_error, |box_el, err| {
+                                        box_el.child(parts::banner(
+                                            "file-move-error",
+                                            err,
+                                            Tone::Stop,
+                                            pal,
+                                        ))
+                                    }),
+                            )
+                        })
+                        .child(tab_body),
+                ),
         )
         .into_any_element()
 }
@@ -1475,24 +1455,8 @@ pub fn render_fullscreen_file(
     let tab_btn = |id: &'static str, label: String, tab: InspectorTab| {
         let selected = active_tab == tab;
         let cb = on_action.clone();
-        div()
-            .id(id)
-            .px_2()
-            .py(px(3.))
-            .rounded(brand::RADIUS_CONTROL)
-            .cursor_pointer()
-            .text_size(brand::TEXT_12)
-            .when(selected, |el| {
-                el.bg(c(pal.surface_2))
-                    .text_color(c(pal.ink))
-                    .font_weight(FontWeight::MEDIUM)
-            })
-            .when(!selected, |el| {
-                el.text_color(c(pal.ink_2))
-                    .hover(|st| st.text_color(c(pal.ink)))
-            })
+        parts::segment(id, label, selected, pal)
             .on_click(move |_, window, cx| cb.emit(Action::SetInspectorTab(tab), window, cx))
-            .child(label)
     };
 
     let versions_label = if version_count > 0 {
@@ -1555,7 +1519,7 @@ pub fn render_fullscreen_file(
             // Top bar
             .child(
                 h_flex()
-                    .px_4()
+                    .flex_wrap().px_4()
                     .py_2()
                     .gap_3()
                     .items_center()
@@ -1565,7 +1529,7 @@ pub fn render_fullscreen_file(
                     .child(
                         h_flex()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(310.))
                             .gap_2()
                             .items_center()
                             .overflow_hidden()
@@ -1605,17 +1569,11 @@ pub fn render_fullscreen_file(
                     )
                     .child(
                         h_flex()
-                            .flex_none()
+                            .flex_none().max_w_full().flex_wrap()
                             .gap_2()
                             .items_center()
                             .child(
-                                h_flex()
-                                    .gap(px(2.))
-                                    .p(px(2.))
-                                    .rounded(brand::RADIUS_CONTROL)
-                                    .bg(c(pal.ground))
-                                    .border_1()
-                                    .border_color(c(pal.line))
+                                parts::segments(pal)
                                     .child(tab_btn(
                                         "fullscreen-tab-content",
                                         "Content".into(),
@@ -1993,6 +1951,7 @@ fn repo_detail_row(
 }
 
 fn opened(
+    inspector_width: Pixels,
     o: &OpenProjectProps,
     pal: &Palette,
     slots: &mut UiSlots,
@@ -2010,38 +1969,21 @@ fn opened(
 
     let mode_btn = |label: &'static str, mode: FilesViewMode| {
         let cb = on_action.clone();
-        Button::new(SharedString::from(format!("files-mode-{label}")))
-            .ghost()
-            .xsmall()
-            .label(label)
-            .selected(o.view_mode == mode)
-            .on_click(move |_, window, cx| cb.emit(Action::SetFilesViewMode(mode), window, cx))
+        parts::segment(
+            SharedString::from(format!("files-mode-{label}")),
+            label,
+            o.view_mode == mode,
+            pal,
+        )
+        .on_click(move |_, window, cx| cb.emit(Action::SetFilesViewMode(mode), window, cx))
     };
 
-    let subtab_btn =
-        |tab_id: &'static str, icon_name: &'static str, label: String, tab: ProjectTab| {
-            let active = o.tab == tab;
-            let cb = on_action.clone();
-            h_flex()
-                .id(tab_id)
-                .h(px(38.))
-                .gap(px(6.))
-                .items_center()
-                .cursor_pointer()
-                .border_b_2()
-                .border_color(if active { c(pal.ink) } else { c(pal.ground) })
-                .text_size(brand::TEXT_12)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { c(pal.ink) } else { c(pal.ink_2) })
-                .hover(|st| st.text_color(c(pal.ink)))
-                .on_click(move |_, window, cx| cb.emit(Action::SetProjectTab(tab), window, cx))
-                .child(if active {
-                    UiIcon::new(icon_name, 13.)
-                } else {
-                    UiIcon::muted(icon_name, 13.)
-                })
-                .child(label)
-        };
+    let project_tab = |id: &'static str, label: String, tab: ProjectTab| {
+        let cb = on_action.clone();
+        parts::segment(id, label, o.tab == tab, pal)
+            .role(Role::Tab)
+            .on_click(move |_, window, cx| cb.emit(Action::SetProjectTab(tab), window, cx))
+    };
 
     let search_slot = slots.try_take("file-search").unwrap_or_else(|| {
         div()
@@ -2158,11 +2100,7 @@ fn opened(
                                             .border_b_1()
                                             .border_color(c(pal.line))
                                             .child(
-                                                h_flex()
-                                                    .p(px(3.))
-                                                    .gap(px(2.))
-                                                    .rounded(brand::RADIUS_ROW)
-                                                    .bg(c(pal.surface))
+                                                parts::segments(pal)
                                                     .child(mode_btn("Tree", FilesViewMode::Tree))
                                                     .child(mode_btn(
                                                         "Attention",
@@ -2227,7 +2165,7 @@ fn opened(
                     )
                     .child(
                         resizable_panel()
-                            .size(px(420.))
+                            .size(inspector_width)
                             .size_range(px(260.)..Pixels::MAX)
                             .fixed()
                             .child(inspector(o, pal, slots, on_action)),
@@ -2795,33 +2733,11 @@ fn opened(
                     )
                 }),
         )
-        // Option C: 3 Clean Project Sub-tabs
-        .child(
-            h_flex()
-                .px_5()
-                .gap_5()
-                .items_center()
-                .border_b_1()
-                .border_color(c(pal.line))
-                .child(subtab_btn(
-                    "proj-subtab-docs",
-                    "docs",
-                    format!("Docs & Plans ({})", p.file_count),
-                    ProjectTab::Docs,
-                ))
-                .child(subtab_btn(
-                    "proj-subtab-sessions",
-                    "sessions",
-                    format!("Sessions ({})", o.sessions.len()),
-                    ProjectTab::Sessions,
-                ))
-                .child(subtab_btn(
-                    "proj-subtab-repos",
-                    "repo",
-                    format!("Repositories ({})", p.repo_count),
-                    ProjectTab::Repositories,
-                )),
-        )
+        .child(h_flex().px_5().py_2().border_b_1().border_color(c(pal.line))
+            .child(parts::segments(pal)
+                .child(project_tab("proj-subtab-docs",format!("Docs & Plans  {}", p.file_count), ProjectTab::Docs))
+                .child(project_tab("proj-subtab-sessions",format!("Sessions  {}", o.sessions.len()), ProjectTab::Sessions))
+                .child(project_tab("proj-subtab-repos",format!("Repositories  {}",p.repo_count),ProjectTab::Repositories))))
         .children(parts::look_line(&o.look, pal).map(|l| div().px_5().pt_2().child(l)))
         .child(tab_body)
         .into_any_element()
@@ -2833,10 +2749,13 @@ pub fn render_files(
     pal: &Palette,
     slots: &mut UiSlots,
     on_action: UiCallback<Action>,
-    _window: &mut Window,
+    window: &mut Window,
     _cx: &mut App,
 ) -> AnyElement {
     if let Some(o) = &props.open {
+        // Leave room for the file list next to a narrow inspector.
+        let inspector_width =
+            px((f32::from(window.viewport_size().width) - 560.).clamp(260., 420.));
         return v_flex()
             .id("files")
             .size_full()
@@ -2853,12 +2772,13 @@ pub fn render_files(
             .when_some(crate::media::transfers(&props.transfers, pal), |el, t| {
                 el.child(div().w_full().px_5().pt_3().child(t))
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(opened(o, pal, slots, &on_action)),
-            )
+            .child(div().flex_1().min_h_0().child(opened(
+                inspector_width,
+                o,
+                pal,
+                slots,
+                &on_action,
+            )))
             .when_some(props.undo.as_ref(), |el, u| {
                 el.child(crate::now::undo_line(u, pal, &on_action))
             })

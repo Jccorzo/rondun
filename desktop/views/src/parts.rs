@@ -6,7 +6,7 @@ use desktop_model::launch::{LaunchOptionsProps, LaunchPickProps};
 use desktop_model::props::{Action, EmptyProps, LookProps};
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, FontWeight, IntoElement, ParentElement as _, Role,
     SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
@@ -14,6 +14,66 @@ use gpui_kit::{
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::UiCallback;
+
+/// A recessed track with one raised choice. Keep the button's focus and keyboard behavior.
+pub fn segments(pal: &Palette) -> Div {
+    h_flex()
+        .flex_none()
+        .max_w_full()
+        .flex_wrap()
+        .items_center()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(9.))
+        .bg(c(pal.surface))
+        .border_1()
+        .border_color(c(pal.line))
+}
+
+pub fn segment(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    pal: &Palette,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .label(label)
+        .flex_none()
+        .selected(selected)
+        .h(px(24.))
+        .px(px(9.))
+        .rounded(brand::RADIUS_CONTROL)
+        .text_size(brand::TEXT_12)
+        .text_color(c(if selected { pal.ink } else { pal.ink_2 }))
+        .when(selected, |b| {
+            b.bg(c(if pal.dark { pal.surface_2 } else { pal.card }))
+                .shadow_sm()
+        })
+}
+
+/// Counted filters sit directly above a list and wrap when the pane narrows.
+pub fn count_filter(
+    id: impl Into<ElementId>,
+    label: &str,
+    count: usize,
+    selected: bool,
+    pal: &Palette,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .selected(selected)
+        .accessibility_label(SharedString::from(format!("{label}, {count}")))
+        .h(px(28.))
+        .px(px(9.))
+        .rounded(brand::RADIUS_ROW)
+        .text_size(brand::TEXT_12)
+        .text_color(c(if selected { pal.ink } else { pal.ink_2 }))
+        .when(selected, |b| b.bg(c(pal.surface_2)))
+        .label(format!("{label}  {count}"))
+}
 
 /// A screen's title.
 pub fn title(text: impl Into<SharedString>, pal: &Palette) -> Div {

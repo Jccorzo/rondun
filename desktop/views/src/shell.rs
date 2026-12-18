@@ -12,7 +12,7 @@ use desktop_model::props::{
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Pixels, Role, SharedString,
     Styled as _, TestSupportExt as _, Window, div, prelude::*, px, relative,
@@ -722,24 +722,18 @@ fn plan_destination(
                 .child(div().flex_1())
                 .when(m.selected_project_is_team, |el| {
                     el.child(
-                        h_flex()
-                            .flex_none()
-                            .p(px(2.))
-                            .rounded(brand::RADIUS_ROW)
-                            .bg(c(pal.ground))
-                            .children([(false, "Private"), (true, "Team")].into_iter().map(
+                        parts::segments(pal).children(
+                            [(false, "Private"), (true, "Team")].into_iter().map(
                                 |(shared, label)| {
                                     let cb = on_action.clone();
-                                    Button::new(label)
-                                        .ghost()
-                                        .xsmall()
-                                        .label(label)
-                                        .selected(shared == m.shared)
-                                        .on_click(move |_, window, cx| {
+                                    parts::segment(label, label, shared == m.shared, pal).on_click(
+                                        move |_, window, cx| {
                                             cb.emit(Action::SetNewPlanShared(shared), window, cx)
-                                        })
+                                        },
+                                    )
                                 },
-                            )),
+                            ),
+                        ),
                     )
                 }),
         )
@@ -1500,38 +1494,8 @@ fn new_project_filter_pill(
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
     let cb = on_action.clone();
-    h_flex()
-        .id(id)
-        .test_support()
-        .role(Role::Button)
-        .aria_label(SharedString::from(format!("{label}, {count}")))
-        .h(px(24.))
-        .px(px(9.))
-        .gap(px(5.))
-        .items_center()
-        .rounded_full()
-        .border_1()
-        .cursor_pointer()
-        .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .when(active, |el| {
-            el.bg(c(pal.surface_2))
-                .border_color(c(pal.line_strong))
-                .text_color(c(pal.ink))
-        })
-        .when(!active, |el| {
-            el.border_color(c(pal.line))
-                .text_color(c(pal.ink_2))
-                .hover(|st| st.border_color(c(pal.line_strong)).text_color(c(pal.ink)))
-        })
+    parts::count_filter(id, label, count, active, pal)
         .on_click(move |_, window, cx| cb.emit(Action::SetNewProjectFilter(filter), window, cx))
-        .child(label)
-        .child(
-            div()
-                .text_color(c(pal.ink_3))
-                .font_weight(FontWeight::NORMAL)
-                .child(count.to_string()),
-        )
         .into_any_element()
 }
 

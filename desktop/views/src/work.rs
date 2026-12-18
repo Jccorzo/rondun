@@ -7,7 +7,7 @@ use desktop_model::props::{
 use desktop_model::style::Tone;
 use desktop_model::work::WorkTab;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
@@ -930,11 +930,7 @@ pub fn render_work(
 
     let tab_btn = |id: &'static str, label: String, tab: WorkTab| {
         let cb = on_action.clone();
-        Button::new(id)
-            .ghost()
-            .small()
-            .label(label)
-            .selected(props.tab == tab)
+        parts::segment(id, label, props.tab == tab, pal)
             .on_click(move |_, window, cx| cb.emit(Action::SetWorkTab(tab), window, cx))
     };
 
@@ -1063,11 +1059,7 @@ pub fn render_work(
                 ))
                 .child(div().flex_1())
                 .child(
-                    h_flex()
-                        .p(px(3.))
-                        .gap(px(2.))
-                        .rounded(brand::RADIUS_ROW)
-                        .bg(c(pal.surface))
+                    parts::segments(pal)
                         .child(tab_btn("work-tab-plan", plan_label, WorkTab::Plan))
                         .child(tab_btn("work-tab-files", files_label, WorkTab::Files)),
                 )

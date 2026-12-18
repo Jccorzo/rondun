@@ -5,8 +5,8 @@
 use desktop_model::people::{ButtonProps, InvitationRowProps, MemberRowProps, PeopleProps};
 use desktop_model::props::Action;
 use desktop_model::style::Tone;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
@@ -117,22 +117,18 @@ fn invite_card(
 ) -> AnyElement {
     // The role is only chosen for an invitation that may be made.
     let may_invite = props.link.enabled || props.by_email.as_ref().is_some_and(|f| f.send.enabled);
-    let roles = h_flex()
-        .gap_1()
-        .items_center()
-        .children(props.roles.iter().map(|(value, label)| {
-            let cb = on_action.clone();
-            let v = value.clone();
-            Button::new(SharedString::from(format!("people-role-{value}")))
-                .ghost()
-                .xsmall()
-                .label(label.clone())
-                .selected(&props.role == value)
-                .disabled(props.busy || !may_invite)
-                .on_click(move |_, window, cx| {
-                    cb.emit(Action::SetPeopleRole(v.clone()), window, cx)
-                })
-        }));
+    let roles = parts::segments(pal).children(props.roles.iter().map(|(value, label)| {
+        let cb = on_action.clone();
+        let v = value.clone();
+        parts::segment(
+            SharedString::from(format!("people-role-{value}")),
+            label.clone(),
+            &props.role == value,
+            pal,
+        )
+        .disabled(props.busy || !may_invite)
+        .on_click(move |_, window, cx| cb.emit(Action::SetPeopleRole(v.clone()), window, cx))
+    }));
     let role_line = h_flex()
         .gap_2()
         .items_center()

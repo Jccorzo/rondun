@@ -1135,6 +1135,22 @@ pub fn now_empty() -> Scene {
     s
 }
 
+pub fn history_empty() -> Scene {
+    let mut s = now_empty();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::History,
+        now,
+    });
+    s
+}
+
+pub fn now_filter_empty() -> Scene {
+    let mut s = now_person();
+    s.send(Msg::SetSessionsFilter(desktop_model::now::Filter::YourTurn));
+    s
+}
+
 /// The stopped piece of work.
 pub fn work_stopped() -> Scene {
     let mut s = now();
@@ -1888,6 +1904,8 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("now-limit-reset", now_limit_reset()),
         ("now-offline", now_offline()),
         ("now-empty", now_empty()),
+        ("history-empty", history_empty()),
+        ("now-filter-empty", now_filter_empty()),
         ("work-stopped", work_stopped()),
         ("work-stop-hero", work_stop_hero()),
         ("work-launching", work_launching()),

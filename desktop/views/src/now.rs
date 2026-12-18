@@ -3,14 +3,14 @@
 //! wide window shows the selected session beside the list.
 
 use desktop_model::now::Filter;
-use desktop_model::props::{Action, NowProps, RowProps};
+use desktop_model::props::{Action, LiveEmptyAction, NowProps, RowProps};
 use desktop_model::sessions::{
     AnswerProps, AsideListProps, BadgeProps, CardProps, LineProps, PillProps, SelectedProps,
     SessionGroupProps, UndoLineProps,
 };
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, ScrollHandle, SharedString,
     Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
@@ -27,44 +27,131 @@ use crate::widgets::{PlanBar, ProviderAvatar, ProviderIcon, UiIcon};
 /// From this window width on, the selected session shows beside the list.
 pub const WIDE: f32 = 1120.;
 
-/// Shared `Live | History` segmented header for Sessions.
-pub fn sessions_tabs(
-    is_live: bool,
-    live_count: u32,
-    history_count: u32,
+/// Both lists keep their navigation in the same place.
+pub fn sessions_header(
+    live: bool,
+    counts: (u32, u32),
+    summary: &str,
+    person: bool,
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
-    let live_cb = on_action.clone();
-    let hist_cb = on_action.clone();
+    let tab = |id: &'static str, label: &'static str, count: u32, selected, action: Action| {
+        let cb = on_action.clone();
+        let text = if count == 0 {
+            label.into()
+        } else {
+            format!("{label}  {count}")
+        };
+        parts::segment(id, text, selected, pal)
+            .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
+    };
     h_flex()
-        .p(px(3.))
-        .gap(px(2.))
-        .rounded(brand::RADIUS_ROW)
-        .bg(c(pal.surface))
+        .px_6()
+        .pt_5()
+        .pb_3()
+        .gap_3()
+        .items_center()
+        .flex_wrap()
         .child(
-            Button::new("sessions-tab-live")
-                .ghost()
-                .xsmall()
-                .label(if live_count > 0 {
-                    format!("Live ({live_count})")
-                } else {
-                    "Live".into()
-                })
-                .selected(is_live)
-                .on_click(move |_, window, cx| live_cb.emit(Action::ShowNow, window, cx)),
+            parts::title("Sessions", pal)
+                .text_size(px(28.))
+                .line_height(px(34.))
+                .flex_none(),
         )
         .child(
-            Button::new("sessions-tab-history")
-                .ghost()
-                .xsmall()
-                .label(if history_count > 0 {
-                    format!("History ({history_count})")
-                } else {
-                    "History".into()
-                })
-                .selected(!is_live)
-                .on_click(move |_, window, cx| hist_cb.emit(Action::ShowHistory, window, cx)),
+            parts::quiet(summary.to_owned(), pal)
+                .min_w_0()
+                .flex_1()
+                .truncate(),
+        )
+        .when(person, |el| {
+            el.child(parts::ghost(
+                "show-everyone",
+                "Show everyone",
+                Action::FilterPerson(None),
+                on_action,
+            ))
+        })
+        .child(
+            parts::segments(pal)
+                .child(tab(
+                    "sessions-tab-live",
+                    "Live",
+                    counts.0,
+                    live,
+                    Action::ShowNow,
+                ))
+                .child(tab(
+                    "sessions-tab-history",
+                    "History",
+                    counts.1,
+                    !live,
+                    Action::ShowHistory,
+                )),
+        )
+        .child(
+            parts::plain(
+                "sessions-new-plan",
+                "+ New plan",
+                Action::OpenNewPlan(None, None),
+                on_action,
+            )
+            .h(px(30.))
+            .px_3()
+            .rounded(brand::RADIUS_ROW),
+        )
+        .into_any_element()
+}
+
+pub fn session_empty(
+    icon: &'static str,
+    title: &str,
+    text: &str,
+    button: Button,
+    pal: &Palette,
+) -> AnyElement {
+    v_flex()
+        .id("session-empty")
+        .test_support()
+        .role(Role::Status)
+        .aria_label(SharedString::from(title.to_owned()))
+        .w_full()
+        .h(gpui_kit::relative(0.84))
+        .min_h(px(268.))
+        .py_8()
+        .px_5()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .child(
+            h_flex()
+                .size(px(56.))
+                .items_center()
+                .justify_center()
+                .rounded(px(16.))
+                .bg(c(pal.surface))
+                .border_1()
+                .border_color(c(pal.line))
+                .child(UiIcon::new(icon, 30.)),
+        )
+        .child(
+            parts::title(title.to_owned(), pal)
+                .pt_2()
+                .text_size(px(18.))
+                .text_center(),
+        )
+        .child(
+            parts::quiet(text.to_owned(), pal)
+                .text_size(brand::TEXT_13)
+                .line_height(px(20.))
+                .max_w(px(324.))
+                .text_center(),
+        )
+        .child(
+            div()
+                .pt_2()
+                .child(button.h(px(30.)).px_3().rounded(brand::RADIUS_ROW)),
         )
         .into_any_element()
 }
@@ -751,7 +838,6 @@ fn group_note(title: &str) -> Option<&'static str> {
     match title {
         "Your turn" => Some("The agent ended its turn and waits for you."),
         "Their turn" => Some("Stopped or waiting for its own person."),
-        "Quiet" => Some("Nothing here asks you for an answer now."),
         _ => None,
     }
 }
@@ -873,38 +959,16 @@ struct ListScroll {
 fn pill(p: &PillProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let cb = on_action.clone();
     let f: Filter = p.filter;
-    h_flex()
-        .id(SharedString::from(format!("pill-{}", p.label)))
-        .test_support()
-        .role(Role::Tab)
-        .aria_label(SharedString::from(format!("{}, {}", p.label, p.count)))
-        .h(px(28.))
-        .px(px(12.))
-        .gap(px(6.))
-        .items_center()
-        .rounded_full()
-        .cursor_pointer()
-        .text_size(brand::TEXT_12)
-        .font_weight(FontWeight::MEDIUM)
-        .map(|el| {
-            if p.selected {
-                el.bg(c(pal.ink)).text_color(c(pal.on_ink))
-            } else {
-                el.border_1()
-                    .border_color(c(pal.line))
-                    .text_color(c(pal.ink_2))
-                    .hover(|st| st.bg(c(pal.surface_2)))
-            }
-        })
-        .on_click(move |_, window, cx| cb.emit(Action::SetSessionsFilter(f), window, cx))
-        .child(p.label.clone())
-        .child(
-            div()
-                .text_color(c(if p.selected { pal.on_ink } else { pal.ink_3 }))
-                .opacity(if p.selected { 0.7 } else { 1.0 })
-                .child(p.count.to_string()),
-        )
-        .into_any_element()
+    parts::count_filter(
+        SharedString::from(format!("pill-{}", p.label)),
+        &p.label,
+        p.count as usize,
+        p.selected,
+        pal,
+    )
+    .role(Role::Tab)
+    .on_click(move |_, window, cx| cb.emit(Action::SetSessionsFilter(f), window, cx))
+    .into_any_element()
 }
 
 fn pane_heading(text: &str, pal: &Palette) -> AnyElement {
@@ -1239,21 +1303,41 @@ pub fn render_now(
     cx: &mut App,
 ) -> AnyElement {
     let wide = f32::from(window.viewport_size().width) >= WIDE;
-    let empty_action = props
-        .empty
-        .as_ref()
-        .and_then(|e| e.button.as_deref())
-        .map_or(Action::ShowTools, |lbl| {
-            if lbl.contains("repo") {
-                Action::OpenAddRepo
-            } else {
-                Action::ShowTools
-            }
-        });
     let (items, chosen) = if props.look.loading {
         (vec![parts::loading_rows(4, pal)], None)
     } else if let Some(e) = &props.empty {
-        let mut items = vec![parts::empty(e, empty_action, pal, &on_action)];
+        let button = match e.action {
+            LiveEmptyAction::AddRepo => parts::plain(
+                "empty-button",
+                "+ Add repo",
+                Action::OpenAddRepo,
+                &on_action,
+            ),
+            LiveEmptyAction::Connect => parts::primary(
+                "empty-button",
+                "Connect a provider",
+                Action::ShowTools,
+                &on_action,
+            ),
+            LiveEmptyAction::All => parts::plain(
+                "empty-button",
+                "Show all sessions",
+                Action::SetSessionsFilter(Filter::All),
+                &on_action,
+            ),
+            LiveEmptyAction::Everyone => parts::plain(
+                "show-everyone",
+                "Show everyone",
+                Action::FilterPerson(None),
+                &on_action,
+            ),
+        };
+        let icon = if e.action == LiveEmptyAction::Connect {
+            "providers"
+        } else {
+            "sessions"
+        };
+        let mut items = vec![session_empty(icon, &e.title, &e.text, button, pal)];
         let mut chosen = None;
         push_aside(&mut items, &mut chosen, props, wide, pal, &on_action);
         (items, chosen)
@@ -1277,85 +1361,33 @@ pub fn render_now(
         }
         *shown.borrow_mut() = chosen_id;
     }
-    let everyone_cb = on_action.clone();
+    let show_filters = props.pills.first().is_some_and(|p| p.count > 0) || props.aside.is_some();
     let main = v_flex()
         .flex_1()
         .min_w_0()
         .h_full()
-        .child(
-            v_flex()
-                .px_6()
-                .pt_5()
-                .pb_3()
-                .gap_3()
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .items_end()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(34.))
-                                .line_height(px(38.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(pal.ink))
-                                .child("Sessions"),
-                        )
-                        .child(
-                            div()
-                                .pb(px(5.))
-                                .min_w_0()
-                                .truncate()
-                                .text_size(brand::TEXT_12)
-                                .text_color(c(pal.ink_2))
-                                .child(props.summary.clone()),
-                        )
-                        .when(props.person.is_some(), |el| {
-                            el.child(
-                                div()
-                                    .id("show-everyone")
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label("Show everyone")
-                                    .flex_none()
-                                    .mb(px(3.))
-                                    .px(px(8.))
-                                    .py(px(2.))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(c(pal.line_strong))
-                                    .text_size(px(11.))
-                                    .text_color(c(pal.ink))
-                                    .cursor_pointer()
-                                    .hover(|st| st.bg(c(pal.surface_2)))
-                                    .on_click(move |_, window, cx| {
-                                        everyone_cb.emit(Action::FilterPerson(None), window, cx)
-                                    })
-                                    .child("Show everyone"),
-                            )
-                        })
-                        .child(div().flex_1())
-                        .child(div().pb(px(2.)).child(sessions_tabs(
-                            true,
-                            props.live_count,
-                            props.history_count,
-                            pal,
-                            &on_action,
-                        )))
-                        .child(div().pb(px(2.)).child(parts::plain(
-                            "sessions-new-plan",
-                            "+ New plan",
-                            Action::OpenNewPlan(None, None),
-                            &on_action,
-                        ))),
-                )
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(props.pills.iter().map(|p| pill(p, pal, &on_action))),
-                ),
-        )
+        .child(sessions_header(
+            true,
+            (props.live_count, props.history_count),
+            if props.empty.is_none() || props.person.is_some() {
+                &props.summary
+            } else {
+                ""
+            },
+            props.person.is_some() && show_filters,
+            pal,
+            &on_action,
+        ))
+        .when(show_filters, |el| {
+            el.child(
+                h_flex()
+                    .px_6()
+                    .pb_3()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(props.pills.iter().map(|p| pill(p, pal, &on_action))),
+            )
+        })
         .when_some(props.files_need.clone(), |el, text| {
             el.child(
                 h_flex()

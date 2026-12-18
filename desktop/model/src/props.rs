@@ -1191,6 +1191,21 @@ pub struct EmptyProps {
     pub button: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, HotValue)]
+pub enum LiveEmptyAction {
+    AddRepo,
+    Connect,
+    All,
+    Everyone,
+}
+
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct LiveEmpty {
+    pub title: String,
+    pub text: String,
+    pub action: LiveEmptyAction,
+}
+
 /// Sessions (Live): the groups of cards and rows, with the pill filters, the person filter and
 /// the selected session.
 #[derive(Clone, Debug, PartialEq, HotValue)]
@@ -1203,7 +1218,7 @@ pub struct NowProps {
     pub groups: Vec<crate::sessions::SessionGroupProps>,
     /// Shown beside the list in a wide window.
     pub selected: Option<crate::sessions::SelectedProps>,
-    pub empty: Option<EmptyProps>,
+    pub empty: Option<LiveEmpty>,
     pub look: LookProps,
     /// Writes are off: the core can't be reached.
     pub read_only: bool,
@@ -2267,36 +2282,60 @@ impl AppModel {
         let look = self.boards_look(now);
         // Cards put aside are not nothing: the list shows "N put aside · Show".
         let nothing = screen.pills.first().is_none_or(|p| p.count == 0) && screen.aside.is_none();
-        let empty = if nothing && self.person_filter.is_none() && !look.loading {
+        use crate::now::Filter;
+        let empty = if look.loading || !screen.groups.is_empty() {
+            None
+        } else if nothing && self.person_filter.is_some() {
+            Some(LiveEmpty {
+                title: "No live sessions for this person".into(),
+                text: "Show everyone to see the rest of the team’s sessions.".into(),
+                action: LiveEmptyAction::Everyone,
+            })
+        } else if nothing {
             Some(if connected {
-                EmptyProps {
-                    title: "All providers are quiet".into(),
-                    text: "Start a session in Claude Code, Antigravity, Codex or Grok Build. It appears here as soon as its first turn finishes.".into(),
-                    button: Some("+ Add repo".into()),
+                LiveEmpty {
+                    title: "No live sessions".into(),
+                    text: "Start a session in a connected provider. It will appear here after the first turn.".into(),
+                    action: LiveEmptyAction::AddRepo,
                 }
             } else {
-                EmptyProps {
-                    title: "No provider connected".into(),
-                    text: "Connect a coding provider so rondun can save turns and hand off work when one hits a limit.".into(),
-                    button: Some("Connect a provider".into()),
+                LiveEmpty {
+                    title: "Connect your first provider".into(),
+                    text: "Connect a coding provider to follow its sessions and pick up where you left off.".into(),
+                    action: LiveEmptyAction::Connect,
                 }
             })
-        } else if screen.groups.is_empty()
-            && !look.loading
-            && (self.sessions_filter != crate::now::Filter::All || screen.aside.is_none())
-        {
-            let pill = screen
-                .pills
-                .iter()
-                .find(|p| p.selected)
-                .map_or("All", |p| p.label.as_str());
-            Some(EmptyProps {
-                title: format!("Nothing in {pill}"),
-                text: "No session is here now. Choose All to see every session.".into(),
-                button: None,
-            })
+        } else if self.sessions_filter == Filter::All {
+            None // Only put-aside cards remain.
         } else {
-            None
+            let (title, text) = match self.sessions_filter {
+                Filter::NeedsYou => (
+                    "You’re all caught up",
+                    "Sessions that need your attention will appear here.",
+                ),
+                Filter::YourTurn => (
+                    "No replies needed",
+                    "Sessions waiting for your next message will appear here.",
+                ),
+                Filter::Working => (
+                    "No sessions running",
+                    "Sessions appear here while a provider is working.",
+                ),
+                Filter::TheirTurn => (
+                    "No one else needs to reply",
+                    "Sessions waiting for a teammate will appear here.",
+                ),
+                Filter::Quiet => (
+                    "No quiet sessions",
+                    "Idle sessions that need no reply will appear here.",
+                ),
+                Filter::All => unreachable!(),
+            };
+            Some(LiveEmpty {
+                title: title.into(),
+                text: text.into(),
+                action: LiveEmptyAction::All,
+            })
         };
         NowProps {
             aside: screen.aside,
@@ -2427,8 +2466,8 @@ impl AppModel {
                 n => format!("Today: {n} sessions ended."),
             },
             empty: rows.is_empty().then(|| EmptyProps {
-                title: "No ended sessions".into(),
-                text: "Completed and handed-over sessions stay here for 14 days along with their save points.".into(),
+                title: "No session history yet".into(),
+                text: "Completed and handed-over sessions stay here with their save points for 14 days.".into(),
                 button: None,
             }),
             rows: rows.iter().map(|r| row_props(r, now, self)).collect(),
