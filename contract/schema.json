@@ -8310,6 +8310,13 @@
           },
           "type": "array"
         },
+        "email_display": {
+          "description": "Verified address in the team directory. Absent for older servers and accounts without one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "person": {
           "$ref": "#/$defs/PersonRef"
         },
@@ -8332,6 +8339,13 @@
             "$ref": "#/$defs/ActionView"
           },
           "type": "array"
+        },
+        "email_display": {
+          "description": "Verified address in the team directory. Absent for older servers and accounts without one.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "person": {
           "$ref": "#/$defs/PersonRef"

@@ -792,6 +792,7 @@ fn settings() -> SettingsView {
 fn members() -> MembersAnswer {
     use rules::people::MembershipFacts;
     let member = |person: PersonRef, role: Role, is_self: bool| MemberView {
+        email_display: None,
         person,
         role: role.into(),
         actions: action_views(actions::member_actions(

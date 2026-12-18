@@ -226,6 +226,7 @@ impl World {
         let members = roles
             .iter()
             .map(|(user, role)| MemberView {
+                email_display: None,
                 person: self.person(user),
                 role: (*role).into(),
                 actions: action_views(actions::member_actions(

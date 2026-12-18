@@ -346,6 +346,9 @@ pub struct CheckpointReadView {
 /// A team member.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MemberView {
+    /// Verified address in the team directory. Absent for older servers and accounts without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_display: Option<String>,
     pub person: PersonRef,
     pub role: OpenWord<Role>,
     pub actions: Vec<ActionView>,

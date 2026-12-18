@@ -2673,6 +2673,10 @@ pub fn members_answer(
 ) -> Value {
     use rules::people::Role;
     let member = |p: api::PersonRef, r: Role| api::views::MemberView {
+        email_display: Some(format!(
+            "{}@example.com",
+            p.name.split_whitespace().next().unwrap().to_lowercase()
+        )),
         person: p,
         role: r.into(),
         actions: api::views::action_views(rules::actions::member_actions(

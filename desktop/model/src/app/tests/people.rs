@@ -66,6 +66,7 @@ fn members(
     server_time: Millis,
 ) -> serde_json::Value {
     let member = |p: PersonRef, role: Role| MemberView {
+        email_display: (p.name == "Ana").then(|| "ana@example.com".into()),
         person: p,
         role: role.into(),
         actions: action_views(acts::member_actions(
