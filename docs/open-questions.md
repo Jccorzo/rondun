@@ -1208,13 +1208,13 @@ this plan" in a plan's panel, and New plan. `rondun continue --with <tool>` take
           exactly `--effort … (none|low|medium|high|xhigh|max)` and `--model  Model for the
           current CLI session`. Its prompt is the value of `--prompt-interactive`, so the model
           and the effort go before that flag.
-        - Grok Build: `--effort` none, minimal, low, medium, high, xhigh, max. Not read from
-          the program: xAI's site can't be reached from where this was written. Two packages
-          that wrap the program say its help lists `--model`/`-m` and `--reasoning-effort` with
-          `--effort` as its alias, that low to xhigh are the levels its help names, and that
-          its guide adds none, minimal and max for the models that have them. Grok Build
-          refuses a level the model in use doesn't take, in the terminal it started in. Open:
-          read `grok --help` and its guide, and drop the levels it doesn't name.
+        - Grok Build: `--effort` none, minimal, low, medium, high, xhigh, max. From grok
+          1.0.112: `grok --help` prints `-m, --model <MODEL>  Model ID to use` and
+          `--reasoning-effort <EFFORT>  Reasoning effort for reasoning models [aliases:
+          --effort]`, and its message for a wrong level is "expected one of: none, minimal,
+          low, medium, high, xhigh, max". Its own notes say the flag works in the interactive
+          session too, and that a level applies only when the model in use supports it; a
+          model that doesn't is refused by Grok Build, in the terminal it started in.
     - a model's name is letters, digits, single spaces and `. _ - : / @ [ ] ( )`, at most 100,
       and never starts with `-` (`check_model`). Antigravity names its models as people read
       them (`Orchestrator (Neon)`), so a name is not one word; it is always one argument, quoted
