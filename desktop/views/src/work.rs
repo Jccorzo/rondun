@@ -862,6 +862,9 @@ fn continue_panel(
         )
         .children(message)
         .when(can_pick, |el| el.child(pair_rows))
+        .when_some(p.options.as_ref().filter(|_| can_pick), |el, o| {
+            el.child(parts::launch_options("continue", o, false, pal, on_action))
+        })
         .child(buttons)
         .children(command)
         .children(fallback)

@@ -1064,6 +1064,9 @@ fn new_plan_modal(
                                     })),
                             )
                         })
+                        .when_some(m.options.as_ref(), |el, o| {
+                            el.child(parts::launch_options("new-plan", o, false, pal, on_action))
+                        })
                         .when_some(m.error.clone(), |el, err| {
                             el.child(parts::banner("new-plan-error", &err, Tone::Stop, pal))
                         }),

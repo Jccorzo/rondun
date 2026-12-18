@@ -3,6 +3,7 @@ use crate::load::Look;
 
 mod cards;
 mod files;
+mod launch;
 mod media;
 mod moves;
 mod people;
@@ -2083,6 +2084,71 @@ fn a_session_opened_while_the_core_was_away_is_read_when_it_is_back() {
     };
     assert!(w.workspace.data().is_some());
     assert_eq!(m.pending(), asks(&out).len() - 2, "nothing waits unsent");
+}
+
+#[test]
+fn a_plan_no_session_works_on_offers_start_with_the_default_provider() {
+    let mut m = connected(&[]);
+    let out = m.update(Msg::Show {
+        section: Section::Plans,
+        now: T0,
+    });
+    let plan = |n: u32, title: &str, steps: (u32, u32), session: Option<&str>| {
+        serde_json::json!({
+            "project": {"id": "p1", "name": "shop"},
+            "file": format!("f{n}"),
+            "path": format!("plans/{n}.md"),
+            "title": title,
+            "visibility": "team",
+            "summary": {
+                "done": steps.0,
+                "in_progress": 0,
+                "pending": steps.1,
+                "dropped": 0,
+                "current_step": null
+            },
+            "session": session,
+            "agents": [],
+            "changed_at": T0.0
+        })
+    };
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/plans"),
+        serde_json::json!({"server_time": T0.0, "plans": [
+            plan(1, "Q3 rollout", (0, 6), None),
+            // Its session is on no board any more: the plan can be started again.
+            plan(2, "Coupon field", (2, 3), Some("s-gone")),
+            plan(3, "Webhook retries", (5, 0), None),
+            // No list of steps: not started either.
+            plan(4, "Search", (0, 0), None),
+        ]}),
+    );
+    let props = m.plans_props(T0);
+    let row = |title: &str| {
+        props
+            .groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .find(|r| r.title == title)
+            .unwrap_or_else(|| panic!("no plan {title}"))
+    };
+    let tool = m.default_plan_provider();
+    for title in ["Q3 rollout", "Coupon field", "Search"] {
+        let r = row(title);
+        assert_eq!(r.start_with.as_deref(), Some(tool.as_str()), "{title}");
+        assert_eq!(
+            r.start_spoken,
+            Some(format!("Start {title} with {}", tool.label())),
+        );
+        assert!(!r.can_continue && r.session.is_none(), "{title}");
+    }
+    // Every step is done: nothing to start.
+    let done = row("Webhook retries");
+    assert_eq!(
+        (done.start_with.clone(), done.start_spoken.clone()),
+        (None, None)
+    );
 }
 
 #[test]

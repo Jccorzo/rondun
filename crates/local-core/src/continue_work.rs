@@ -459,14 +459,16 @@ pub(crate) fn start_with_server(
     now: Millis,
 ) -> Result<ContinueStarted, Refusal> {
     let (session_id, agent) = match req {
-        ContinueStart::Stop { stop, with } => {
+        ContinueStart::Stop { stop, with, .. } => {
             let stop = local
                 .with(|s, t| s.stop(stop.as_str(), t))
                 .map_err(store_refusal)?;
             (stop.session.0, with.0)
         }
-        ContinueStart::Session { session, with } => (session.0.clone(), with.0),
+        ContinueStart::Session { session, with, .. } => (session.0.clone(), with.0),
     };
+    // Refused before anything is saved, offered or written.
+    let chosen = rules::launch::choice_args(agent, &req.choice())?;
     if let Some(existing) = local
         .with(|s, t| s.active_launch_for_session(&session_id, t))
         .map_err(store_refusal)?
@@ -479,9 +481,10 @@ pub(crate) fn start_with_server(
             && existing.session.is_none()
             && recent
             && script.is_file()
-            && !fs::read_to_string(&script)
-                .unwrap_or_default()
-                .contains("sandbox-exec");
+            && fs::read_to_string(&script).is_ok_and(|text| {
+                // A second click with another model or effort gets a new script.
+                !text.contains("sandbox-exec") && launch::written_for(&text, &chosen)
+            });
         if is_clean_direct {
             return Ok(ContinueStarted {
                 launch: LaunchId::new(existing.id),
@@ -504,6 +507,7 @@ pub(crate) fn start_with_server(
             here: false,
             worktree: None,
             start: Some(agent),
+            chosen,
         },
         now,
     )?;

@@ -19,6 +19,9 @@ pub struct Request<'a> {
     pub worktree: Option<String>,
     /// None prints instructions without checking for an installation or starting anything.
     pub start: Option<Agent>,
+    /// The arguments of the model and the effort the person chose for the start, from
+    /// `rules::launch::choice_args`. Empty: the tool's own setting.
+    pub chosen: Vec<String>,
 }
 
 pub struct Prepared {
@@ -306,6 +309,7 @@ pub fn prepare(
                 &folder,
                 &h.prompt,
                 work.takeover.as_deref().unwrap_or_default(),
+                &req.chosen,
                 exe.parent(),
             )
             .map_err(failed)?,

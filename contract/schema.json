@@ -2148,6 +2148,22 @@
         {
           "additionalProperties": false,
           "properties": {
+            "effort": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LaunchEffort"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "stop": {
               "type": "string"
             },
@@ -2164,6 +2180,22 @@
         {
           "additionalProperties": false,
           "properties": {
+            "effort": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LaunchEffort"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "session": {
               "$ref": "#/$defs/SessionId"
             },
@@ -2177,7 +2209,8 @@
           ],
           "type": "object"
         }
-      ]
+      ],
+      "description": "Continue a stop or a session with a provider. `model` and `effort` are what the person\nchose for this start (`rules::launch::choice_args` says what each provider takes); left\nout, the provider keeps its own setting."
     },
     "ContinueStarted": {
       "properties": {
@@ -5809,6 +5842,23 @@
         "ended_at"
       ],
       "type": "object"
+    },
+    "LaunchEffort": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "type": "string",
+      "x-labels": {
+        "high": "High",
+        "low": "Low",
+        "max": "Max",
+        "medium": "Medium",
+        "xhigh": "Extra high"
+      }
     },
     "LedgerWeek": {
       "additionalProperties": false,
@@ -16789,6 +16839,32 @@
         {
           "label": "Already gone",
           "word": "gone"
+        }
+      ]
+    },
+    {
+      "list": "launch_effort",
+      "type": "LaunchEffort",
+      "words": [
+        {
+          "label": "Low",
+          "word": "low"
+        },
+        {
+          "label": "Medium",
+          "word": "medium"
+        },
+        {
+          "label": "High",
+          "word": "high"
+        },
+        {
+          "label": "Extra high",
+          "word": "xhigh"
+        },
+        {
+          "label": "Max",
+          "word": "max"
         }
       ]
     },

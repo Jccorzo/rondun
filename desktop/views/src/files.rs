@@ -1307,7 +1307,10 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
                                             },
                                         ),
                                     ),
-                                ),
+                                )
+                                .children(o.start_options.iter().map(|opt| {
+                                    parts::launch_options("inspect", opt, true, pal, on_action)
+                                })),
                         )
                     },
                 )

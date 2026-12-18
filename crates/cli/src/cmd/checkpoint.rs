@@ -31,6 +31,14 @@ pub enum Command {
         /// The tool to continue in: claude-code, codex, antigravity or grok.
         #[arg(long = "with")]
         with: Option<String>,
+        /// The model the tool starts with, as the tool names it (Claude Code: fable, opus,
+        /// sonnet, haiku or a full name). Needs --with; Claude Code and Codex take it.
+        #[arg(long, requires = "with")]
+        model: Option<String>,
+        /// How hard the model works: low, medium, high, xhigh or max. Needs --with; Claude
+        /// Code and Codex take it, and Codex has no max.
+        #[arg(long, requires = "with")]
+        effort: Option<String>,
         /// Continue in this folder, even if the old session may still run.
         #[arg(long, conflicts_with = "worktree")]
         here: bool,
@@ -86,10 +94,12 @@ pub fn run(cmd: Command) -> Exit {
         Command::Continue {
             item,
             with,
+            model,
+            effort,
             here,
             worktree,
             print,
-        } => continue_work(item, with, here, worktree, print),
+        } => continue_work(item, with, (model, effort), here, worktree, print),
     };
     match result {
         Ok(exit) => exit,
@@ -364,14 +374,38 @@ fn parse_tool(name: &str) -> Result<Agent, Failure> {
     })
 }
 
+/// The arguments `tool` takes for `--model` and `--effort`, or why it can't.
+fn chosen_args(
+    tool: Option<Agent>,
+    (model, effort): (Option<String>, Option<String>),
+) -> Result<Vec<String>, Failure> {
+    let effort = effort
+        .map(|word| {
+            rules::launch::Effort::parse(&word).ok_or_else(|| {
+                wrong(format!(
+                    "unknown effort `{word}`: use low, medium, high, xhigh or max"
+                ))
+            })
+        })
+        .transpose()?;
+    let choice = rules::launch::Choice { model, effort };
+    match tool {
+        Some(tool) => rules::launch::choice_args(tool, &choice).map_err(|r| wrong(r.message)),
+        None if choice.is_default() => Ok(Vec::new()),
+        None => Err(wrong("--model and --effort need --with.")),
+    }
+}
+
 fn continue_work(
     item: Option<String>,
     with: Option<String>,
+    choice: (Option<String>, Option<String>),
     here: bool,
     worktree: Option<String>,
     print: bool,
 ) -> Done {
     let tool = with.as_deref().map(parse_tool).transpose()?;
+    let chosen = chosen_args(tool, choice)?;
     let repo = here_repo()?;
     let folders = folders()?;
     let mut store = open_store()?;
@@ -410,6 +444,7 @@ fn continue_work(
             here,
             worktree,
             start: tool.filter(|_| !print),
+            chosen: chosen.clone(),
         },
         now(),
     )
@@ -442,6 +477,8 @@ fn continue_work(
                 folder,
                 &work.prompt,
                 work.takeover.as_deref().unwrap_or_default(),
+                // Only the tool asked for was chosen for.
+                if tool == Some(t) { &chosen } else { &[] },
             );
             if let Some(note) = manual.note.as_ref() {
                 println!("  {note}");

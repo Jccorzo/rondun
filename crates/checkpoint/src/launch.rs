@@ -19,6 +19,9 @@ pub struct Launch {
     pub note: Option<String>,
     pub fenced: bool,
     pub script: PathBuf,
+    /// The arguments of the model and the effort the person chose
+    /// (`rules::launch::choice_args`); they are in `args` too, before the prompt.
+    pub chosen: Vec<String>,
 }
 
 fn quote(word: &str) -> String {
@@ -71,9 +74,17 @@ pub fn read_only(agent: Agent) -> bool {
 }
 
 /// The one place that says how each tool is started: its program, its flags for `access`, its
-/// environment, and the prompt last. The script goes in the handover's folder for
-/// [`Access::Write`] and in the review's for [`Access::Read`].
-pub fn start(agent: Agent, folder: &Path, prompt: &str, access: Access) -> Launch {
+/// environment, what the person chose, and the prompt last. `chosen` is what
+/// `rules::launch::choice_args` gave for the model and the effort; empty leaves the tool's own.
+/// The script goes in the handover's folder for [`Access::Write`] and in the review's for
+/// [`Access::Read`].
+pub fn start(
+    agent: Agent,
+    folder: &Path,
+    prompt: &str,
+    access: Access,
+    chosen: &[String],
+) -> Launch {
     let read = access == Access::Read;
     let mut env = Vec::new();
     let mut args: Vec<String> = Vec::new();
@@ -110,6 +121,7 @@ pub fn start(agent: Agent, folder: &Path, prompt: &str, access: Access) -> Launc
             args.push("--prompt-interactive".into());
         }
     }
+    args.extend(chosen.iter().cloned());
     args.push(prompt.into());
     let dir = if read { REVIEW_DIR } else { DIR };
     Launch {
@@ -120,12 +132,19 @@ pub fn start(agent: Agent, folder: &Path, prompt: &str, access: Access) -> Launc
         note,
         fenced: false,
         script: folder.join(dir).join("start.sh"),
+        chosen: chosen.to_vec(),
     }
 }
 
 /// For --print only. Keep the tool's own sandbox when the outer fence is absent.
-pub fn manual(agent: Agent, folder: &Path, prompt: &str, takeover: &str) -> Launch {
-    let mut l = start(agent, folder, prompt, Access::Write);
+pub fn manual(
+    agent: Agent,
+    folder: &Path,
+    prompt: &str,
+    takeover: &str,
+    chosen: &[String],
+) -> Launch {
+    let mut l = start(agent, folder, prompt, Access::Write, chosen);
     l.env
         .insert(0, (TAKEOVER_VAR.to_owned(), takeover.to_owned()));
     l
@@ -139,9 +158,10 @@ pub fn direct(
     folder: &Path,
     prompt: &str,
     takeover: &str,
+    chosen: &[String],
     extra_bin_dir: Option<&Path>,
 ) -> std::io::Result<Launch> {
-    let l = manual(agent, folder, prompt, takeover);
+    let l = manual(agent, folder, prompt, takeover, chosen);
     write_script(&l, folder, extra_bin_dir)?;
     Ok(l)
 }
@@ -154,9 +174,27 @@ pub fn review(
     prompt: &str,
     extra_bin_dir: Option<&Path>,
 ) -> std::io::Result<Launch> {
-    let l = start(agent, folder, prompt, Access::Read);
+    let l = start(agent, folder, prompt, Access::Read, &[]);
     write_script(&l, folder, extra_bin_dir)?;
     Ok(l)
+}
+
+/// The line of a start script that says what was chosen for it.
+fn chosen_line(chosen: &[String]) -> String {
+    let words: Vec<String> = chosen.iter().map(|s| quote(s)).collect();
+    format!("# chosen: {}", words.join(" "))
+        .trim_end()
+        .to_owned()
+}
+
+/// Whether the start script `text` was written for `chosen`, so a repeated click may run it
+/// again. A script from before this line was written chose nothing.
+pub fn written_for(text: &str, chosen: &[String]) -> bool {
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("# chosen:"))
+        .unwrap_or("# chosen:");
+    line == chosen_line(chosen)
 }
 
 /// The command a terminal runs to start a written script: `sh <script>`, quoted for the shell.
@@ -188,6 +226,8 @@ fn write_script(l: &Launch, folder: &Path, extra_bin_dir: Option<&Path>) -> std:
         }
     }
     let mut script = String::from("#!/bin/sh\nset -eu\n");
+    script.push_str(&chosen_line(&l.chosen));
+    script.push('\n');
     // Append user/system bin dirs without shadowing anything already on PATH.
     let extra_joined: Vec<String> = path_extras
         .iter()
@@ -277,7 +317,7 @@ fn recipe(
     allowed: &[String],
     spec: &FenceSpec,
 ) -> Result<Launch, FenceRefusal> {
-    let mut l = manual(agent, folder, prompt, takeover);
+    let mut l = manual(agent, folder, prompt, takeover, &[]);
     l.env
         .push(("RONDUN_FENCE_SOCKET".into(), text(&spec.socket)?.into()));
     l.args.clear();
@@ -392,7 +432,7 @@ mod launch_regressions {
     use super::*;
     #[test]
     fn grok_launch_turns_off_cursor_loaders_too() {
-        let l = manual(Agent::Cursor, Path::new("/w"), "continue", "id");
+        let l = manual(Agent::Cursor, Path::new("/w"), "continue", "id", &[]);
         for kind in ["AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS", "SESSIONS"] {
             assert!(
                 l.env
@@ -402,7 +442,7 @@ mod launch_regressions {
     }
     #[test]
     fn antigravity_launch_starts() {
-        let l = manual(Agent::Antigravity, Path::new("/w"), "continue", "id");
+        let l = manual(Agent::Antigravity, Path::new("/w"), "continue", "id", &[]);
         assert!(l.starts);
         assert!(l.args.contains(&"--prompt-interactive".to_owned()));
     }
@@ -418,7 +458,7 @@ mod launch_regressions {
             Agent::Cursor,
             Agent::Antigravity,
         ] {
-            let l = direct(agent, &dir, prompt, "takeover-1", None).unwrap();
+            let l = direct(agent, &dir, prompt, "takeover-1", &[], None).unwrap();
             assert!(!l.fenced);
             let script = std::fs::read_to_string(&l.script).unwrap();
             assert!(!script.contains("sandbox-exec"));
@@ -451,9 +491,93 @@ mod launch_regressions {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn the_chosen_model_and_effort_go_before_the_prompt_and_mark_the_script() {
+        use rules::launch::{Choice, Effort, choice_args};
+        let choice = Choice {
+            model: Some("sonnet[1m]".into()),
+            effort: Some(Effort::High),
+        };
+        let w = Path::new("/w");
+        let claude = choice_args(Agent::ClaudeCode, &choice).unwrap();
+        assert_eq!(
+            manual(Agent::ClaudeCode, w, "go", "t", &claude).args,
+            ["--model", "sonnet[1m]", "--effort", "high", "go"]
+        );
+        let codex = choice_args(Agent::Codex, &choice).unwrap();
+        assert_eq!(
+            manual(Agent::Codex, w, "go", "t", &codex).args,
+            [
+                "--cd",
+                "/w",
+                "--sandbox",
+                "workspace-write",
+                "--model",
+                "sonnet[1m]",
+                "--config",
+                "model_reasoning_effort=\"high\"",
+                "go"
+            ]
+        );
+        // A review starts with the tool's own setting.
+        assert_eq!(
+            review_args(Agent::ClaudeCode),
+            ["--permission-mode", "plan", "r"]
+        );
+
+        // The rest runs the script, which is `sh`.
+        if platform::Os::current() == platform::Os::Windows {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rondun-chosen-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The stand-in writes every argument it got, one per line.
+        let fake = dir.join("fake");
+        std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\" > received\n").unwrap();
+        platform::set_executable(&fake, true).unwrap();
+        let run = |chosen: &[String]| {
+            let l = direct(Agent::Codex, &dir, "go on", "t", chosen, None).unwrap();
+            let script = std::fs::read_to_string(&l.script).unwrap();
+            let out = Command::new("/bin/sh")
+                .args(["-c", &script.replacen("exec codex", "exec ./fake", 1)])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            (
+                script,
+                std::fs::read_to_string(dir.join("received")).unwrap(),
+            )
+        };
+        let (script, got) = run(&codex);
+        assert!(
+            got.ends_with(
+                "--model\nsonnet[1m]\n--config\nmodel_reasoning_effort=\"high\"\ngo on\n"
+            )
+        );
+        assert!(written_for(&script, &codex));
+        assert!(!written_for(&script, &[]));
+        assert!(!written_for(&script, &claude));
+        let (plain, got) = run(&[]);
+        assert!(got.ends_with("workspace-write\ngo on\n"), "{got}");
+        assert!(written_for(&plain, &[]) && !written_for(&plain, &codex));
+        // A script from before the line was written chose nothing.
+        assert!(written_for("#!/bin/sh\nexec codex go\n", &[]));
+        assert!(!written_for("#!/bin/sh\nexec codex go\n", &codex));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn review_args(agent: Agent) -> Vec<String> {
+        start(agent, Path::new("/w"), "r", Access::Read, &[]).args
+    }
+
+    #[test]
     fn a_review_starts_each_tool_read_only_when_it_can_and_never_in_the_handover() {
         let w = Path::new("/w");
-        let args = |a| start(a, w, "review", Access::Read).args;
+        let args = |a| start(a, w, "review", Access::Read, &[]).args;
         assert_eq!(
             args(Agent::ClaudeCode),
             ["--permission-mode", "plan", "review"]
@@ -472,10 +596,10 @@ mod launch_regressions {
             assert!(read_only(agent));
         }
         // Continuing keeps its flags.
-        let go = manual(Agent::Codex, w, "go", "t");
+        let go = manual(Agent::Codex, w, "go", "t", &[]);
         assert!(go.args.contains(&"workspace-write".to_owned()));
         assert_eq!(go.env[0], (TAKEOVER_VAR.to_owned(), "t".to_owned()));
-        assert_eq!(manual(Agent::ClaudeCode, w, "go", "t").args, ["go"]);
+        assert_eq!(manual(Agent::ClaudeCode, w, "go", "t", &[]).args, ["go"]);
 
         let dir = std::env::temp_dir().join(format!("rondun-review-launch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

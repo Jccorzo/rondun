@@ -259,6 +259,8 @@ async fn exercise(from: Agent, to: Agent) {
         &api::local::ContinueStart::Stop {
             stop: stop.id.clone(),
             with: api::Word(to),
+            model: None,
+            effort: None,
         },
         system_now(),
     )

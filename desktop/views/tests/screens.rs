@@ -702,6 +702,58 @@ fn continue_picking() {
         scenes::continue_picking(),
         &["Antigravity"],
     );
+    // Antigravity takes neither a model nor an effort from here: no picks.
+    let (_, screen) = scenes::continue_picking().props();
+    let desktop_model::props::ScreenProps::Work(w) = screen else {
+        panic!("the session's screen");
+    };
+    assert!(w.cont.options.is_none());
+}
+
+fn continue_with_model() {
+    let scene = scenes::continue_with_model();
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Work(w) = screen else {
+        panic!("the session's screen");
+    };
+    assert_eq!(w.cont.picked_word, "claude-code");
+    let o = w
+        .cont
+        .options
+        .as_ref()
+        .expect("Claude Code's model and effort");
+    let picked = |picks: &[desktop_model::launch::LaunchPickProps]| -> Vec<String> {
+        picks
+            .iter()
+            .filter(|p| p.selected)
+            .map(|p| p.label.clone())
+            .collect()
+    };
+    assert_eq!(picked(&o.models), ["Opus"]);
+    assert_eq!(picked(&o.efforts), ["High"]);
+    check_without(
+        "continue-with-model",
+        scene,
+        &[
+            "Claude Code model: Default",
+            "Claude Code model: Opus, selected",
+            "Claude Code effort: High, selected",
+            "Claude Code effort: Max",
+        ],
+        &["Claude Code model: Default, selected"],
+    );
+}
+
+fn files_plan_start() {
+    let scene = scenes::files_plan_start();
+    check(
+        "files-plan-start",
+        scene,
+        &[
+            "Claude Code model: Opus, selected",
+            "Claude Code effort: High, selected",
+        ],
+    );
 }
 
 fn continue_waiting() {
@@ -733,6 +785,18 @@ fn plans() {
     assert!(first.can_continue);
     assert_eq!(first.session.as_deref(), Some(testkit::core::STOPPED));
     assert!(p.groups[1].rows.iter().all(|r| !r.can_continue));
+    // Continue and Start are never offered together, and a finished plan offers neither.
+    let rows = || p.groups.iter().flat_map(|g| &g.rows);
+    assert!(rows().all(|r| !(r.can_continue && r.start_with.is_some())));
+    assert!(first.start_with.is_none());
+    assert!(p.groups[3].rows.iter().all(|r| r.start_with.is_none()));
+    // The plan written by hand has no session: it offers Start, with the provider it would run.
+    let by_hand = rows()
+        .find(|r| r.title == "Q3 rollout")
+        .expect("Q3 rollout");
+    assert!(by_hand.start_with.is_some());
+    let start = by_hand.start_spoken.clone().expect("what Start says");
+    assert!(start.starts_with("Start Q3 rollout with "), "{start}");
     check(
         "plans",
         scene,
@@ -740,6 +804,7 @@ fn plans() {
             "Plans",
             "Needs you, Checkout fails when the cart is empty, Claude Code, 3 of 6 steps done, shop",
             "Not started, Q3 rollout, Written by hand, 0 of 6 steps done, shop",
+            &start,
         ],
     );
 }
@@ -1562,6 +1627,8 @@ const TESTS: &[(&str, fn())] = &[
     ("work_launching", work_launching),
     ("work_fence_refused", work_fence_refused),
     ("continue_picking", continue_picking),
+    ("continue_with_model", continue_with_model),
+    ("files_plan_start", files_plan_start),
     ("continue_waiting", continue_waiting),
     ("continued", continued),
     ("history", history),

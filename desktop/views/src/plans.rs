@@ -1,5 +1,5 @@
 //! Plans: every plan from every provider in one list, with its steps' progress, the session
-//! that works on it, and Continue when that session stopped.
+//! that works on it, Continue when that session stopped, and Start when no session works on it.
 
 use desktop_model::plans::{PlanRowProps, PlansOrder, PlansProps};
 use desktop_model::props::Action;
@@ -40,6 +40,7 @@ fn row(r: &PlanRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
         None => Action::OpenPlanFile(r.project_id.clone(), r.file.clone()),
     };
     let continue_cb = on_action.clone();
+    let start_cb = on_action.clone();
     let session = r.session.clone();
     // The tool that wrote it, then each tool it was handed to.
     let mark: AnyElement = match r.agents.first() {
@@ -205,7 +206,48 @@ fn row(r: &PlanRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyEl
                                 .child("Continue")
                                 .into_any_element()
                         }
-                        _ => UiIcon::muted("chevron-right", 13.).into_any_element(),
+                        _ => match (r.start_with.clone(), r.start_spoken.clone()) {
+                            // Quieter than Continue: a list can hold many plans not started.
+                            (Some(tool), Some(spoken)) => {
+                                let project = r.project_id.clone();
+                                let path = r.path.clone();
+                                let icon = tool.clone();
+                                h_flex()
+                                    .id(SharedString::from(format!("plan-start-{}", r.file)))
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label(SharedString::from(spoken))
+                                    .h(px(28.))
+                                    .px(px(11.))
+                                    .gap(px(6.))
+                                    .items_center()
+                                    .rounded(brand::RADIUS_CONTROL)
+                                    .bg(c(pal.ground))
+                                    .border_1()
+                                    .border_color(c(pal.line))
+                                    .text_color(c(pal.ink))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .hover(|st| st.bg(c(pal.surface_2)))
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        start_cb.emit(
+                                            Action::StartPlanWithProvider {
+                                                project: project.clone(),
+                                                file_path: path.clone(),
+                                                provider: tool.clone(),
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                    .child(ProviderIcon::new(icon, 13.))
+                                    .child("Start")
+                                    .into_any_element()
+                            }
+                            _ => UiIcon::muted("chevron-right", 13.).into_any_element(),
+                        },
                     },
                 )),
         )

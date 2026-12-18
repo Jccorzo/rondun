@@ -1793,6 +1793,44 @@ pub fn plans_by_provider() -> Scene {
     s
 }
 
+/// Opus at high effort picked for Claude Code's starts.
+fn pick_opus_high(s: &mut Scene) {
+    s.send(Msg::SetLaunchModel {
+        tool: Agent::ClaudeCode,
+        model: Some("opus".into()),
+    });
+    s.send(Msg::SetLaunchEffort {
+        tool: Agent::ClaudeCode,
+        effort: Some(rules::launch::Effort::High),
+    });
+}
+
+/// Continue for the quiet Antigravity session, with Claude Code picked and its model and
+/// effort chosen.
+pub fn continue_with_model() -> Scene {
+    let mut s = plans();
+    s.send(Msg::OpenWorkHandover {
+        session: api::SessionId::new("5e55a1c0-0000-4000-8000-0000000000a2"),
+    });
+    s.send(Msg::PickTool(Agent::ClaudeCode));
+    pick_opus_high(&mut s);
+    s
+}
+
+/// A plan's panel in Projects: Start this plan, with the model and the effort of each provider
+/// that takes them.
+pub fn files_plan_start() -> Scene {
+    let mut s = files_up_to_date();
+    let now = s.now;
+    s.send(Msg::OpenPlanFile {
+        project: api::ProjectId::new(PROJECT),
+        file: api::ProjectFileId::new("f11e0000-0000-4000-8000-000000000004"),
+        now,
+    });
+    pick_opus_high(&mut s);
+    s
+}
+
 /// Every scene, by the name its pictures get.
 pub fn all() -> Vec<(&'static str, Scene)> {
     vec![
@@ -1840,6 +1878,8 @@ pub fn all() -> Vec<(&'static str, Scene)> {
         ("work-launching", work_launching()),
         ("work-fence-refused", work_fence_refused()),
         ("continue-picking", continue_picking()),
+        ("continue-with-model", continue_with_model()),
+        ("files-plan-start", files_plan_start()),
         ("continue-waiting", continue_waiting()),
         ("continued", continued()),
         ("history", history()),

@@ -244,6 +244,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<job::JobState>(),
         info::<launch::LaunchState>(),
         info::<launch::StopOld>(),
+        info::<launch::Effort>(),
         info::<ledger::TallyKind>(),
         info::<ledger::LoopState>(),
         info::<ledger::LoopSignal>(),
