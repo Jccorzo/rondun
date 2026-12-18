@@ -172,6 +172,39 @@ pub fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
+pub const GLASS: bool = cfg!(target_os = "macos");
+
+/// Only tint the chrome. Let macOS blur the desktop behind it.
+pub fn chrome(pal: &Palette) -> Hsla {
+    let surface = color(pal.surface);
+    if GLASS {
+        surface.opacity(if pal.dark { 0.68 } else { 0.74 })
+    } else {
+        surface
+    }
+}
+
+/// Small sidebar labels need more contrast over a changing backdrop.
+pub fn chrome_palette(pal: &Palette) -> Palette {
+    if GLASS {
+        Palette {
+            ink_2: mix(pal.ink_2, pal.ink, 0.35),
+            ink_3: pal.ink_2,
+            ..*pal
+        }
+    } else {
+        *pal
+    }
+}
+
+pub fn nav_selection(pal: &Palette) -> Hsla {
+    if GLASS {
+        color(pal.ink).opacity(if pal.dark { 0.13 } else { 0.09 })
+    } else {
+        color(pal.surface_2)
+    }
+}
+
 /// Inter for every word, IBM Plex Mono for paths, commands and ids.
 pub const SANS: &str = "Inter";
 pub const MONO: &str = "IBM Plex Mono";
@@ -406,6 +439,23 @@ pub fn follow_system(window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chrome_keeps_labels_readable_in_both_modes() {
+        for pal in [parse(LIGHT).unwrap(), parse(DARK).unwrap()] {
+            let labels = chrome_palette(&pal);
+            if GLASS {
+                assert!((0.5..1.).contains(&chrome(&pal).a));
+                assert!(
+                    (color(labels.ink_3).l - color(pal.ink).l).abs()
+                        < (color(pal.ink_3).l - color(pal.ink).l).abs()
+                );
+            } else {
+                assert_eq!(chrome(&pal), color(pal.surface));
+                assert_eq!(labels, pal);
+            }
+        }
+    }
 
     #[test]
     fn both_theme_files_are_complete_and_differ() {
