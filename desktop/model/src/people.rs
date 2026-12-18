@@ -20,7 +20,7 @@
 //! Only open invitations with time left are listed ([`listed`],
 //! `rules::people::invitation_listed`): the server lists no other, and a row leaves the screen as
 //! soon as its `expires_at` passes by the server's clock, before the list is read again. Each row
-//! says when it runs out (`rules::people::invitation_runs_out_line`, UTC).
+//! says when it runs out (`rules::people::invitation_runs_out_line`, on the local clock).
 //!
 //! The list is read again when the person's live feed wakes the app ([`People::wake`]): at once,
 //! or right after the read in flight, which may have been asked before the change. Older answers
@@ -714,8 +714,9 @@ pub struct InvitationRowProps {
     pub mail_tone: Option<Tone>,
     /// "sent 4 min ago", for one by email.
     pub sent: Option<String>,
-    /// "Runs out in 5 hours", "Runs out on Tue 15 Dec at 12:00 UTC"
-    /// (`rules::people::invitation_runs_out_line`, by the server's clock).
+    /// "Runs out in 5 hours", "Runs out on Tue 15 Dec at 07:00"
+    /// (`rules::people::invitation_runs_out_line`: the time left by the server's clock, the day
+    /// and hour on the local one).
     pub runs_out: String,
     /// "Opened 3 min ago" or "Not opened yet" (`rules::people::invitation_opened_line`).
     pub opened: Option<String>,
@@ -764,7 +765,8 @@ pub struct PeopleProps {
 
 impl People {
     /// What the screen shows at `now`. `team`: the team's name; `me`: the person signed in;
-    /// `web`: the web app's origin; `writable`: the core takes writes now.
+    /// `web`: the web app's origin; `writable`: the core takes writes now; `offset`: the local
+    /// clock's, for when an invitation runs out.
     pub fn props(
         &self,
         team: &str,
@@ -772,6 +774,7 @@ impl People {
         web: Option<&str>,
         writable: bool,
         now: Millis,
+        offset: crate::clock::Offset,
     ) -> PeopleProps {
         let button = |label: &str, action: Do, invitation: Option<&InvitationId>| {
             let reason = if writable {
@@ -848,6 +851,7 @@ impl People {
                     status,
                     Millis::from(i.expires_at),
                     server_now,
+                    offset.0,
                 )?;
                 let has = |action: Do| i.actions.iter().any(|a| a.action.known() == Some(action));
                 let mail = i.mail.as_ref().map(|m| {
