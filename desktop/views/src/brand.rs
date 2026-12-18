@@ -223,9 +223,9 @@ pub fn person_badge_colors(name: &str, mine: bool, pal: &Palette) -> (u32, u32) 
     }
 }
 
-/// Floating popover & modal surface fill.
+/// Floating popover & modal surface fill (neutral zinc on dark to match `dark.json`).
 pub fn floating_bg(dark: bool) -> Hsla {
-    color(if dark { 0x181c24 } else { 0xffffff })
+    color(if dark { 0x141417 } else { 0xffffff })
 }
 
 /// Subtle rim for floating overlays and modals.
@@ -246,6 +246,13 @@ pub fn avatar_well(dark: bool) -> Hsla {
 pub fn stop_rim(pal: &Palette) -> Hsla {
     let mut c = color(pal.stop);
     c.a = if pal.dark { 0.42 } else { 0.30 };
+    c
+}
+
+/// Restrained warning-accent border for inline move badges and callouts.
+pub fn warn_rim(pal: &Palette) -> Hsla {
+    let mut c = color(pal.warn);
+    c.a = if pal.dark { 0.28 } else { 0.26 };
     c
 }
 

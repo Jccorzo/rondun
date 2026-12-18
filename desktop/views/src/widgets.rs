@@ -273,6 +273,7 @@ pub struct UiIcon {
     pub name: String,
     pub size: f32,
     pub muted: bool,
+    pub on_ink: bool,
 }
 
 impl UiIcon {
@@ -281,6 +282,7 @@ impl UiIcon {
             name: name.into(),
             size,
             muted: false,
+            on_ink: false,
         }
     }
 
@@ -289,6 +291,16 @@ impl UiIcon {
             name: name.into(),
             size,
             muted: true,
+            on_ink: false,
+        }
+    }
+
+    pub fn on_ink(name: impl Into<String>, size: f32) -> UiIcon {
+        UiIcon {
+            name: name.into(),
+            size,
+            muted: false,
+            on_ink: true,
         }
     }
 }
@@ -296,7 +308,13 @@ impl UiIcon {
 impl RenderOnce for UiIcon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = brand::palette(cx);
-        let tint = c(if self.muted { pal.ink_3 } else { pal.ink_2 });
+        let tint = c(if self.on_ink {
+            pal.on_ink
+        } else if self.muted {
+            pal.ink_3
+        } else {
+            pal.ink_2
+        });
         let n = px(self.size);
         let custom: Option<&'static [u8]> = match self.name.as_str() {
             "sessions" => Some(SESSIONS_SVG),

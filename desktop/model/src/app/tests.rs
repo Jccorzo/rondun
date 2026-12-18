@@ -1490,6 +1490,139 @@ fn new_project_modal_creates_project_links_multiple_repos_and_shares() {
 }
 
 #[test]
+fn new_project_modal_filters_suggests_name_and_warns_on_moves() {
+    use crate::app::NewProjectRepoFilter;
+
+    let mut m = AppModel::new(Offset(0));
+    let out = m.update(Msg::Connected {
+        core_version: "0.1.11".into(),
+        compatible: true,
+        now: T0,
+    });
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/repositories"),
+        serde_json::json!({
+            "server_time": T0.0,
+            "repositories": [
+                {
+                    "folder": "/Users/ana/Code/lignun",
+                    "is_git": true,
+                    "repository": {"id": "r-local-git", "name": "lignun", "home": "machine"}
+                },
+                {
+                    "folder": "/Users/ana/Documents/notes",
+                    "is_git": false,
+                    "repository": {"id": "r-folder", "name": "notes", "home": "machine"}
+                },
+                {
+                    "folder": "/Users/ana/Code/cloud",
+                    "is_git": true,
+                    "remote": "github.com/acme/cloud",
+                    "repository": {"id": "r-cloud", "name": "cloud", "home": "machine"}
+                },
+                {
+                    "folder": "/Users/ana/Code/hushrun",
+                    "is_git": true,
+                    "remote": "github.com/acme/hushrun",
+                    "repository": {"id": "r-hushrun", "name": "hushrun", "home": "machine"}
+                }
+            ]
+        }),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/projects"),
+        serde_json::json!({
+            "server_time": T0.0,
+            "projects": [
+                {
+                    "project": {"id": "p-hushrun", "name": "hushrun"},
+                    "home": "machine",
+                    "follow": "on",
+                    "folder": "/Users/ana/rondun/projects/hushrun",
+                    "folder_state": "ok",
+                    "counts": {"files": 0, "pending": 0, "incoming": 0, "held_back": 0, "refused": 0, "conflicts": 0},
+                    "repositories": [
+                        {"id": "r-cloud", "name": "cloud", "home": "machine"},
+                        {"id": "r-hushrun", "name": "hushrun", "home": "machine"}
+                    ],
+                    "shortcuts": [],
+                    "actions": []
+                }
+            ]
+        }),
+    );
+
+    m.update(Msg::OpenNewProject);
+    let modal = m.shell_props().new_project.expect("open");
+    assert_eq!(modal.total_repos, 4);
+    assert_eq!(modal.available_count, 2);
+    assert_eq!(modal.assigned_count, 2);
+    assert_eq!(modal.preview_workspace, "Local only");
+    assert_eq!(
+        modal.repos[0].source_label,
+        "No remote · /Users/ana/Code/lignun"
+    );
+    assert_eq!(modal.repos[1].source_label, "/Users/ana/Documents/notes");
+    assert!(!modal.can_submit);
+
+    // Picking a repo before typing offers a one-click name suggestion.
+    m.update(Msg::ToggleNewProjectRepo(RepositoryId::new("r-local-git")));
+    let modal = m.shell_props().new_project.expect("open");
+    assert_eq!(modal.suggested_name.as_deref(), Some("lignun"));
+    assert_eq!(modal.move_warning, None);
+
+    // Typing a mixed-case name computes `saved_name` and clears the suggestion.
+    m.update(Msg::SetNewProjectName("Mobile App".into()));
+    let modal = m.shell_props().new_project.expect("open");
+    assert_eq!(modal.saved_name, "mobile-app");
+    assert_eq!(modal.suggested_name, None);
+    assert_eq!(modal.footer_hint, "1 repo · stays on this computer");
+
+    // Picking assigned repos surfaces a move warning.
+    m.update(Msg::ToggleNewProjectRepo(RepositoryId::new("r-cloud")));
+    let modal = m.shell_props().new_project.expect("open");
+    assert_eq!(
+        modal.move_warning.as_deref(),
+        Some("Moves cloud out of hushrun · existing files stay")
+    );
+    m.update(Msg::ToggleNewProjectRepo(RepositoryId::new("r-cloud")));
+    m.update(Msg::ToggleNewProjectRepo(RepositoryId::new("r-hushrun")));
+    let modal = m.shell_props().new_project.expect("open");
+    assert_eq!(
+        modal.move_warning.as_deref(),
+        Some("Moves hushrun out of project hushrun · existing files stay")
+    );
+    m.update(Msg::ToggleNewProjectRepo(RepositoryId::new("r-cloud")));
+    let modal = m.shell_props().new_project.expect("open");
+    assert_eq!(
+        modal.move_warning.as_deref(),
+        Some("Moves 2 repos out of hushrun · existing files stay")
+    );
+
+    // Filter tabs and search narrow `repos` while preserving counts and selection chips.
+    m.update(Msg::SetNewProjectFilter(NewProjectRepoFilter::Available));
+    let modal = m.shell_props().new_project.expect("open");
+    assert_eq!(modal.repos.len(), 2);
+    assert_eq!(modal.selected_count, 3);
+    assert_eq!(modal.selected_chips.len(), 3);
+
+    m.update(Msg::SetNewProjectFilter(NewProjectRepoFilter::Assigned));
+    m.update(Msg::SetNewProjectQuery("acme/cloud".into()));
+    let modal = m.shell_props().new_project.expect("open");
+    assert_eq!(modal.repos.len(), 1);
+    assert_eq!(modal.repos[0].id, "r-cloud");
+
+    // Reopening resets query and filter.
+    m.update(Msg::OpenNewProject);
+    let modal = m.shell_props().new_project.expect("reopened");
+    assert!(modal.query.is_empty());
+    assert_eq!(modal.filter, NewProjectRepoFilter::All);
+    assert_eq!(modal.selected_count, 0);
+}
+
+#[test]
 fn open_settings_repositories_selects_repositories_tab() {
     let mut m = AppModel::new(Offset(0));
     m.update(Msg::Connected {

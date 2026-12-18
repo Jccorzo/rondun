@@ -1256,7 +1256,116 @@ fn new_project_modal() {
     check(
         "new-project-modal",
         scenes::new_project_modal(),
-        &["New project"],
+        &["New project", "All, 4", "Available, 1", "In projects, 3"],
+    );
+}
+
+fn new_project_modal_move() {
+    let mut scene = scenes::new_project_modal();
+    scene.send(desktop_model::Msg::SetNewProjectName("Mobile App".into()));
+    scene.send(desktop_model::Msg::SetNewProjectTeam(Some(
+        api::TeamId::new("7ea70000-0000-4000-8000-000000000002"),
+    )));
+    scene.send(desktop_model::Msg::ToggleNewProjectRepo(
+        api::RepositoryId::new("2e900000-0000-4000-8000-000000000003"),
+    ));
+    check(
+        "new-project-modal-move",
+        scene,
+        &["New project", "Remove rondun"],
+    );
+}
+
+fn project_card_opens_on_whole_card_click() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let scene = scenes::projects_multi();
+    let (shell, screen) = scene.props();
+
+    let mut cx = context();
+    let seen: Rc<RefCell<Vec<Action>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_cb = seen.clone();
+    let on_action = UiCallback::new(move |action: Action, _window, _cx| {
+        seen_cb.borrow_mut().push(action);
+    });
+
+    let window: AnyWindowHandle = cx
+        .open_window(
+            size(px(brand::WINDOW_W), px(brand::WINDOW_H)),
+            move |window, cx| {
+                let view = cx.new(|_| Root::new(shell, screen, on_action));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            },
+        )
+        .expect("the window opens headless")
+        .into();
+
+    for _ in 0..4 {
+        cx.advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+
+    let pid = "9a0e0000-0000-4000-8000-000000000002";
+    // Clicking the card's centre (well away from the left-aligned "rondun" title) opens it.
+    cx.update_window(window, |_, window, cx| {
+        window.click(format!("project-card-{pid}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        seen.borrow()
+            .iter()
+            .any(|a| matches!(a, Action::OpenProject(id) if id == pid)),
+        "clicking project card should emit OpenProject, got {:?}",
+        seen.borrow()
+    );
+
+    // Clicking "Open folder" inside the card must not also open the project.
+    seen.borrow_mut().clear();
+    cx.update_window(window, |_, window, cx| {
+        window.click(format!("open-folder-{pid}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        seen.borrow()
+            .iter()
+            .any(|a| matches!(a, Action::OpenPath(_))),
+        "clicking Open folder should emit OpenPath, got {:?}",
+        seen.borrow()
+    );
+    assert!(
+        seen.borrow()
+            .iter()
+            .all(|a| !matches!(a, Action::OpenProject(_))),
+        "clicking Open folder must not emit OpenProject, got {:?}",
+        seen.borrow()
+    );
+
+    // Clicking the sync switch inside a team project card must not also open the project.
+    let team_pid = scenes::PROJECT;
+    seen.borrow_mut().clear();
+    cx.update_window(window, |_, window, cx| {
+        window.click(format!("follow-{team_pid}"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        seen.borrow()
+            .iter()
+            .any(|a| matches!(a, Action::SetFollow(id, _) if id == team_pid)),
+        "clicking Synced switch should emit SetFollow, got {:?}",
+        seen.borrow()
+    );
+    assert!(
+        seen.borrow()
+            .iter()
+            .all(|a| !matches!(a, Action::OpenProject(_))),
+        "clicking Synced switch must not emit OpenProject, got {:?}",
+        seen.borrow()
     );
 }
 
@@ -1506,6 +1615,11 @@ const TESTS: &[(&str, fn())] = &[
     ("new_plan_modal", new_plan_modal),
     ("projects_multi", projects_multi),
     ("new_project_modal", new_project_modal),
+    ("new_project_modal_move", new_project_modal_move),
+    (
+        "project_card_opens_on_whole_card_click",
+        project_card_opens_on_whole_card_click,
+    ),
     ("settings_repositories", settings_repositories),
     ("settings_share_refused", settings_share_refused),
     ("settings_notifications_off", settings_notifications_off),

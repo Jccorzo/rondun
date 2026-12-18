@@ -81,6 +81,7 @@ struct LastSynced {
     new_plan_title: String,
     new_plan_steps: String,
     new_project_name: String,
+    new_project_search: String,
 }
 
 struct Inputs {
@@ -94,6 +95,7 @@ struct Inputs {
     new_plan_title: Entity<InputState>,
     new_plan_steps: Entity<TextareaState>,
     new_project_name: Entity<InputState>,
+    new_project_search: Entity<InputState>,
     last_synced: LastSynced,
     was_new_plan_open: bool,
     was_new_project_open: bool,
@@ -159,7 +161,8 @@ impl Root {
                 .soft_wrap(true)
                 .auto_grow(6, 12)
         });
-        let new_project_name = make("e.g. Rondun, Mobile App, Q1 Launch", window, cx);
+        let new_project_name = make("e.g. mobile-app", window, cx);
+        let new_project_search = make("Search repositories…", window, cx);
 
         let mut subs = Vec::new();
         let bind =
@@ -309,6 +312,15 @@ impl Root {
             window,
             cx,
         );
+        bind(
+            &mut subs,
+            &new_project_search,
+            Action::SetNewProjectQuery,
+            None,
+            self.on_action.clone(),
+            window,
+            cx,
+        );
 
         self.inputs = Some(Inputs {
             file_search,
@@ -321,6 +333,7 @@ impl Root {
             new_plan_title,
             new_plan_steps,
             new_project_name,
+            new_project_search,
             last_synced: LastSynced::default(),
             was_new_plan_open: false,
             was_new_project_open: false,
@@ -459,6 +472,16 @@ impl Root {
             window,
             cx,
         );
+        sync(
+            &inputs.new_project_search,
+            &mut inputs.last_synced.new_project_search,
+            self.shell
+                .new_project
+                .as_ref()
+                .map_or("", |m| m.query.as_str()),
+            window,
+            cx,
+        );
         let is_new_project_open = self.shell.new_project.is_some();
         if is_new_project_open && !inputs.was_new_project_open {
             let name = inputs.new_project_name.clone();
@@ -572,6 +595,14 @@ impl Render for Root {
                 .with(
                     "new-project-name",
                     Input::new(&inputs.new_project_name)
+                        .appearance(false)
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
+                    "new-project-search",
+                    Input::new(&inputs.new_project_search)
+                        .appearance(false)
                         .small()
                         .w_full()
                         .into_any_element(),
@@ -579,6 +610,11 @@ impl Render for Root {
         }
         let key_cb = self.on_action.clone();
         let new_plan_can_submit = self.shell.new_plan.as_ref().is_some_and(|m| m.can_submit);
+        let new_project_can_submit = self
+            .shell
+            .new_project
+            .as_ref()
+            .is_some_and(|m| m.can_submit);
         // The keys of Sessions go nowhere else: a text field that has the focus keeps its own
         // keys (the model checks `typing`, and that no dialog is open).
         let on_sessions = matches!(self.screen, ScreenProps::Now(_));
@@ -596,6 +632,7 @@ impl Render for Root {
                 i.new_plan_title.read(cx).focus_handle(cx),
                 i.new_plan_steps.read(cx).focus_handle(cx),
                 i.new_project_name.read(cx).focus_handle(cx),
+                i.new_project_search.read(cx).focus_handle(cx),
             ]
         });
         // Nothing has the focus at first: the window's own handle takes it, so keys arrive.
@@ -618,6 +655,11 @@ impl Render for Root {
                     && (ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control)
                 {
                     key_cb.emit(Action::CreateNewPlan(true), window, cx);
+                } else if new_project_can_submit
+                    && ev.keystroke.key == "enter"
+                    && (ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control)
+                {
+                    key_cb.emit(Action::SubmitNewProject, window, cx);
                 }
             })
             .child(render_window(

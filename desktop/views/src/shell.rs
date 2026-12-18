@@ -3,11 +3,11 @@
 //! bar with clickable provider icons. During onboarding, the sidebar hides so the 4-step flow has
 //! full focus.
 
-use desktop_model::app::Section;
+use desktop_model::app::{NewProjectRepoFilter, Section};
 use desktop_model::moves::{ChoiceProps, MoveListProps, MoveRepoProps};
 use desktop_model::props::{
     Action, AddRepoModalProps, CreateTeamModalProps, InviteMenuProps, NewFileModalProps,
-    NewPlanModalProps, NewProjectModalProps, ShellProps,
+    NewPlanModalProps, NewProjectModalProps, NewProjectRepoChoice, ShellProps,
 };
 use desktop_model::sessions::AgentsNowProps;
 use desktop_model::style::Tone;
@@ -16,7 +16,7 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Pixels, Role, SharedString,
-    Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
+    Styled as _, TestSupportExt as _, Window, div, prelude::*, px, relative,
 };
 
 use crate::brand::{self, Palette, color as c};
@@ -1140,6 +1140,529 @@ fn new_plan_modal(
         .into_any_element()
 }
 
+fn new_project_badge_slot(saved_name: &str, size: f32, pal: &Palette) -> AnyElement {
+    if !saved_name.is_empty() {
+        return ProjectBadge::new(saved_name.to_owned(), size).into_any_element();
+    }
+    let radius = if size <= 24. { px(6.) } else { px(7.) };
+    let icon_size = (size * 0.48).round();
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(radius)
+        .bg(c(pal.surface_2))
+        .border_1()
+        .border_dashed()
+        .border_color(c(pal.line_strong))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(UiIcon::muted("project", icon_size))
+        .into_any_element()
+}
+
+fn new_project_plain_slot(
+    slot: Option<AnyElement>,
+    value: &str,
+    placeholder: &str,
+    text_size: Pixels,
+    pal: &Palette,
+) -> AnyElement {
+    if let Some(el) = slot {
+        return el;
+    }
+    let shown = if value.is_empty() { placeholder } else { value };
+    div()
+        .w_full()
+        .text_size(text_size)
+        .text_color(c(if value.is_empty() { pal.ink_3 } else { pal.ink }))
+        .truncate()
+        .child(shown.to_owned())
+        .into_any_element()
+}
+
+struct WorkspaceChoice {
+    name: String,
+    kind: &'static str,
+    desc: &'static str,
+    team: Option<String>,
+}
+
+fn new_project_workspace_row(
+    id: impl Into<gpui_kit::ElementId>,
+    choice: WorkspaceChoice,
+    selected: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let WorkspaceChoice {
+        name,
+        kind,
+        desc,
+        team,
+    } = choice;
+    let cb = on_action.clone();
+    let clear_border = {
+        let mut col = c(pal.surface);
+        col.a = 0.;
+        col
+    };
+    h_flex()
+        .id(id)
+        .test_support()
+        .role(Role::RadioButton)
+        .aria_label(SharedString::from(format!("{name}, {desc}")))
+        .w_full()
+        .px(px(10.))
+        .py(px(8.))
+        .gap(px(9.))
+        .items_start()
+        .rounded(px(8.))
+        .border_1()
+        .cursor_pointer()
+        .when(selected, |el| {
+            el.bg(c(pal.surface_2)).border_color(c(pal.line))
+        })
+        .when(!selected, |el| {
+            el.border_color(clear_border)
+                .hover(|st| st.bg(c(pal.surface)))
+        })
+        .on_click(move |_, window, cx| cb.emit(Action::SetNewProjectTeam(team.clone()), window, cx))
+        .child(
+            div()
+                .mt(px(2.))
+                .size(px(14.))
+                .flex_none()
+                .rounded_full()
+                .border_1()
+                .border_color(c(if selected { pal.ink } else { pal.line_strong }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |dot| {
+                    dot.child(div().size(px(6.)).rounded_full().bg(c(pal.ink)))
+                }),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(1.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(pal.ink))
+                                .truncate()
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.5))
+                                .text_color(c(pal.ink_3))
+                                .child(kind),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(c(pal.ink_3))
+                        .truncate()
+                        .child(desc),
+                ),
+        )
+        .into_any_element()
+}
+
+fn new_project_preview(
+    m: &NewProjectModalProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let visible = m.selected_chips.iter().take(3);
+    let overflow = m.selected_chips.len().saturating_sub(3);
+    let has_name = !m.saved_name.is_empty();
+    v_flex()
+        .flex_none()
+        .pt(px(2.))
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(pal.ink_3))
+                .child("Preview in Projects"),
+        )
+        .child(
+            v_flex()
+                .p_3()
+                .gap_2()
+                .rounded(px(10.))
+                .bg(c(pal.ground))
+                .border_1()
+                .border_color(c(pal.line))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .items_center()
+                        .min_w_0()
+                        .child(new_project_badge_slot(&m.saved_name, 26., pal))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(brand::TEXT_13)
+                                .font_weight(if has_name {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(c(if has_name { pal.ink } else { pal.ink_3 }))
+                                .truncate()
+                                .child(if has_name {
+                                    m.saved_name.clone()
+                                } else {
+                                    "project-name".into()
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .max_w(px(116.))
+                                .h(px(20.))
+                                .px(px(6.))
+                                .items_center()
+                                .rounded(px(5.))
+                                .bg(c(pal.surface_2))
+                                .text_size(px(11.))
+                                .text_color(c(pal.ink_2))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(m.preview_workspace.clone()),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(px(5.))
+                        .min_h(px(22.))
+                        .items_center()
+                        .when(m.selected_chips.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(c(pal.ink_3))
+                                    .child("Pick repositories on the right"),
+                            )
+                        })
+                        .children(visible.enumerate().map(|(i, chip)| {
+                            let cb = on_action.clone();
+                            let rid = chip.id.clone();
+                            let label = format!("Remove {}", chip.name);
+                            h_flex()
+                                .max_w(px(126.))
+                                .h(px(22.))
+                                .pl(px(7.))
+                                .pr(px(3.))
+                                .gap(px(4.))
+                                .items_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .bg(c(pal.surface))
+                                .border_1()
+                                .border_color(c(pal.line))
+                                .child(UiIcon::muted(
+                                    if chip.is_git { "repo" } else { "folder" },
+                                    11.,
+                                ))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .text_size(px(11.5))
+                                        .text_color(c(pal.ink_2))
+                                        .truncate()
+                                        .child(chip.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id(("new-proj-chip-remove", i))
+                                        .test_support()
+                                        .role(Role::Button)
+                                        .aria_label(SharedString::from(label))
+                                        .size(px(16.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(3.))
+                                        .cursor_pointer()
+                                        .hover(|st| st.bg(c(pal.surface_2)))
+                                        .on_click(move |_, window, cx| {
+                                            cb.emit(
+                                                Action::ToggleNewProjectRepo(rid.clone()),
+                                                window,
+                                                cx,
+                                            )
+                                        })
+                                        .child(UiIcon::muted("close", 9.)),
+                                )
+                        }))
+                        .when(overflow > 0, |row| {
+                            row.child(
+                                h_flex()
+                                    .h(px(20.))
+                                    .px(px(6.))
+                                    .items_center()
+                                    .rounded(px(5.))
+                                    .bg(c(pal.surface_2))
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(pal.ink_2))
+                                    .child(format!("+{overflow}")),
+                            )
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+fn new_project_filter_pill(
+    id: &'static str,
+    label: &'static str,
+    count: usize,
+    active: bool,
+    filter: NewProjectRepoFilter,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let cb = on_action.clone();
+    h_flex()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("{label}, {count}")))
+        .h(px(24.))
+        .px(px(9.))
+        .gap(px(5.))
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .cursor_pointer()
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .when(active, |el| {
+            el.bg(c(pal.surface_2))
+                .border_color(c(pal.line_strong))
+                .text_color(c(pal.ink))
+        })
+        .when(!active, |el| {
+            el.border_color(c(pal.line))
+                .text_color(c(pal.ink_2))
+                .hover(|st| st.border_color(c(pal.line_strong)).text_color(c(pal.ink)))
+        })
+        .on_click(move |_, window, cx| cb.emit(Action::SetNewProjectFilter(filter), window, cx))
+        .child(label)
+        .child(
+            div()
+                .text_color(c(pal.ink_3))
+                .font_weight(FontWeight::NORMAL)
+                .child(count.to_string()),
+        )
+        .into_any_element()
+}
+
+fn new_project_repo_row(
+    i: usize,
+    r: &NewProjectRepoChoice,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let cb = on_action.clone();
+    let rid = r.id.clone();
+    let selected = r.selected;
+    let in_other = r.current_project.is_some();
+    let warn = pal.signal(Tone::Warn);
+    let label = match &r.current_project {
+        Some(cur) => format!("{}, in {cur}", r.name),
+        None => r.name.clone(),
+    };
+    h_flex()
+        .id(("new-proj-repo", i))
+        .test_support()
+        .role(Role::CheckBox)
+        .aria_label(SharedString::from(label))
+        .w_full()
+        .px(px(10.))
+        .py(px(9.))
+        .gap(px(10.))
+        .items_center()
+        .rounded(brand::RADIUS_ROW)
+        .cursor_pointer()
+        .when(selected, |row| row.bg(c(pal.surface_2)))
+        .when(!selected && !in_other, |row| {
+            row.hover(|st| st.bg(c(pal.card)))
+        })
+        .when(!selected && in_other, |row| {
+            row.opacity(0.78).hover(|st| st.opacity(1.).bg(c(pal.card)))
+        })
+        .on_click(move |_, window, cx| {
+            cb.emit(Action::ToggleNewProjectRepo(rid.clone()), window, cx)
+        })
+        .child(
+            div()
+                .size(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(c(if selected { pal.ink } else { pal.line_strong }))
+                .when(selected, |box_el| {
+                    box_el.bg(c(pal.ink)).child(UiIcon::on_ink("check", 10.5))
+                }),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(1.))
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .items_center()
+                        .min_w_0()
+                        .child(UiIcon::muted(if r.is_git { "repo" } else { "folder" }, 12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(brand::TEXT_13)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(pal.ink))
+                                .truncate()
+                                .child(r.name.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(brand::MONO)
+                        .text_size(px(11.))
+                        .text_color(c(pal.ink_3))
+                        .truncate()
+                        .child(r.source_label.clone()),
+                ),
+        )
+        .when_some(r.current_project.clone(), |row, cur| {
+            if selected {
+                row.child(
+                    h_flex()
+                        .flex_none()
+                        .px(px(7.))
+                        .py(px(1.5))
+                        .rounded(px(5.))
+                        .bg(c(warn.wash))
+                        .border_1()
+                        .border_color(brand::warn_rim(pal))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(warn.text))
+                        .child(format!("From {cur}")),
+                )
+            } else {
+                row.child(
+                    h_flex()
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .bg(c(pal.surface_2))
+                        .text_size(px(11.))
+                        .text_color(c(pal.ink_3))
+                        .child(format!("in {cur}")),
+                )
+            }
+        })
+        .into_any_element()
+}
+
+fn new_project_empty_repos(
+    m: &NewProjectModalProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let (title, sub, action_id, action_label, action) = if m.total_repos == 0 {
+        (
+            "No repositories tracked yet".to_owned(),
+            "Pick a git repository or plain folder on this computer to link with your new project.",
+            "new-proj-empty-track",
+            "Track folder from disk…",
+            Action::TrackFolderForNewProject,
+        )
+    } else if !m.query.trim().is_empty() {
+        (
+            format!("No repositories match “{}”", m.query.trim()),
+            "Try a different search, or track a folder from disk.",
+            "new-proj-empty-clear",
+            "Clear filter",
+            Action::SetNewProjectQuery(String::new()),
+        )
+    } else {
+        (
+            "No repositories in this tab".to_owned(),
+            "Switch back to all tracked repositories.",
+            "new-proj-empty-all",
+            "Show all",
+            Action::SetNewProjectFilter(NewProjectRepoFilter::All),
+        )
+    };
+    v_flex()
+        .w_full()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .px_6()
+        .py_8()
+        .gap(px(6.))
+        .when(m.total_repos == 0, |el| {
+            el.child(UiIcon::muted("folder", 20.))
+        })
+        .child(
+            div()
+                .text_size(brand::TEXT_13)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(pal.ink))
+                .text_center()
+                .child(title),
+        )
+        .child(
+            div()
+                .max_w(px(280.))
+                .text_size(brand::TEXT_12)
+                .text_color(c(pal.ink_3))
+                .text_center()
+                .child(sub),
+        )
+        .child(
+            div()
+                .pt_2()
+                .child(parts::plain(action_id, action_label, action, on_action)),
+        )
+        .into_any_element()
+}
+
 fn new_project_modal(
     m: &NewProjectModalProps,
     pal: &Palette,
@@ -1149,15 +1672,415 @@ fn new_project_modal(
     let close_cb = on_action.clone();
     let x_cb = on_action.clone();
     let submit_cb = on_action.clone();
-    let local_cb = on_action.clone();
     let track_cb = on_action.clone();
-    let ok = pal.signal(Tone::Ok);
-    let name_input = input_box(
+    let clear_cb = on_action.clone();
+    let warn = pal.signal(Tone::Warn);
+
+    let name_slot = new_project_plain_slot(
         slots.try_take("new-project-name"),
         &m.name,
-        "e.g. Rondun, Mobile App, Q1 Launch",
+        "e.g. mobile-app",
+        px(13.5),
         pal,
     );
+    let search_slot = new_project_plain_slot(
+        slots.try_take("new-project-search"),
+        &m.query,
+        "Search repositories…",
+        brand::TEXT_12,
+        pal,
+    );
+
+    let show_saved = !m.saved_name.is_empty() && m.saved_name != m.name.trim();
+    let choice_count = m.teams.len() + 1;
+    let footer_is_warn = m.move_warning.is_some();
+    let footer_text = m
+        .move_warning
+        .clone()
+        .unwrap_or_else(|| m.footer_hint.clone());
+    let submit_label = if m.selected_count > 1 {
+        format!("Create project ({})", m.selected_count)
+    } else {
+        "Create project".into()
+    };
+
+    let left_col = v_flex()
+        .w(px(320.))
+        .flex_none()
+        .h_full()
+        .border_r_1()
+        .border_color(c(pal.line))
+        .px_5()
+        .pt(px(18.))
+        .pb_4()
+        .gap(px(14.))
+        .overflow_hidden()
+        .child(parts::title("New project", pal))
+        .child(
+            v_flex()
+                .flex_none()
+                .gap(px(6.))
+                .child(parts::heading("Project name", pal))
+                .child(
+                    h_flex()
+                        .h(px(38.))
+                        .pl_2()
+                        .pr(px(10.))
+                        .gap(px(2.))
+                        .items_center()
+                        .rounded(px(8.))
+                        .bg(c(pal.surface))
+                        .border_1()
+                        .border_color(c(pal.line_strong))
+                        .child(new_project_badge_slot(&m.saved_name, 22., pal))
+                        .child(div().flex_1().min_w_0().child(name_slot)),
+                )
+                .when(show_saved, |col| {
+                    col.child(
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(c(pal.ink_3))
+                                    .child("Saved as"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(c(pal.surface_2))
+                                    .font_family(brand::MONO)
+                                    .text_size(px(11.))
+                                    .text_color(c(pal.ink_2))
+                                    .truncate()
+                                    .child(m.saved_name.clone()),
+                            ),
+                    )
+                })
+                .when(!show_saved, |col| {
+                    col.when_some(m.suggested_name.clone(), |col, suggested| {
+                        let suggest_cb = on_action.clone();
+                        let value = suggested.clone();
+                        col.child(
+                            h_flex()
+                                .gap(px(6.))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(c(pal.ink_3))
+                                        .child("Suggested:"),
+                                )
+                                .child(
+                                    div()
+                                        .id("new-proj-use-suggestion")
+                                        .test_support()
+                                        .role(Role::Button)
+                                        .aria_label(SharedString::from(format!("Use {suggested}")))
+                                        .px(px(7.))
+                                        .py(px(1.5))
+                                        .rounded(px(5.))
+                                        .bg(c(pal.surface_2))
+                                        .border_1()
+                                        .border_color(c(pal.line))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c(pal.ink_2))
+                                        .cursor_pointer()
+                                        .hover(|st| {
+                                            st.border_color(c(pal.line_strong))
+                                                .text_color(c(pal.ink))
+                                        })
+                                        .on_click(move |_, window, cx| {
+                                            suggest_cb.emit(
+                                                Action::SetNewProjectName(value.clone()),
+                                                window,
+                                                cx,
+                                            )
+                                        })
+                                        .child(format!("Use “{suggested}”")),
+                                ),
+                        )
+                    })
+                }),
+        )
+        .when_some(m.error.clone(), |col, err| {
+            col.child(div().flex_none().child(parts::banner(
+                "new-project-error",
+                &err,
+                Tone::Stop,
+                pal,
+            )))
+        })
+        .when(!m.teams.is_empty(), |col| {
+            col.child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(6.))
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .child(parts::heading("Workspace", pal))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(c(pal.ink_3))
+                                    .child(format!("{choice_count} choices")),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .id("new-project-teams")
+                            .role(Role::RadioGroup)
+                            .aria_label("Workspace")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .gap(px(3.))
+                            .child(new_project_workspace_row(
+                                "new-proj-team-local",
+                                WorkspaceChoice {
+                                    name: "Local only".into(),
+                                    kind: "Local",
+                                    desc: "Only on this computer",
+                                    team: None,
+                                },
+                                m.selected_team.is_none(),
+                                pal,
+                                on_action,
+                            ))
+                            .children(m.teams.iter().enumerate().map(|(i, t)| {
+                                let selected = m.selected_team.as_deref() == Some(t.id.as_str());
+                                let (kind, desc) = if t.is_personal {
+                                    ("Personal", "Synced to your account")
+                                } else {
+                                    ("Team", "Shared with team (undoable)")
+                                };
+                                new_project_workspace_row(
+                                    ("new-proj-team", i),
+                                    WorkspaceChoice {
+                                        name: t.name.clone(),
+                                        kind,
+                                        desc,
+                                        team: Some(t.id.clone()),
+                                    },
+                                    selected,
+                                    pal,
+                                    on_action,
+                                )
+                            })),
+                    ),
+            )
+        })
+        .when(m.teams.is_empty(), |col| col.child(div().flex_1()))
+        .child(new_project_preview(m, pal, on_action));
+
+    let right_col = v_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .bg(c(pal.surface))
+        .child(
+            v_flex()
+                .flex_none()
+                .px_4()
+                .pt(px(14.))
+                .pb(px(11.))
+                .gap(px(10.))
+                .border_b_1()
+                .border_color(c(pal.line))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .child(
+                                    div()
+                                        .text_size(brand::TEXT_13)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c(pal.ink))
+                                        .child("Repositories"),
+                                )
+                                .when(m.selected_count > 0, |row| {
+                                    row.child(
+                                        h_flex()
+                                            .px(px(7.))
+                                            .py(px(1.))
+                                            .rounded_full()
+                                            .bg(c(pal.surface_2))
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(pal.ink))
+                                            .child(format!("{} selected", m.selected_count)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("close-new-project")
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Close")
+                                .size(px(28.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(brand::RADIUS_CONTROL)
+                                .cursor_pointer()
+                                .hover(|st| st.bg(c(pal.surface_2)))
+                                .on_click(move |_, window, cx| {
+                                    x_cb.emit(Action::CloseNewProject, window, cx)
+                                })
+                                .child(UiIcon::muted("close", 13.)),
+                        ),
+                )
+                .when(m.total_repos > 0, |head| {
+                    head.child(
+                        h_flex()
+                            .h(px(32.))
+                            .pl(px(9.))
+                            .pr(px(6.))
+                            .gap(px(2.))
+                            .items_center()
+                            .rounded(brand::RADIUS_ROW)
+                            .bg(c(pal.ground))
+                            .border_1()
+                            .border_color(c(pal.line))
+                            .child(UiIcon::muted("search", 13.))
+                            .child(div().flex_1().min_w_0().child(search_slot))
+                            .when(!m.query.is_empty(), |box_el| {
+                                box_el.child(
+                                    div()
+                                        .id("new-proj-clear-search")
+                                        .test_support()
+                                        .role(Role::Button)
+                                        .aria_label("Clear search")
+                                        .size(px(20.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(4.))
+                                        .cursor_pointer()
+                                        .hover(|st| st.bg(c(pal.surface_2)))
+                                        .on_click(move |_, window, cx| {
+                                            clear_cb.emit(
+                                                Action::SetNewProjectQuery(String::new()),
+                                                window,
+                                                cx,
+                                            )
+                                        })
+                                        .child(UiIcon::muted("close", 11.)),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(5.))
+                            .flex_wrap()
+                            .items_center()
+                            .child(new_project_filter_pill(
+                                "new-proj-filter-all",
+                                "All",
+                                m.total_repos,
+                                m.filter == NewProjectRepoFilter::All,
+                                NewProjectRepoFilter::All,
+                                pal,
+                                on_action,
+                            ))
+                            .child(new_project_filter_pill(
+                                "new-proj-filter-available",
+                                "Available",
+                                m.available_count,
+                                m.filter == NewProjectRepoFilter::Available,
+                                NewProjectRepoFilter::Available,
+                                pal,
+                                on_action,
+                            ))
+                            .child(new_project_filter_pill(
+                                "new-proj-filter-assigned",
+                                "In projects",
+                                m.assigned_count,
+                                m.filter == NewProjectRepoFilter::Assigned,
+                                NewProjectRepoFilter::Assigned,
+                                pal,
+                                on_action,
+                            )),
+                    )
+                }),
+        )
+        .child(
+            v_flex()
+                .id("new-project-repos")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px_2()
+                .py(px(6.))
+                .gap(px(1.))
+                .when(m.repos.is_empty(), |list| {
+                    list.child(new_project_empty_repos(m, pal, on_action))
+                })
+                .when(!m.repos.is_empty(), |list| {
+                    list.children(
+                        m.repos
+                            .iter()
+                            .enumerate()
+                            .map(|(i, r)| new_project_repo_row(i, r, pal, on_action)),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(c(pal.line))
+                .px_2()
+                .py(px(6.))
+                .child(
+                    h_flex()
+                        .id("new-proj-track-folder")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Track a folder from disk")
+                        .w_full()
+                        .h(px(34.))
+                        .px(px(10.))
+                        .gap(px(8.))
+                        .items_center()
+                        .rounded(brand::RADIUS_ROW)
+                        .cursor_pointer()
+                        .text_size(brand::TEXT_12)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(pal.ink_2))
+                        .hover(|st| st.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                        .on_click(move |_, window, cx| {
+                            track_cb.emit(Action::TrackFolderForNewProject, window, cx)
+                        })
+                        .child(UiIcon::muted("folder-open", 13.))
+                        .child("Track a folder from disk…")
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(c(pal.ink_3))
+                                .child("Browse →"),
+                        ),
+                ),
+        );
+
     div()
         .id("new-project-backdrop")
         .absolute()
@@ -1173,7 +2096,10 @@ fn new_project_modal(
                 .test_support()
                 .role(Role::Dialog)
                 .aria_label("New project")
-                .w(px(500.))
+                .w(px(790.))
+                .max_w(relative(0.94))
+                .h(px(560.))
+                .max_h(relative(0.90))
                 .rounded(brand::RADIUS_OVERLAY)
                 .bg(brand::floating_bg(pal.dark))
                 .border_1()
@@ -1183,264 +2109,54 @@ fn new_project_modal(
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     h_flex()
-                        .px_5()
-                        .py_3()
-                        .items_center()
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(c(pal.line))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .when(!m.name.trim().is_empty(), |el| {
-                                    el.child(ProjectBadge::new(m.name.clone(), 20.))
-                                })
-                                .child(parts::title("New project", pal)),
-                        )
-                        .child(
-                            div()
-                                .id("close-new-project")
-                                .w(px(26.))
-                                .h(px(26.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(brand::RADIUS_CONTROL)
-                                .cursor_pointer()
-                                .hover(|st| st.bg(c(pal.surface_2)))
-                                .on_click(move |_, window, cx| {
-                                    x_cb.emit(Action::CloseNewProject, window, cx)
-                                })
-                                .child(UiIcon::muted("close", 13.)),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .px_5()
-                        .py_4()
-                        .gap_4()
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .child(parts::heading("Project name", pal))
-                                .child(name_input),
-                        )
-                        .when(!m.teams.is_empty(), |el| {
-                            el.child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(parts::heading("Workspace", pal))
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .flex_wrap()
-                                            .child(
-                                                Button::new("new-proj-team-local")
-                                                    .xsmall()
-                                                    .label("Local only")
-                                                    .when(m.selected_team.is_none(), |b| b.primary())
-                                                    .on_click(move |_, window, cx| {
-                                                        local_cb.emit(
-                                                            Action::SetNewProjectTeam(None),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    }),
-                                            )
-                                            .children(m.teams.iter().enumerate().map(|(i, t)| {
-                                                let cb = on_action.clone();
-                                                let tid = t.id.clone();
-                                                let selected = m.selected_team.as_deref()
-                                                    == Some(t.id.as_str());
-                                                Button::new(("new-proj-team", i))
-                                                    .xsmall()
-                                                    .label(t.name.clone())
-                                                    .when(selected, |b| b.primary())
-                                                    .on_click(move |_, window, cx| {
-                                                        cb.emit(
-                                                            Action::SetNewProjectTeam(Some(
-                                                                tid.clone(),
-                                                            )),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    })
-                                            })),
-                                    ),
-                            )
-                        })
-                        .child(
-                            v_flex()
-                                .gap_2()
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(parts::heading("Repositories", pal))
-                                        .child(parts::quiet(
-                                            "Group one or more repos to share plans & docs",
-                                            pal,
-                                        )),
-                                )
-                                .when(m.repos.is_empty(), |b| {
-                                    b.child(parts::quiet(
-                                        "No repositories tracked on this computer yet. Track a folder below or start a session with a connected provider.",
-                                        pal,
-                                    ))
-                                })
-                                .when(!m.repos.is_empty(), |b| {
-                                    b.child(
-                                        v_flex()
-                                            .id("new-project-repos")
-                                            .max_h(px(210.))
-                                            .overflow_y_scroll()
-                                            .gap_1()
-                                            .children(m.repos.iter().enumerate().map(|(i, r)| {
-                                                let cb = on_action.clone();
-                                                let rid = r.id.clone();
-                                                let selected = r.selected;
-                                                h_flex()
-                                                    .id(("new-proj-repo", i))
-                                                    .px_3()
-                                                    .py_2()
-                                                    .gap_2()
-                                                    .items_center()
-                                                    .rounded(brand::RADIUS_ROW)
-                                                    .border_1()
-                                                    .cursor_pointer()
-                                                    .when(selected, |row| {
-                                                        row.bg(c(pal.surface_2))
-                                                            .border_color(c(pal.line_strong))
-                                                    })
-                                                    .when(!selected, |row| {
-                                                        row.bg(c(pal.surface))
-                                                            .border_color(c(pal.line))
-                                                            .hover(|st| st.bg(c(pal.surface_2)))
-                                                    })
-                                                    .on_click(move |_, window, cx| {
-                                                        cb.emit(
-                                                            Action::ToggleNewProjectRepo(
-                                                                rid.clone(),
-                                                            ),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .size(px(16.))
-                                                            .flex_none()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .rounded(px(4.))
-                                                            .border_1()
-                                                            .border_color(c(if selected {
-                                                                ok.mark
-                                                            } else {
-                                                                pal.line_strong
-                                                            }))
-                                                            .when(selected, |box_el| {
-                                                                box_el
-                                                                    .bg(c(ok.wash))
-                                                                    .child(UiIcon::new("check", 11.))
-                                                            }),
-                                                    )
-                                                    .child(UiIcon::muted(
-                                                        if r.is_git { "repo" } else { "folder" },
-                                                        13.,
-                                                    ))
-                                                    .child(
-                                                        v_flex()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .child(
-                                                                h_flex()
-                                                                    .gap_2()
-                                                                    .items_center()
-                                                                    .child(
-                                                                        div()
-                                                                            .font_weight(
-                                                                                FontWeight::MEDIUM,
-                                                                            )
-                                                                            .text_color(c(pal.ink))
-                                                                            .child(r.name.clone()),
-                                                                    )
-                                                                    .when_some(
-                                                                        r.current_project.clone(),
-                                                                        |row, cur| {
-                                                                            row.child(
-                                                                                div()
-                                                                                    .px(px(5.))
-                                                                                    .py(px(1.))
-                                                                                    .rounded(brand::RADIUS_CONTROL)
-                                                                                    .bg(c(pal.ground))
-                                                                                    .text_size(px(10.5))
-                                                                                    .text_color(c(pal.ink_3))
-                                                                                    .child(format!(
-                                                                                        "in {cur}"
-                                                                                    )),
-                                                                            )
-                                                                        },
-                                                                    ),
-                                                            )
-                                                            .child(
-                                                                parts::mono(
-                                                                    r.source_label.clone(),
-                                                                    pal,
-                                                                )
-                                                                .truncate(),
-                                                            ),
-                                                    )
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    h_flex().pt_1().child(
-                                        Button::new("new-proj-track-folder")
-                                            .ghost()
-                                            .xsmall()
-                                            .label("Folder not listed? Track from disk…")
-                                            .on_click(move |_, window, cx| {
-                                                track_cb.emit(
-                                                    Action::TrackFolderForNewProject,
-                                                    window,
-                                                    cx,
-                                                )
-                                            }),
-                                    ),
-                                ),
-                        )
-                        .when_some(m.error.clone(), |el, err| {
-                            el.child(parts::banner("new-project-error", &err, Tone::Stop, pal))
-                        }),
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(left_col)
+                        .child(right_col),
                 )
                 .child(
                     h_flex()
+                        .flex_none()
                         .px_5()
-                        .py_3()
-                        .gap_2()
-                        .justify_end()
-                        .bg(c(pal.surface))
+                        .py(px(11.))
+                        .gap_3()
+                        .items_center()
+                        .justify_between()
+                        .bg(brand::floating_bg(pal.dark))
                         .border_t_1()
                         .border_color(c(pal.line))
-                        .child(parts::ghost(
-                            "cancel-new-project",
-                            "Cancel",
-                            Action::CloseNewProject,
-                            on_action,
-                        ))
                         .child(
-                            Button::new("submit-new-project")
-                                .primary()
-                                .small()
-                                .label("Create project")
-                                .loading(m.busy)
-                                .disabled(!m.can_submit)
-                                .on_click(move |_, window, cx| {
-                                    submit_cb.emit(Action::SubmitNewProject, window, cx)
-                                }),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(brand::TEXT_12)
+                                .text_color(c(if footer_is_warn { warn.text } else { pal.ink_3 }))
+                                .truncate()
+                                .child(footer_text),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .gap_2()
+                                .items_center()
+                                .child(parts::ghost(
+                                    "cancel-new-project",
+                                    "Cancel",
+                                    Action::CloseNewProject,
+                                    on_action,
+                                ))
+                                .child(
+                                    Button::new("submit-new-project")
+                                        .primary()
+                                        .small()
+                                        .label(submit_label)
+                                        .loading(m.busy)
+                                        .disabled(!m.can_submit)
+                                        .on_click(move |_, window, cx| {
+                                            submit_cb.emit(Action::SubmitNewProject, window, cx)
+                                        }),
+                                ),
                         ),
                 ),
         )

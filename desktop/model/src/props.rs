@@ -13,7 +13,8 @@ use rules::setup::{ConnectionWord, DiffSide, SetupChange};
 
 use crate::account::{AccountProps, TeamItemProps};
 use crate::app::{
-    AppModel, DemoPhase, Msg, OnboardingStep, Screen, Section, SettingsTab, ThemeChoice,
+    AppModel, DemoPhase, Msg, NewProjectRepoFilter, OnboardingStep, Screen, Section, SettingsTab,
+    ThemeChoice,
 };
 use crate::clock::{hh_mm, when};
 use crate::connection::Connection;
@@ -264,6 +265,8 @@ pub enum Action {
     OpenNewProject,
     CloseNewProject,
     SetNewProjectName(String),
+    SetNewProjectQuery(String),
+    SetNewProjectFilter(NewProjectRepoFilter),
     SetNewProjectTeam(Option<String>),
     ToggleNewProjectRepo(String),
     SubmitNewProject,
@@ -620,6 +623,8 @@ impl Action {
             Action::OpenNewProject => Msg::OpenNewProject,
             Action::CloseNewProject => Msg::CloseNewProject,
             Action::SetNewProjectName(name) => Msg::SetNewProjectName(name),
+            Action::SetNewProjectQuery(query) => Msg::SetNewProjectQuery(query),
+            Action::SetNewProjectFilter(filter) => Msg::SetNewProjectFilter(filter),
             Action::SetNewProjectTeam(t) => Msg::SetNewProjectTeam(t.map(api::TeamId::new)),
             Action::ToggleNewProjectRepo(r) => Msg::ToggleNewProjectRepo(api::RepositoryId::new(r)),
             Action::SubmitNewProject => Msg::SubmitNewProject {
@@ -863,13 +868,38 @@ pub struct NewProjectRepoChoice {
     pub selected: bool,
 }
 
+/// Compact removable repository chip shown inside the New Project live preview.
+#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
+pub struct NewProjectRepoChip {
+    pub id: String,
+    pub name: String,
+    pub is_git: bool,
+}
+
 /// Props for the native New Project modal.
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct NewProjectModalProps {
     pub name: String,
+    /// Normalised project and folder name from `rules::project::name_from`, empty when blank.
+    pub saved_name: String,
+    /// First selected repository's name when `name` is blank, offered as a one-click fill.
+    pub suggested_name: Option<String>,
+    pub query: String,
+    pub filter: NewProjectRepoFilter,
+    pub total_repos: usize,
+    pub available_count: usize,
+    pub assigned_count: usize,
+    pub selected_count: usize,
+    pub selected_chips: Vec<NewProjectRepoChip>,
     pub selected_team: Option<String>,
+    pub preview_workspace: String,
     pub teams: Vec<TeamItemProps>,
+    /// Filtered repositories currently visible in the picker list.
     pub repos: Vec<NewProjectRepoChoice>,
+    /// Shown in amber when at least one selected repository already belongs to another project.
+    pub move_warning: Option<String>,
+    /// Plain single-line footer summary when `move_warning` is absent.
+    pub footer_hint: String,
     pub can_submit: bool,
     pub busy: bool,
     pub error: Option<String>,
@@ -1892,17 +1922,18 @@ impl AppModel {
                 by_repo.insert(&r.id, v.project.name.as_str());
             }
         }
-        let mut repos: Vec<NewProjectRepoChoice> = self
+        let mut all_repos: Vec<NewProjectRepoChoice> = self
             .repositories
             .data()
             .map(|list| {
                 list.repositories
                     .iter()
                     .map(|l| {
-                        let source_label = l
-                            .remote
-                            .clone()
-                            .unwrap_or_else(|| format!("Folder · {}", l.folder));
+                        let source_label = match &l.remote {
+                            Some(remote) => remote.clone(),
+                            None if l.is_git => format!("No remote · {}", l.folder),
+                            None => l.folder.clone(),
+                        };
                         NewProjectRepoChoice {
                             id: l.repository.id.as_str().to_owned(),
                             name: l.repository.name.clone(),
@@ -1915,24 +1946,143 @@ impl AppModel {
                     .collect()
             })
             .unwrap_or_default();
-        repos.sort_by(|a, b| {
+        all_repos.sort_by(|a, b| {
             a.current_project
                 .is_some()
                 .cmp(&b.current_project.is_some())
                 .then_with(|| a.name.cmp(&b.name))
         });
+
+        let total_repos = all_repos.len();
+        let available_count = all_repos
+            .iter()
+            .filter(|r| r.current_project.is_none())
+            .count();
+        let assigned_count = total_repos - available_count;
+
+        let mut selected_chips = Vec::new();
+        let mut moved: Vec<(&str, &str)> = Vec::new();
+        for sel_id in &self.new_project.selected_repos {
+            if let Some(r) = all_repos.iter().find(|r| r.id == sel_id.as_str()) {
+                selected_chips.push(NewProjectRepoChip {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                    is_git: r.is_git,
+                });
+                if let Some(cur) = r.current_project.as_deref() {
+                    moved.push((r.name.as_str(), cur));
+                }
+            }
+        }
+        let selected_count = self.new_project.selected_repos.len();
+        let move_warning = match moved.as_slice() {
+            [] => None,
+            [(repo, from)] if repo == from => Some(format!(
+                "Moves {repo} out of project {from} · existing files stay"
+            )),
+            [(repo, from)] => Some(format!("Moves {repo} out of {from} · existing files stay")),
+            many => {
+                let first = many[0].1;
+                if many.iter().all(|(_, p)| *p == first) {
+                    Some(format!(
+                        "Moves {} repos out of {first} · existing files stay",
+                        many.len()
+                    ))
+                } else {
+                    Some(format!(
+                        "Moves {} repos out of their current projects · existing files stay",
+                        many.len()
+                    ))
+                }
+            }
+        };
+
+        let trimmed = self.new_project.name.trim();
+        let saved_name = if trimmed.is_empty() {
+            String::new()
+        } else {
+            rules::project::name_from(trimmed)
+        };
+        let suggested_name = if trimmed.is_empty() {
+            selected_chips.first().map(|c| c.name.clone())
+        } else {
+            None
+        };
+
+        let q = self.new_project.query.trim().to_ascii_lowercase();
+        let filter = self.new_project.filter;
+        let repos: Vec<NewProjectRepoChoice> = all_repos
+            .into_iter()
+            .filter(|r| match filter {
+                NewProjectRepoFilter::All => true,
+                NewProjectRepoFilter::Available => r.current_project.is_none(),
+                NewProjectRepoFilter::Assigned => r.current_project.is_some(),
+            })
+            .filter(|r| {
+                q.is_empty()
+                    || r.name.to_ascii_lowercase().contains(&q)
+                    || r.source_label.to_ascii_lowercase().contains(&q)
+                    || r.current_project
+                        .as_deref()
+                        .is_some_and(|p| p.to_ascii_lowercase().contains(&q))
+            })
+            .collect();
+
         let teams = self.account.props().teams;
+        let selected_team = self
+            .new_project
+            .team
+            .as_ref()
+            .map(|t| t.as_str().to_owned());
+        let active_team = selected_team
+            .as_deref()
+            .and_then(|id| teams.iter().find(|t| t.id == id));
+        let preview_workspace = match (active_team, selected_team.is_some()) {
+            (Some(t), _) => t.name.clone(),
+            (None, true) => "Workspace".into(),
+            (None, false) => "Local only".into(),
+        };
+
+        let footer_hint = if trimmed.is_empty() && selected_count == 0 {
+            "Enter a name and pick at least one repository".into()
+        } else if trimmed.is_empty() {
+            "Enter a project name".into()
+        } else if selected_count == 0 {
+            "Pick at least one repository".into()
+        } else {
+            let count_word = if selected_count == 1 {
+                "1 repo".to_owned()
+            } else {
+                format!("{selected_count} repos")
+            };
+            let dest = match (active_team, selected_team.is_some()) {
+                (Some(t), _) if t.is_personal => format!("syncs to {}", t.name),
+                (Some(t), _) => format!("shares with {}", t.name),
+                (None, true) => "shares with workspace".into(),
+                (None, false) => "stays on this computer".into(),
+            };
+            format!("{count_word} · {dest}")
+        };
+
         NewProjectModalProps {
             name: self.new_project.name.clone(),
-            selected_team: self
-                .new_project
-                .team
-                .as_ref()
-                .map(|t| t.as_str().to_owned()),
+            saved_name,
+            suggested_name,
+            query: self.new_project.query.clone(),
+            filter,
+            total_repos,
+            available_count,
+            assigned_count,
+            selected_count,
+            selected_chips,
+            selected_team,
+            preview_workspace,
             teams,
             repos,
-            can_submit: !self.new_project.name.trim().is_empty()
-                && !self.new_project.selected_repos.is_empty()
+            move_warning,
+            footer_hint,
+            can_submit: !trimmed.is_empty()
+                && selected_count > 0
                 && !self.new_project.busy
                 && self.connection.may_write(),
             busy: self.new_project.busy,

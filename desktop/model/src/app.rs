@@ -112,6 +112,15 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// Which slice of tracked repositories the New Project modal lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, hot_ui::HotValue)]
+pub enum NewProjectRepoFilter {
+    #[default]
+    All,
+    Available,
+    Assigned,
+}
+
 /// Which workspace slice the sidebar & Sessions screen filter to.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum WorkspaceFilter {
@@ -810,6 +819,8 @@ pub enum Msg {
     OpenNewProject,
     CloseNewProject,
     SetNewProjectName(String),
+    SetNewProjectQuery(String),
+    SetNewProjectFilter(NewProjectRepoFilter),
     SetNewProjectTeam(Option<TeamId>),
     ToggleNewProjectRepo(RepositoryId),
     SubmitNewProject {
@@ -881,6 +892,8 @@ pub enum Msg {
 pub struct NewProjectState {
     pub open: bool,
     pub name: String,
+    pub query: String,
+    pub filter: NewProjectRepoFilter,
     pub team: Option<TeamId>,
     pub selected_repos: Vec<RepositoryId>,
     pub busy: bool,
@@ -3781,6 +3794,8 @@ impl AppModel {
                 self.new_project = NewProjectState {
                     open: true,
                     name: String::new(),
+                    query: String::new(),
+                    filter: NewProjectRepoFilter::All,
                     team: self.active_team_id().cloned(),
                     selected_repos: Vec::new(),
                     busy: false,
@@ -3792,6 +3807,8 @@ impl AppModel {
                 self.new_project.name = name;
                 self.new_project.error = None;
             }
+            Msg::SetNewProjectQuery(query) => self.new_project.query = query,
+            Msg::SetNewProjectFilter(filter) => self.new_project.filter = filter,
             Msg::SetNewProjectTeam(team) => self.new_project.team = team,
             Msg::ToggleNewProjectRepo(repo) => {
                 if let Some(pos) = self
@@ -4834,6 +4851,8 @@ impl AppModel {
                         }
                         self.new_project.open = false;
                         self.new_project.name.clear();
+                        self.new_project.query.clear();
+                        self.new_project.filter = NewProjectRepoFilter::All;
                         self.new_project.selected_repos.clear();
                         self.new_project.error = None;
                         self.screen = Screen::Section(Section::Files);

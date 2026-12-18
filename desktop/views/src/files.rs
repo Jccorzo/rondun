@@ -118,7 +118,10 @@ fn follow(p: &ProjectRowProps, on_action: &UiCallback<Action>) -> Button {
         .selected(p.follow)
         .loading(p.follow_busy)
         .disabled(p.follow_busy || !p.enabled)
-        .on_click(move |_, window, cx| cb.emit(Action::SetFollow(id.clone(), to), window, cx))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            cb.emit(Action::SetFollow(id.clone(), to), window, cx)
+        })
 }
 
 /// Clean tonal project row on the Projects Hub: distinct monogram badge, live session indicator,
@@ -156,8 +159,14 @@ fn project_card(
             .as_deref()
             .unwrap_or(if p.is_local_only { "Local" } else { "Team" });
 
+    let folder_cb = on_action.clone();
+    let folder = p.folder.clone();
+
     h_flex()
         .id(SharedString::from(format!("project-card-{}", p.id)))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(SharedString::from(format!("{}: {}", p.name, p.sentence)))
         .w_full()
         .gap_3()
         .px_4()
@@ -165,7 +174,9 @@ fn project_card(
         .items_start()
         .rounded(brand::RADIUS_PANEL)
         .bg(c(pal.surface))
+        .cursor_pointer()
         .hover(|st| st.bg(c(pal.surface_2)))
+        .on_click(move |_, window, cx| cb.emit(Action::OpenProject(id.clone()), window, cx))
         .child(
             div()
                 .pt(px(2.))
@@ -182,28 +193,12 @@ fn project_card(
                         .gap_2()
                         .items_center()
                         .child(
-                            h_flex()
+                            div()
                                 .id(SharedString::from(format!("project-{}", p.id)))
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label(SharedString::from(format!(
-                                    "{}: {}",
-                                    p.name, p.sentence
-                                )))
-                                .gap_2()
-                                .items_center()
-                                .cursor_pointer()
-                                .hover(|st| st.opacity(0.85))
-                                .on_click(move |_, window, cx| {
-                                    cb.emit(Action::OpenProject(id.clone()), window, cx)
-                                })
-                                .child(
-                                    div()
-                                        .text_size(brand::TEXT_15)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(c(pal.ink))
-                                        .child(p.name.clone()),
-                                ),
+                                .text_size(brand::TEXT_15)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(pal.ink))
+                                .child(p.name.clone()),
                         )
                         .when(p.active_sessions > 0, |el| {
                             el.child(
@@ -258,13 +253,32 @@ fn project_card(
                             el.child(parts::quiet(format!("· {txt}"), pal))
                         })
                         .child(div().flex_1())
-                        .when(p.has_follow, |el| el.child(follow(p, on_action)))
-                        .child(parts::ghost(
-                            SharedString::from(format!("open-folder-{}", p.id)),
-                            "Open folder",
-                            Action::OpenPath(p.folder.clone()),
-                            on_action,
-                        )),
+                        .child(
+                            h_flex()
+                                .id(SharedString::from(format!("project-actions-{}", p.id)))
+                                .flex_none()
+                                .gap_1()
+                                .items_center()
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .when(p.has_follow, |el| el.child(follow(p, on_action)))
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "open-folder-{}",
+                                        p.id
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .label("Open folder")
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        folder_cb.emit(
+                                            Action::OpenPath(folder.clone()),
+                                            window,
+                                            cx,
+                                        )
+                                    }),
+                                ),
+                        ),
                 )
                 // Row 2: Linked repositories -> honest doc & plan count
                 .child(
