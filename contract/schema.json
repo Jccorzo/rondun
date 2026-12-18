@@ -16793,6 +16793,32 @@
       ]
     },
     {
+      "list": "launch_effort",
+      "type": "LaunchEffort",
+      "words": [
+        {
+          "label": "Low",
+          "word": "low"
+        },
+        {
+          "label": "Medium",
+          "word": "medium"
+        },
+        {
+          "label": "High",
+          "word": "high"
+        },
+        {
+          "label": "Extra high",
+          "word": "xhigh"
+        },
+        {
+          "label": "Max",
+          "word": "max"
+        }
+      ]
+    },
+    {
       "list": "tally_kind",
       "type": "TallyKind",
       "words": [
