@@ -266,11 +266,18 @@ pub async fn fetch_version(
                 f.disk_size.unwrap_or_default(),
                 f.disk_mtime_ns.unwrap_or_default(),
             );
-            if before_replacing(f.unsent() || !as_scanned) == Replace::MoveAsideFirst {
-                // Changes not sent exist only in the folder: they move aside, never lost.
+            // Changes not sent, or held back, exist only in the folder: they move aside by a
+            // rename that never replaces another file, never lost.
+            let held = f.sync == rules::project_file::FileSync::HeldBack;
+            if before_replacing(f.unsent() || held || !as_scanned) == Replace::MoveAsideFirst {
                 let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
                 let aside = pf::conflict_path(&f.path, "this machine", now(), taken);
-                std::fs::rename(&at, disk_path(&folder, &aside))?;
+                if let Err(e) = platform::move_file(&at, &disk_path(&folder, &aside)) {
+                    if platform::is_busy(&e) {
+                        return Ok(Fetched::Later);
+                    }
+                    return Err(e.into());
+                }
             }
             if let Err(e) = platform::replace_file_with(&at, &part) {
                 if platform::is_busy(&e) {

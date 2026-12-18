@@ -1765,6 +1765,7 @@ impl Pass<'_> {
             // The person changed it since the scan: the next scan records it, and it is sent.
             return Ok(());
         }
+        move_unsent_big_aside(folder, &f, &at)?;
         let sha = self.blobs.put(bytes)?;
         // A file open in another program on Windows can't be replaced: tried again next pass.
         if let Err(e) = write_whole(&at, bytes, executable) {
@@ -1797,6 +1798,7 @@ impl Pass<'_> {
         if !self.disk_is_as_scanned(&f, &at)? {
             return Ok(());
         }
+        move_unsent_big_aside(folder, &f, &at)?;
         if f.on_disk {
             match std::fs::remove_file(&at) {
                 Ok(()) => remove_empty_parents(folder, &at),
@@ -1933,6 +1935,21 @@ impl Pass<'_> {
         self.blobs.put(&bytes)?;
         Ok(bytes)
     }
+}
+
+/// A big file here whose bytes the team doesn't have (held back, or changes not sent) is never
+/// overwritten or removed: its bytes are too big for the blob folder, so it moves aside first,
+/// by a rename that never replaces another file. The next scan records the copy as this
+/// machine's.
+fn move_unsent_big_aside(folder: &Path, f: &FileRow, at: &Path) -> Result<(), FilesError> {
+    let big = f.on_disk && f.disk_size.is_some_and(|z| z > pf::MAX_FILE_BYTES as i64);
+    if !big || !(f.unsent() || f.sync == FileSync::HeldBack) {
+        return Ok(());
+    }
+    let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
+    let aside = pf::conflict_path(&f.path, "this machine", now(), taken);
+    platform::move_file(at, &disk_path(folder, &aside))?;
+    Ok(())
 }
 
 fn folder_refusal() -> Refusal {

@@ -1278,3 +1278,54 @@ async fn a_version_no_longer_kept_is_not_asked_for_again_and_again() {
     assert_eq!(fake.count("project_file_link"), 1, "not asked again");
     assert!(fake.bucket_requests().is_empty());
 }
+
+/// Every file at the top of the folder whose name starts with `stem` and isn't `stem` itself:
+/// the copies moved aside.
+fn aside_of(m: &mut Machine, name: &str) -> Vec<String> {
+    let stem = name.split('.').next().unwrap().to_owned();
+    std::fs::read_dir(m.folder())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&stem) && n != name && !n.ends_with(".part"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_big_change_held_read_only_is_moved_aside_never_overwritten() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    fake.save_project_file(&bo, &project, "a.bin", b"team a", 0);
+    fake.save_project_file(&bo, &project, "b.bin", b"team b", 0);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let read_only = |pull: bool| PassOptions {
+        read_only: true,
+        push: false,
+        pull,
+        ..sandbox()
+    };
+    m.pass_with(&read_only(true)).await;
+    assert_eq!(m.read("a.bin").as_deref(), Some(&b"team a"[..]));
+    // The agent writes big files over both anyway.
+    let (a, b) = (big(61), big(62));
+    m.put("a.bin", &a);
+    m.put("b.bin", &b);
+    m.pass_with(&read_only(false)).await;
+    // The team saves a small version of one and deletes the other.
+    fake.save_project_file(&bo, &project, "a.bin", b"team a 2", 1);
+    let b_id = on_server(&fake, &project, "b.bin").unwrap().id;
+    fake.delete_project_file(&bo, &b_id);
+    let r = m.pass_with(&read_only(true)).await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert_eq!(m.read("a.bin").as_deref(), Some(&b"team a 2"[..]));
+    assert_eq!(m.read("b.bin"), None);
+    for (name, bytes) in [("a.bin", &a), ("b.bin", &b)] {
+        let aside = aside_of(&mut m, name);
+        assert_eq!(aside.len(), 1, "{name}: {aside:?}");
+        assert!(
+            m.read(&aside[0]).as_deref() == Some(bytes.as_slice()),
+            "{name}"
+        );
+    }
+}
