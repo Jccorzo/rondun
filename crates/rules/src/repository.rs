@@ -1,6 +1,7 @@
 //! A repository: where its truth lives (its home), its settings, and the outbox that carries a
 //! team repository's changes to the server (plan 01, 2 "Where the truth is" and 3.3).
 
+use crate::checkpoint::CheckpointMode;
 use crate::refusal::{Code, Refusal, refuse};
 use crate::{ClosedList, Millis, closed_list};
 
@@ -228,11 +229,32 @@ closed_list! {
 }
 
 closed_list! {
-    /// What a repository's checkpoints save.
+    /// What a repository's checkpoints save. `requests` adds what the person typed, word for
+    /// word, to the code: the part a takeover loses most without; `conversation` adds the whole
+    /// redacted conversation (the agent's answers and the commands' output too).
     pub enum CheckpointSetting("checkpoint_setting") {
         Off = "off", "Off",
         Code = "code", "Code",
+        Requests = "requests", "Code and requests",
         Conversation = "conversation", "Code and conversation",
+    }
+}
+
+impl CheckpointSetting {
+    /// The mode a checkpoint is saved in under this setting; `None` when nothing is saved.
+    pub fn mode(self) -> Option<CheckpointMode> {
+        match self {
+            CheckpointSetting::Off => None,
+            CheckpointSetting::Code => Some(CheckpointMode::Code),
+            CheckpointSetting::Requests => Some(CheckpointMode::Requests),
+            CheckpointSetting::Conversation => Some(CheckpointMode::Conversation),
+        }
+    }
+
+    /// Whether a checkpoint in `mode` may be stored under this setting: one that holds no more
+    /// than the setting saves.
+    pub fn allows(self, mode: CheckpointMode) -> bool {
+        self.mode().is_some_and(|m| mode.holds() <= m.holds())
     }
 }
 
@@ -264,7 +286,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             overlap: Overlap::Warn,
-            checkpoints: CheckpointSetting::Code,
+            checkpoints: CheckpointSetting::Requests,
             lease: LEASE_DEFAULT,
             idle_lease: IDLE_LEASE_DEFAULT,
             keep: crate::checkpoint::KEEP_AFTER_LAST_EVENT,
@@ -282,11 +304,14 @@ pub struct SettingCuts {
 }
 
 /// The cuts of moving the checkpoint setting from `old` to `new`: what `new` no longer allows.
+/// Moving from `conversation` down to `requests` cuts every conversation part, the requests of
+/// older `requests` checkpoints too: a cut is a time, not a kind.
 pub fn setting_cuts(old: CheckpointSetting, new: CheckpointSetting) -> SettingCuts {
     use CheckpointSetting as C;
+    let holds = |s: C| s.mode().map_or(0, CheckpointMode::holds);
     SettingCuts {
         code: old != C::Off && new == C::Off,
-        conversations: old == C::Conversation && new != C::Conversation,
+        conversations: holds(old) > CheckpointMode::Code.holds() && holds(new) < holds(old),
     }
 }
 
@@ -565,6 +590,49 @@ mod tests {
         );
         assert_eq!(cuts(C::Off, C::Conversation), SettingCuts::default());
         assert_eq!(cuts(C::Code, C::Code), SettingCuts::default());
+        let conversations = SettingCuts {
+            code: false,
+            conversations: true,
+        };
+        assert_eq!(cuts(C::Requests, C::Code), conversations);
+        assert_eq!(cuts(C::Conversation, C::Requests), conversations);
+        assert_eq!(
+            cuts(C::Requests, C::Off),
+            SettingCuts {
+                code: true,
+                conversations: true
+            }
+        );
+        assert_eq!(cuts(C::Code, C::Requests), SettingCuts::default());
+        assert_eq!(cuts(C::Requests, C::Conversation), SettingCuts::default());
+        assert_eq!(cuts(C::Requests, C::Requests), SettingCuts::default());
+    }
+
+    #[test]
+    fn a_setting_allows_checkpoints_that_hold_no_more_than_it_saves() {
+        use CheckpointMode as M;
+        use CheckpointSetting as C;
+        for m in M::ALL.iter().copied() {
+            assert!(!C::Off.allows(m));
+            assert!(C::Conversation.allows(m));
+        }
+        assert!(C::Code.allows(M::Code));
+        assert!(!C::Code.allows(M::Requests));
+        assert!(!C::Code.allows(M::Conversation));
+        assert!(C::Requests.allows(M::Code));
+        assert!(C::Requests.allows(M::Requests));
+        assert!(!C::Requests.allows(M::Conversation));
+        for s in C::ALL.iter().copied() {
+            assert!(
+                s.mode().is_none_or(|m| s.allows(m)),
+                "{s} allows its own mode"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_repository_saves_code_and_requests() {
+        assert_eq!(Settings::default().checkpoints, CheckpointSetting::Requests);
     }
 
     #[test]

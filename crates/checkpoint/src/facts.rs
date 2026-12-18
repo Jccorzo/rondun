@@ -3,8 +3,10 @@
 //! left out, every user message word for word, the agent's last message and last action, and the
 //! commands the next agent may run.
 //!
-//! On one machine the facts hold the conversation's text parts. For a team in `code` mode,
-//! [`Facts::for_team`] takes out every prompt and answer text before anything is uploaded.
+//! On one machine the facts hold the conversation's text parts. For a team in `code` or
+//! `requests` mode, [`Facts::for_team`] takes out every prompt and answer text before anything is
+//! uploaded; in `requests` mode the person's messages go in their own file
+//! ([`crate::requests`]).
 
 use crate::capture::CodeFacts;
 use crate::tests_run::{TestRun, last_test};
@@ -312,13 +314,15 @@ impl Facts {
     }
 
     /// The facts as they may leave the machine for a team: no prompt or answer text unless the
-    /// repository stores conversations, and in every case redacted.
+    /// repository stores conversations, and in every case redacted. A `requests` repository gets
+    /// the person's messages in their own file, which only the person and whoever continues the
+    /// work read ([`crate::requests`]), not in the facts, which every member reads.
     pub fn for_team(&self, mode: CheckpointMode, redactor: &crate::redact::Redactor) -> Facts {
         let mut f = self.clone();
         f.mode = mode.as_str().to_owned();
         f.folder = String::new();
         f.transcript = None;
-        if mode == CheckpointMode::Code {
+        if mode != CheckpointMode::Conversation {
             f.user_messages.clear();
             f.last_agent_message = None;
             for c in &mut f.commands {
@@ -327,8 +331,13 @@ impl Facts {
             if let Some(t) = &mut f.last_test {
                 t.tail.clear();
             }
-            f.missing
-                .push("prompts, answers and command output: this team stores code only".into());
+            f.missing.push(match mode {
+                CheckpointMode::Requests => {
+                    "answers and command output: this team stores code and the person's requests"
+                        .into()
+                }
+                _ => "prompts, answers and command output: this team stores code only".into(),
+            });
         }
         f.redact(redactor);
         f
@@ -527,6 +536,12 @@ pub(crate) mod tests {
             &crate::redact::Redactor::new(),
         );
         assert_eq!(conv.user_messages.len(), 2);
+        // The requests travel in their own file, which only the person and whoever continues
+        // the work read; the facts, which any member reads, keep none.
+        let asked = f.for_team(CheckpointMode::Requests, &crate::redact::Redactor::new());
+        assert!(asked.user_messages.is_empty());
+        assert!(asked.last_agent_message.is_none());
+        assert!(asked.missing.iter().any(|m| m.contains("requests")));
     }
 
     /// The facts were redacted as JSON text and read back; when the text no longer read (a

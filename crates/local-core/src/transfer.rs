@@ -17,9 +17,10 @@
 //! 2. `rules::checkpoint::upload_plan` picks the newest checkpoint to send and skips the older
 //!    waiting ones as superseded;
 //! 3. it reads the repository's setting: `off` skips it; `code` sends the facts without prompt
-//!    or answer text, the bundle, and the session's `plan.md` when it has one;
-//!    `conversation` adds the redacted conversation. The plan goes in both modes: it is the
-//!    agent's summary of the work, not the conversation;
+//!    or answer text, the bundle, and the session's `plan.md` when it has one; `requests` adds
+//!    what the person typed, redacted, in its own file (`checkpoint::requests`); `conversation`
+//!    sends the facts with their text and adds the redacted conversation. The plan goes in every
+//!    mode: it is the agent's summary of the work, not the conversation;
 //! 4. it uploads (`upload::upload`) and settles the record with the server's answer.
 //!
 //! What is sent is written into the checkpoint's folder at the first try and read back at each
@@ -38,9 +39,7 @@ use api::{ItemId, RepositoryId, SessionId};
 use checkpoint::shelf::{CONVERSATION_FILE, PLAN_FILE, SettleError, team_facts_file};
 use checkpoint::{Saved, Shelf};
 use rules::Millis;
-use rules::checkpoint::{
-    CheckpointMode, UploadMove, UploadSkip, is_conversation_file, upload_plan,
-};
+use rules::checkpoint::{CheckpointMode, REQUESTS_FILE, UploadMove, UploadSkip, upload_plan};
 use rules::repository::{CheckpointSetting, Home};
 use std::collections::HashMap;
 
@@ -172,10 +171,11 @@ pub async fn pass_waiting<L: Local>(
                 s
             }
         };
-        let mode = match setting {
+        let mode = match setting.map(CheckpointSetting::mode) {
             // The server gave no setting it knows: leave it for later.
             None => continue,
-            Some(CheckpointSetting::Off) => {
+            Some(Some(mode)) => mode,
+            Some(None) => {
                 if settle(
                     shelf,
                     &session,
@@ -188,8 +188,6 @@ pub async fn pass_waiting<L: Local>(
                 }
                 continue;
             }
-            Some(CheckpointSetting::Code) => CheckpointMode::Code,
-            Some(CheckpointSetting::Conversation) => CheckpointMode::Conversation,
         };
         let item = match &saved.facts.item {
             Some(i) => Some(local.shared_item(&repo_id, &ItemId::new(&i.id))?),
@@ -328,8 +326,39 @@ fn outgoing(
             });
         }
     }
-    // The server refuses a conversation file in a code checkpoint.
-    files.retain(|f| mode == CheckpointMode::Conversation || !is_conversation_file(&f.name));
+    if mode == CheckpointMode::Requests {
+        let mut why = String::new();
+        let requests =
+            shelf.prepare(
+                &session,
+                seq,
+                REQUESTS_FILE,
+                || match checkpoint::requests::for_team(&saved.facts, &redactor) {
+                    Ok(text) => text.into_bytes(),
+                    Err(e) => {
+                        why = e;
+                        Vec::new()
+                    }
+                },
+            )?;
+        if requests.is_empty() {
+            missing = Some(format!(
+                "the person's requests stayed on their machine: {}",
+                if why.is_empty() {
+                    "they couldn't be read"
+                } else {
+                    why.as_str()
+                }
+            ));
+        } else {
+            files.push(PlainFile {
+                name: REQUESTS_FILE.to_owned(),
+                bytes: requests,
+            });
+        }
+    }
+    // The server refuses a file the checkpoint's mode doesn't hold.
+    files.retain(|f| mode.may_hold(&f.name));
     let facts = shelf.prepare(&session, seq, &team_facts_file(mode), || {
         let mut f = saved.facts.for_team(mode, &redactor);
         f.missing.extend(missing);

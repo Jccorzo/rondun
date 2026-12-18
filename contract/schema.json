@@ -948,12 +948,14 @@
     "CheckpointMode": {
       "enum": [
         "code",
+        "requests",
         "conversation"
       ],
       "type": "string",
       "x-labels": {
         "code": "Code",
-        "conversation": "Code and conversation"
+        "conversation": "Code and conversation",
+        "requests": "Code and requests"
       }
     },
     "CheckpointModeOrUnknown": {
@@ -1039,13 +1041,15 @@
       "enum": [
         "off",
         "code",
+        "requests",
         "conversation"
       ],
       "type": "string",
       "x-labels": {
         "code": "Code",
         "conversation": "Code and conversation",
-        "off": "Off"
+        "off": "Off",
+        "requests": "Code and requests"
       }
     },
     "CheckpointSettingOrUnknown": {
@@ -15675,6 +15679,10 @@
           "word": "code"
         },
         {
+          "label": "Code and requests",
+          "word": "requests"
+        },
+        {
           "label": "Code and conversation",
           "word": "conversation"
         }
@@ -16567,6 +16575,10 @@
         {
           "label": "Code",
           "word": "code"
+        },
+        {
+          "label": "Code and requests",
+          "word": "requests"
         },
         {
           "label": "Code and conversation",

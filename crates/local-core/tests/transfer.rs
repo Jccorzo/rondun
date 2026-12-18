@@ -201,9 +201,10 @@ async fn the_newest_checkpoint_is_uploaded_once_and_a_lost_answer_is_sent_again(
         .unwrap();
     let local = f.shelf.load(&s, second).unwrap();
     assert_eq!(bundle.bytes, std::fs::read(local.bundle()).unwrap());
-    // `code` is the test server's setting: no conversation leaves the machine.
+    // The test server starts a repository at the default, code and requests: the conversation
+    // doesn't leave the machine.
     assert!(got.files.iter().all(|x| x.name != CONVERSATION_FILE));
-    assert_eq!(got.facts["mode"], "code");
+    assert_eq!(got.facts["mode"], "requests");
     // Nothing more to send.
     let begins = f.fake.count("checkpoint_begin");
     assert_eq!(f.pass(T + 3_000).await.unwrap(), transfer::Pass::default());
@@ -250,6 +251,55 @@ async fn the_repository_setting_decides_what_leaves_the_machine() {
         .expect("the conversation");
     let t = checkpoint::transcript::from_team(&file.bytes).unwrap();
     assert!(!t.entries.is_empty(), "{t:?}");
+}
+
+/// The default for a new repository: the code, and what the person typed in its own file, which
+/// only the person and whoever continues the work read. The facts, which every member reads,
+/// keep no text, and the agent's answers stay on the machine.
+#[tokio::test]
+async fn requests_mode_sends_what_the_person_typed_in_its_own_file() {
+    let f = Fixture::new("requests").await;
+    let s = f.session.as_str().to_owned();
+    let mut agent = testkit::fake_agent::FakeAgent::new(&f.root.join("t"), "conv-req");
+    agent.user("Fix the login page. Keep the old API.");
+    agent.say("Done; the tests pass.");
+    let asked = f.save("fn login() { 1 }\n", T, Some(&agent.transcript));
+    let done = f.pass(T + 1_000).await.unwrap();
+    assert_eq!(done.sent, [(s.clone(), asked)]);
+    let got = f.download().await;
+    assert_eq!(got.facts["mode"], "requests");
+    let facts = got.facts.to_string();
+    assert!(!facts.contains("Fix the login page."), "{facts}");
+    assert!(!facts.contains("Done; the tests pass."), "{facts}");
+    assert!(got.files.iter().all(|x| x.name != CONVERSATION_FILE));
+    let file = got
+        .files
+        .iter()
+        .find(|x| x.name == rules::checkpoint::REQUESTS_FILE)
+        .expect("the requests");
+    assert!(!String::from_utf8_lossy(&file.bytes).contains("Done; the tests pass."));
+    let r = checkpoint::requests::from_team(&file.bytes).unwrap();
+    // The conversation's message, then the prompt only the hook saw (the fixture's).
+    assert_eq!(
+        r.user_messages,
+        [
+            "Fix the login page. Keep the old API.",
+            "Fix the login page"
+        ]
+    );
+
+    // Lowered to code only: the next checkpoint carries no requests.
+    f.fake
+        .set_checkpoints(&f.server_repo(), CheckpointSetting::Code);
+    let code = f.save("fn login() { 2 }\n", T + 2_000, Some(&agent.transcript));
+    f.pass(T + 3_000).await.unwrap();
+    let got = f.download().await;
+    assert_eq!(got.checkpoint.seq, code);
+    assert!(
+        got.files
+            .iter()
+            .all(|x| !rules::checkpoint::is_conversation_file(&x.name))
+    );
 }
 
 #[tokio::test]

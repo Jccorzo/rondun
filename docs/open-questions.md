@@ -332,6 +332,16 @@ C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository 
     except not-member, signed-out and update-required, which wait; the client doesn't compute
     `kept`. A per-person "don't share my conversation" choice is not built. Not tried on
     Windows yet: the locks are `std::fs::File::lock`.
+    *Added 2026-12-18:* `requests` (code and what the person typed) sits between `code` and
+    `conversation` and is the default for a new repository. The messages go in their own
+    encrypted file, `conversation-requests.json` (`rules::checkpoint::REQUESTS_FILE`), not in
+    the facts: the server lets any member read a checkpoint's facts in the browser, while a
+    conversation file reaches only its person and whoever continues the work, and goes when
+    the setting is lowered or the person leaves. They are read again from the conversation
+    file at upload, so the facts' 64 KiB cut doesn't shorten them. Open: in `conversation`
+    mode the facts still carry the prompts, the agent's last message and command output, so
+    any member reading the checkpoint in the browser sees them. Moving them into the
+    conversation file too would close that.
 C12. **Deleting saved work deletes it on the team server too.** `rondun checkpoint delete`
     deletes here at once and leaves `<seq>.withdraw.json` (`withdrawing`) for each checkpoint
     that was sent or may be in flight; the core's next pass sends the server's delete first,

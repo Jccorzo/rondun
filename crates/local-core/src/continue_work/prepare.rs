@@ -485,13 +485,7 @@ fn team_work(
     // The plan travels in every sharing mode.
     let plan =
         file(checkpoint::shelf::PLAN_FILE).map(|f| String::from_utf8_lossy(&f.bytes).into_owned());
-    let conversation = match file(checkpoint::shelf::CONVERSATION_FILE) {
-        Some(f) => transcript::from_team(&f.bytes),
-        None => Err(facts
-            .conversation_note
-            .clone()
-            .unwrap_or_else(|| "this team stores code only, not conversations".into())),
-    };
+    let conversation = conversation_of(&incoming.files, &mut facts).map_err(failed)?;
 
     // The offer, recorded for this machine's hooks.
     if let Some(t) = &offered {
@@ -522,4 +516,100 @@ fn team_work(
         restore: true,
         team: true,
     })
+}
+
+/// What a teammate's saved work adds to its facts: the person's requests, which a `requests`
+/// checkpoint carries in their own file and not in the facts, and the conversation when the team
+/// stores it (`Err` inside says why there is none). `Err`: a file that came is damaged.
+fn conversation_of(
+    files: &[crate::upload::PlainFile],
+    facts: &mut Facts,
+) -> Result<Result<transcript::Transcript, String>, String> {
+    let file = |name: &str| files.iter().find(|f| f.name == name);
+    let requests = file(rules::checkpoint::REQUESTS_FILE);
+    if let Some(f) = requests {
+        facts.user_messages = checkpoint::requests::from_team(&f.bytes)?.user_messages;
+    }
+    let requests_mode =
+        facts.mode == rules::ClosedList::as_str(rules::checkpoint::CheckpointMode::Requests);
+    Ok(match file(checkpoint::shelf::CONVERSATION_FILE) {
+        Some(f) => transcript::from_team(&f.bytes),
+        None if requests.is_some() || requests_mode => {
+            Err("this team stores the person's requests, not the whole conversation".into())
+        }
+        None => Err(facts
+            .conversation_note
+            .clone()
+            .unwrap_or_else(|| "this team stores code only, not conversations".into())),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::upload::PlainFile;
+    use checkpoint::CheckpointMode;
+    use checkpoint::redact::Redactor;
+
+    fn saved() -> Facts {
+        checkpoint::facts::build(checkpoint::facts::Inputs {
+            session: "s1",
+            seq: 1,
+            agent: rules::session::Agent::ClaudeCode,
+            item: None,
+            mode: CheckpointMode::Conversation,
+            now: Millis(5),
+            folder: Path::new("/nowhere"),
+            code: checkpoint::capture::CodeFacts {
+                base: None,
+                branch: None,
+                tree: "t".into(),
+                commit: "c".into(),
+                prerequisites: vec![],
+                unpushed: vec![],
+                changed: vec![],
+                left_out: vec![],
+                bundle_bytes: 1,
+                bundle_sha256: "s".into(),
+                over_limit: false,
+            },
+            code_same_as: None,
+            transcript_path: None,
+            hook_prompts: vec!["Fix the login page.".into(), "Keep the old API.".into()],
+        })
+    }
+
+    /// A takeover on another machine got the code and none of what the person asked: the
+    /// requirements that lived only in their messages were lost. A `requests` checkpoint
+    /// brings every message back into the facts the handover is written from.
+    #[test]
+    fn a_requests_checkpoint_gives_the_next_agent_every_message() {
+        let f = saved();
+        let r = Redactor::new();
+        let files = vec![PlainFile {
+            name: rules::checkpoint::REQUESTS_FILE.into(),
+            bytes: checkpoint::requests::for_team(&f, &r).unwrap().into_bytes(),
+        }];
+        let mut team = f.for_team(CheckpointMode::Requests, &r);
+        assert!(team.user_messages.is_empty());
+        let conversation = conversation_of(&files, &mut team).unwrap();
+        assert_eq!(
+            team.user_messages,
+            ["Fix the login page.", "Keep the old API."]
+        );
+        assert!(conversation.unwrap_err().contains("requests"));
+    }
+
+    #[test]
+    fn a_code_checkpoint_gives_no_messages_and_a_damaged_file_is_refused() {
+        let mut team = saved().for_team(CheckpointMode::Code, &Redactor::new());
+        let conversation = conversation_of(&[], &mut team).unwrap();
+        assert!(team.user_messages.is_empty());
+        assert!(!conversation.unwrap_err().contains("requests"));
+        let damaged = vec![PlainFile {
+            name: rules::checkpoint::REQUESTS_FILE.into(),
+            bytes: b"{".to_vec(),
+        }];
+        assert!(conversation_of(&damaged, &mut team).is_err());
+    }
 }
