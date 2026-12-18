@@ -72,7 +72,12 @@ pub fn file_view(store: &mut Store, blobs: &Blobs, f: &FileRow) -> LocalFileView
         word: f.word.into(),
         held: f.held.map(Into::into),
         refused,
-        size: f.disk_size,
+        // A file not on this machine has the size of the team's newest version.
+        size: if f.on_disk || f.presence.is_none() {
+            f.disk_size
+        } else {
+            f.head_size
+        },
         changed_at: Time(f.changed_at.0),
         conflict_of,
         seen: f.disk_sha256.clone(),

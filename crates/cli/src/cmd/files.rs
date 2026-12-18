@@ -10,6 +10,7 @@ use super::Exit;
 use local_core::files::{self, FilesError, views};
 use rules::actions::Surface;
 use rules::project::{FolderChoice, FolderState, Follow};
+use rules::project_presence::Presence;
 use rules::{ClosedList, Millis};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use store::{ProjectRow, Store};
@@ -27,7 +28,8 @@ pub enum Command {
 pub enum What {
     /// Each project of this machine: its folder, its files' words, what needs a decision.
     Status,
-    /// The files of a project, one per line, with their word.
+    /// The files of a project, one per line: its word, what it is, its size, and whether it is
+    /// on this machine.
     List {
         /// The project's name. Default: this repository's.
         #[arg(long)]
@@ -49,6 +51,33 @@ pub enum What {
         version: i64,
         #[arg(long)]
         project: Option<String>,
+    },
+    /// Put a file kept in the team's file storage into the folder now.
+    Get {
+        path: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Take a file out of the folder to give its space back. The team keeps it.
+    Free {
+        path: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Save a file from anywhere on this machine into the project, any size up to 5 GiB.
+    Put {
+        /// The file to copy.
+        from: std::path::PathBuf,
+        /// Its path in the project. Default: its name, at the top.
+        path: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// How big a file this machine fetches by itself; with --fetch-up-to, change it.
+    Setting {
+        /// Such as `25MiB`, `1GiB` or a number of bytes.
+        #[arg(long)]
+        fetch_up_to: Option<String>,
     },
     /// One pass over every followed project now, and wait for it.
     Sync,
@@ -235,7 +264,7 @@ fn go(what: What) -> Result<(), Stop> {
                     .as_ref()
                     .map(|h| format!(" ({})", word(h)))
                     .unwrap_or_default();
-                println!("{}  {}{held}", f.path, word(&f.word));
+                println!("{}  {}{held}  {}", f.path, word(&f.word), what_line(&f));
             }
             if list.more {
                 println!(
@@ -295,6 +324,94 @@ fn go(what: What) -> Result<(), Stop> {
             )
             .map_err(said)?;
             println!("{path}: version {version} is its content again.");
+            Ok(())
+        }
+        What::Get { path, project: p } => {
+            let p = project(&mut c, p.as_deref())?;
+            let id = file_id(&mut c, &p, &path)?;
+            let v = views::get_file(&mut c.store, &c.folders, &p.id, &id).map_err(said)?;
+            let coming = presence(&v) == Some(Presence::Coming);
+            if coming {
+                // Fetched now when this machine is signed in; else the core fetches it.
+                pass_one(&mut c, &p)?;
+            }
+            let row = c.store.file(&id).map_err(said)?;
+            let at = files::folder_of(&c.folders, &p).join(&row.path);
+            if row.on_disk && at.is_file() {
+                println!("{}: {}: {}", path, Presence::Here.label(), at.display());
+            } else {
+                println!(
+                    "{}: {}. The core fetches it.",
+                    path,
+                    Presence::Coming.label()
+                );
+            }
+            Ok(())
+        }
+        What::Free { path, project: p } => {
+            let p = project(&mut c, p.as_deref())?;
+            let id = file_id(&mut c, &p, &path)?;
+            views::free_file(&mut c.store, &c.folders, &p.id, &id).map_err(said)?;
+            println!("{path}: {}. The team keeps it.", Presence::NotHere.label());
+            Ok(())
+        }
+        What::Put {
+            from,
+            path,
+            project: p,
+        } => {
+            let p = project(&mut c, p.as_deref())?;
+            let from = std::path::absolute(&from).map_err(unexpected)?;
+            let path = match path {
+                Some(path) => path,
+                None => from
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .ok_or_else(|| wrong_use("name the file to copy"))?,
+            };
+            let seen = seen_now(&mut c, &p, &path)?;
+            let row = files::put::put(
+                &mut c.store,
+                &c.folders,
+                &p.id,
+                &api::project_media::LocalFilePut {
+                    from: from.to_string_lossy().into_owned(),
+                    path: path.clone(),
+                    seen,
+                },
+                rules::project_file::VersionSource::Folder,
+                now(),
+            )
+            .map_err(said)?;
+            println!(
+                "{}: saved, {}. The core sends it.",
+                row.path,
+                rules::project_file::size_words(row.disk_size.unwrap_or_default())
+            );
+            Ok(())
+        }
+        What::Setting { fetch_up_to } => {
+            let mut s = views::files_settings(&mut c.store).map_err(said)?;
+            if let Some(text) = fetch_up_to {
+                person_only(&mut c)?;
+                let bytes = bytes_of(&text).ok_or_else(|| {
+                    wrong_use(&format!("{text:?} isn't a size: say 25MiB, 1GiB or bytes"))
+                })?;
+                s = views::change_files_settings(
+                    &mut c.store,
+                    &api::project_media::LocalFilesSettingsChange {
+                        seen_version: s.version,
+                        fetch_up_to: bytes,
+                    },
+                )
+                .map_err(said)?;
+            }
+            println!(
+                "Fetch a file by itself up to {} (from {} to {}).",
+                rules::project_file::size_words(s.fetch_up_to),
+                rules::project_file::size_words(s.fetch_up_to_min),
+                rules::project_file::size_words(s.fetch_up_to_max)
+            );
             Ok(())
         }
         What::Sync => sync(&mut c),
@@ -449,6 +566,93 @@ fn go(what: What) -> Result<(), Stop> {
     }
 }
 
+/// What a file is, its size, and whether it is on this machine: "Video, 38 MiB, Not on this
+/// machine".
+fn what_line(f: &api::project::LocalFileView) -> String {
+    let mut parts = Vec::new();
+    if let Some(k) = f.stored.as_ref().and_then(|s| s.kind.as_ref()) {
+        parts.push(word(k));
+    }
+    if let Some(size) = f.size {
+        parts.push(rules::project_file::size_words(size));
+    }
+    parts.push(presence(f).unwrap_or(Presence::Here).label().to_owned());
+    parts.join(", ")
+}
+
+fn presence(f: &api::project::LocalFileView) -> Option<Presence> {
+    f.stored
+        .as_ref()
+        .and_then(|s| s.presence.as_ref())
+        .and_then(|p| p.known())
+}
+
+fn file_id(c: &mut Ctx, p: &ProjectRow, path: &str) -> Result<String, Stop> {
+    Ok(c.store
+        .file_at(&p.id, path)
+        .map_err(said)?
+        .ok_or_else(|| wrong_use(&format!("no file {path} in {}", p.name)))?
+        .id)
+}
+
+/// What the person sees at `path` now: the SHA-256 of the file in the folder (a big one read as
+/// a stream), or of the team's newest version for a file not on this machine.
+fn seen_now(c: &mut Ctx, p: &ProjectRow, path: &str) -> Result<Option<String>, Stop> {
+    let at = files::folder_of(&c.folders, p).join(path);
+    match std::fs::metadata(platform::long_path(&at)) {
+        Ok(m) if m.is_file() => {
+            let mtime = files::scan::mtime_ns(&m);
+            files::bucket::hash_file(&at, m.len(), mtime).map_err(unexpected)
+        }
+        Ok(_) => Err(wrong_use(&format!("{path} isn't a plain file"))),
+        Err(_) => Ok(c
+            .store
+            .file_at(&p.id, path)
+            .map_err(said)?
+            .filter(|f| !f.on_disk && f.presence.is_some())
+            .and_then(|f| f.head_sha256)),
+    }
+}
+
+/// A size as a person writes it: `25MiB`, `1 GiB`, `512KiB`, or bytes.
+fn bytes_of(text: &str) -> Option<i64> {
+    let t = text.trim();
+    let split = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    let (n, unit) = t.split_at(split);
+    let n: i64 = n.parse().ok()?;
+    let times: i64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "kib" | "k" => 1_024,
+        "mib" | "m" => 1_048_576,
+        "gib" | "g" => 1_073_741_824,
+        _ => return None,
+    };
+    n.checked_mul(times)
+}
+
+/// One pass over one project, with the server when this machine is signed in.
+fn pass_one(c: &mut Ctx, p: &ProjectRow) -> Result<(), Stop> {
+    let Some(server) = signed_in(&c.folders) else {
+        return Ok(());
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(unexpected)?;
+    let options = files::PassOptions::core(Duration::from_secs(60));
+    let r = runtime.block_on(files::pass(
+        &mut c.store,
+        &c.folders,
+        &p.id,
+        Some(&server),
+        &options,
+    ));
+    if let Some(why) = r.stopped {
+        println!("  Stopped: {}", why.message);
+    }
+    Ok(())
+}
+
 fn status(c: &mut Ctx) -> Result<(), Stop> {
     let all = views::projects(&mut c.store, &c.folders, Surface::Command).map_err(said)?;
     if all.projects.is_empty() {
@@ -473,6 +677,12 @@ fn status(c: &mut Ctx) -> Result<(), Stop> {
             "  {} files, {} waiting to send, {} not sent, {} conflicts, {} refused, {} coming",
             n.files, n.pending, n.held_back, n.conflicts, n.refused, n.incoming
         );
+        if n.not_here > 0 {
+            println!(
+                "  {} kept by the team and not on this machine (rondun files get <path>)",
+                n.not_here
+            );
+        }
         if let Some(why) = &p.stopped {
             println!("  Stopped: {}", why.message);
         }
