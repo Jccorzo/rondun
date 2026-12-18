@@ -12,6 +12,7 @@ pub mod common;
 pub mod connector;
 pub mod error;
 pub mod examples;
+pub mod facts;
 pub mod feed;
 pub mod local;
 pub mod mcp;
