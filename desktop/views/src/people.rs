@@ -277,6 +277,9 @@ fn member_row(i: usize, m: &MemberRowProps, pal: &Palette) -> AnyElement {
                 .when_some(m.email.clone(), |el, email| {
                     el.child(
                         div()
+                            .id(("member-email", i))
+                            .test_support()
+                            .aria_label(SharedString::from(email.clone()))
                             .text_size(brand::TEXT_12)
                             .text_color(c(pal.ink_2))
                             .child(email),
@@ -510,8 +513,8 @@ pub fn render_people(
                 el.child(parts::banner("people-stale", &s, Tone::Warn, pal))
             })
             .child(invite_card(props, said, pal, slots, &on_action))
-            .child(invitations)
             .child(members)
+            .child(invitations)
             .into_any_element()
     };
     v_flex()

@@ -1981,6 +1981,8 @@ fn people_list() {
         "people-list",
         scene,
         &[
+            "People",
+            "ana@example.com",
             "Invite by email",
             "Create an invitation link",
             "Manage on the web ↗",
