@@ -1249,3 +1249,32 @@ async fn a_big_edit_against_a_small_head_keeps_both_even_when_the_head_waits() {
         "{again:?}"
     );
 }
+
+#[tokio::test]
+async fn a_version_no_longer_kept_is_not_asked_for_again_and_again() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let s = m.store.files_settings().unwrap();
+    m.store
+        .change_files_settings(s.version, rules::project_presence::FETCH_UP_TO_MIN)
+        .unwrap();
+    fake.save_big_file(&bo, &project, "a.mp4", &big(60), 0);
+    m.pass().await;
+    let id = m.row("a.mp4").id;
+    // Asked for; the team server answers that the version is gone.
+    m.store.get_asked(&id).unwrap();
+    fake.refuse_once(
+        "project_file_link",
+        rules::Refusal::with_message(rules::Code::Expired, "This version is no longer kept."),
+    );
+    let r = m.pass().await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert_eq!(m.row("a.mp4").presence, Some(Presence::NotHere));
+    m.pass().await;
+    assert_eq!(fake.count("project_file_link"), 1, "not asked again");
+    assert!(fake.bucket_requests().is_empty());
+}

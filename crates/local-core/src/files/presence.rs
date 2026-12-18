@@ -185,10 +185,11 @@ pub async fn fetch_version(
             .await;
         let link = match reply {
             Reply::Done { answer, .. } => answer.view,
+            // The version is gone (`expired`: no longer kept), or isn't one to fetch: for good.
             Reply::Refused { body, .. }
                 if matches!(
                     body.error.code.known(),
-                    Some(Code::NotFound | Code::WrongState)
+                    Some(Code::NotFound | Code::WrongState | Code::Expired)
                 ) =>
             {
                 let _ = std::fs::remove_file(&part);
