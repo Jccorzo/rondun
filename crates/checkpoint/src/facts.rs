@@ -544,6 +544,38 @@ pub(crate) mod tests {
         assert!(asked.missing.iter().any(|m| m.contains("requests")));
     }
 
+    /// The server takes the conversation's text out of the facts for a reader who may not read
+    /// the conversation (`api::facts::without_conversation`). It must take out exactly what a
+    /// `code` team's facts never hold: a text part added to the facts must be named in both.
+    #[test]
+    fn the_server_takes_out_what_a_code_team_never_gets() {
+        let mut f = facts();
+        f.last_agent_message = Some("Done; the tests pass.".into());
+        f.commands.push(CommandRun {
+            command: "cargo test".into(),
+            exit: Some(0),
+            tail: "test result: ok".into(),
+            at: None,
+        });
+        f.last_test = crate::tests_run::last_test(
+            [("cargo test", Some(0), "test result: ok. 1 passed", None)].into_iter(),
+        );
+        assert!(f.last_test.is_some());
+        let r = crate::redact::Redactor::new();
+        let text = |mode| {
+            let mut v = serde_json::to_value(f.for_team(mode, &r)).unwrap();
+            let o = v.as_object_mut().unwrap();
+            o.remove("mode");
+            o.remove("missing");
+            v
+        };
+        let mut hidden = text(CheckpointMode::Conversation);
+        assert_ne!(hidden, text(CheckpointMode::Code));
+        api::facts::without_conversation(&mut hidden);
+        assert_eq!(hidden, text(CheckpointMode::Code));
+        assert_eq!(hidden, text(CheckpointMode::Requests));
+    }
+
     /// The facts were redacted as JSON text and read back; when the text no longer read (a
     /// `.env` value that is also a field's name), they were sent as they were.
     #[test]
