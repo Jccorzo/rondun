@@ -109,6 +109,9 @@ closed_list! {
         /// Over [`TOP_FILE_BYTES`]: no project keeps a file this big ([`check_size`]). A file
         /// over [`MAX_FILE_BYTES`] and up to the top is sent to the bucket ([`place_for`]).
         OverTop = "over_top", "It is over 5 GiB",
+        /// A big file changed in a cloud sandbox: a hook's pass neither reads nor sends it
+        /// (`rules::project_presence::sends_by_itself`); `rondun files put` does, when asked.
+        AskToSend = "ask_to_send", "A big file in a cloud sandbox: rondun files put sends it",
     }
 }
 
@@ -2035,7 +2038,11 @@ mod tests {
         // The old word keeps its meaning; the top has a word of its own.
         assert_eq!(HeldBack::TooLarge.label(), "It is over 1 MiB");
         assert_eq!(HeldBack::OverTop.label(), "It is over 5 GiB");
-        assert_eq!(HeldBack::ALL.last(), Some(&HeldBack::OverTop));
+        // New words come last, after the ones older readers know.
+        assert_eq!(
+            HeldBack::ALL[HeldBack::ALL.len() - 2..],
+            [HeldBack::OverTop, HeldBack::AskToSend]
+        );
     }
 
     #[test]

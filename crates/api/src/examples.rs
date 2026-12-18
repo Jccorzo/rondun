@@ -2182,6 +2182,19 @@ fn media_examples(out: &mut Vec<Example>) {
         &FileGot {
             file: picture_entry(Presence::Coming),
             disk_path: None,
+            run: None,
+        },
+    );
+    push(
+        out,
+        "file_got.sandbox".into(),
+        &FileGot {
+            file: picture_entry(Presence::NotHere),
+            disk_path: None,
+            run: Some(rules::project_presence::sandbox_get_command(
+                PICTURE_PATH,
+                None,
+            )),
         },
     );
     push(
@@ -2190,6 +2203,7 @@ fn media_examples(out: &mut Vec<Example>) {
         &FileGot {
             file: picture_entry(Presence::Here),
             disk_path: Some(format!("/Users/ana/rondun/projects/shop/{PICTURE_PATH}")),
+            run: None,
         },
     );
     push(

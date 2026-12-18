@@ -3472,6 +3472,13 @@
         },
         "file": {
           "$ref": "#/$defs/FileEntry"
+        },
+        "run": {
+          "description": "In a cloud sandbox, which fetches no big file by itself: the command to run in the\nshell to fetch it now (`rules::project_presence::sandbox_get_command`).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -9945,10 +9952,12 @@
         "too_large",
         "bad_name",
         "read_only",
-        "over_top"
+        "over_top",
+        "ask_to_send"
       ],
       "type": "string",
       "x-labels": {
+        "ask_to_send": "A big file in a cloud sandbox: rondun files put sends it",
         "bad_name": "Its name can't be used on every system",
         "over_top": "It is over 5 GiB",
         "read_only": "From another project: read only",
@@ -17517,6 +17526,10 @@
         {
           "label": "It is over 5 GiB",
           "word": "over_top"
+        },
+        {
+          "label": "A big file in a cloud sandbox: rondun files put sends it",
+          "word": "ask_to_send"
         }
       ]
     },

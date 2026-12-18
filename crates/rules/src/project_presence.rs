@@ -98,6 +98,41 @@ pub fn fetches_by_itself(size: u64, fetch_up_to: i64, in_sandbox: bool) -> bool 
     }
 }
 
+/// Whether a pass reads and sends a changed file of `size` bytes without being asked. A file
+/// for the database always; a big one (for the bucket) never in a sandbox, whose hooks have a
+/// few seconds: there it waits as [`crate::project_file::HeldBack::AskToSend`] until the agent
+/// asks for it with `rondun files put`, which sends it in the foreground.
+pub fn sends_by_itself(size: u64, in_sandbox: bool) -> bool {
+    match place_for(size) {
+        Place::Database => true,
+        Place::Bucket => !in_sandbox,
+    }
+}
+
+/// The command an agent in a cloud sandbox runs in its shell to put a big file in the folder:
+/// a sandbox fetches none by itself, and a tool's call can't wait for gigabytes. `project`: a
+/// shortcut's project, when it isn't the repository's.
+pub fn sandbox_get_command(path: &str, project: Option<&str>) -> String {
+    let mut out = format!("rondun files get {}", shell_word(path));
+    if let Some(p) = project {
+        out.push_str(&format!(" --project {}", shell_word(p)));
+    }
+    out
+}
+
+/// A word as a POSIX shell reads it back: as it is when plain, else in single quotes.
+fn shell_word(w: &str) -> String {
+    let plain = !w.is_empty()
+        && w
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '+' | ','));
+    if plain {
+        w.to_owned()
+    } else {
+        format!("'{}'", w.replace('\'', "'\\''"))
+    }
+}
+
 /// The presence a big file starts with on a machine that sees it for the first time: `coming`
 /// when the machine fetches it by itself, else `not_here`. A file this machine saved is `here`.
 pub fn first_presence(size: u64, fetch_up_to: i64, in_sandbox: bool) -> Presence {
@@ -359,6 +394,21 @@ mod tests {
         );
         assert_eq!(Presence::NotHere.label(), "Not on this machine");
         assert_eq!(TransferDirection::words(), ["sending", "getting"]);
+    }
+
+    #[test]
+    fn a_sandbox_sends_no_big_file_by_itself_and_is_told_how_to_get_one() {
+        assert!(sends_by_itself(MIB, true));
+        assert!(sends_by_itself(MIB + 1, false));
+        assert!(!sends_by_itself(MIB + 1, true));
+        assert_eq!(
+            sandbox_get_command("media/clip.mp4", None),
+            "rondun files get media/clip.mp4"
+        );
+        assert_eq!(
+            sandbox_get_command("media/ana's clip.mp4", Some("brand kit")),
+            "rondun files get 'media/ana'\\''s clip.mp4' --project 'brand kit'"
+        );
     }
 
     #[test]

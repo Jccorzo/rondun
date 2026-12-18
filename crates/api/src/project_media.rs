@@ -531,6 +531,10 @@ pub struct FileGot {
     /// Set once the file is in the folder; until then its presence is `coming`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_path: Option<String>,
+    /// In a cloud sandbox, which fetches no big file by itself: the command to run in the
+    /// shell to fetch it now (`rules::project_presence::sandbox_get_command`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 /// The connector's `sync_file_look`.
@@ -642,8 +646,8 @@ mod tests {
             seen += 1;
         }
         // 2 views, 2 upload requests, 5 uploads, 2 links, 3 previews, 6 local files,
-        // 4 local others, 3 tools, 1 tool result, 2 gets, 2 remote, 3 errors.
-        assert_eq!(seen, 35);
+        // 4 local others, 3 tools, 1 tool result, 3 gets, 2 remote, 3 errors.
+        assert_eq!(seen, 36);
         let example = |name: &str| &all.iter().find(|e| e.name == name).unwrap().json;
         // The words a reader needs are there.
         assert_eq!(example("project_file.picture")["stored"]["place"], "bucket");

@@ -596,5 +596,6 @@ pub fn file_get(
     Ok(FileGot {
         file: entry(store, folders, &t.project, &row, r == Reach::Read),
         disk_path: here.then(|| full.to_string_lossy().into_owned()),
+        run: None,
     })
 }
