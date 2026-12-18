@@ -1673,3 +1673,38 @@ BF7. **Open: a team server with no bucket.** Self-hosted or test servers may hav
     People page does; a revoked one is not shown. A long-lived team collects many such rows. If
     that is too many, the server (or both clients) could stop listing accepted ones after a
     while.
+
+## Big project files on this machine (files-core, 2026-12-18)
+
+The core sends files over 1 MiB to the team's bucket and fetches them back
+(`local-core/src/files/{bucket,upload,presence,previews,put,stored}.rs`), the socket serves
+`LOCAL_BIG_FILE_ROUTES`, the agent tools see big files, and `rondun files` has `get`, `free`,
+`put` and `setting`. What is not settled:
+
+BF8. **Open: the local MCP server has no network.** `sync_file_look` of a picture that is not
+    on this machine shows only a preview already in the cache (`<data>/files/previews`). The
+    core fills it: each pass fetches the large preview of up to 8 such pictures whose previews
+    are ready, while the cache holds under three quarters of its 256 MiB. Until then the look
+    answers the facts line, no image, and says to look again or to Get the file. Asking the
+    core through the socket for one preview at once would need a socket route the contract
+    doesn't have.
+BF9. **Open: one long transfer holds the core's pass.** An upload or a fetch runs inside a
+    project's pass, and the core runs the passes of all projects one after the other, so a
+    5 GiB file delays the other projects' passes until it is done or broken (the pass's time
+    budget is checked between files, not inside one). The socket and the tools don't wait: they
+    use their own connection to the store.
+BF10. **Open: the contents of big files are not scanned for secrets.** A file over 1 MiB is held
+    back by its name only (`push::hold_back_by_name`: a secret file's name, a name rondun never
+    keeps); its bytes are never read into memory, so the secret scan of small files doesn't run
+    on them.
+BF11. **Open: no video length and no PDF pages.** The core sends a picture's width and height
+    (read from its header). A video's length and a PDF's pages need a parser this repository
+    doesn't have; they are left out, and `facts_line` leaves them out.
+BF12. **Open: an edit that keeps a big file's size and time.** The core takes a big file in the
+    folder to be what it read as long as its size and modification time are the same: it never
+    reads 5 GiB again to make sure. A program that changes the bytes and puts the old time back
+    is not seen until the size or the time changes. A machine that fetches the file checks its
+    SHA-256, so such bytes are never taken as the team's.
+BF13. **Open: a put cut short leaves its part file.** `rondun files put` and the socket's put copy
+    a big file into `.<name>.<uuid>.rondun.part` beside its place. A copy cut by a crash leaves
+    that file; the scan ignores it (`.part`), and nothing removes it.
