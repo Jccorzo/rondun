@@ -140,6 +140,41 @@ pub fn replace_file_with(path: &Path, from: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Moves the file at `from` to `to` by a rename: for a file whose bytes must never be lost, such
+/// as a file with changes not sent moved aside before another takes its place. An existing `to`
+/// is never replaced: the call fails with [`io::ErrorKind::AlreadyExists`]. The folders of `to`
+/// are made. A busy file on Windows is retried for a second, then the call fails with
+/// [`is_busy`] and nothing moved. Both paths must be on one filesystem.
+pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    let (from, to) = (long_path(from), long_path(to));
+    if fs::symlink_metadata(&to).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} is there already", to.display()),
+        ));
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let start = Instant::now();
+    loop {
+        match fs::rename(&from, &to) {
+            Ok(()) => break,
+            Err(e) if crate::sys::rename_may_succeed_later(&e) => {
+                if start.elapsed() >= BUSY_RETRY {
+                    return Err(busy(&from, "is in use by another program"));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if let Some(parent) = to.parent() {
+        crate::sys::sync_dir(parent)?;
+    }
+    Ok(())
+}
+
 /// Reads `path` (`None` when it doesn't exist), passes the bytes to `change`, and writes back what
 /// it returns, all under the lock at `lock`. `change` returns the new bytes, or `None` to leave the
 /// file alone, and a value for the caller. Another process that edits the same file with the same
@@ -403,6 +438,27 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("settings.json")]);
+    }
+
+    #[test]
+    fn a_file_moved_aside_never_replaces_another() {
+        let dir = TestDir::new("move-file");
+        let file = dir.path().join("clip.mp4");
+        let aside = dir.path().join("deep").join("clip (this machine).mp4");
+        fs::write(&file, b"mine").unwrap();
+        move_file(&file, &aside).unwrap();
+        assert_eq!(fs::read(&aside).unwrap(), b"mine");
+        assert!(!file.exists());
+        // A file at the target stays, and so does the one to move.
+        fs::write(&file, b"other").unwrap();
+        let e = move_file(&file, &aside).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&aside).unwrap(), b"mine");
+        assert_eq!(fs::read(&file).unwrap(), b"other");
+        // A file gone meanwhile is said as such.
+        let gone = dir.path().join("gone.mp4");
+        let e = move_file(&gone, &dir.path().join("x.mp4")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

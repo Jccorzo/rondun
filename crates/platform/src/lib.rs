@@ -38,8 +38,8 @@ mod time;
 pub use bundle::{AppBundle, Finished, bundle_version, relaunch_after_exit};
 pub use files::{
     CoreLock, CoreStop, FileLock, device_of, edit_file, is_busy, is_executable, is_private,
-    long_path, make_link, make_private_dir, make_runnable, replace_file, replace_file_with,
-    replace_private_file, set_executable, stop_core,
+    long_path, make_link, make_private_dir, make_runnable, move_file, replace_file,
+    replace_file_with, replace_private_file, set_executable, stop_core,
 };
 pub use folders::{Folders, Os, Vars};
 pub use machine::hardware_id;
