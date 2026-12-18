@@ -1043,7 +1043,7 @@ mod tests {
     fn only_the_conversation_file_is_named_as_one() {
         use rules::checkpoint::is_conversation_file;
         assert!(is_conversation_file(CONVERSATION_FILE));
-        for mode in [CheckpointMode::Code, CheckpointMode::Conversation] {
+        for mode in <CheckpointMode as rules::ClosedList>::ALL.iter().copied() {
             assert!(!is_conversation_file(&team_facts_file(mode)));
         }
         assert!(!is_conversation_file(crate::capture::BUNDLE_FILE));

@@ -164,7 +164,7 @@ fn only_the_plan_leaves_the_tools_private_folder() {
     shelf
         .prepare("s1", 1, CONVERSATION_FILE, || sent.clone().into_bytes())
         .unwrap();
-    for mode in [CheckpointMode::Code, CheckpointMode::Conversation] {
+    for mode in <CheckpointMode as rules::ClosedList>::ALL.iter().copied() {
         shelf
             .prepare("s1", 1, &team_facts_file(mode), || {
                 serde_json::to_vec(&saved.facts.for_team(mode, &r)).unwrap()
