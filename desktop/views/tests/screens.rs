@@ -1500,6 +1500,9 @@ fn people_list() {
             "Manage on the web ↗",
             "It was sent a moment ago. You can send it again in 8 minutes.",
             "Opened 10 min ago",
+            // Each open invitation says when it runs out, in UTC: the link was made a day ago.
+            "Runs out tomorrow at 12:00 UTC",
+            "Runs out on Tue 15 Dec at 11:30 UTC",
         ],
     );
 }
@@ -1587,25 +1590,21 @@ fn people_revoke_conflict() {
     check("people-revoke-conflict", scene, &[&said]);
 }
 
-/// Revoke refused because Erin accepted: her row and the server's sentence say so.
+/// Revoke refused because Erin accepted: her row leaves the list, and the server's sentence is
+/// said once, above it.
 fn people_accepted_conflict() {
     let scene = scenes::people_accepted_conflict();
     let p = people(&scene);
     assert!(!p.busy);
-    let said = p.said.unwrap().1;
+    let said = p.said.clone().unwrap().1;
     assert_eq!(said, "Erin accepted this invitation already.");
-    let erin = p
-        .invitations
-        .iter()
-        .find(|r| r.who == "erin@example.com")
-        .unwrap();
-    assert!(erin.revoke.is_none() && erin.resend.is_none());
-    assert_eq!(erin.outcome.as_deref(), Some(said.as_str()));
-    // Said twice, above and on her row; neither "Opened" nor a button on the row.
+    assert_eq!(p.invitations.len(), 4);
+    assert!(p.invitations.iter().all(|r| r.who != "erin@example.com"));
+    assert_eq!(format!("{p:?}").matches(said.as_str()).count(), 1, "{p:?}");
     check_without(
         "people-accepted-conflict",
         scene,
-        &[],
+        &[&said],
         &["Opened 10 min ago"],
     );
 }

@@ -1667,12 +1667,19 @@ BF7. **Open: a team server with no bucket.** Self-hosted or test servers may hav
     one stream, not one per window. The app's `Hello.client` is `desktop`, while the socket's
     docs said `app`; the core takes both. While the feed is down the People screen is read every
     10 seconds (`desktop_model::people::PEOPLE_POLL_MS`), while it is live every minute.
-25. **Accepted invitations stay on the desktop People screen.** The server's `members` lists
-    every invitation of the team, and the desktop now shows an accepted one with "Ana accepted
-    this invitation already." (`rules::people::invitation_outcome`) and no buttons, as the web
-    People page does; a revoked one is not shown. A long-lived team collects many such rows. If
-    that is too many, the server (or both clients) could stop listing accepted ones after a
-    while.
+25. **Decided (contract): settled invitations leave the lists at once.** `members` lists only
+    open invitations that have not run out (`rules::people::invitation_listed`,
+    `WHERE rules::sql::invitation_listed()`); accepted, revoked and ran-out ones stay in the
+    database and are listed to nobody, and a client drops a row once its `expires_at` passes.
+    A 409 still carries the invitation as it is now. Invitations live 48 hours
+    (`INVITATION_LIFETIME`), counted from when they are made or last sent again: "Send again"
+    restarts the 48 hours (`people::invitation_expires_at`, in the resend's guarded `UPDATE`),
+    and a ran-out one is never sent again (it is replaced by a new invitation). Open
+    rows say when they run out (`people::invitation_runs_out_line`, UTC). The desktop People
+    screen does this: each row says when it runs out by the server's clock, a row leaves as soon
+    as it is not listed (on a read, at its `expires_at`, or from a 409's or an answer's
+    invitation), and a 409's sentence is said once, above the list. Still to do: the server's
+    list query, create, resend and email; the web People page.
 
 ## Big project files on this machine (files-core, 2026-12-18)
 

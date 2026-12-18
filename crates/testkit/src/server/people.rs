@@ -20,7 +20,10 @@
 //!   that is no longer open says what happened to it (`rules::people::invitation_refusal`);
 //! - [`FakeServer::open_invitation`] and [`FakeServer::accept_invitation`] do what the
 //!   invitation page would: `opened_at`, and `accepted_by`;
-//! - every change to an invitation wakes the team's live feeds (`super::me_feed`).
+//! - every change to an invitation wakes the team's live feeds (`super::me_feed`);
+//! - `members` lists only open invitations with time left (`rules::people::invitation_listed`);
+//!   an invitation runs out `rules::people::INVITATION_LIFETIME` (48 hours) after it is made,
+//!   and "Send again" restarts the 48 hours (`rules::people::invitation_expires_at`).
 //!
 //! The server's email is [`FakeServer::set_email`]; each email is `sent` at once unless
 //! [`FakeServer::set_mail`] says otherwise.
@@ -259,11 +262,19 @@ impl World {
                 }
             })
             .collect();
+        // Only open invitations with time left, as the server's `WHERE` lists them.
         let invitations = self
             .invites
             .invitations
             .iter()
-            .filter(|(_, i)| &i.team == team)
+            .filter(|(_, i)| {
+                &i.team == team
+                    && rules::people::invitation_listed(rules::people::invitation_status(
+                        i.state,
+                        i.expires_at,
+                        now,
+                    ))
+            })
             .map(|(id, _)| self.invitation_view(id, actor, now))
             .collect();
         MembersAnswer {
@@ -479,7 +490,7 @@ fn create(
             team: team.clone(),
             role,
             state: InvitationState::Open,
-            expires_at: now + rules::people::INVITATION_LIFETIME,
+            expires_at: rules::people::invitation_expires_at(now),
             email,
             sent_count: i32::from(by_email),
             last_sent_at: by_email.then_some(now),
@@ -541,6 +552,7 @@ fn resend(
                 i.state = state;
                 i.sent_count += 1;
                 i.last_sent_at = Some(now);
+                i.expires_at = rules::people::invitation_expires_at(now);
                 i.mail = mail;
                 i.secret = new_id().replace('-', "");
                 i.invited_by = caller.user.clone();

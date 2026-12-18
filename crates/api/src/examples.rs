@@ -41,6 +41,8 @@ pub struct Example {
 /// The fixed "now" of every example: 2026-12-13T12:00:00Z.
 pub const NOW: Time = Time(1_797_163_200_000);
 const MIN: i64 = 60_000;
+/// An invitation made at [`NOW`] runs out this many minutes later.
+const LIFETIME_MINUTES: i64 = rules::people::INVITATION_LIFETIME.0 / MIN;
 
 fn at(minutes_from_now: i64) -> Time {
     Time(NOW.0 + minutes_from_now * MIN)
@@ -442,7 +444,7 @@ fn invitation(status: InvitationStatus) -> InvitationView {
         expires_at: if status == InvitationStatus::Expired {
             at(-60)
         } else {
-            at(60 * 24 * 7)
+            at(LIFETIME_MINUTES)
         },
         secret: None,
         email_display: None,
@@ -491,7 +493,7 @@ fn link_invitation_facts(status: InvitationStatus) -> actions::InvitationFacts {
         expires_at: if status == InvitationStatus::Expired {
             at(-60).into()
         } else {
-            at(60 * 24 * 7).into()
+            at(LIFETIME_MINUTES).into()
         },
         now: NOW.into(),
         email: rules::email::EmailService::On,
@@ -2538,7 +2540,7 @@ fn account_examples(out: &mut Vec<Example>) {
     let preview = |reader: Option<(PersonRef, &str)>| {
         let facts = actions::AcceptFacts {
             state: rules::people::InvitationState::Open,
-            expires_at: at(60 * 24 * 7).into(),
+            expires_at: at(LIFETIME_MINUTES).into(),
             now: NOW.into(),
             signed_in: reader.is_some(),
             invited: Some("bob@example.com"),
@@ -2555,7 +2557,7 @@ fn account_examples(out: &mut Vec<Example>) {
                 role: Role::Member.into(),
                 invited_by: ana(),
                 status: InvitationStatus::Open.into(),
-                expires_at: at(60 * 24 * 7),
+                expires_at: at(LIFETIME_MINUTES),
                 email: Some("Bob@example.com".into()),
                 reader: reader.map(|r| r.0),
                 actions: action_views(actions::accept_actions(&facts, Surface::Browser)),
@@ -2820,6 +2822,18 @@ mod tests {
         assert_eq!(members["actions"][0]["action"], "invite");
         assert_eq!(members["actions"][1]["action"], "invite_by_email");
         assert_eq!(members["actions"][1]["allowed"], true);
+        // The list holds only open invitations with time left, made 48 hours before they run
+        // out at the latest.
+        for i in members["invitations"].as_array().unwrap() {
+            let inv: InvitationView = serde_json::from_value(i.clone()).unwrap();
+            let status = inv.status.known().unwrap();
+            assert!(rules::people::invitation_listed(status), "{i}");
+            assert!(inv.expires_at.0 > NOW.0, "{i}");
+            assert!(
+                inv.expires_at.0 - NOW.0 <= rules::people::INVITATION_LIFETIME.0,
+                "{i}"
+            );
+        }
         let by_email = &members["invitations"][1];
         assert_eq!(by_email["email_display"], "Bob@example.com");
         assert_eq!(by_email["actions"][0]["action"], "resend_invitation");

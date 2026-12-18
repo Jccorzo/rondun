@@ -198,10 +198,13 @@ fn the_screen_loads_then_lists_members_and_open_invitations() {
     let link = row(&p, "Invitation link");
     assert!(link.resend.is_none() && link.mail.is_none());
     assert!(link.revoke.as_ref().unwrap().enabled);
-    assert_eq!(link.when, "expires in 7 d");
+    // T0 is Sun 13 Dec 12:00 UTC; made then, it runs out 48 hours later.
+    assert_eq!(link.runs_out, "Runs out on Tue 15 Dec at 12:00 UTC");
+    assert_eq!(link.sent, None);
     let bob = row(&p, "Bob@example.com");
     assert_eq!(bob.mail.as_deref(), Some("Sent"));
-    assert_eq!(bob.when, "sent 30 min ago");
+    assert_eq!(bob.sent.as_deref(), Some("sent 30 min ago"));
+    assert_eq!(bob.runs_out, "Runs out on Tue 15 Dec at 12:00 UTC");
     assert!(
         bob.resend
             .as_ref()
@@ -1109,27 +1112,47 @@ fn a_late_revoke_says_what_happened_and_shows_the_invitation_as_it_is_now() {
     ))
     .unwrap();
     let out = answer_at(&mut m, &revoke, 409, body);
-    // The row is the invitation the answer carries, before the list is read again.
+    // Accepted, the invitation the answer carries is no longer listed: its row leaves at once,
+    // before the list is read again.
     let p = props(&m, T0);
-    let r = row(&p, "bob@example.com");
-    assert_eq!(
-        r.outcome.as_deref(),
-        Some("Bob accepted this invitation already.")
-    );
-    assert!(r.revoke.is_none() && r.resend.is_none(), "{r:?}");
+    assert!(p.invitations.is_empty(), "{:?}", p.invitations);
     assert!(p.busy, "busy until the list is read again");
     let reread = ask_for(&out, "/members");
+    // The server lists only open invitations now.
     answer_at(
         &mut m,
         &reread,
         200,
-        members(Role::Owner, false, vec![accepted], T0),
+        members(Role::Owner, false, vec![], T0),
     );
     let p = props(&m, T0);
     assert!(!p.busy);
-    let (tone, text) = p.said.unwrap();
+    assert!(p.invitations.is_empty());
+    let (tone, text) = p.said.clone().unwrap();
     assert_eq!(tone, crate::style::Tone::Warn);
     assert_eq!(text, "Bob accepted this invitation already.");
+    // Said once, at the top: nowhere else on the screen.
+    assert_eq!(
+        format!("{p:?}")
+            .matches("Bob accepted this invitation already.")
+            .count(),
+        1,
+        "{p:?}"
+    );
+
+    // An older server still lists it after the 409: it is not listed on screen either.
+    let out = m.update(Msg::OpenPeople {
+        team: TeamId::new(ACME),
+        now: T0,
+    });
+    let again = ask_for(&out, "/members");
+    answer_at(
+        &mut m,
+        &again,
+        200,
+        members(Role::Owner, false, vec![accepted], T0),
+    );
+    assert!(props(&m, T0).invitations.is_empty());
 }
 
 #[test]
@@ -1147,21 +1170,115 @@ fn a_late_send_again_shows_the_invitation_the_answer_carries() {
         now: T0,
     });
     let resend = ask_for(&out, "/resend");
-    // Another admin sent it again first: `stale`, with the invitation as it is.
+    // Another admin sent it again first: `stale`, with the invitation as it is, its 48 hours
+    // restarted a minute ago.
     let mut now_sent = invitation(2, Some("bob@example.com"), Millis::MINUTE, Role::Owner);
     now_sent.sent_count = 2;
+    now_sent.expires_at = (T0 - Millis::MINUTE + rules::people::INVITATION_LIFETIME).into();
+    let stale = rules::Refusal::new(rules::Code::Stale);
     let body = serde_json::to_value(api::ErrorBody::from_refusal(
-        &rules::Refusal::new(rules::Code::Stale),
-        Some(api::Current::Invitation(now_sent)),
+        &stale,
+        Some(api::Current::Invitation(now_sent.clone())),
     ))
     .unwrap();
-    answer_at(&mut m, &resend, 409, body);
+    let out = answer_at(&mut m, &resend, 409, body);
+    // Still open, its row is updated at once.
     let p = props(&m, T0);
-    assert_eq!(row(&p, "bob@example.com").when, "sent 1 min ago");
+    let r = row(&p, "bob@example.com");
+    assert_eq!(r.sent.as_deref(), Some("sent 1 min ago"));
+    assert_eq!(r.runs_out, "Runs out on Tue 15 Dec at 11:59 UTC");
+    let reread = ask_for(&out, "/members");
+    answer_at(
+        &mut m,
+        &reread,
+        200,
+        members(Role::Owner, false, vec![now_sent], T0),
+    );
+    let p = props(&m, T0);
+    assert_eq!(p.invitations.len(), 1);
+    let text = p.said.clone().unwrap().1;
+    assert_eq!(
+        format!("{p:?}").matches(text.as_str()).count(),
+        1,
+        "said once: {p:?}"
+    );
 }
 
 #[test]
-fn rows_say_when_a_link_was_opened_and_who_accepted() {
+fn send_again_shows_the_fresh_48_hours() {
+    let (mut m, read) = opened();
+    // Read 47 hours after it was made: an hour left.
+    let late = T0 + Millis::hours(47);
+    let mut bob = invitation(2, Some("bob@example.com"), Millis::minutes(30), Role::Owner);
+    bob.actions = action_views(acts::invitation_actions(
+        &InvitationFacts {
+            status: InvitationStatus::Open,
+            is_email: true,
+            sent_count: 1,
+            last_sent_at: Some(T0 - Millis::minutes(30)),
+            expires_at: Millis::from(bob.expires_at),
+            now: late,
+            email: EmailService::On,
+        },
+        &actor(Role::Owner),
+    ));
+    m.update(Msg::Answer {
+        id: read.id,
+        status: 200,
+        body: members(Role::Owner, false, vec![bob.clone()], late),
+        now: late,
+    });
+    let p = props(&m, late);
+    assert_eq!(row(&p, "bob@example.com").runs_out, "Runs out in an hour");
+    let out = m.update(Msg::ResendInvitation {
+        invitation: bob.id.clone(),
+        now: late,
+    });
+    let resend = ask_for(&out, "/resend");
+    // The server restarts its 48 hours.
+    let mut sent = bob.clone();
+    sent.sent_count = 2;
+    sent.sent_at = Some(late.into());
+    sent.expires_at = (late + rules::people::INVITATION_LIFETIME).into();
+    let mut body = serde_json::to_value(&sent).unwrap();
+    body["server_time"] = late.0.into();
+    let out = m.update(Msg::Answer {
+        id: resend.id,
+        status: 200,
+        body,
+        now: late,
+    });
+    // The answer's time is on the row at once; the words wait for the list.
+    assert_eq!(
+        row(&props(&m, late), "bob@example.com").runs_out,
+        "Runs out on Thu 17 Dec at 11:00 UTC"
+    );
+    let reread = ask_for(&out, "/members");
+    m.update(Msg::Answer {
+        id: reread.id,
+        status: 200,
+        body: members(Role::Owner, false, vec![sent], late),
+        now: late,
+    });
+    let p = props(&m, late);
+    assert_eq!(
+        row(&p, "bob@example.com").runs_out,
+        "Runs out on Thu 17 Dec at 11:00 UTC"
+    );
+    assert_eq!(
+        p.said.map(|(_, t)| t).as_deref(),
+        Some("Sent again to bob@example.com. The earlier link stops working.")
+    );
+    // Two hours on, past its first 48 hours, it is still listed.
+    let p = props(&m, late + Millis::hours(2));
+    assert_eq!(
+        row(&p, "bob@example.com").runs_out,
+        "Runs out on Thu 17 Dec at 11:00 UTC"
+    );
+}
+
+#[test]
+fn rows_say_when_a_link_was_opened_and_settled_ones_are_not_listed() {
     let (mut m, read) = opened();
     let fresh = invitation(1, Some("cy@example.com"), Millis::minutes(5), Role::Owner);
     let mut seen = invitation(2, Some("bob@example.com"), Millis::minutes(30), Role::Owner);
@@ -1172,11 +1289,20 @@ fn rows_say_when_a_link_was_opened_and_who_accepted() {
     took.opened_at = Some((T0 - Millis::minutes(20)).into());
     let mut gone = invitation(4, Some("eve@example.com"), Millis::minutes(50), Role::Owner);
     gone.status = InvitationStatus::Revoked.into();
+    let mut out_of_time = invitation(5, Some("fay@example.com"), Millis::minutes(50), Role::Owner);
+    out_of_time.status = InvitationStatus::Expired.into();
+    out_of_time.expires_at = (T0 - Millis::MINUTE).into();
+    // An older server lists them all; only the open ones are shown.
     answer_at(
         &mut m,
         &read,
         200,
-        members(Role::Owner, false, vec![fresh, seen, took, gone], T0),
+        members(
+            Role::Owner,
+            false,
+            vec![fresh, seen, took, gone, out_of_time],
+            T0,
+        ),
     );
     let p = props(&m, T0);
     assert_eq!(
@@ -1187,16 +1313,11 @@ fn rows_say_when_a_link_was_opened_and_who_accepted() {
         row(&p, "bob@example.com").opened.as_deref(),
         Some("Opened 3 min ago")
     );
-    let dan = row(&p, "dan@example.com");
-    assert_eq!(dan.opened, None, "only an open invitation says it");
+    let shown: Vec<&str> = p.invitations.iter().map(|r| r.who.as_str()).collect();
     assert_eq!(
-        dan.outcome.as_deref(),
-        Some("Dan accepted this invitation already.")
-    );
-    assert!(dan.revoke.is_none() && dan.resend.is_none());
-    assert!(
-        p.invitations.iter().all(|r| r.who != "eve@example.com"),
-        "a revoked one isn't listed"
+        shown,
+        ["cy@example.com", "bob@example.com"],
+        "accepted, revoked and ran-out ones are not listed"
     );
 }
 
@@ -1224,10 +1345,45 @@ fn the_list_is_read_again_when_an_invitation_runs_out() {
         now: T0 + Millis(29_000),
     });
     assert_eq!(asks_ending(&out, "/members"), 0, "not yet");
+    assert_eq!(
+        row(&props(&m, T0 + Millis(29_000)), "bob@example.com").runs_out,
+        "Runs out in a minute"
+    );
+    // It runs out: it leaves the list at once, before the list is read again.
+    assert!(props(&m, T0 + Millis(30_000)).invitations.is_empty());
     let out = m.update(Msg::Tick {
         now: T0 + Millis(30_001),
     });
     assert_eq!(asks_ending(&out, "/members"), 1, "it ran out: read again");
+    // And it can't be sent again or revoked from a row that is gone.
+    let out = m.update(Msg::RevokeInvitation {
+        invitation: api::InvitationId::new("1a710000-0000-4000-8000-000000000002"),
+        now: T0 + Millis(30_001),
+    });
+    assert_eq!(asks_ending(&out, "/revoke"), 0);
+}
+
+#[test]
+fn an_open_invitation_says_when_it_runs_out_by_the_servers_clock() {
+    let (mut m, read) = opened();
+    let link = invitation(1, None, Millis(0), Role::Owner);
+    answer_at(
+        &mut m,
+        &read,
+        200,
+        members(Role::Owner, false, vec![link], T0),
+    );
+    let line = |now: Millis| row(&props(&m, now), "Invitation link").runs_out.clone();
+    assert_eq!(line(T0), "Runs out on Tue 15 Dec at 12:00 UTC");
+    assert_eq!(
+        line(T0 + Millis::hours(24)),
+        "Runs out tomorrow at 12:00 UTC"
+    );
+    assert_eq!(line(T0 + Millis::hours(25)), "Runs out in 23 hours");
+    assert_eq!(
+        line(T0 + Millis::hours(47) + Millis::minutes(30)),
+        "Runs out in 30 minutes"
+    );
 }
 
 // ---- "Invite people…" in All workspaces ----

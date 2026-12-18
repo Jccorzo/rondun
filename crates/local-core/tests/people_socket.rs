@@ -291,3 +291,56 @@ async fn a_rate_limited_answer_keeps_its_wait() {
         "{body}"
     );
 }
+
+#[tokio::test]
+async fn sending_again_gives_a_fresh_48_hours() {
+    let fake = FakeServer::start().await;
+    let ana = fake.add_person("Ana");
+    let team = fake.add_team(&ana);
+    let token = fake.add_machine(&ana, &MachineId::new(new_id()), "mac");
+    let mut c = app(&fake, token).await;
+
+    let id = new_id();
+    let (status, made) = ask(
+        &mut c,
+        1,
+        "invitation_create",
+        &[team.as_str()],
+        Some(json!({"id": id, "role": "member", "email": "cy@example.com"})),
+    )
+    .await;
+    assert_eq!(status, 201, "{made}");
+    let made_at = fake.clock.now();
+    assert_eq!(
+        made["expires_at"],
+        rules::people::invitation_expires_at(made_at).0,
+        "{made}"
+    );
+
+    // 47 hours later, with an hour left, it is sent again: 48 hours from now.
+    let resent_at = fake.clock.advance(rules::Millis::hours(47));
+    let (status, body) = ask(
+        &mut c,
+        2,
+        "invitation_resend",
+        &[id.as_str()],
+        Some(json!({"sent_count": 1})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["expires_at"],
+        (resent_at + rules::Millis::hours(48)).0,
+        "{body}"
+    );
+
+    // Past the first 48 hours it is still listed, with its new time.
+    fake.clock.advance(rules::Millis::hours(2));
+    let (_, members) = ask(&mut c, 3, "members", &[team.as_str()], None).await;
+    assert_eq!(members["invitations"][0]["id"], id.as_str(), "{members}");
+    assert_eq!(
+        members["invitations"][0]["expires_at"],
+        (resent_at + rules::Millis::hours(48)).0,
+        "{members}"
+    );
+}

@@ -13,8 +13,14 @@
 //! nothing is reported done that the server didn't answer. What the person typed stays until a
 //! write succeeds, and a write that got no answer keeps its id, so trying again is the same
 //! request (the server answers a repeated id with what it did the first time). A 409 carries the
-//! invitation as it is now: its row shows that at once, and the server's sentence ("Ana accepted
-//! this invitation already.") is said with the list read after it.
+//! invitation as it is now: its row shows that at once, or leaves the list when the invitation is
+//! no longer open, and the server's sentence ("Ana accepted this invitation already.") is said
+//! once, above the list read after it.
+//!
+//! Only open invitations with time left are listed ([`listed`],
+//! `rules::people::invitation_listed`): the server lists no other, and a row leaves the screen as
+//! soon as its `expires_at` passes by the server's clock, before the list is read again. Each row
+//! says when it runs out (`rules::people::invitation_runs_out_line`, UTC).
 //!
 //! The list is read again when the person's live feed wakes the app ([`People::wake`]): at once,
 //! or right after the read in flight, which may have been asked before the change. Older answers
@@ -28,7 +34,7 @@ use api::{InvitationId, TeamId};
 use hot_ui::HotValue;
 use rules::actions::Action as Do;
 use rules::email::MailState;
-use rules::people::{InvitationStatus, InvitedRole};
+use rules::people::{InvitationState, InvitationStatus, InvitedRole};
 use rules::{ClosedList, Millis};
 
 use crate::clock::length;
@@ -362,10 +368,15 @@ impl People {
         false
     }
 
-    /// The invitation as a refusal says it is now: its row shows it at once. Taken only when
-    /// the list on screen was asked before the write (`write`), so it can't be older than the
-    /// row it replaces.
-    fn show_current(&mut self, view: &InvitationView, write: u64) {
+    /// The invitation as a write's answer says it is now (the body of Send again or Revoke, or
+    /// a 409's `current`): its row shows it at once while it is listed ([`listed`]), and leaves
+    /// the list when it is not. Taken only when the list on screen was asked before the write
+    /// (`write`), so it can't be older than the row it replaces. The list read after the answer
+    /// follows.
+    fn take_current(&mut self, view: &InvitationView, write: u64, now: Millis) {
+        let Some(server_now) = self.server_now(now) else {
+            return;
+        };
         let Some(Shown {
             data, generation, ..
         }) = self.list.last_mut()
@@ -375,9 +386,14 @@ impl People {
         if *generation >= write {
             return;
         }
-        match data.invitations.iter_mut().find(|i| i.id == view.id) {
-            Some(row) => *row = view.clone(),
-            None => data.invitations.insert(0, view.clone()),
+        let at = data.invitations.iter().position(|i| i.id == view.id);
+        match (at, listed(view, server_now)) {
+            (Some(at), true) => data.invitations[at] = view.clone(),
+            (Some(at), false) => {
+                data.invitations.remove(at);
+            }
+            (None, true) => data.invitations.insert(0, view.clone()),
+            (None, false) => {}
         }
     }
 
@@ -431,6 +447,12 @@ impl People {
         })
     }
 
+    /// An invitation listed on screen at `now` ([`listed`]): one that ran out has no row.
+    fn listed_invitation(&self, id: &InvitationId, now: Millis) -> Option<&InvitationView> {
+        let server_now = self.server_now(now)?;
+        self.invitation(id).filter(|i| listed(i, server_now))
+    }
+
     /// "Send again" pressed on an invitation: it carries the count of emails on screen.
     pub fn resend(&mut self, invitation: &InvitationId, now: Millis) -> Option<Write> {
         if self.busy()
@@ -440,7 +462,7 @@ impl People {
         {
             return None;
         }
-        let i = self.invitation(invitation)?;
+        let i = self.listed_invitation(invitation, now)?;
         Some(Write::Resend {
             invitation: invitation.clone(),
             sent_count: i.sent_count,
@@ -457,7 +479,7 @@ impl People {
         {
             return None;
         }
-        let i = self.invitation(invitation)?;
+        let i = self.listed_invitation(invitation, now)?;
         Some(Write::Revoke {
             invitation: invitation.clone(),
             who: who(i),
@@ -491,14 +513,14 @@ impl People {
         }
         let write = write.clone();
         let said = match &answer {
-            Answer::Done(body) => self.done(&write, body),
+            Answer::Done(body) => self.done(&write, body, generation, now),
             Answer::Refused {
                 failure,
                 retry_after,
                 current,
             } => {
                 if let Some(view) = current {
-                    self.show_current(view, generation);
+                    self.take_current(view, generation, now);
                 }
                 if let Some(wait) = retry_after {
                     self.held = Some(Held {
@@ -526,8 +548,15 @@ impl People {
     }
 
     /// What is said once a write succeeded; what the person typed is cleared, a link kept to
-    /// show once.
-    fn done(&mut self, write: &Write, body: &serde_json::Value) -> Said {
+    /// show once. Send again and Revoke answer with the invitation as it is now, which its row
+    /// takes at once: a new time to run out, or no row.
+    fn done(
+        &mut self,
+        write: &Write,
+        body: &serde_json::Value,
+        generation: u64,
+        now: Millis,
+    ) -> Said {
         let ok = |text: String| Said {
             tone: Tone::Ok,
             text,
@@ -539,6 +568,9 @@ impl People {
                 text: "The server's answer couldn't be read. Reading the list again.".into(),
             };
         };
+        if write.invitation() == Some(&view.id) {
+            self.take_current(&view, generation, now);
+        }
         match write {
             Write::ByEmail { email, .. } => {
                 self.email.clear();
@@ -604,6 +636,29 @@ fn refused(write: &Write, f: &Failure, carries_invitation: bool) -> Said {
     }
 }
 
+/// An invitation's status at the server's `now`: as it was read, and an open one runs out once
+/// its `expires_at` is not after `server_now` (`rules::people::invitation_status`). `None` for a
+/// status this app doesn't know.
+fn status_at(i: &InvitationView, server_now: Millis) -> Option<InvitationStatus> {
+    let state = match i.status.known()? {
+        InvitationStatus::Open | InvitationStatus::Expired => InvitationState::Open,
+        InvitationStatus::Accepted => InvitationState::Accepted,
+        InvitationStatus::Revoked => InvitationState::Revoked,
+    };
+    Some(rules::people::invitation_status(
+        state,
+        Millis::from(i.expires_at),
+        server_now,
+    ))
+}
+
+/// Whether an invitation has a row at the server's `now`: only an open one with time left
+/// (`rules::people::invitation_listed`). The server lists no other; an older one may, and one
+/// read open runs out while it is on screen.
+pub fn listed(i: &InvitationView, server_now: Millis) -> bool {
+    status_at(i, server_now).is_some_and(rules::people::invitation_listed)
+}
+
 /// Who an invitation is for: its address, or "Invitation link".
 pub fn who(i: &InvitationView) -> String {
     i.email_display
@@ -647,7 +702,7 @@ pub struct MemberRowProps {
     pub you: bool,
 }
 
-/// One invitation that is open, or ran out.
+/// One open invitation with time left ([`listed`]).
 #[derive(Clone, Debug, PartialEq, Eq, Default, HotValue)]
 pub struct InvitationRowProps {
     pub id: String,
@@ -657,18 +712,16 @@ pub struct InvitationRowProps {
     /// "Sending", "Sent", "Couldn't send", for one by email.
     pub mail: Option<String>,
     pub mail_tone: Option<Tone>,
-    /// "sent 4 min ago", "expires 2026-12-24", "Expired".
-    pub when: String,
-    pub expired: bool,
-    /// "Opened 3 min ago" or "Not opened yet", for an open invitation
-    /// (`rules::people::invitation_opened_line`).
+    /// "sent 4 min ago", for one by email.
+    pub sent: Option<String>,
+    /// "Runs out in 5 hours", "Runs out on Tue 15 Dec at 12:00 UTC"
+    /// (`rules::people::invitation_runs_out_line`, by the server's clock).
+    pub runs_out: String,
+    /// "Opened 3 min ago" or "Not opened yet" (`rules::people::invitation_opened_line`).
     pub opened: Option<String>,
-    /// What happened to one no longer open: "Ana accepted this invitation already."
-    /// (`rules::people::invitation_outcome`).
-    pub outcome: Option<String>,
     /// "Send again", for one by email.
     pub resend: Option<ButtonProps>,
-    /// "Revoke", for one that is open or ran out.
+    /// "Revoke".
     pub revoke: Option<ButtonProps>,
 }
 
@@ -786,13 +839,16 @@ impl People {
             .invitations
             .iter()
             .filter_map(|i| {
-                let status = i.status.known()?;
-                // A revoked one is gone; an accepted one says who took it.
-                if status == InvitationStatus::Revoked {
+                // Only an open invitation with time left has a row.
+                let status = status_at(i, server_now)?;
+                if !rules::people::invitation_listed(status) {
                     return None;
                 }
-                let settled = status == InvitationStatus::Accepted;
-                let expired = status == InvitationStatus::Expired;
+                let runs_out = rules::people::invitation_runs_out_line(
+                    status,
+                    Millis::from(i.expires_at),
+                    server_now,
+                )?;
                 let has = |action: Do| i.actions.iter().any(|a| a.action.known() == Some(action));
                 let mail = i.mail.as_ref().map(|m| {
                     (
@@ -806,16 +862,6 @@ impl People {
                         },
                     )
                 });
-                let when = if expired {
-                    InvitationStatus::Expired.label().to_owned()
-                } else if let Some(at) = i.sent_at {
-                    format!("sent {}", ago(server_now, Millis::from(at)))
-                } else {
-                    format!(
-                        "expires in {}",
-                        length(Millis::from(i.expires_at) - server_now)
-                    )
-                };
                 Some(InvitationRowProps {
                     id: i.id.as_str().to_owned(),
                     who: who(i),
@@ -825,9 +871,11 @@ impl People {
                         .map_or_else(|| i.role.as_str().to_owned(), |r| r.label().to_owned()),
                     mail_tone: mail.as_ref().map(|(_, t)| *t),
                     mail: mail.map(|(m, _)| m),
-                    when,
-                    expired,
-                    resend: (!settled && has(Do::ResendInvitation)).then(|| {
+                    sent: i
+                        .sent_at
+                        .map(|at| format!("sent {}", ago(server_now, Millis::from(at)))),
+                    runs_out,
+                    resend: has(Do::ResendInvitation).then(|| {
                         button(
                             Do::ResendInvitation.label(),
                             Do::ResendInvitation,
@@ -840,19 +888,11 @@ impl People {
                             .map(|at| ago(server_now, Millis::from(at)))
                             .as_deref(),
                     ),
-                    outcome: rules::people::invitation_outcome(
-                        status,
-                        i.accepted_by.as_ref().map(|p| p.name.as_str()),
-                        rules::people::InvitationReader::Admin,
-                    )
-                    .filter(|_| settled),
-                    revoke: (!settled).then(|| {
-                        button(
-                            Do::RevokeInvitation.label(),
-                            Do::RevokeInvitation,
-                            Some(&i.id),
-                        )
-                    }),
+                    revoke: Some(button(
+                        Do::RevokeInvitation.label(),
+                        Do::RevokeInvitation,
+                        Some(&i.id),
+                    )),
                 })
             })
             .collect();

@@ -609,6 +609,12 @@ pub struct MembersAnswer {
     pub server_time: Time,
     pub members: Vec<MemberView>,
     pub machines: Vec<MachineView>,
+    /// The team's open invitations that have not run out, read at `server_time`
+    /// (`rules::people::invitation_listed`, `WHERE rules::sql::invitation_listed()`).
+    /// Accepted, revoked and ran-out invitations stay on the server but are listed to nobody;
+    /// a client drops a row as soon as its `expires_at` is not after the client's own now, and
+    /// a row missing from the next read was settled. A 409 on one still carries it as it is
+    /// now (`Current::Invitation`), so the client can say what happened to it.
     pub invitations: Vec<InvitationView>,
     /// The team's own actions for this reader: `invite` (a link) and `invite_by_email`
     /// (`rules::actions::team_actions`).

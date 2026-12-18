@@ -386,6 +386,13 @@ pub fn open_email_invitation() -> String {
     "state = 'open' AND email_folded IS NOT NULL".to_owned()
 }
 
+/// The invitations a list answers (`people::invitation_listed`): `WHERE <this>` on
+/// `rondun.invitations`, read with the database's own `now()`. Accepted, revoked and ran-out
+/// rows stay in the table and are listed to nobody.
+pub fn invitation_listed() -> String {
+    "state = 'open' AND expires_at > now()".to_owned()
+}
+
 /// `rondun.sign_ins`: `sign_ins_device` becomes this, so a code rondun made (no GitHub device
 /// code) is valid, and the GitHub rows already there still are.
 pub fn sign_in_device_check() -> String {

@@ -1110,7 +1110,7 @@ mod tests {
             is_email: false,
             sent_count: 0,
             last_sent_at: None,
-            expires_at: T + Millis::days(7),
+            expires_at: T + crate::people::INVITATION_LIFETIME,
             now: T,
             email: EmailService::On,
         }

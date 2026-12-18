@@ -288,6 +288,48 @@ fn the_people_and_email_checks_hold_in_postgres() {
     psql(&url(), &sql);
 }
 
+/// The list's `WHERE` (`rules::sql::invitation_listed`) answers exactly the invitations
+/// `people::invitation_listed` lists, for every stored state, with time left, at the second it
+/// runs out, and after.
+#[test]
+fn postgres_lists_the_invitations_rust_lists() {
+    use rules::people::{InvitationState, invitation_listed, invitation_status};
+    use rules::sql::invitation_listed as listed_sql;
+    use rules::{ClosedList, Millis};
+    let now = Millis(1_000_000_000);
+    let offsets = [-3_600_000_i64, 0, 1_000, 172_800_000];
+    let mut rows = Vec::new();
+    let mut expected = Vec::new();
+    for state in InvitationState::ALL {
+        for off in offsets {
+            let i = rows.len();
+            rows.push(format!(
+                "({i}, '{}', now() + make_interval(secs => {}))",
+                state.as_str(),
+                off as f64 / 1000.0
+            ));
+            let status = invitation_status(*state, now + Millis(off), now);
+            if invitation_listed(status) {
+                expected.push(i.to_string());
+            }
+        }
+    }
+    let sql = format!(
+        "BEGIN;\nCREATE TEMP TABLE invitations (i int, state text, expires_at timestamptz);\n\
+         INSERT INTO invitations VALUES {};\n\
+         SELECT i FROM invitations WHERE {} ORDER BY i;\nROLLBACK;\n",
+        rows.join(", "),
+        listed_sql()
+    );
+    let got: Vec<String> = psql(&url(), &sql)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(got, expected);
+}
+
 /// The CHECKs of big project files (`rules::sql::project_file_*_checks`) are valid in Postgres,
 /// take the rows the rules make, and refuse the ones they call impossible.
 #[test]

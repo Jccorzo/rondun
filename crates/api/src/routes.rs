@@ -117,6 +117,7 @@ routes! {
     "team_create"        Put  "/v0/teams/{team}" "TeamCreate" => "TeamViewAnswer" Both,
     "move"               Put  "/v0/teams/{team}/moves/{move}" "MoveRequest" => "MoveAnswer" Both,
     "team_copies"        Post "/v0/me/team-copies" "TeamCopiesRequest" => "TeamCopiesAnswer" Machine,
+    // Lists only open invitations with time left (`rules::people::invitation_listed`).
     "members"            Get  "/v0/teams/{team}/members" - => "MembersAnswer" Both,
     "member_change"      Put  "/v0/teams/{team}/members/{user}" "MemberChange" => "MemberViewAnswer" Browser,
     "member_remove"      Post "/v0/teams/{team}/members/{user}/remove" - => "MemberViewAnswer" Browser,
