@@ -389,6 +389,32 @@ async fn a_file_changed_between_two_tries_of_its_upload_is_given_up_and_sent_aga
 }
 
 #[tokio::test]
+async fn an_upload_given_up_without_an_answer_is_given_up_again_later() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(3));
+    fake.cut_next_bucket_put();
+    m.pass().await;
+    edit_in_place(&m.folder().join("a.bin"), 5, 20);
+    fake.refuse_once(
+        "project_file_upload_abandon",
+        rules::Refusal::with_message(rules::Code::Unavailable, "Not now."),
+    );
+    m.pass().await;
+    assert_eq!(upload_states(&fake), [UploadState::Begun]);
+    m.pass().await;
+    m.pass().await;
+    assert_eq!(
+        upload_states(&fake),
+        [UploadState::Abandoned, UploadState::Committed]
+    );
+    let f = on_server(&fake, &project, "a.bin").unwrap();
+    assert!(f.content.as_deref() == Some(big(5).as_slice()));
+}
+
+#[tokio::test]
 async fn a_full_bucket_holds_the_big_file_back_and_the_others_go_on() {
     let fake = FakeServer::start().await;
     let (ana, team, project) = team(&fake).await;

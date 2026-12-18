@@ -104,13 +104,22 @@ impl Upload<'_> {
         ]
     }
 
+    /// Lets the upload go on the server, then drops the write. Any answer of the server will do
+    /// (an upload that never began, or ran out, is refused). With no answer the write stays: the
+    /// next pass finds the file changed again and asks again, so the pieces don't wait out
+    /// the upload's day in the team's bucket.
     async fn abandon(&self, store: &mut Store) -> Result<BigSent, FilesError> {
-        let _: Reply<One<ProjectFileUpload>> = self
+        let reply: Reply<One<ProjectFileUpload>> = self
             .server
             .route::<(), _>("project_file_upload_abandon", &self.params(), None, None)
             .await;
-        store.drop_write(&self.write.write_id)?;
-        Ok(BigSent::Dropped)
+        match reply {
+            Reply::Done { .. } | Reply::Refused { .. } => {
+                store.drop_write(&self.write.write_id)?;
+                Ok(BigSent::Dropped)
+            }
+            other => Ok(BigSent::Sent(sent_of(other))),
+        }
     }
 
     async fn begin(&self, body: &ProjectFileUploadBegin) -> Reply<One<ProjectFileUpload>> {
