@@ -1774,6 +1774,41 @@ async fn a_big_change_held_read_only_is_moved_aside_never_overwritten() {
 }
 
 #[tokio::test]
+async fn a_small_change_held_read_only_is_moved_aside_when_the_file_became_big() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    fake.save_project_file(&bo, &project, "a.md", b"team a", 0);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let read_only = |pull: bool, asked: Option<&str>| PassOptions {
+        read_only: true,
+        push: false,
+        pull,
+        asked: asked.map(str::to_owned),
+        ..sandbox()
+    };
+    m.pass_with(&read_only(true, None)).await;
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"team a"[..]));
+    // The agent writes over it anyway; the team saves a version over 1 MiB.
+    m.put("a.md", b"mine");
+    m.pass_with(&read_only(false, None)).await;
+    fake.save_big_file(&bo, &project, "a.md", &big(63), 1);
+    // Not fetched by itself in a sandbox: the change stays where it is.
+    let r = m.pass_with(&read_only(true, None)).await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"mine"[..]));
+    assert!(aside_of(&mut m, "a.md").is_empty());
+    // Asked for: the team's version comes, and the change is moved aside first.
+    let r = m.pass_with(&read_only(true, Some("a.md"))).await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert!(m.read("a.md").as_deref() == Some(big(63).as_slice()));
+    let aside = aside_of(&mut m, "a.md");
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(m.read(&aside[0]).as_deref(), Some(&b"mine"[..]));
+}
+
+#[tokio::test]
 async fn previews_refused_as_not_allowed_are_not_tried_again_for_that_version() {
     let fake = FakeServer::start().await;
     let (ana, team, project) = team(&fake).await;
