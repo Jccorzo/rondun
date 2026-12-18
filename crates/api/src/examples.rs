@@ -1257,6 +1257,7 @@ fn local_file(word: rules::project_file::FileWord) -> LocalFileView {
             presence: None,
             actions: Vec::new(),
             transfer: None,
+            fetch_failed: None,
         })),
     }
 }
@@ -1309,6 +1310,7 @@ fn file_entry() -> FileEntry {
             facts: None,
             presence: None,
             preview_path: None,
+            fetch_failed: None,
         }),
     }
 }
@@ -1761,6 +1763,7 @@ fn picture_entry(presence: rules::project_presence::Presence) -> FileEntry {
             facts: Some(picture_facts()),
             presence: Some(presence.into()),
             preview_path: (presence != Presence::Going).then(preview_path),
+            fetch_failed: None,
         }),
     }
 }
@@ -1818,6 +1821,7 @@ fn local_picture(presence: rules::project_presence::Presence, unsent: bool) -> L
             Presence::Here if unsent => Some(transfer(TransferDirection::Sending, 25_165_824)),
             _ => None,
         },
+        fetch_failed: None,
     }));
     f
 }
@@ -2091,6 +2095,14 @@ fn media_examples(out: &mut Vec<Example>) {
         "local.file.sending".into(),
         &one(local_picture(Presence::Here, true)),
     );
+    let mut failed = local_picture(Presence::NotHere, false);
+    if let Some(s) = failed.stored.as_mut() {
+        s.fetch_failed = Some(crate::project_media::FetchFailedView::new(
+            2,
+            rules::project_presence::FetchFailure::BadBytes,
+        ));
+    }
+    push(out, "local.file.fetch_failed".into(), &one(failed));
     push(
         out,
         "local.file_put".into(),

@@ -280,6 +280,7 @@ pub fn every_list() -> Vec<ListInfo> {
         info::<project_presence::Presence>(),
         info::<project_presence::PresenceAction>(),
         info::<project_presence::TransferDirection>(),
+        info::<project_presence::FetchFailure>(),
         info::<project_media::FileKind>(),
         info::<project_media::PreviewSize>(),
         info::<project_media::PreviewState>(),

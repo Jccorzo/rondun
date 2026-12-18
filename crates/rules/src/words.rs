@@ -67,6 +67,7 @@ pub fn screen_words() -> Vec<ListInfo> {
         info::<crate::project_presence::Presence>(),
         info::<crate::project_presence::PresenceAction>(),
         info::<crate::project_presence::TransferDirection>(),
+        info::<crate::project_presence::FetchFailure>(),
         info::<crate::project_media::FileKind>(),
         info::<crate::project_media::PreviewState>(),
         info::<ShortcutStatus>(),
@@ -353,7 +354,7 @@ mod tests {
                 "held"
             ]
         );
-        assert_eq!(screen_words().len(), 43);
+        assert_eq!(screen_words().len(), 44);
     }
 
     #[test]

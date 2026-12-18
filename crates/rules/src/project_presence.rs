@@ -47,6 +47,26 @@ closed_list! {
     }
 }
 
+closed_list! {
+    /// Why the fetch of one version of a big file failed for good. The machine doesn't fetch
+    /// that version by itself again ([`fetches_again_by_itself`]): a Get tries again, and a newer
+    /// version comes by the usual rule. A file here keeps the version it has.
+    pub enum FetchFailure("project_file_fetch_failure") {
+        /// The bytes in the file storage don't have the version's SHA-256.
+        BadBytes = "bad_bytes",
+            "Its bytes in the file storage don't match the version that was saved. Get tries again.",
+        /// The team server no longer keeps that version.
+        Gone = "gone", "This version is no longer kept by the team server.",
+    }
+}
+
+/// Whether a machine fetches the team's newest version (`newest`) of a big file by itself, when
+/// the fetch of version `failed` failed for good: only once a newer version came. A Get (by a
+/// person or an agent) always tries again.
+pub fn fetches_again_by_itself(failed: Option<i64>, newest: i64) -> bool {
+    failed.is_none_or(|v| newest > v)
+}
+
 /// What a machine fetches by itself, by default: a file in the bucket up to 25 MiB. A machine
 /// setting ([`check_fetch_up_to`]).
 pub const FETCH_UP_TO_DEFAULT: i64 = 25 * 1_048_576;
@@ -110,6 +130,10 @@ pub enum PresenceMove {
     NewVersion,
     /// The person changed the file in the folder, or put a file at its path.
     ChangedHere,
+    /// A version newer than one whose fetch failed for good came. A file not here because of
+    /// that failure is fetched by itself again when [`fetches_by_itself`] says so (`by_itself`);
+    /// any other stays as it is.
+    NewerThanFailed { by_itself: bool },
 }
 
 /// The sentence of a Free refused because the file has changes not sent yet.
@@ -143,6 +167,8 @@ pub fn presence_step(from: Presence, mv: PresenceMove) -> Result<Presence, Refus
         (P::Going | P::NotHere, M::Freed) => Ok(P::NotHere),
         (_, M::NewVersion) => Ok(from),
         (_, M::ChangedHere) => Ok(P::Here),
+        (P::NotHere, M::NewerThanFailed { by_itself: true }) => Ok(P::Coming),
+        (_, M::NewerThanFailed { .. }) => Ok(from),
         _ => refuse(Code::WrongState),
     }
 }
@@ -268,6 +294,8 @@ mod tests {
             M::Freed,
             M::NewVersion,
             M::ChangedHere,
+            M::NewerThanFailed { by_itself: true },
+            M::NewerThanFailed { by_itself: false },
         ];
         let want = |from: P, mv: M| -> Option<P> {
             Some(match (from, mv) {
@@ -280,6 +308,8 @@ mod tests {
                 (P::Going | P::NotHere, M::Freed) => P::NotHere,
                 (_, M::NewVersion) => from,
                 (_, M::ChangedHere) => P::Here,
+                (P::NotHere, M::NewerThanFailed { by_itself: true }) => P::Coming,
+                (_, M::NewerThanFailed { .. }) => from,
                 _ => return None,
             })
         };
@@ -329,5 +359,13 @@ mod tests {
         );
         assert_eq!(Presence::NotHere.label(), "Not on this machine");
         assert_eq!(TransferDirection::words(), ["sending", "getting"]);
+    }
+
+    #[test]
+    fn a_version_that_failed_for_good_is_fetched_by_itself_only_once_a_newer_one_came() {
+        assert!(fetches_again_by_itself(None, 3));
+        assert!(!fetches_again_by_itself(Some(3), 3));
+        assert!(fetches_again_by_itself(Some(3), 4));
+        assert_eq!(FetchFailure::words(), ["bad_bytes", "gone"]);
     }
 }

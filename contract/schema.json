@@ -2832,6 +2832,17 @@
             }
           ]
         },
+        "fetch_failed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FetchFailedView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team's newest version could not be fetched, for good: why, in plain words.\nsync_file_get tries again."
+        },
         "kind": {
           "anyOf": [
             {
@@ -3204,6 +3215,28 @@
       },
       "required": [
         "support"
+      ],
+      "type": "object"
+    },
+    "FetchFailedView": {
+      "description": "Why this machine stopped fetching one version of a big file\n(`rules::project_presence::FetchFailure`).",
+      "properties": {
+        "line": {
+          "description": "The reason in plain words: the word's label.",
+          "type": "string"
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "why": {
+          "$ref": "#/$defs/ProjectFileFetchFailureOrUnknown"
+        }
+      },
+      "required": [
+        "version",
+        "why",
+        "line"
       ],
       "type": "object"
     },
@@ -7551,6 +7584,17 @@
             }
           ]
         },
+        "fetch_failed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FetchFailedView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team's newest version could not be fetched, for good; it isn't fetched by itself\nagain until a newer one comes. Get tries again."
+        },
         "kind": {
           "anyOf": [
             {
@@ -9871,6 +9915,28 @@
         "id"
       ],
       "type": "object"
+    },
+    "ProjectFileFetchFailure": {
+      "enum": [
+        "bad_bytes",
+        "gone"
+      ],
+      "type": "string",
+      "x-labels": {
+        "bad_bytes": "Its bytes in the file storage don't match the version that was saved. Get tries again.",
+        "gone": "This version is no longer kept by the team server."
+      }
+    },
+    "ProjectFileFetchFailureOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileFetchFailure"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
     },
     "ProjectFileHeld": {
       "enum": [
@@ -17653,6 +17719,20 @@
       ]
     },
     {
+      "list": "project_file_fetch_failure",
+      "type": "ProjectFileFetchFailure",
+      "words": [
+        {
+          "label": "Its bytes in the file storage don't match the version that was saved. Get tries again.",
+          "word": "bad_bytes"
+        },
+        {
+          "label": "This version is no longer kept by the team server.",
+          "word": "gone"
+        }
+      ]
+    },
+    {
       "list": "project_file_kind",
       "type": "ProjectFileKind",
       "words": [
@@ -19169,6 +19249,7 @@
     "project_file_presence",
     "project_file_presence_action",
     "project_file_transfer",
+    "project_file_fetch_failure",
     "project_file_kind",
     "project_file_preview_state",
     "shortcut_status",

@@ -11,7 +11,9 @@ use crate::project::{FileEntry, ProjectFileVersionView, ProjectFileView, Project
 use crate::word::{OpenWord, Word};
 use rules::project_file::Place;
 use rules::project_media::{FileKind, PreviewSize, PreviewState};
-use rules::project_presence::{Presence, PresenceAction, PresenceVerdict, TransferDirection};
+use rules::project_presence::{
+    FetchFailure, Presence, PresenceAction, PresenceVerdict, TransferDirection,
+};
 use rules::project_upload::UploadStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -365,6 +367,31 @@ pub struct LocalStoredView {
     /// Its bytes going now, if they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer: Option<LocalTransferView>,
+    /// The team's newest version could not be fetched, for good; it isn't fetched by itself
+    /// again until a newer one comes. Get tries again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_failed: Option<FetchFailedView>,
+}
+
+/// Why this machine stopped fetching one version of a big file
+/// (`rules::project_presence::FetchFailure`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FetchFailedView {
+    pub version: i64,
+    pub why: OpenWord<FetchFailure>,
+    /// The reason in plain words: the word's label.
+    pub line: String,
+}
+
+impl FetchFailedView {
+    pub fn new(version: i64, why: FetchFailure) -> FetchFailedView {
+        use rules::ClosedList;
+        FetchFailedView {
+            version,
+            why: why.into(),
+            line: why.label().to_owned(),
+        }
+    }
 }
 
 /// `POST /v0/local/projects/{project}/files/put`: save a file from anywhere on this machine
@@ -429,6 +456,10 @@ pub struct EntryStored {
     /// A preview picture on this machine, as a full path, that an agent can open itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_path: Option<String>,
+    /// The team's newest version could not be fetched, for good: why, in plain words.
+    /// sync_file_get tries again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_failed: Option<FetchFailedView>,
 }
 
 /// What `sync_file_read` answers in place of text for a file that isn't text. Its `text` is
@@ -610,9 +641,9 @@ mod tests {
             assert_eq!(back, e.json, "{}", e.name);
             seen += 1;
         }
-        // 2 views, 2 upload requests, 5 uploads, 2 links, 3 previews, 5 local files,
+        // 2 views, 2 upload requests, 5 uploads, 2 links, 3 previews, 6 local files,
         // 4 local others, 3 tools, 1 tool result, 2 gets, 2 remote, 3 errors.
-        assert_eq!(seen, 34);
+        assert_eq!(seen, 35);
         let example = |name: &str| &all.iter().find(|e| e.name == name).unwrap().json;
         // The words a reader needs are there.
         assert_eq!(example("project_file.picture")["stored"]["place"], "bucket");
