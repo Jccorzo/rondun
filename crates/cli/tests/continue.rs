@@ -915,6 +915,8 @@ async fn local_continue_start_restores_hands_over_and_reuses_running_launch() {
     let req = api::local::ContinueStart::Session {
         session: api::SessionId::new(&old_id),
         with: api::Word(Agent::ClaudeCode),
+        model: None,
+        effort: None,
     };
     let prev_home = std::env::var_os("HOME");
     let prev_path = std::env::var_os("PATH");
@@ -1051,6 +1053,8 @@ fn the_command_and_the_route_produce_the_same_handover() {
         let body = serde_json::to_value(api::local::ContinueStart::Session {
             session: api::SessionId::new(id),
             with: api::Word(Agent::Codex),
+            model: None,
+            effort: None,
         })
         .unwrap();
         let answer = local
@@ -1195,6 +1199,8 @@ async fn stopped_session_continues_in_place_replaces_fenced_launch_and_inherits_
     let req = api::local::ContinueStart::Session {
         session: api::SessionId::new(&old_id),
         with: api::Word(Agent::Antigravity),
+        model: None,
+        effort: None,
     };
     let prev_home = std::env::var_os("HOME");
     let prev_path = std::env::var_os("PATH");

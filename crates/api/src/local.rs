@@ -12,6 +12,7 @@ use crate::project::ProjectRef;
 use crate::views::RepositoryRef;
 use crate::word::{OpenWord, Word};
 use rules::attention::Card;
+use rules::launch::{Choice, Effort};
 use rules::project_file::{PlanStep, Visibility};
 use rules::session::Agent;
 use rules::settings::{ContinueWith, NewRepositories, PilotPhase, ShareCounts, TeamFeatures};
@@ -527,17 +528,40 @@ pub struct MachineSettingsChange {
     pub new_repositories: Option<Word<NewRepositories>>,
 }
 
+/// Continue a stop or a session with a provider. `model` and `effort` are what the person
+/// chose for this start (`rules::launch::choice_args` says what each provider takes); left
+/// out, the provider keeps its own setting.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum ContinueStart {
     Stop {
         stop: StopId,
         with: Word<Agent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Word<Effort>>,
     },
     Session {
         session: SessionId,
         with: Word<Agent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Word<Effort>>,
     },
+}
+
+impl ContinueStart {
+    /// The model and the effort asked for.
+    pub fn choice(&self) -> Choice {
+        let (ContinueStart::Stop { model, effort, .. }
+        | ContinueStart::Session { model, effort, .. }) = self;
+        Choice {
+            model: model.clone(),
+            effort: effort.map(|e| e.0),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -615,11 +639,54 @@ mod continue_tests {
             (json!({"stop":"s","session":"s","with":"codex"}), false),
             (json!({"with":"codex"}), false),
             (json!({"stop":"s","with":"ask"}), false),
+            (
+                json!({"stop":"s","with":"codex","model":"gpt-5.5","effort":"high"}),
+                true,
+            ),
+            (
+                json!({"session":"s","with":"claude-code","effort":"max"}),
+                true,
+            ),
+            (json!({"session":"s","with":"codex","effort":"most"}), false),
+            (json!({"session":"s","with":"codex","speed":"fast"}), false),
         ] {
             assert_eq!(
                 serde_json::from_value::<ContinueStart>(input).is_ok(),
                 valid
             );
         }
+    }
+
+    #[test]
+    fn a_continue_with_nothing_chosen_is_written_as_before() {
+        let plain = ContinueStart::Session {
+            session: SessionId::new("s"),
+            with: Word(Agent::Codex),
+            model: None,
+            effort: None,
+        };
+        assert!(plain.choice().is_default());
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            json!({"session":"s","with":"codex"})
+        );
+        let chosen = ContinueStart::Stop {
+            stop: StopId::new("s"),
+            with: Word(Agent::ClaudeCode),
+            model: Some("opus".into()),
+            effort: Some(Word(Effort::High)),
+        };
+        assert_eq!(
+            chosen.choice(),
+            Choice {
+                model: Some("opus".into()),
+                effort: Some(Effort::High)
+            }
+        );
+        let json = serde_json::to_value(&chosen).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ContinueStart>(json).unwrap(),
+            chosen
+        );
     }
 }

@@ -4284,9 +4284,13 @@ impl AppModel {
             Some(stop) => ContinueStart::Stop {
                 stop: stop.id.clone(),
                 with: tool.into(),
+                model: None,
+                effort: None,
             },
             None => ContinueStart::Session {
                 session,
+                model: None,
+                effort: None,
                 with: tool.into(),
             },
         };
