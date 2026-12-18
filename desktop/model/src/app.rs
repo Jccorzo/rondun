@@ -735,6 +735,16 @@ pub enum Msg {
         file_path: String,
         provider: Agent,
     },
+    /// The model a provider is started with from now on; `None` is the provider's own.
+    SetLaunchModel {
+        tool: Agent,
+        model: Option<String>,
+    },
+    /// The effort a provider is started with from now on; `None` is the provider's own.
+    SetLaunchEffort {
+        tool: Agent,
+        effort: Option<rules::launch::Effort>,
+    },
     /// Sidebar workspace / team switcher & native team creation.
     ToggleTeamMenu,
     ToggleAgentsNow,
@@ -1050,6 +1060,9 @@ pub struct AppModel {
     pub new_file: NewFileState,
     pub new_plan: NewPlanState,
     pub new_project: NewProjectState,
+    /// The model and the effort picked for each provider's starts (`crate::launch`). Not
+    /// saved: the app starts with every provider's own setting.
+    pub launch_choices: BTreeMap<Agent, rules::launch::Choice>,
     /// Provider currently being approved (e.g. Codex hook trust via app-server).
     pub approving_tool: Option<Agent>,
     /// Last approval error for a provider.
@@ -1152,6 +1165,7 @@ impl AppModel {
             new_file: NewFileState::default(),
             new_plan: NewPlanState::default(),
             new_project: NewProjectState::default(),
+            launch_choices: BTreeMap::new(),
             approving_tool: None,
             approve_error: None,
             stops: Load::Idle,
@@ -2258,7 +2272,8 @@ impl AppModel {
             ),
             _ => crate::files::full_path(&v.folder, rel_path),
         };
-        match plan_start_command_for(provider, &work_folder, &plan_full, has_steps) {
+        let chosen = self.launch_args(provider);
+        match plan_start_command_for(provider, &work_folder, &plan_full, has_steps, &chosen) {
             Some(command) => {
                 out.push(Out::OpenTerminal {
                     folder: work_folder,
@@ -2863,7 +2878,11 @@ impl AppModel {
                                 .unwrap_or_else(|| "~".into());
                             out.push(Out::OpenTerminal {
                                 folder,
-                                command: continue_command(&takeover.item, *tool),
+                                command: continue_command(
+                                    &takeover.item,
+                                    *tool,
+                                    &self.launch_choice(*tool),
+                                ),
                             });
                             self.move_continue(ContinueMove::TerminalOpened);
                         }
@@ -3560,6 +3579,8 @@ impl AppModel {
             } => {
                 self.launch_plan_in_provider(&mut out, &project, &file_path, provider, true);
             }
+            Msg::SetLaunchModel { tool, model } => self.set_launch_model(tool, model),
+            Msg::SetLaunchEffort { tool, effort } => self.set_launch_effort(tool, effort),
             Msg::ToggleAgentsNow => self.agents_now_collapsed = !self.agents_now_collapsed,
             Msg::ToggleTeamMenu => {
                 self.team_menu_open = !self.team_menu_open;
@@ -4280,18 +4301,20 @@ impl AppModel {
             return;
         };
         let session = w.session.clone();
+        let choice = self.launch_choice(tool);
+        let (model, effort) = (choice.model, choice.effort.map(api::Word));
         let req = match self.open_stop_for(&session) {
             Some(stop) => ContinueStart::Stop {
                 stop: stop.id.clone(),
                 with: tool.into(),
-                model: None,
-                effort: None,
+                model,
+                effort,
             },
             None => ContinueStart::Session {
                 session,
-                model: None,
-                effort: None,
                 with: tool.into(),
+                model,
+                effort,
             },
         };
         let g = self.ask(

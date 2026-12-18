@@ -10,6 +10,10 @@ cargo run -p desktop-views --features test-support,hot-ui --example screens -- t
 `plans-*.png` are the Plans screen (every plan from every provider, by status and by provider),
 `work-stop-hero-*.png` a session stopped at its usage limit, and `continue-picking-light.png` the
 choice of the provider that continues it. The marketing site's pictures are made from these.
+`continue-with-model-light.png` is that choice with Claude Code picked: under the providers, its
+model and its effort, here Opus and High. `files-plan-start-light.png` is a plan's panel in
+Projects: "Start this plan" with a button for each provider, and the model and the effort of the
+ones that take them.
 
 `now-*.png` are Sessions: the groups Needs you, Your turn, Working and Quiet, with a card for
 what asks for an answer and a row for the rest, the pill filters, and "Agents now" at the bottom

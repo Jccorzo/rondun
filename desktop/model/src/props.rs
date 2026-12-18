@@ -224,6 +224,16 @@ pub enum Action {
         file_path: String,
         provider: String,
     },
+    /// The model a provider is started with; `None` is the provider's own setting.
+    SetLaunchModel {
+        tool: String,
+        model: Option<String>,
+    },
+    /// The effort a provider is started with; `None` is the provider's own setting.
+    SetLaunchEffort {
+        tool: String,
+        effort: Option<String>,
+    },
     /// Workspace / team switcher & native create team.
     ToggleTeamMenu,
     ToggleAgentsNow,
@@ -559,6 +569,17 @@ impl Action {
                 file_path,
                 provider: Agent::parse(&provider)?,
             },
+            Action::SetLaunchModel { tool, model } => Msg::SetLaunchModel {
+                tool: Agent::parse(&tool)?,
+                model,
+            },
+            Action::SetLaunchEffort { tool, effort } => Msg::SetLaunchEffort {
+                tool: Agent::parse(&tool)?,
+                effort: match effort {
+                    Some(word) => Some(rules::launch::Effort::parse(&word)?),
+                    None => None,
+                },
+            },
             Action::ToggleAgentsNow => Msg::ToggleAgentsNow,
             Action::ToggleTeamMenu => Msg::ToggleTeamMenu,
             Action::CloseTeamMenu => Msg::CloseTeamMenu,
@@ -837,6 +858,8 @@ pub struct NewPlanModalProps {
     pub selected_provider_word: String,
     pub selected_provider_name: String,
     pub selected_provider_is_gui: bool,
+    /// The model and the effort the selected provider can be started with.
+    pub options: Option<crate::launch::LaunchOptionsProps>,
     pub can_submit: bool,
     pub busy: bool,
     pub error: Option<String>,
@@ -1458,6 +1481,8 @@ pub struct ContinueProps {
     pub fallback_command: String,
     /// Button text while busy (`Offering`, `Launching`, or `Cancelling`).
     pub busy_label: String,
+    /// The model and the effort the picked provider can be started with, while picking.
+    pub options: Option<crate::launch::LaunchOptionsProps>,
 }
 
 /// One structured step in a session's saved plan.
@@ -2138,6 +2163,7 @@ impl AppModel {
             providers,
             selected_provider_word: self.new_plan.provider.as_str().to_owned(),
             selected_provider_name: self.new_plan.provider.label().to_owned(),
+            options: self.launch_options(self.new_plan.provider),
             selected_provider_is_gui,
             can_submit: self.new_plan.project.is_some()
                 && !self.new_plan.title.trim().is_empty()
@@ -2332,6 +2358,13 @@ impl AppModel {
         p.needs.retain(|n| {
             n.share.is_none() || !self.share_held(&api::ProjectId::new(n.project.clone()))
         });
+        if let Some(open) = p.open.as_mut() {
+            open.start_options = open
+                .start_providers
+                .iter()
+                .filter_map(|(word, _)| self.launch_options(Agent::parse(word)?))
+                .collect();
+        }
         p.undo = self.undo_line_props(now);
         p.move_button = self.move_button();
         let rows = p
@@ -3059,7 +3092,7 @@ impl AppModel {
             }
             Continue::Waiting { .. } => (
                 match (&item, picked) {
-                    (Some(i), Some(t)) => continue_command(i, t),
+                    (Some(i), Some(t)) => continue_command(i, t, &self.launch_choice(t)),
                     _ => String::new(),
                 },
                 None,
@@ -3078,7 +3111,9 @@ impl AppModel {
                 .as_ref()
                 .map(|i| i.as_str())
                 .unwrap_or_else(|| session.as_str());
-            picked.map_or_else(String::new, |t| manual_continue_command(target, t))
+            picked.map_or_else(String::new, |t| {
+                manual_continue_command(target, t, &self.launch_choice(t))
+            })
         } else {
             String::new()
         };
@@ -3124,6 +3159,9 @@ impl AppModel {
                 fence_refused,
                 fallback_command,
                 busy_label,
+                options: picked
+                    .filter(|_| phase == ContinuePhase::Picking)
+                    .and_then(|t| self.launch_options(t)),
             },
             read_only: !self.connection.may_write(),
             plan,

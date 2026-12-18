@@ -16,6 +16,7 @@ pub mod clock;
 pub mod connection;
 pub mod files;
 pub mod free_space;
+pub mod launch;
 pub mod load;
 pub mod login;
 pub mod media;

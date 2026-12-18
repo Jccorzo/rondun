@@ -1084,6 +1084,7 @@ impl Files {
             available_teams,
             repo_manage_error,
             start_providers,
+            start_options: Vec::new(),
             linkable_repos,
             file_move_error,
             confirm_delete,
@@ -1648,6 +1649,9 @@ pub struct OpenProjectProps {
     pub repo_manage_error: Option<String>,
     /// Coding providers offered to start a plan from the file inspector (`(word, label)`).
     pub start_providers: Vec<(String, String)>,
+    /// What each of those providers can be started with, for the ones that take a model or
+    /// an effort. Filled by the app's model, which keeps the picks.
+    pub start_options: Vec<crate::launch::LaunchOptionsProps>,
     /// Repositories already tracked on this computer that aren't in this project yet.
     pub linkable_repos: Vec<LinkableRepoProps>,
     /// Last error moving a plan/doc to another project.

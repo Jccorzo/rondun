@@ -351,12 +351,27 @@ pub struct WorkScreen {
     pub workspace: crate::load::Load<api::local::LocalSessionWorkspace>,
 }
 
-/// The command the terminal runs to continue `item` in `tool`, with the path that never moves.
-pub fn continue_command(item: &api::ItemId, tool: Agent) -> String {
+/// `rondun continue`'s own words for the model and the effort picked: " --model opus --effort
+/// high", or nothing.
+fn choice_flags(choice: &rules::launch::Choice) -> String {
+    let mut flags = String::new();
+    if let Some(model) = &choice.model {
+        flags.push_str(&format!(" --model {}", shell_quote(model)));
+    }
+    if let Some(effort) = choice.effort {
+        flags.push_str(&format!(" --effort {}", rules::ClosedList::as_str(effort)));
+    }
+    flags
+}
+
+/// The command the terminal runs to continue `item` in `tool`, with the path that never moves
+/// and the model and the effort picked for `tool`.
+pub fn continue_command(item: &api::ItemId, tool: Agent, choice: &rules::launch::Choice) -> String {
     format!(
-        "~/.rondun/bin/rondun continue {} --with {}",
+        "~/.rondun/bin/rondun continue {} --with {}{}",
         item,
-        rules::ClosedList::as_str(tool)
+        rules::ClosedList::as_str(tool),
+        choice_flags(choice)
     )
 }
 
@@ -366,11 +381,16 @@ pub fn launch_script_command(script: &str) -> String {
 }
 
 /// Manual `--print` fallback shown only when the kernel fence refuses an automatic launch.
-pub fn manual_continue_command(target: &str, tool: Agent) -> String {
+pub fn manual_continue_command(
+    target: &str,
+    tool: Agent,
+    choice: &rules::launch::Choice,
+) -> String {
     format!(
-        "~/.rondun/bin/rondun continue {} --with {} --print",
+        "~/.rondun/bin/rondun continue {} --with {}{} --print",
         shell_quote(target),
-        rules::ClosedList::as_str(tool)
+        rules::ClosedList::as_str(tool),
+        choice_flags(choice)
     )
 }
 
@@ -525,25 +545,32 @@ fn shell_quote(s: &str) -> String {
 /// Returns `None` for GUI-first providers (Antigravity) where copying the prompt and opening the
 /// project folder is the cleanest flow.
 pub fn plan_start_command(tool: Agent, folder: &str, plan_full_path: &str) -> Option<String> {
-    plan_start_command_for(tool, folder, plan_full_path, true)
+    plan_start_command_for(tool, folder, plan_full_path, true, &[])
 }
 
+/// `chosen` is what `rules::launch::choice_args` gave for the model and the effort the person
+/// picked: it goes before the prompt.
 pub fn plan_start_command_for(
     tool: Agent,
     folder: &str,
     plan_full_path: &str,
     has_steps: bool,
+    chosen: &[String],
 ) -> Option<String> {
     let prompt = plan_start_prompt_for(plan_full_path, has_steps);
+    let chosen: String = chosen
+        .iter()
+        .map(|word| format!("{} ", shell_quote(word)))
+        .collect();
     match tool {
-        Agent::ClaudeCode => Some(format!("claude {}", shell_quote(&prompt))),
+        Agent::ClaudeCode => Some(format!("claude {chosen}{}", shell_quote(&prompt))),
         Agent::Codex => Some(format!(
-            "codex --cd {} --sandbox workspace-write {}",
+            "codex --cd {} --sandbox workspace-write {chosen}{}",
             shell_quote(folder),
             shell_quote(&prompt)
         )),
         Agent::Cursor => Some(format!(
-            "GROK_AUTO_PERMISSION_MODE=0 GROK_CLAUDE_AGENTS_ENABLED=false GROK_CLAUDE_HOOKS_ENABLED=false GROK_CLAUDE_MCPS_ENABLED=false GROK_CLAUDE_RULES_ENABLED=false GROK_CLAUDE_SKILLS_ENABLED=false GROK_CLAUDE_SESSIONS_ENABLED=false grok {}",
+            "GROK_AUTO_PERMISSION_MODE=0 GROK_CLAUDE_AGENTS_ENABLED=false GROK_CLAUDE_HOOKS_ENABLED=false GROK_CLAUDE_MCPS_ENABLED=false GROK_CLAUDE_RULES_ENABLED=false GROK_CLAUDE_SKILLS_ENABLED=false GROK_CLAUDE_SESSIONS_ENABLED=false grok {chosen}{}",
             shell_quote(&prompt)
         )),
         Agent::Antigravity => None,
@@ -653,9 +680,23 @@ mod tests {
 
     #[test]
     fn the_command_uses_the_fixed_path() {
+        let own = rules::launch::Choice::default();
         assert_eq!(
-            continue_command(&api::ItemId::new("i1"), Agent::Antigravity),
+            continue_command(&api::ItemId::new("i1"), Agent::Antigravity, &own),
             "~/.rondun/bin/rondun continue i1 --with antigravity"
+        );
+        // The model and the effort picked go with it, in the command's own words.
+        let picked = rules::launch::Choice {
+            model: Some("sonnet[1m]".into()),
+            effort: Some(rules::launch::Effort::Xhigh),
+        };
+        assert_eq!(
+            continue_command(&api::ItemId::new("i1"), Agent::ClaudeCode, &picked),
+            "~/.rondun/bin/rondun continue i1 --with claude-code --model 'sonnet[1m]' --effort xhigh"
+        );
+        assert_eq!(
+            manual_continue_command("s 1", Agent::Codex, &picked),
+            "~/.rondun/bin/rondun continue 's 1' --with codex --model 'sonnet[1m]' --effort xhigh --print"
         );
     }
 

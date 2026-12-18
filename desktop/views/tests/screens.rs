@@ -702,6 +702,58 @@ fn continue_picking() {
         scenes::continue_picking(),
         &["Antigravity"],
     );
+    // Antigravity takes neither a model nor an effort from here: no picks.
+    let (_, screen) = scenes::continue_picking().props();
+    let desktop_model::props::ScreenProps::Work(w) = screen else {
+        panic!("the session's screen");
+    };
+    assert!(w.cont.options.is_none());
+}
+
+fn continue_with_model() {
+    let scene = scenes::continue_with_model();
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Work(w) = screen else {
+        panic!("the session's screen");
+    };
+    assert_eq!(w.cont.picked_word, "claude-code");
+    let o = w
+        .cont
+        .options
+        .as_ref()
+        .expect("Claude Code's model and effort");
+    let picked = |picks: &[desktop_model::launch::LaunchPickProps]| -> Vec<String> {
+        picks
+            .iter()
+            .filter(|p| p.selected)
+            .map(|p| p.label.clone())
+            .collect()
+    };
+    assert_eq!(picked(&o.models), ["Opus"]);
+    assert_eq!(picked(&o.efforts), ["High"]);
+    check_without(
+        "continue-with-model",
+        scene,
+        &[
+            "Claude Code model: Default",
+            "Claude Code model: Opus, selected",
+            "Claude Code effort: High, selected",
+            "Claude Code effort: Max",
+        ],
+        &["Claude Code model: Default, selected"],
+    );
+}
+
+fn files_plan_start() {
+    let scene = scenes::files_plan_start();
+    check(
+        "files-plan-start",
+        scene,
+        &[
+            "Claude Code model: Opus, selected",
+            "Claude Code effort: High, selected",
+        ],
+    );
 }
 
 fn continue_waiting() {
@@ -1571,6 +1623,8 @@ const TESTS: &[(&str, fn())] = &[
     ("work_launching", work_launching),
     ("work_fence_refused", work_fence_refused),
     ("continue_picking", continue_picking),
+    ("continue_with_model", continue_with_model),
+    ("files_plan_start", files_plan_start),
     ("continue_waiting", continue_waiting),
     ("continued", continued),
     ("history", history),

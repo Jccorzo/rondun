@@ -2,6 +2,7 @@
 //! state, the freshness line and the loading shapes. Ink is the action: primary buttons are ink
 //! fills, never green.
 
+use desktop_model::launch::{LaunchOptionsProps, LaunchPickProps};
 use desktop_model::props::{Action, EmptyProps, LookProps};
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -126,6 +127,107 @@ pub fn copyable(id: &str, text: &str, pal: &Palette, on_action: &UiCallback<Acti
                 .label("Copy")
                 .on_click(move |_, window, cx| cb.emit(Action::Copy(copied.clone()), window, cx)),
         )
+        .into_any_element()
+}
+
+/// The model and the effort a provider is started with: a row of picks for each, "Default"
+/// (the provider's own setting) first. `named` puts the provider's name above them, where
+/// several providers are offered at once. `id` keeps the picks of two places apart.
+pub fn launch_options(
+    id: &str,
+    o: &LaunchOptionsProps,
+    named: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let row = |kind: &'static str, picks: &[LaunchPickProps]| {
+        let tool = o.tool.clone();
+        let cb = on_action.clone();
+        // The picks wrap under themselves, not under the word that names them.
+        let chips = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(5.))
+            .items_center()
+            .flex_wrap()
+            .children(picks.iter().enumerate().map(|(i, p)| {
+                let action = if kind == "Model" {
+                    Action::SetLaunchModel {
+                        tool: tool.clone(),
+                        model: p.word.clone(),
+                    }
+                } else {
+                    Action::SetLaunchEffort {
+                        tool: tool.clone(),
+                        effort: p.word.clone(),
+                    }
+                };
+                let cb = cb.clone();
+                let selected = p.selected;
+                h_flex()
+                    .id(SharedString::from(format!("{id}-{tool}-{kind}-{i}")))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(p.spoken.clone()))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .items_center()
+                    .rounded(brand::RADIUS_CONTROL)
+                    .border_1()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .when(selected, |el| {
+                        el.bg(c(pal.surface_2))
+                            .border_color(c(pal.line_strong))
+                            .text_color(c(pal.ink))
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!selected, |el| {
+                        el.bg(c(pal.ground))
+                            .border_color(c(pal.line))
+                            .text_color(c(pal.ink_2))
+                            .hover(|st| st.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        cb.emit(action.clone(), window, cx)
+                    })
+                    .child(p.label.clone())
+            }));
+        h_flex()
+            .gap(px(5.))
+            .items_start()
+            .child(
+                div()
+                    .w(px(46.))
+                    .h(px(24.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .text_size(brand::TEXT_12)
+                    .text_color(c(pal.ink_3))
+                    .child(kind),
+            )
+            .child(chips)
+    };
+    v_flex()
+        .gap(px(6.))
+        .when(named, |el| {
+            el.child(
+                h_flex()
+                    .gap(px(5.))
+                    .items_center()
+                    .text_size(brand::TEXT_12)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c(pal.ink_2))
+                    .child(crate::widgets::ProviderIcon::new(o.tool.clone(), 12.))
+                    .child(o.tool_name.clone()),
+            )
+        })
+        .when(!o.models.is_empty(), |el| el.child(row("Model", &o.models)))
+        .when(!o.efforts.is_empty(), |el| {
+            el.child(row("Effort", &o.efforts))
+        })
         .into_any_element()
 }
 

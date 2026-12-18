@@ -98,7 +98,8 @@ pub struct PlanRowProps {
     /// The tool Start would run, as a closed word. `None` when a session works on the plan,
     /// when Continue is offered, or when every step is done.
     pub start_with: Option<String>,
-    /// What a screen reader reads for Start: "Start Q3 rollout with Claude Code".
+    /// What a screen reader reads for Start: "Start Q3 rollout with Claude Code", and the
+    /// model and the effort picked for that tool, if any: "…with Claude Code (Opus, High)".
     pub start_spoken: Option<String>,
     /// What a screen reader reads.
     pub spoken: String,
@@ -246,7 +247,10 @@ impl AppModel {
             suggested_target: session.as_ref().and_then(|s| s.suggested_target.clone()),
             direct_continue: session.as_ref().is_some_and(|s| s.direct_continue),
             start_with: start_with.map(|a| a.as_str().to_owned()),
-            start_spoken: start_with.map(|a| format!("Start {} with {}", p.title, a.label())),
+            start_spoken: start_with.map(|a| match self.launch_words(a) {
+                Some(picked) => format!("Start {} with {} ({picked})", p.title, a.label()),
+                None => format!("Start {} with {}", p.title, a.label()),
+            }),
             spoken,
         }
     }
