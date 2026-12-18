@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 22;
+pub const VERSION: i64 = 23;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -49,6 +49,7 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (20, version_share_refused),
     (21, version_moves),
     (22, version_big_files),
+    (23, version_fetch_failed),
 ];
 
 /// Tool-call repetition digests on `loop_watch`, clearing any stale `NoChange` warnings left by
@@ -148,6 +149,20 @@ ALTER TABLE asides_now RENAME TO asides;
         answer = check_in_or_null::<TeamCopyAnswer>("team_copy_answer"),
         history = check_in::<MoveHistory>("history"),
         upload = check_in::<UploadState>("upload"),
+    )
+}
+
+/// A version of a big file whose fetch failed for good (`rules::project_presence::FetchFailure`):
+/// why, and which version. It isn't fetched by itself again until a newer one comes.
+fn version_fetch_failed() -> String {
+    format!(
+        r#"
+ALTER TABLE project_files ADD COLUMN fetch_failed TEXT {why};
+ALTER TABLE project_files ADD COLUMN fetch_failed_version INTEGER
+  CHECK ((fetch_failed_version IS NULL) = (fetch_failed IS NULL))
+  CHECK (fetch_failed_version IS NULL OR fetch_failed_version > 0);
+"#,
+        why = check_in_or_null::<rules::project_presence::FetchFailure>("fetch_failed"),
     )
 }
 
@@ -1846,6 +1861,11 @@ INSERT INTO file_transfers (file_id, direction, version, sha256, total_bytes, do
     started_at)
   VALUES ('file-video', 'sending', 0, 'ff', 40000000, 16777216, 650);
 UPDATE files_settings SET fetch_up_to = 104857600, version = 2;"#,
+        ),
+        (
+            23,
+            "UPDATE project_files SET fetch_failed = 'bad_bytes', fetch_failed_version = 2
+               WHERE id = 'file-away';",
         ),
     ];
 

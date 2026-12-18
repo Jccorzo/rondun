@@ -608,6 +608,72 @@ async fn bytes_that_dont_match_their_sha256_leave_the_folder_as_it_was() {
 }
 
 #[tokio::test]
+async fn a_version_whose_bytes_fail_their_sha256_waits_for_a_get_or_a_newer_one() {
+    use rules::project_presence::FetchFailure;
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let first = big(30);
+    fake.save_big_file(&bo, &project, "a.mp4", &first, 0);
+    m.pass().await;
+    fake.save_big_file(&bo, &project, "a.mp4", &big(31), 1);
+    let a = on_server(&fake, &project, "a.mp4").unwrap().id;
+    fake.damage_file_bytes(&a);
+    m.pass().await;
+    let links = fake.count("project_file_link");
+    // Here, it keeps the version it has, says why, and doesn't fetch the bad one again.
+    m.pass().await;
+    assert_eq!(fake.count("project_file_link"), links, "not fetched again by itself");
+    let row = m.row("a.mp4");
+    assert_eq!(
+        (row.presence, row.fetch_failed, row.fetch_failed_version),
+        (Some(Presence::Here), Some(FetchFailure::BadBytes), Some(2))
+    );
+    assert!(m.read("a.mp4").as_deref() == Some(first.as_slice()));
+    use rules::ClosedList;
+    let entry = local_core::files::stored::entry(&Blobs::new(&m.folders), None, &row).unwrap();
+    assert_eq!(
+        entry.fetch_failed.map(|f| f.line),
+        Some(FetchFailure::BadBytes.label().to_owned())
+    );
+    // A Get tries again.
+    m.store.get_asked(&row.id).unwrap();
+    m.pass().await;
+    assert_eq!(fake.count("project_file_link"), links + 1, "a Get tries again");
+    m.pass().await;
+    assert_eq!(fake.count("project_file_link"), links + 1);
+    // A newer version comes by itself.
+    let third = big(32);
+    fake.save_big_file(&bo, &project, "a.mp4", &third, 2);
+    m.pass().await;
+    assert!(m.read("a.mp4").as_deref() == Some(third.as_slice()));
+    assert_eq!(m.row("a.mp4").fetch_failed, None);
+
+    // Not here: it stays not here until a newer version comes, which comes by itself.
+    fake.save_big_file(&bo, &project, "b.mp4", &big(33), 0);
+    let b = on_server(&fake, &project, "b.mp4").unwrap().id;
+    fake.damage_file_bytes(&b);
+    m.pass().await;
+    let links = fake.count("project_file_link");
+    m.pass().await;
+    assert_eq!(fake.count("project_file_link"), links);
+    let row = m.row("b.mp4");
+    assert_eq!(
+        (row.presence, row.fetch_failed),
+        (Some(Presence::NotHere), Some(FetchFailure::BadBytes))
+    );
+    let good = big(34);
+    fake.save_big_file(&bo, &project, "b.mp4", &good, 1);
+    m.pass().await;
+    assert!(m.read("b.mp4").as_deref() == Some(good.as_slice()));
+    let row = m.row("b.mp4");
+    assert_eq!((row.presence, row.fetch_failed), (Some(Presence::Here), None));
+}
+
+#[tokio::test]
 async fn a_conflict_keeps_both_big_files() {
     let fake = FakeServer::start().await;
     let (ana, team, project) = team(&fake).await;

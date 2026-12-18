@@ -15,7 +15,7 @@ use base64::Engine as _;
 use rules::project::{FolderMove, FolderState, Follow, ProjectHomeMove};
 use rules::project_file::{self as pf, FileSync, HeldBack, Place, SyncMove, VersionSource};
 use rules::project_media::{self as pm, PreviewSize, PreviewState};
-use rules::project_presence::Presence;
+use rules::project_presence::{Presence, fetches_again_by_itself};
 use rules::repository::Home;
 use rules::{Code, Millis, Refusal};
 use std::collections::HashMap;
@@ -1717,6 +1717,11 @@ impl Pass<'_> {
                     f.sync == FileSync::HeldBack && f.held == Some(HeldBack::ReadOnly);
                 (f.head_version > f.base_version && (f.sync == FileSync::Synced || held_read_only))
                     || (self.options.read_only && held_read_only && f.head_version > 0)
+            })
+            // A version in the bucket whose fetch failed for good waits for a Get or a newer one.
+            .filter(|f| {
+                f.head_place != Some(Place::Bucket)
+                    || fetches_again_by_itself(f.fetch_failed_version, f.head_version)
             })
             // A row recorded before the store refused such paths: never written.
             .filter(|f| pf::check_path(&f.path).is_ok())

@@ -18,7 +18,7 @@ use rules::project_file::{
 };
 use rules::project_file::{Place, TOP_FILE_BYTES};
 use rules::project_media::{FileKind, PreviewState};
-use rules::project_presence::{Presence, PresenceMove, presence_step};
+use rules::project_presence::{FetchFailure, Presence, PresenceMove, presence_step};
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
@@ -77,6 +77,10 @@ pub struct FileRow {
     pub head_preview: Option<PreviewState>,
     /// The size a claimed write of a big file sends.
     pub write_size: Option<i64>,
+    /// The fetch of version `fetch_failed_version` failed for good, and why: it isn't fetched
+    /// by itself again (`rules::project_presence::fetches_again_by_itself`).
+    pub fetch_failed: Option<FetchFailure>,
+    pub fetch_failed_version: Option<i64>,
 }
 
 impl FileRow {
@@ -185,7 +189,7 @@ pub struct VersionRow {
     pub server_version: Option<i64>,
 }
 
-const COLUMNS: &str = "f.id, f.project_id, f.path, f.path_key, f.personal, f.disk, f.disk_sha256, f.disk_size, f.disk_mtime_ns, f.executable, f.base_version, f.base_sha256, f.head_version, f.head_deleted, f.head_sha256, f.sync, f.held, f.answer, f.write_id, f.write_sha256, f.write_base, f.write_executable, f.conflict_of, f.plan_of_session, f.changed_at, f.base_deleted, w.word, f.plan_item, f.plan_item_sha256, f.presence, f.head_size, f.head_place, f.head_kind, f.head_media_type, f.head_facts, f.head_preview, f.write_size";
+const COLUMNS: &str = "f.id, f.project_id, f.path, f.path_key, f.personal, f.disk, f.disk_sha256, f.disk_size, f.disk_mtime_ns, f.executable, f.base_version, f.base_sha256, f.head_version, f.head_deleted, f.head_sha256, f.sync, f.held, f.answer, f.write_id, f.write_sha256, f.write_base, f.write_executable, f.conflict_of, f.plan_of_session, f.changed_at, f.base_deleted, w.word, f.plan_item, f.plan_item_sha256, f.presence, f.head_size, f.head_place, f.head_kind, f.head_media_type, f.head_facts, f.head_preview, f.write_size, f.fetch_failed, f.fetch_failed_version";
 
 const FROM: &str = "project_files f JOIN temp.project_file_words w ON w.id = f.id";
 
@@ -250,6 +254,8 @@ fn from_row(r: &Row<'_>) -> Result<FileRow> {
             .transpose()?,
         head_preview: opt_word(r.get(35)?)?,
         write_size: r.get(36)?,
+        fetch_failed: opt_word(r.get(37)?)?,
+        fetch_failed_version: r.get(38)?,
     })
 }
 

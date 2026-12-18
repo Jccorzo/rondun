@@ -18,7 +18,9 @@ use crate::net::{Reply, Server};
 use api::project_media::ProjectFileLink;
 use api::requests::One;
 use rules::project_file as pf;
-use rules::project_presence::{Presence, Replace, TransferDirection, before_replacing};
+use rules::project_presence::{
+    FetchFailure, Presence, Replace, TransferDirection, before_replacing,
+};
 use rules::{Code, Millis, Refusal};
 use std::path::{Path, PathBuf};
 use store::{FileRow, ProjectRow, Store, TransferStart};
@@ -193,7 +195,7 @@ pub async fn fetch_version(
                 ) =>
             {
                 let _ = std::fs::remove_file(&part);
-                return failed(store, f);
+                return failed(store, f, FetchFailure::Gone);
             }
             _ => return Ok(Fetched::Later),
         };
@@ -238,7 +240,7 @@ pub async fn fetch_version(
     };
     if held != total as u64 || check.as_deref() != Some(sha.as_str()) {
         let _ = std::fs::remove_file(&part);
-        return failed(store, f);
+        return failed(store, f, FetchFailure::BadBytes);
     }
     let _lock = lock_project(folders, &p.id)?;
     let f = store.file(&f.id)?;
@@ -296,12 +298,10 @@ pub async fn fetch_version(
     Ok(Fetched::Done)
 }
 
-fn failed(store: &mut Store, f: &FileRow) -> Result<Fetched, FilesError> {
-    if f.presence == Some(Presence::Coming) {
-        store.fetch_failed(&f.id)?;
-    } else {
-        store.transfer_ended(&f.id)?;
-    }
+/// The fetch of the row's newest version failed for good: the store keeps why, so the version
+/// isn't fetched by itself again (`rules::project_presence::fetches_again_by_itself`).
+fn failed(store: &mut Store, f: &FileRow, why: FetchFailure) -> Result<Fetched, FilesError> {
+    store.fetch_failed(&f.id, f.head_version, why)?;
     Ok(Fetched::Failed)
 }
 
