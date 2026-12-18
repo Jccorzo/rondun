@@ -341,8 +341,11 @@ fn go(what: What) -> Result<(), Stop> {
                 println!("{}: {}: {}", path, Presence::Here.label(), at.display());
             } else if coming && row.presence == Some(Presence::NotHere) {
                 // The fetch failed for good (the bytes didn't match, or the version is gone).
+                let why = row
+                    .fetch_failed
+                    .map_or("It couldn't be fetched.", |w| w.label());
                 eprintln!(
-                    "rondun: {path}: {}. It couldn't be fetched; ask again with rondun files get.",
+                    "rondun: {path}: {}. {why} Ask again with rondun files get.",
                     Presence::NotHere.label()
                 );
                 return Err(Stop(Exit::Conflict));
@@ -586,6 +589,10 @@ fn what_line(f: &api::project::LocalFileView) -> String {
         parts.push(rules::project_file::size_words(size));
     }
     parts.push(presence(f).unwrap_or(Presence::Here).label().to_owned());
+    // The team's newest couldn't be fetched, for good: why.
+    if let Some(failed) = f.stored.as_ref().and_then(|s| s.fetch_failed.as_ref()) {
+        parts.push(format!("version {}: {}", failed.version, failed.line));
+    }
     parts.join(", ")
 }
 
