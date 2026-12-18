@@ -7,7 +7,8 @@ shape). Open questions are in `docs/open-questions.md`; add yours there instead 
 Plans, proposals, notes and other documents you write for the owner are not open questions:
 save them as rondun project files with `sync_file_write`, in the project that holds this
 repository (plans as `personal/plans/<name>.md`), before you say you are done. Not as files in
-`docs/`.
+`docs/`. Through the connector, pass the repository and leave the project out; never reuse a
+project id noted earlier.
 
 Write plain, simple English in docs, comments and messages. No marketing words.
 
