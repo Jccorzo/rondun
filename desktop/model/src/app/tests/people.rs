@@ -1375,10 +1375,7 @@ fn an_open_invitation_says_when_it_runs_out_by_the_servers_clock() {
     );
     let line = |now: Millis| row(&props(&m, now), "Invitation link").runs_out.clone();
     assert_eq!(line(T0), "Runs out on Tue 15 Dec at 12:00");
-    assert_eq!(
-        line(T0 + Millis::hours(24)),
-        "Runs out tomorrow at 12:00"
-    );
+    assert_eq!(line(T0 + Millis::hours(24)), "Runs out tomorrow at 12:00");
     assert_eq!(line(T0 + Millis::hours(25)), "Runs out in 23 hours");
     assert_eq!(
         line(T0 + Millis::hours(47) + Millis::minutes(30)),
@@ -1398,16 +1395,20 @@ fn an_open_invitation_says_when_it_runs_out_on_the_local_clock() {
         200,
         members(Role::Owner, false, vec![link], T0),
     );
-    let line = |m: &AppModel, now: Millis| {
-        row(&props(m, now), "Invitation link").runs_out.clone()
-    };
+    let line = |m: &AppModel, now: Millis| row(&props(m, now), "Invitation link").runs_out.clone();
     m.offset = Offset(-300);
     assert_eq!(line(&m, T0), "Runs out on Tue 15 Dec at 07:00");
-    assert_eq!(line(&m, T0 + Millis::hours(24)), "Runs out tomorrow at 07:00");
+    assert_eq!(
+        line(&m, T0 + Millis::hours(24)),
+        "Runs out tomorrow at 07:00"
+    );
     // Twelve hours ahead of UTC, the same moment is past midnight: Wednesday, not Tuesday.
     m.offset = Offset(720);
     assert_eq!(line(&m, T0), "Runs out on Wed 16 Dec at 00:00");
-    assert_eq!(line(&m, T0 + Millis::hours(24)), "Runs out tomorrow at 00:00");
+    assert_eq!(
+        line(&m, T0 + Millis::hours(24)),
+        "Runs out tomorrow at 00:00"
+    );
     // Hours and minutes left are the same on every clock.
     assert_eq!(line(&m, T0 + Millis::hours(25)), "Runs out in 23 hours");
 }
