@@ -1,6 +1,6 @@
 {
   "error": {
     "code": "quota_full",
-    "message": "This project is full (2,000 files or 200 MiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too."
+    "message": "This project is full (2,000 files or 2 GiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too."
   }
 }

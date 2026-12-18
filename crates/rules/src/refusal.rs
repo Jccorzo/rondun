@@ -42,7 +42,7 @@ closed_list! {
         /// Another active project of the team has that name.
         NameTaken = "name_taken", "Another project of this team has that name.",
         /// A project file write would pass a limit of the project or the team.
-        QuotaFull = "quota_full", "This project is full (2,000 files or 200 MiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
+        QuotaFull = "quota_full", "This project is full (2,000 files or 2 GiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
         /// The caller may not do this.
         NotAllowed = "not_allowed", "You can't do this.",
         /// The caller is not a member of the team any more.

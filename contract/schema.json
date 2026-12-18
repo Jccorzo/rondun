@@ -11881,7 +11881,7 @@
         "not_found": "Not found.",
         "not_member": "You are not in this team any more.",
         "path_held": "Another claim holds this path.",
-        "quota_full": "This project is full (2,000 files or 200 MiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
+        "quota_full": "This project is full (2,000 files or 2 GiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
         "rate_limited": "Too many tries. Wait a little and try again.",
         "session_busy": "This session already holds another item. Release it first.",
         "session_over": "This session is over. Stop writing; don't start a new session by itself.",
@@ -17357,7 +17357,7 @@
           "word": "name_taken"
         },
         {
-          "label": "This project is full (2,000 files or 200 MiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
+          "label": "This project is full (2,000 files or 2 GiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too.",
           "word": "quota_full"
         },
         {

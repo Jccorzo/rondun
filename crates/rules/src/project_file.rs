@@ -214,9 +214,9 @@ pub const MAX_SEGMENT_BYTES: usize = 255;
 /// Live files in one project.
 pub const MAX_FILES: usize = 2_000;
 /// Stored bytes in one project, every stored version counted.
-pub const MAX_PROJECT_BYTES: i64 = 200 * 1_048_576;
+pub const MAX_PROJECT_BYTES: i64 = 2 * 1_024 * 1_048_576;
 /// Stored bytes in one team, all its projects.
-pub const MAX_TEAM_BYTES: i64 = 2 * 1_024 * 1_048_576;
+pub const MAX_TEAM_BYTES: i64 = 20 * 1_024 * 1_048_576;
 /// The newest versions of a file that are always kept.
 pub const VERSIONS_KEPT: i64 = 20;
 /// How long an older version is kept.
@@ -251,12 +251,12 @@ pub const PROJECT_FILES_FULL: &str =
 /// kept too. Only [`crate::actions::Action::PurgeFile`],
 /// [`crate::actions::Action::EmptyDeleted`] and [`crate::actions::Action::PurgeVersions`] free
 /// them at once.
-pub const PROJECT_BYTES_FULL: &str = "This project is full (200 MiB). A deleted file keeps its \
+pub const PROJECT_BYTES_FULL: &str = "This project is full (2 GiB). A deleted file keeps its \
      space for 30 days: delete it permanently to free it now. Old versions take space too: \
      delete the ones you don't need.";
 
 /// The sentence of `quota_full` when the team, not the project, is full.
-pub const TEAM_FULL: &str = "This team's project files are full (2 GiB). A deleted file keeps \
+pub const TEAM_FULL: &str = "This team's project files are full (20 GiB). A deleted file keeps \
      its space for 30 days: delete it permanently to free it now. Old versions take space too: \
      delete the ones you don't need.";
 
@@ -1967,6 +1967,26 @@ mod tests {
             ..facts()
         };
         assert_eq!(write(&f).unwrap_err().code, Code::NotFound);
+    }
+
+    #[test]
+    fn small_files_get_two_gib_per_project_and_twenty_per_team() {
+        let gib = 1_i64 << 30;
+        let mut f = WriteFacts {
+            size: 1,
+            stored_bytes: 200 << 20,
+            team_bytes: 2 * gib,
+            ..facts()
+        };
+        assert_eq!(write(&f), Ok(WriteOutcome::NewVersion));
+        f.stored_bytes = 2 * gib - 1;
+        f.team_bytes = 20 * gib - 1;
+        assert_eq!(write(&f), Ok(WriteOutcome::NewVersion));
+        f.stored_bytes += 1;
+        assert_eq!(write(&f).unwrap_err().message, PROJECT_BYTES_FULL);
+        f.stored_bytes -= 1;
+        f.team_bytes += 1;
+        assert_eq!(write(&f).unwrap_err().message, TEAM_FULL);
     }
 
     #[test]

@@ -1430,7 +1430,7 @@ impl super::FakeServer {
     }
 
     /// Counts `bytes` more as stored in a project, as old versions would: what fills it to
-    /// `quota_full` without writing 200 MiB. 0 takes it back.
+    /// `quota_full` without writing 2 GiB. 0 takes it back.
     pub fn fill_project(&self, project: &ProjectId, bytes: i64) {
         self.with(|w| {
             w.files.filled.insert(project.clone(), bytes);

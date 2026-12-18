@@ -105,7 +105,7 @@
       "plan_of": null,
       "refused": {
         "code": "quota_full",
-        "message": "This project is full (2,000 files or 200 MiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too."
+        "message": "This project is full (2,000 files or 2 GiB). Deleting a file frees its place; to free its space, delete it permanently. Deleting old versions frees space too."
       },
       "seen": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
       "size": 2311,

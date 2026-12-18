@@ -17,7 +17,7 @@
   "created_at": 1796558400000,
   "id": "9a0e0000-0000-4000-8000-000000000001",
   "live_files": 12,
-  "max_bytes": 209715200,
+  "max_bytes": 2147483648,
   "max_files": 2000,
   "name": "shop",
   "open_conflicts": 1,
