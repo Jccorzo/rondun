@@ -225,6 +225,8 @@ pub enum Action {
     },
     /// Workspace / team switcher & native create team.
     ToggleTeamMenu,
+    ToggleSidebarProjects,
+    ToggleAgentsNow,
     CloseTeamMenu,
     DismissOverlay,
     SelectTeam(Option<String>),
@@ -555,6 +557,8 @@ impl Action {
                 file_path,
                 provider: Agent::parse(&provider)?,
             },
+            Action::ToggleSidebarProjects => Msg::ToggleSidebarProjects,
+            Action::ToggleAgentsNow => Msg::ToggleAgentsNow,
             Action::ToggleTeamMenu => Msg::ToggleTeamMenu,
             Action::CloseTeamMenu => Msg::CloseTeamMenu,
             Action::DismissOverlay => Msg::DismissOverlay,
@@ -889,6 +893,8 @@ pub struct ShellProps {
     pub active_team_name: String,
     pub active_team_sub: String,
     pub team_menu_open: bool,
+    pub sidebar_projects_collapsed: bool,
+    pub agents_now_collapsed: bool,
     pub teams: Vec<TeamItemProps>,
     /// "Invite people…" in the team menu; `None`: not offered (signed out, or Local only).
     pub invite: Option<InviteMenuProps>,
@@ -1860,6 +1866,8 @@ impl AppModel {
             active_team_name,
             active_team_sub,
             team_menu_open: self.team_menu_open,
+            sidebar_projects_collapsed: self.sidebar_projects_collapsed,
+            agents_now_collapsed: self.agents_now_collapsed,
             invite: (!local_only_active)
                 .then(|| self.invite_menu(active_team_id))
                 .flatten(),
