@@ -1196,16 +1196,40 @@ start, the person can also pick its model and its effort: the Continue panel of 
 this plan" in a plan's panel, and New plan. `rondun continue --with <tool>` takes `--model` and
 `--effort` too. "Default" sends nothing: the provider keeps its own setting. Decided here:
     - `rules::launch` is the one place that says what each provider takes and how it is told
-      (`efforts`, `models`, `choice_args`); the launch script, the plan's start command and the
-      screens all ask it. Claude Code: `--model` and `--effort` (low, medium, high, xhigh, max),
-      read from `claude --help`. Codex: `--model`, and `--config model_reasoning_effort="…"`
-      (low, medium, high, xhigh), read from codex 0.179.0, which has no flag of its own for
-      effort and calls `--config` deprecated. Antigravity and Grok Build take neither from
-      here: no flag of theirs is known, so their starts are as before.
+      (`efforts`, `models`, `models_command`, `check_model`, `choice_args`); the launch script,
+      the plan's start command and the screens all ask it. All four take `--model`. What each
+      was read from:
+        - Claude Code: `--effort` low, medium, high, xhigh, max. From `claude --help`.
+        - Codex: `--config model_reasoning_effort="…"` with low, medium, high, xhigh. From
+          codex 0.179.0, which has no flag of its own for effort and calls `--config`
+          deprecated.
+        - Antigravity: `--effort` none, low, medium, high, xhigh, max. From `agy --help` of
+          1.5.30 (the release on GitHub, google-antigravity/antigravity-cli), which prints
+          exactly `--effort … (none|low|medium|high|xhigh|max)` and `--model  Model for the
+          current CLI session`. Its prompt is the value of `--prompt-interactive`, so the model
+          and the effort go before that flag.
+        - Grok Build: `--effort` none, minimal, low, medium, high, xhigh, max. Not read from
+          the program: xAI's site can't be reached from where this was written. Two packages
+          that wrap the program say its help lists `--model`/`-m` and `--reasoning-effort` with
+          `--effort` as its alias, that low to xhigh are the levels its help names, and that
+          its guide adds none, minimal and max for the models that have them. Grok Build
+          refuses a level the model in use doesn't take, in the terminal it started in. Open:
+          read `grok --help` and its guide, and drop the levels it doesn't name.
+    - a model's name is letters, digits, single spaces and `. _ - : / @ [ ] ( )`, at most 100,
+      and never starts with `-` (`check_model`). Antigravity names its models as people read
+      them (`Orchestrator (Neon)`), so a name is not one word; it is always one argument, quoted
+      in the start script.
     - the app lists Claude Code's four aliases (fable, opus, sonnet, haiku), which follow the
-      newest model by themselves. It lists no model for Codex, whose names change with each
-      release; `--model` on the command and in `local_continue_start` takes any one-word name.
-      Open: a text field for another model's name, or a list read from the installed Codex.
+      newest model by themselves. Every provider also has a field where another model's name is
+      typed; for the other three it is the only way, because their models change with each
+      release and each account. The empty field says where the names come from (`agy models`,
+      `grok models`). A typed name that can't be sent shows why, and the provider then starts
+      with its own model. Open: fill the list by running `agy models` and `grok models` (both
+      need the person signed in; their output was not seen).
+    - "Start this plan" and New plan with Antigravity: with nothing picked they copy the prompt
+      and open the folder for its app, as before. With a model or an effort picked they start
+      `agy` in the terminal instead, because the app can't be told either. Open: whether a start
+      with nothing picked should use the terminal too.
     - a pick is kept per provider while the app runs, and every Start and Continue with that
       provider uses it, the one-click ones too (a card's Continue, a plan row's Start). The row's
       Start says the pick to a screen reader; nothing on the button shows it. Open: show it on
@@ -1216,7 +1240,8 @@ this plan" in a plan's panel, and New plan. `rondun continue --with <tool>` take
     - a review ("Ask <provider> to review") starts with the provider's own setting, and so does
       a fenced launch.
     - not checked with a real session: that Codex applies `model_reasoning_effort` given this
-      way (without a login it accepts any value), and each real start in a terminal on a Mac.
+      way (without a login it accepts any value), any start of `agy` or `grok` with a model and
+      an effort (no login here), and each real start in a terminal on a Mac.
     - `local_continue_start_restores_hands_over_and_reuses_running_launch` (cli) ran on macOS
       only, which no CI job runs for `cli`. It passes on Linux, so it now runs everywhere but
       Windows.
