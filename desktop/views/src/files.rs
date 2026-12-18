@@ -16,8 +16,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement as _, Pixels, Role, SharedString,
-    Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
+    AnyElement, App, ExternalPaths, FontWeight, IntoElement, ParentElement as _, Pixels, Role,
+    SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
 };
 
 use crate::brand::{self, Palette, color as c};
@@ -139,6 +139,10 @@ fn project_card(
         (true, n) => format!("{n} docs & plans"),
         (false, 1) => "1 shared doc".to_owned(),
         (false, n) => format!("{n} shared docs & plans"),
+    };
+    let files_str = match &p.not_here {
+        Some(n) => format!("{files_str} · {n}"),
+        None => files_str,
     };
     let live_activity = if p.active_sessions == 0 {
         activity_suffix(p.active_writing, p.active_reading)
@@ -362,14 +366,7 @@ fn flat_file_row(
                 cb.emit(Action::OpenFileHistory(p.clone(), id.clone()), window, cx)
             }
         })
-        .child(UiIcon::muted(
-            if !f.visibility.is_empty() {
-                "lock"
-            } else {
-                "file"
-            },
-            13.,
-        ))
+        .child(crate::media::file_icon(f, !f.visibility.is_empty(), 22.))
         .child(
             v_flex()
                 .flex_1()
@@ -378,8 +375,11 @@ fn flat_file_row(
                 .child(parts::mono(f.path.clone(), pal).truncate())
                 .when_some(f.reason.clone(), |el, r| {
                     el.child(parts::quiet(r, pal).truncate())
-                }),
+                })
+                .children(crate::media::row_detail(f, pal))
+                .children(crate::media::row_said(f, pal).filter(|_| !f.open)),
         )
+        .children(crate::media::row_end(f, project, pal, on_action))
         .when(f.needs_attention, |el| {
             el.child(
                 div()
@@ -535,7 +535,7 @@ fn tree_row(
         .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(spoken))
-        .h(px(30.))
+        .min_h(px(30.))
         .pl(px(indent + 18.))
         .pr_3()
         .gap(px(6.))
@@ -557,19 +557,23 @@ fn tree_row(
                 cb.emit(Action::OpenFileHistory(p.clone(), id.clone()), window, cx)
             }
         })
-        .child(UiIcon::muted(
-            if r.is_personal { "lock" } else { "file" },
-            13.,
-        ))
+        .child(crate::media::file_icon(f, r.is_personal, 20.))
         .child(
-            div()
+            v_flex()
                 .flex_1()
-                .min_w_0()
-                .text_size(brand::TEXT_13)
-                .text_color(c(pal.ink))
-                .truncate()
-                .child(r.name.clone()),
+                .min_w(px(96.))
+                .py(px(3.))
+                .child(
+                    div()
+                        .text_size(brand::TEXT_13)
+                        .text_color(c(pal.ink))
+                        .truncate()
+                        .child(r.name.clone()),
+                )
+                .children(crate::media::row_detail(f, pal))
+                .children(crate::media::row_said(f, pal).filter(|_| !f.open)),
         )
+        .children(crate::media::row_end(f, project, pal, on_action))
         .when(f.needs_attention, |el| {
             el.child(
                 div()
@@ -1094,10 +1098,14 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
         "Versions".into()
     };
 
+    let media_view = crate::media::file_view(f, &project.id, false, pal, on_action);
+    let here = f.stored.as_ref().is_none_or(|st| st.here);
+    let copy_text = copy_text.filter(|_| media_view.is_none());
     let tab_body: AnyElement = match active_tab {
-        InspectorTab::Content => match hist {
-            Some(h) => content_viewer(&h.file, &h.content, active_format, false, pal),
-            None => parts::loading_rows(4, pal),
+        InspectorTab::Content => match (media_view, hist) {
+            (Some(m), _) => m,
+            (None, Some(h)) => content_viewer(&h.file, &h.content, active_format, false, pal),
+            (None, None) => parts::loading_rows(4, pal),
         },
         InspectorTab::Versions => versions_body,
     };
@@ -1189,18 +1197,20 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
                         .pt_1()
                         .items_center()
                         .flex_wrap()
-                        .child(parts::plain(
-                            "inspect-open",
-                            "Open",
-                            Action::OpenPath(full.clone()),
-                            on_action,
-                        ))
-                        .child(parts::ghost(
-                            "inspect-reveal",
-                            "Show in Finder",
-                            Action::RevealPath(full.clone()),
-                            on_action,
-                        ))
+                        .when(here, |el| {
+                            el.child(parts::plain(
+                                "inspect-open",
+                                "Open",
+                                Action::OpenPath(full.clone()),
+                                on_action,
+                            ))
+                            .child(parts::ghost(
+                                "inspect-reveal",
+                                "Show in Finder",
+                                Action::RevealPath(full.clone()),
+                                on_action,
+                            ))
+                        })
                         .when_some(copy_text, |el, txt| {
                             el.child(parts::ghost(
                                 "inspect-copy",
@@ -1385,6 +1395,26 @@ fn inspector(o: &OpenProjectProps, pal: &Palette, on_action: &UiCallback<Action>
         .into_any_element()
 }
 
+/// What is being added to the project, and why the last file wasn't.
+fn add_lines(a: &desktop_model::media::AddFileProps, pal: &Palette) -> Option<AnyElement> {
+    if a.adding.is_none() && a.said.is_none() {
+        return None;
+    }
+    Some(
+        v_flex()
+            .px_4()
+            .py_2()
+            .gap_1()
+            .border_b_1()
+            .border_color(c(pal.line))
+            .when_some(a.adding.clone(), |el, t| el.child(parts::quiet(t, pal)))
+            .when_some(a.said.clone(), |el, t| {
+                el.child(parts::banner("add-file-said", &t, Tone::Stop, pal))
+            })
+            .into_any_element(),
+    )
+}
+
 /// Full-window distraction-free reader opened by double-clicking a file or pressing Full screen.
 pub fn render_fullscreen_file(
     o: &OpenProjectProps,
@@ -1403,7 +1433,12 @@ pub fn render_fullscreen_file(
     let active_format = h.format;
     let is_markdown = h.content.is_markdown;
     let version_count = h.versions.len();
-    let copy_text = h.content.text.clone();
+    let here = f.stored.as_ref().is_none_or(|st| st.here);
+    let copy_text = h.content.text.clone().filter(|_| {
+        f.stored
+            .as_ref()
+            .is_none_or(|st| st.text || st.kind.is_none())
+    });
     let start_providers = &o.start_providers;
 
     let tab_btn = |id: &'static str, label: String, tab: InspectorTab| {
@@ -1456,13 +1491,11 @@ pub fn render_fullscreen_file(
                 } else {
                     px(20.)
                 })
-                .child(content_viewer(
-                    &h.file,
-                    &h.content,
-                    active_format,
-                    true,
-                    pal,
-                ))
+                .child(
+                    crate::media::file_view(f, &project.id, true, pal, on_action).unwrap_or_else(
+                        || content_viewer(&h.file, &h.content, active_format, true, pal),
+                    ),
+                )
                 .into_any_element()
         }
         InspectorTab::Versions => div()
@@ -1579,18 +1612,20 @@ pub fn render_fullscreen_file(
                                     on_action,
                                 ))
                             })
-                            .child(parts::plain(
-                                "fullscreen-open",
-                                "Open",
-                                Action::OpenPath(full.clone()),
-                                on_action,
-                            ))
-                            .child(parts::ghost(
-                                "fullscreen-reveal",
-                                "Show in Finder",
-                                Action::RevealPath(full.clone()),
-                                on_action,
-                            ))
+                            .when(here, |el| {
+                                el.child(parts::plain(
+                                    "fullscreen-open",
+                                    "Open",
+                                    Action::OpenPath(full.clone()),
+                                    on_action,
+                                ))
+                                .child(parts::ghost(
+                                    "fullscreen-reveal",
+                                    "Show in Finder",
+                                    Action::RevealPath(full.clone()),
+                                    on_action,
+                                ))
+                            })
                             .child(
                                 div()
                                     .id("fullscreen-close")
@@ -2126,14 +2161,35 @@ fn opened(
                                                 "+ New file",
                                                 Action::OpenNewFile,
                                                 on_action,
-                                            )),
+                                            ))
+                                            .child(
+                                                parts::plain(
+                                                    "open-add-file",
+                                                    "Add a file…",
+                                                    Action::PickProjectFile,
+                                                    on_action,
+                                                )
+                                                .disabled(!o.add.enabled),
+                                            ),
                                     )
+                                    .children(add_lines(&o.add, pal))
                                     .child(
                                         div()
                                             .id("tree-scroll")
                                             .flex_1()
                                             .min_h_0()
                                             .overflow_y_scroll()
+                                            .when(o.add.enabled, |el| {
+                                                let cb = on_action.clone();
+                                                el.on_drop(move |paths: &ExternalPaths, window, cx| {
+                                                    let paths = paths
+                                                        .paths()
+                                                        .iter()
+                                                        .map(|p| p.to_string_lossy().into_owned())
+                                                        .collect();
+                                                    cb.emit(Action::PutProjectFiles(paths), window, cx)
+                                                })
+                                            })
                                             .child(list_body),
                                     ),
                             ),
@@ -2749,6 +2805,9 @@ pub fn render_files(
                         .children(props.needs.iter().map(|n| need(n, pal, &on_action))),
                 )
             })
+            .when_some(crate::media::transfers(&props.transfers, pal), |el, t| {
+                el.child(div().w_full().px_5().pt_3().child(t))
+            })
             .child(
                 div()
                     .flex_1()
@@ -2902,6 +2961,9 @@ pub fn render_files(
                                     .pt_3()
                                     .children(props.needs.iter().map(|n| need(n, pal, &on_action))),
                             )
+                        })
+                        .when_some(crate::media::transfers(&props.transfers, pal), |el, t| {
+                            el.child(div().w_full().px_5().pt_3().child(t))
                         })
                         .child(content),
                 ),

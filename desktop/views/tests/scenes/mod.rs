@@ -57,6 +57,10 @@ pub struct FakeFiles {
     pub limit_resets: Vec<(String, i64)>,
     /// Where new repositories go, as `GET /v0/local/settings` answers it.
     pub new_repositories: Option<&'static str>,
+    /// What Get, Free and Cancel of a file answer, `(status, body)`.
+    pub presence: Option<(u16, Value)>,
+    /// What `GET /v0/local/transfers` lists.
+    pub transfers: Vec<Value>,
     /// What `POST /v0/local/repositories/join-all` answers.
     pub join_all: Option<Value>,
     /// What the team server answers `GET /v0/teams/{team}/members` with, through the core.
@@ -390,6 +394,24 @@ impl FakeFiles {
                 }
                 _ => {}
             }
+        }
+        // Big files: the machine's transfers, its setting, and Get, Free and Cancel.
+        if method == api::Method::Get && path == "/v0/local/transfers" {
+            return Some((
+                200,
+                json!({"server_time": now, "transfers": self.transfers}),
+            ));
+        }
+        if method == api::Method::Get && path == "/v0/local/files/settings" {
+            return Some((200, testkit::example("local.files_settings")));
+        }
+        if method == api::Method::Post
+            && ["/get", "/free", "/cancel"]
+                .iter()
+                .any(|e| path.ends_with(e))
+            && let Some(answer) = self.presence.clone()
+        {
+            return Some(answer);
         }
         let rest = path.strip_prefix("/v0/local/projects")?;
         let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
@@ -1201,6 +1223,230 @@ pub fn files_with(projects: Vec<Value>, files: Vec<Value>, open: bool) -> Scene 
     s
 }
 
+/// A file of `shop` as the core's example for a big file in `state` (`here`, `not_here`,
+/// `coming`, `going`, `sending`), at `path`, as file `i`.
+pub fn big_file(i: usize, state: &str, path: &str) -> Value {
+    let mut f = testkit::example(&format!("local.file.{state}"));
+    f.as_object_mut().unwrap().remove("server_time");
+    f["id"] = format!("f11e0000-0000-4000-8000-{i:012}").into();
+    f["path"] = path.into();
+    let id = f["id"].clone();
+    if let Some(t) = f["stored"].get_mut("transfer").filter(|t| t.is_object()) {
+        t["file"] = id;
+        t["path"] = path.into();
+    }
+    f
+}
+
+/// A small picture on disk for the preview of `design/hero.png`: a sky over a hill, drawn
+/// once into the system's temporary folder, as a plain 24-bit BMP (no encoder needed).
+pub fn preview_on_disk() -> String {
+    let path = std::env::temp_dir()
+        .join("rondun-scenes")
+        .join("hero.small.bmp");
+    if !path.exists() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (w, h) = (384u32, 256u32);
+        let row = (w * 3).div_ceil(4) * 4;
+        let size = 54 + row * h;
+        let mut b: Vec<u8> = Vec::with_capacity(size as usize);
+        b.extend_from_slice(b"BM");
+        for v in [size, 0, 54, 40] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&(w as i32).to_le_bytes());
+        b.extend_from_slice(&(h as i32).to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&24u16.to_le_bytes());
+        for v in [0u32, row * h, 2835, 2835, 0, 0] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        // Rows go from the bottom up; each pixel is blue, green, red.
+        for y in (0..h).rev() {
+            for x in 0..w {
+                let (xf, yf) = (x as f32, y as f32);
+                let hill = h as f32 * 0.62 - (xf / w as f32 * 3.1).sin() * 34.0;
+                let sun = ((xf - 280.0).powi(2) + (yf - 70.0).powi(2)).sqrt() < 26.0;
+                let [r, g, bl] = if sun {
+                    [250.0, 214.0, 120.0]
+                } else if yf > hill {
+                    let d = ((yf - hill) / 90.0).min(1.0);
+                    [70.0 - 30.0 * d, 128.0 - 40.0 * d, 76.0 - 20.0 * d]
+                } else {
+                    let d = yf / hill;
+                    [96.0 + 90.0 * d, 150.0 + 70.0 * d, 214.0 + 30.0 * d]
+                };
+                b.extend_from_slice(&[bl as u8, g as u8, r as u8]);
+            }
+            b.resize(b.len() + (row - w * 3) as usize, 0);
+        }
+        std::fs::write(&path, b).unwrap();
+    }
+    path.to_string_lossy().into_owned()
+}
+
+/// Project files, big and small: a text file, a picture here with its preview, a video not
+/// here, a recording coming at 40% and a picture being sent.
+pub fn big_files() -> Vec<Value> {
+    let mut text = file(0, "notes/rollout.md", "synced", 12);
+    text["stored"] = json!({"place": "database", "kind": "text", "media_type": "text/markdown", "preview": "none"});
+    let mut hero = big_file(1, "here", "design/hero.png");
+    hero["stored"]["preview_path"] = preview_on_disk().into();
+    let mut video = big_file(2, "not_here", "media/launch-video.mov");
+    video["size"] = 1_288_490_189_i64.into();
+    video["stored"]["kind"] = "video".into();
+    video["stored"]["media_type"] = "video/quicktime".into();
+    video["stored"]["facts"] = json!({"width": 3840, "height": 2160, "duration_ms": 754_000});
+    video["stored"]["preview"] = "none".into();
+    video["stored"]
+        .as_object_mut()
+        .unwrap()
+        .remove("preview_path");
+    let mut talk = big_file(3, "coming", "media/standup.m4a");
+    talk["size"] = 52_428_800.into();
+    talk["stored"]["kind"] = "sound".into();
+    talk["stored"]["media_type"] = "audio/mp4".into();
+    talk["stored"]["facts"] = json!({"duration_ms": 1_802_000});
+    talk["stored"]["preview"] = "none".into();
+    talk["stored"]
+        .as_object_mut()
+        .unwrap()
+        .remove("preview_path");
+    talk["stored"]["transfer"]["done_bytes"] = 20_971_520.into();
+    talk["stored"]["transfer"]["total_bytes"] = 52_428_800.into();
+    let mut deck = big_file(4, "sending", "design/pitch.pdf");
+    deck["size"] = 18_874_368.into();
+    deck["stored"]["kind"] = "pdf".into();
+    deck["stored"]["media_type"] = "application/pdf".into();
+    deck["stored"]["facts"] = json!({"pages": 24});
+    deck["stored"]["preview"] = "none".into();
+    deck["stored"]
+        .as_object_mut()
+        .unwrap()
+        .remove("preview_path");
+    deck["stored"]["transfer"]["done_bytes"] = 6_291_456.into();
+    deck["stored"]["transfer"]["total_bytes"] = 18_874_368.into();
+    vec![text, hero, video, talk, deck]
+}
+
+/// [`big_files`] in `shop`, opened, with the machine's two transfers.
+pub fn files_big() -> Scene {
+    let files = big_files();
+    let transfers = vec![
+        files[3]["stored"]["transfer"].clone(),
+        files[4]["stored"]["transfer"].clone(),
+    ];
+    let mut p = project("ok");
+    p["counts"]["files"] = 5.into();
+    p["counts"]["not_here"] = 1.into();
+    let mut s = now();
+    {
+        let mut f = s.files.lock().unwrap();
+        f.projects = vec![p];
+        f.lists = vec![(PROJECT.into(), files)];
+        f.transfers = transfers;
+    }
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Files,
+        now,
+    });
+    s.send(Msg::OpenProject {
+        project: api::ProjectId::new(PROJECT),
+        now,
+    });
+    s.wide = true;
+    s
+}
+
+/// [`files_big`] on the list of projects: the line counts the file not on this machine.
+pub fn files_big_projects() -> Scene {
+    let mut s = files_big();
+    let now = s.now;
+    // Files shows every project again; the one opened is closed.
+    s.send(Msg::Show {
+        section: Section::Files,
+        now,
+    });
+    s
+}
+
+/// The picture's own view: its facts and the large preview.
+pub fn files_big_picture() -> Scene {
+    let mut s = files_big();
+    let now = s.now;
+    s.send(Msg::OpenFileHistory {
+        project: api::ProjectId::new(PROJECT),
+        file: api::ProjectFileId::new("f11e0000-0000-4000-8000-000000000001"),
+        now,
+    });
+    s
+}
+
+/// The video's own view: not on this machine, so Get and no Open.
+pub fn files_big_video() -> Scene {
+    let mut s = files_big();
+    let now = s.now;
+    s.send(Msg::OpenFileHistory {
+        project: api::ProjectId::new(PROJECT),
+        file: api::ProjectFileId::new("f11e0000-0000-4000-8000-000000000002"),
+        now,
+    });
+    s
+}
+
+/// The picture's preview is gone from disk: the row and the view still draw.
+pub fn files_big_preview_gone() -> Scene {
+    let mut files = big_files();
+    files[1]["stored"]["preview_path"] = "/nowhere/rondun/previews/gone.small.jpg".into();
+    let mut s = files_with(vec![project("ok")], files, true);
+    let now = s.now;
+    s.send(Msg::OpenFileHistory {
+        project: api::ProjectId::new(PROJECT),
+        file: api::ProjectFileId::new("f11e0000-0000-4000-8000-000000000001"),
+        now,
+    });
+    s
+}
+
+/// Free pressed on the picture, and the core refused it.
+pub fn files_big_free_refused() -> Scene {
+    let mut s = files_big_picture();
+    let mut e = testkit::example("error.stale");
+    e["error"]["code"] = "wrong_state".into();
+    e["error"]["message"] = rules::project_presence::UNSENT_NOT_FREED.into();
+    e["current"] = Value::Null;
+    s.files.lock().unwrap().presence = Some((400, e));
+    let now = s.now;
+    s.send(Msg::PresenceAct {
+        project: api::ProjectId::new(PROJECT),
+        file: api::ProjectFileId::new("f11e0000-0000-4000-8000-000000000001"),
+        action: rules::project_presence::PresenceAction::Free,
+        now,
+    });
+    s
+}
+
+/// The same files from an older core, which sends no `stored`.
+pub fn files_big_old_core() -> Scene {
+    let mut files = big_files();
+    for f in &mut files {
+        f.as_object_mut().unwrap().remove("stored");
+    }
+    files_with(vec![project("ok")], files, true)
+}
+
+/// Settings, with "Fetch files by itself up to".
+pub fn settings_fetch() -> Scene {
+    let mut s = now();
+    let now = s.now;
+    s.send(Msg::Show {
+        section: Section::Settings,
+        now,
+    });
+    s
+}
+
 /// Files with no project yet.
 pub fn files_empty() -> Scene {
     files_with(Vec::new(), Vec::new(), false)
@@ -1551,6 +1797,14 @@ pub fn plans_by_provider() -> Scene {
 pub fn all() -> Vec<(&'static str, Scene)> {
     vec![
         ("welcome", welcome()),
+        ("files-big", files_big()),
+        ("files-big-projects", files_big_projects()),
+        ("files-big-picture", files_big_picture()),
+        ("files-big-video", files_big_video()),
+        ("files-big-preview-gone", files_big_preview_gone()),
+        ("files-big-free-refused", files_big_free_refused()),
+        ("files-big-old-core", files_big_old_core()),
+        ("settings-fetch", settings_fetch()),
         ("tools-found", tools_found()),
         ("tools-connected", tools_connected()),
         ("review", review()),

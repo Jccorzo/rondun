@@ -180,6 +180,10 @@ pub fn pick_folder() -> Option<String> {
     None
 }
 
+pub fn pick_file() -> Option<String> {
+    None
+}
+
 impl Drop for StatusItem {
     fn drop(&mut self) {
         // SAFETY: removes the icon and the window this item made.

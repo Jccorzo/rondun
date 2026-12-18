@@ -204,6 +204,13 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
                 })
                 .into_any_element(),
         ))
+        .when_some(props.fetch_up_to.as_ref(), |el, f| {
+            el.child(section_card(
+                "Project files",
+                pal,
+                fetch_up_to(f, pal, on_action),
+            ))
+        })
         .when_some(props.new_repositories.clone(), |el, n| {
             el.child(section_card(
                 NEW_REPOSITORIES_HEADING,
@@ -992,5 +999,69 @@ pub fn render_settings(
                         .child(body),
                 ),
         )
+        .into_any_element()
+}
+
+/// "Fetch files by itself up to": one choice each, like the handover choices.
+fn fetch_up_to(
+    f: &desktop_model::media::FetchSettingProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    v_flex()
+        .gap_3()
+        .child(
+            v_flex()
+                .gap(px(2.))
+                .child(parts::body(f.title.clone(), pal))
+                .child(parts::quiet(f.note.clone(), pal)),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .children(f.choices.iter().map(|choice| {
+                    let selected = choice.selected;
+                    let disabled = !f.enabled;
+                    let cb = on_action.clone();
+                    let bytes = choice.bytes;
+                    h_flex()
+                        .id(SharedString::from(format!("fetch-up-to-{bytes}")))
+                        .test_support()
+                        .role(Role::RadioButton)
+                        .aria_label(SharedString::from(format!("{} {}", f.title, choice.label)))
+                        .h(px(30.))
+                        .px(px(10.))
+                        .items_center()
+                        .rounded(brand::RADIUS_CONTROL)
+                        .border_1()
+                        .border_color(c(if selected { pal.ink } else { pal.line }))
+                        .bg(c(if selected { pal.surface_2 } else { pal.ground }))
+                        .text_size(brand::TEXT_12)
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(c(if disabled {
+                            pal.ink_3
+                        } else if selected {
+                            pal.ink
+                        } else {
+                            pal.ink_2
+                        }))
+                        .when(!disabled && !selected, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
+                                .on_click(move |_, window, cx| {
+                                    cb.emit(Action::SetFetchUpTo(bytes), window, cx)
+                                })
+                        })
+                        .child(choice.label.clone())
+                })),
+        )
+        .when_some(f.said.clone(), |el, err| {
+            el.child(parts::banner("fetch-up-to-said", &err, Tone::Stop, pal))
+        })
         .into_any_element()
 }

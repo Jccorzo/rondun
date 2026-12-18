@@ -911,6 +911,112 @@ fn files_versions() {
     );
 }
 
+/// A project's big files: kind and size, where each is, previews, progress and the actions.
+fn files_big() {
+    check(
+        "files-big",
+        scenes::files_big(),
+        &[
+            "Transfers",
+            "Get media/launch-video.mov",
+            "Cancel media/standup.m4a",
+            "Free design/hero.png",
+            "Add a file…",
+        ],
+    );
+}
+
+/// The list of projects says how many files are not on this machine.
+fn files_big_projects() {
+    let scene = scenes::files_big_projects();
+    let p = scene.model.files_props(scene.now);
+    assert_eq!(
+        p.projects[0].not_here.as_deref(),
+        Some("1 not on this machine")
+    );
+    check("files-big-projects", scene, &["Transfers"]);
+}
+
+/// A picture's own view: its facts, the large preview, Free allowed and Get with why not.
+fn files_big_picture() {
+    check_without(
+        "files-big-picture",
+        scenes::files_big_picture(),
+        &[
+            "Preview of design/hero.png",
+            "Picture, image/png, 6000 × 4000 pixels, 38 MiB.",
+            "Get",
+            "It is on this machine.",
+            "Free",
+            "Cancel",
+            "Free design/hero.png",
+        ],
+        &["Copy"],
+    );
+}
+
+/// A video not on this machine: Get, and nothing to open.
+fn files_big_video() {
+    check_without(
+        "files-big-video",
+        scenes::files_big_video(),
+        &[
+            "Video, video/quicktime, 3840 × 2160 pixels, 12 min 34 s, 1.2 GiB.",
+            "Get",
+            "Get media/launch-video.mov",
+            "It isn't on this machine.",
+        ],
+        &["Open", "Show in Finder"],
+    );
+}
+
+/// A preview file that is gone breaks neither the row nor the view.
+fn files_big_preview_gone() {
+    check(
+        "files-big-preview-gone",
+        scenes::files_big_preview_gone(),
+        &["Preview of design/hero.png", "Free", "Free design/hero.png"],
+    );
+}
+
+/// Free refused by the core: its sentence beside the file.
+fn files_big_free_refused() {
+    let said = format!(
+        "{} Nothing was changed.",
+        rules::project_presence::UNSENT_NOT_FREED
+    );
+    check(
+        "files-big-free-refused",
+        scenes::files_big_free_refused(),
+        &[&said],
+    );
+}
+
+/// An older core sends no `stored`: the files are drawn as before, with no action.
+fn files_big_old_core() {
+    check_without(
+        "files-big-old-core",
+        scenes::files_big_old_core(),
+        &["media/launch-video.mov: Up to date"],
+        &["Get media/launch-video.mov", "Transfers"],
+    );
+}
+
+/// "Fetch files by itself up to" on Settings, with the core's value chosen.
+fn settings_fetch() {
+    let scene = scenes::settings_fetch();
+    let f = settings(&scene).fetch_up_to.expect("the setting");
+    assert!(f.choices.iter().any(|c| c.selected && c.label == "25 MiB"));
+    check(
+        "settings-fetch",
+        scene,
+        &[
+            "Fetch files by itself up to 25 MiB",
+            "Fetch files by itself up to 5.0 GiB",
+        ],
+    );
+}
+
 fn files_history() {
     check(
         "files-history",
@@ -1332,6 +1438,14 @@ const TESTS: &[(&str, fn())] = &[
     ("files_deleted", files_deleted),
     ("files_selected", files_selected),
     ("files_history", files_history),
+    ("files_big", files_big),
+    ("files_big_projects", files_big_projects),
+    ("files_big_picture", files_big_picture),
+    ("files_big_video", files_big_video),
+    ("files_big_preview_gone", files_big_preview_gone),
+    ("files_big_free_refused", files_big_free_refused),
+    ("files_big_old_core", files_big_old_core),
+    ("settings_fetch", settings_fetch),
     ("files_versions", files_versions),
     ("files_fullscreen", files_fullscreen),
     (

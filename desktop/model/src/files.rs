@@ -273,6 +273,8 @@ pub struct Files {
     pub search: String,
     /// Freeing the opened project's space: ticked files, deleted files, old versions.
     pub space: crate::free_space::Space,
+    /// Big files: Get, Free and Cancel, the machine's transfers and its setting.
+    pub media: crate::media::Media,
 }
 
 /// The kinds of things Files puts on top, in the order they show.
@@ -833,13 +835,26 @@ impl Files {
             repo_count,
             shortcuts,
             file_count: v.counts.files,
+            not_here: (v.counts.not_here > 0).then(|| {
+                format!(
+                    "{} {}",
+                    v.counts.not_here,
+                    in_sentence(rules::project_presence::Presence::NotHere.label())
+                )
+            }),
             active_writing,
             active_reading,
             active_sessions,
         }
     }
 
-    fn file_row(&self, f: &LocalFileView, now: Millis, offset: Offset) -> FileRowProps {
+    fn file_row(
+        &self,
+        f: &LocalFileView,
+        now: Millis,
+        offset: Offset,
+        enabled: bool,
+    ) -> FileRowProps {
         let reason = match f.word.known() {
             Some(FileWord::HeldBack) => f.held.as_ref().map(label),
             Some(FileWord::Refused) => f.refused.as_ref().map(|r| r.message.clone()),
@@ -867,6 +882,7 @@ impl Files {
             needs_attention,
             selectable: crate::free_space::deletable(f),
             selected: self.space.selected.contains(&f.id),
+            stored: self.media.stored_props(f, enabled),
         }
     }
 
@@ -914,7 +930,7 @@ impl Files {
         let all_rows: Vec<FileRowProps> = files
             .iter()
             .filter(|f| matches_search(f))
-            .map(|f| self.file_row(f, now, offset))
+            .map(|f| self.file_row(f, now, offset, enabled))
             .collect();
         let tree = build_file_tree(&all_rows, &self.collapsed_dirs, !q.is_empty());
 
@@ -923,7 +939,7 @@ impl Files {
             .as_ref()
             .filter(|h| &h.project == id)
             .and_then(|h| files.iter().find(|f| f.id == h.file))
-            .map(|f| self.file_row(f, now, offset));
+            .map(|f| self.file_row(f, now, offset, enabled));
 
         let history = self.history.as_ref().filter(|h| &h.project == id).map(|h| {
             let current = h
@@ -943,9 +959,18 @@ impl Files {
                 })
                 .unwrap_or_default();
             let content = content_props(&h.content, &path);
+            // A file the core says isn't text is never read as a plan.
+            let not_text = files
+                .iter()
+                .find(|f| f.id == h.file)
+                .and_then(|f| f.stored.as_ref())
+                .and_then(|st| st.kind.as_ref())
+                .and_then(OpenWord::known)
+                .is_some_and(|k| k != rules::project_media::FileKind::Text);
             let parsed_plan = content
                 .text
                 .as_deref()
+                .filter(|_| !not_text)
                 .map(rules::project_file::parse_plan_steps);
             let plan_progress = parsed_plan.as_ref().and_then(|p| {
                 let counts = p.counts();
@@ -958,9 +983,10 @@ impl Files {
                     current_step: counts.current_step,
                 })
             });
-            let is_plan = path.starts_with("plans/")
-                || path.starts_with("personal/plans/")
-                || plan_progress.is_some();
+            let is_plan = !not_text
+                && (path.starts_with("plans/")
+                    || path.starts_with("personal/plans/")
+                    || plan_progress.is_some());
             HistoryProps {
                 file: h.file.as_str().to_owned(),
                 path,
@@ -1034,6 +1060,7 @@ impl Files {
             });
         Some(OpenProjectProps {
             space,
+            add: self.media.add_props(id, enabled),
             project: self.project_row(v, enabled, writing, reading, active_sessions, web_origin),
             tab: self.tab,
             sessions,
@@ -1049,11 +1076,11 @@ impl Files {
             project_web_url,
             attention: attention
                 .into_iter()
-                .map(|f| self.file_row(f, now, offset))
+                .map(|f| self.file_row(f, now, offset, enabled))
                 .collect(),
             recent: recent
                 .into_iter()
-                .map(|f| self.file_row(f, now, offset))
+                .map(|f| self.file_row(f, now, offset, enabled))
                 .collect(),
             tree,
             view_mode: self.view_mode,
@@ -1214,20 +1241,14 @@ impl Files {
             look,
             undo: None,
             move_button: None,
+            transfers: self.media.transfer_rows(),
         }
     }
 }
 
-/// "812 B", "4.2 KiB", "1.0 MiB".
+/// "812 bytes", "4.2 KiB", "38 MiB": `rules`' words.
 pub fn size(bytes: i64) -> String {
-    let b = bytes.max(0) as f64;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if b < 1024.0 * 1024.0 {
-        format!("{:.1} KiB", b / 1024.0)
-    } else {
-        format!("{:.1} MiB", b / (1024.0 * 1024.0))
-    }
+    rules::project_file::size_words(bytes.max(0))
 }
 
 /// One thing that needs the person, on top of Files.
@@ -1318,6 +1339,8 @@ pub struct ProjectRowProps {
     /// Read-only shortcut project names attached to this project's repos.
     pub shortcuts: Vec<String>,
     pub file_count: i64,
+    /// "3 not on this machine": files in the bucket whose bytes aren't here.
+    pub not_here: Option<String>,
     /// Number of active sessions writing to this project.
     pub active_writing: u32,
     /// Number of active sessions reading this project.
@@ -1369,6 +1392,8 @@ pub struct FileRowProps {
     /// It may be ticked to delete (on disk, not read only), and whether it is.
     pub selectable: bool,
     pub selected: bool,
+    /// What it is and where its bytes are; `None` from an older core: drawn as before.
+    pub stored: Option<crate::media::StoredProps>,
 }
 
 /// One row of the deterministic collapsible folder tree inside an opened project.
@@ -1639,6 +1664,8 @@ pub struct OpenProjectProps {
     pub empty: Option<String>,
     /// Deleting files, and freeing the team server's space.
     pub space: crate::free_space::SpaceProps,
+    /// Adding a file from this machine.
+    pub add: crate::media::AddFileProps,
 }
 
 /// Files / Projects.
@@ -1654,6 +1681,8 @@ pub struct FilesProps {
     pub undo: Option<crate::sessions::UndoLineProps>,
     /// [Move to a team]: the one list, while signed in and a repository can move.
     pub move_button: Option<String>,
+    /// Every transfer of big files on this machine now.
+    pub transfers: Vec<crate::media::TransferProps>,
 }
 
 #[cfg(test)]
@@ -1792,6 +1821,7 @@ mod tests {
             needs_attention,
             selectable: true,
             selected: false,
+            stored: None,
         }
     }
 

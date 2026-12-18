@@ -240,6 +240,8 @@ pub enum Target {
     Members(TeamId),
     /// A write of the People screen.
     PeopleWrite(TeamId),
+    /// Big files: Get, Free, Cancel, transfers, the setting, adding a file.
+    Media(MediaTarget),
 }
 
 /// A request for the link to send.
@@ -316,6 +318,8 @@ pub enum Out {
     RestartCore,
     /// Open the OS folder picker and answer with [`Msg::FolderPicked`].
     PickFolder,
+    /// Open the OS file picker and answer with [`Msg::ProjectFilePicked`].
+    PickFile,
     /// Apply the requested appearance theme.
     SetTheme(ThemeChoice),
 }
@@ -829,6 +833,27 @@ pub enum Msg {
     CloseAddRepo,
     PickFolder,
     FolderPicked(Option<String>),
+    /// Get, Free or Cancel of a big file.
+    PresenceAct {
+        project: ProjectId,
+        file: ProjectFileId,
+        action: rules::project_presence::PresenceAction,
+        now: Millis,
+    },
+    /// "Fetch files by itself up to", in bytes.
+    SetFetchUpTo {
+        bytes: i64,
+        now: Millis,
+    },
+    /// Add a file from this machine to the open project: open the picker.
+    PickProjectFile,
+    /// The file picked, or none.
+    ProjectFilePicked(Option<String>),
+    /// Files from this machine dropped on the open project's list.
+    PutProjectFiles {
+        paths: Vec<String>,
+        now: Millis,
+    },
     SetAddRepoFolder(String),
     SetAddRepoTeam(Option<TeamId>),
     SetAddRepoProject(Option<ProjectId>),
@@ -2303,6 +2328,8 @@ impl AppModel {
                     self.read_plans(&mut out, now);
                 }
                 self.read_machine_settings(&mut out, now);
+                self.read_files_settings(&mut out, now);
+                self.read_transfers(&mut out, now);
                 self.read_stops(&mut out, now);
                 // A list or history asked while the core was away was never answered.
                 let lists: Vec<ProjectId> = self.files.lists.keys().cloned().collect();
@@ -2461,6 +2488,7 @@ impl AppModel {
                     if !self.stops.is_waiting() {
                         self.read_stops(&mut out, now);
                     }
+                    self.poll_transfers(&mut out, now);
                     self.read_open_work(&mut out, now);
                     if let Screen::Work(w) = &self.screen
                         && let Continue::Waiting { takeover, .. } = &w.cont
@@ -2518,10 +2546,14 @@ impl AppModel {
                 if section == Section::Settings && !self.machine_settings.is_waiting() {
                     self.read_machine_settings(&mut out, now);
                 }
+                if section == Section::Settings {
+                    self.read_files_settings(&mut out, now);
+                }
                 if section == Section::Settings && self.settings_tab == SettingsTab::Policies {
                     self.ensure_settings_repo(&mut out, now);
                 }
                 if section == Section::Files {
+                    self.read_transfers(&mut out, now);
                     // The tab shows every project; a project opened before is closed.
                     self.files.open = None;
                     self.files.history = None;
@@ -3871,6 +3903,26 @@ impl AppModel {
                 self.add_repo.error = None;
             }
             Msg::FolderPicked(None) => {}
+            Msg::PresenceAct {
+                project,
+                file,
+                action,
+                now,
+            } => {
+                self.now = now;
+                self.presence_act(&mut out, project, file, action);
+            }
+            Msg::SetFetchUpTo { bytes, now } => {
+                self.now = now;
+                self.set_fetch_up_to(&mut out, bytes);
+            }
+            Msg::PickProjectFile => out.push(Out::PickFile),
+            Msg::ProjectFilePicked(Some(path)) => self.put_files(&mut out, vec![path]),
+            Msg::ProjectFilePicked(None) => {}
+            Msg::PutProjectFiles { paths, now } => {
+                self.now = now;
+                self.put_files(&mut out, paths);
+            }
             Msg::SetAddRepoFolder(folder) => {
                 let base = |f: &str| {
                     f.trim_end_matches(['/', '\\'])
@@ -4232,6 +4284,7 @@ impl AppModel {
         now: Millis,
     ) {
         match target {
+            Target::Media(t) => self.media_settled(out, id, t, result, now),
             Target::Tools => {
                 let r = parse::<ToolsAnswer>(result).map_err(|(f, _)| f);
                 self.tools = std::mem::take(&mut self.tools).answer(id, r, now);
@@ -5224,7 +5277,9 @@ pub fn server_time(body: &serde_json::Value) -> Option<Time> {
         .map(Time)
 }
 
+mod media;
 mod people;
+pub use media::MediaTarget;
 
 #[cfg(test)]
 mod tests;

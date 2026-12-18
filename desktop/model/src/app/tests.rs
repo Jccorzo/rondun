@@ -3,6 +3,7 @@ use crate::load::Look;
 
 mod cards;
 mod files;
+mod media;
 mod moves;
 mod people;
 mod resolve;
@@ -104,6 +105,16 @@ fn connected_with_ledger(words: &[(&str, &str)], ledger: serde_json::Value) -> A
         serde_json::json!({"server_time": T0.0, "stops": []}),
     );
     answer(&mut m, &ask_for(&out, "/local/ledger"), ledger);
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/files/settings"),
+        testkit::example("local.files_settings"),
+    );
+    answer(
+        &mut m,
+        &ask_for(&out, "/local/transfers"),
+        serde_json::json!({"server_time": T0.0, "transfers": []}),
+    );
     let out = answer(
         &mut m,
         &ask_for(&out, "/local/repositories"),

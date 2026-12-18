@@ -18,6 +18,7 @@ pub mod files;
 pub mod free_space;
 pub mod load;
 pub mod login;
+pub mod media;
 pub mod menu;
 pub mod moves;
 pub mod notifications;
