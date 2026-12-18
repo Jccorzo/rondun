@@ -4,7 +4,7 @@
 
 use hot_ui::HotValue;
 use rules::ClosedList;
-use rules::launch::{Choice, Effort, choice_args, efforts, models, takes_model};
+use rules::launch::{Choice, Effort, choice_args, efforts, models};
 use rules::session::Agent;
 
 use crate::app::AppModel;
@@ -93,7 +93,7 @@ impl AppModel {
             ),
         };
         let mut model_picks = Vec::new();
-        if takes_model(tool) && !models(tool).is_empty() {
+        if !models(tool).is_empty() {
             model_picks.push(pick("model", None, OWN, choice.model.is_none()));
             for (word, label) in models(tool) {
                 let selected = choice.model.as_deref() == Some(*word);

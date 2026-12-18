@@ -5845,6 +5845,8 @@
     },
     "LaunchEffort": {
       "enum": [
+        "none",
+        "minimal",
         "low",
         "medium",
         "high",
@@ -5857,6 +5859,8 @@
         "low": "Low",
         "max": "Max",
         "medium": "Medium",
+        "minimal": "Minimal",
+        "none": "None",
         "xhigh": "Extra high"
       }
     },
@@ -16846,6 +16850,14 @@
       "list": "launch_effort",
       "type": "LaunchEffort",
       "words": [
+        {
+          "label": "None",
+          "word": "none"
+        },
+        {
+          "label": "Minimal",
+          "word": "minimal"
+        },
         {
           "label": "Low",
           "word": "low"

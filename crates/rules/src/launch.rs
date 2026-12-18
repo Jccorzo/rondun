@@ -49,8 +49,10 @@ pub fn stop_old_step(from: StopOld, action: StopOldMove) -> Result<StopOld, Refu
 }
 
 closed_list! {
-    /// How hard the started model works, for a tool that can be told so when it starts.
+    /// How hard the started model works. Each tool takes some of these ([`efforts`]).
     pub enum Effort("launch_effort") {
+        None = "none", "None",
+        Minimal = "minimal", "Minimal",
         Low = "low", "Low",
         Medium = "medium", "Medium",
         High = "high", "High",
@@ -59,8 +61,9 @@ closed_list! {
     }
 }
 
-/// The efforts `agent`'s tool can be started with. Empty for a tool with no such setting on
-/// its command line that rondun knows: it keeps its own.
+/// The efforts `agent`'s tool can be started with, as the tool's own help or guide lists them.
+/// A tool may still refuse one for the model in use: Grok Build takes `none`, `minimal` and
+/// `max` only for some models. It says so itself, in the terminal it started in.
 pub fn efforts(agent: Agent) -> &'static [Effort] {
     match agent {
         Agent::ClaudeCode => &[
@@ -71,19 +74,23 @@ pub fn efforts(agent: Agent) -> &'static [Effort] {
             Effort::Max,
         ],
         Agent::Codex => &[Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh],
-        Agent::Antigravity | Agent::Cursor => &[],
+        Agent::Antigravity => &[
+            Effort::None,
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::Xhigh,
+            Effort::Max,
+        ],
+        Agent::Cursor => Effort::ALL,
     }
 }
 
-/// Whether `agent`'s tool can be started with a model named on its command line.
-pub fn takes_model(agent: Agent) -> bool {
-    matches!(agent, Agent::ClaudeCode | Agent::Codex)
-}
-
-/// The models a screen offers for `agent`: what the tool is given, then what people read.
-/// Only names that stay true from one release of the tool to the next, which is Claude
-/// Code's aliases. Codex's names change with each release, so none is listed; any name
-/// that passes [`check_model`] can still be sent.
+/// The models a screen offers for `agent` by name: what the tool is given, then what people
+/// read. Only names that stay true from one release of the tool to the next, which is Claude
+/// Code's aliases. The other tools' models change with each release and each account
+/// ([`models_command`] lists them), so none is listed; any name that passes [`check_model`]
+/// can still be sent.
 pub fn models(agent: Agent) -> &'static [(&'static str, &'static str)] {
     match agent {
         Agent::ClaudeCode => &[
@@ -96,24 +103,39 @@ pub fn models(agent: Agent) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// The command that prints the models `agent`'s tool can be started with, for a tool that
+/// has one. A screen shows it as a hint; rondun never runs it.
+pub fn models_command(agent: Agent) -> Option<&'static str> {
+    match agent {
+        Agent::Antigravity => Some("agy models"),
+        Agent::Cursor => Some("grok models"),
+        Agent::ClaudeCode | Agent::Codex => None,
+    }
+}
+
 /// The longest model name taken.
 pub const MODEL_MAX: usize = 100;
 
-/// A model's name as a tool is given it: one word of letters, digits and `. _ - : / @ [ ]`
-/// that does not start with `-`, so it can never be read as another flag.
+const MODEL_SIGNS: &str = "._-:/@[]()";
+
+/// A model's name as a tool is given it: `gpt-5.5`, `sonnet[1m]`, `Orchestrator (Neon)`.
+/// Letters, digits, single spaces inside and `. _ - : / @ [ ] ( )`. It does not start with
+/// `-`, so it can never be read as another flag, and it is always one argument.
 pub fn check_model(name: &str) -> Result<(), Refusal> {
-    let word = !name.is_empty()
+    let named = !name.is_empty()
         && name.len() <= MODEL_MAX
-        && !name.starts_with('-')
+        && !name.starts_with(['-', ' '])
+        && !name.ends_with(' ')
+        && !name.contains("  ")
         && name
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._-:/@[]".contains(c));
-    if word {
+            .all(|c| c.is_ascii_alphanumeric() || c == ' ' || MODEL_SIGNS.contains(c));
+    if named {
         Ok(())
     } else {
         Err(Refusal::with_message(
             Code::BadInput,
-            "A model's name is one word of letters, digits and . _ - : / @ [ ].",
+            "A model's name is letters, digits, spaces and . _ - : / @ [ ] ( ), and doesn't start with -.",
         ))
     }
 }
@@ -150,18 +172,12 @@ impl Choice {
 }
 
 /// The one place that says how each tool is told the model and the effort: the arguments
-/// that go before the prompt. Refuses a model's name that isn't one word, and a choice the
-/// tool has no setting for.
+/// that go before the prompt. Every tool takes `--model`. Refuses a name [`check_model`]
+/// refuses, and an effort the tool has no level for.
 pub fn choice_args(agent: Agent, choice: &Choice) -> Result<Vec<String>, Refusal> {
     let mut args = Vec::new();
     if let Some(model) = &choice.model {
         check_model(model)?;
-        if !takes_model(agent) {
-            return Err(Refusal::with_message(
-                Code::BadInput,
-                format!("{} can't be started with a model from here.", agent.label()),
-            ));
-        }
         args.extend(["--model".to_owned(), model.clone()]);
     }
     if let Some(effort) = choice.effort {
@@ -181,7 +197,9 @@ pub fn choice_args(agent: Agent, choice: &Choice) -> Result<Vec<String>, Refusal
                 "--config".to_owned(),
                 format!("model_reasoning_effort=\"{}\"", effort.as_str()),
             ]),
-            _ => args.extend(["--effort".to_owned(), effort.as_str().to_owned()]),
+            Agent::ClaudeCode | Agent::Antigravity | Agent::Cursor => {
+                args.extend(["--effort".to_owned(), effort.as_str().to_owned()])
+            }
         }
     }
     Ok(args)
@@ -235,20 +253,44 @@ mod choice_tests {
     }
 
     #[test]
-    fn a_choice_the_tool_has_no_setting_for_is_refused() {
-        for a in [Agent::Antigravity, Agent::Cursor] {
-            assert!(efforts(a).is_empty() && !takes_model(a) && models(a).is_empty());
-            for c in [choice(Some("x"), None), choice(None, Some(Effort::Low))] {
-                assert_eq!(choice_args(a, &c).unwrap_err().code, Code::BadInput);
-            }
-        }
-        // Codex has no "max".
-        let max = choice(None, Some(Effort::Max));
+    fn grok_build_and_antigravity_take_a_model_and_an_effort() {
+        let c = choice(Some("grok-4.6"), Some(Effort::Minimal));
         assert_eq!(
-            choice_args(Agent::Codex, &max).unwrap_err().code,
-            Code::BadInput
+            choice_args(Agent::Cursor, &c).unwrap(),
+            ["--model", "grok-4.6", "--effort", "minimal"]
         );
-        assert!(choice_args(Agent::ClaudeCode, &max).is_ok());
+        // Antigravity names its models as people read them: one argument, spaces and all.
+        let c = choice(Some("Orchestrator (Neon)"), Some(Effort::High));
+        assert_eq!(
+            choice_args(Agent::Antigravity, &c).unwrap(),
+            ["--model", "Orchestrator (Neon)", "--effort", "high"]
+        );
+        assert_eq!(
+            c.words(Agent::Antigravity).as_deref(),
+            Some("Orchestrator (Neon), High")
+        );
+        for a in [Agent::Antigravity, Agent::Cursor] {
+            assert!(models(a).is_empty() && models_command(a).is_some());
+        }
+        assert_eq!(models_command(Agent::ClaudeCode), None);
+    }
+
+    #[test]
+    fn an_effort_the_tool_has_no_level_for_is_refused() {
+        let refused = |a: Agent, e: Effort| {
+            let r = choice_args(a, &choice(None, Some(e)));
+            assert_eq!(r.unwrap_err().code, Code::BadInput, "{a:?} {e:?}");
+        };
+        // Only Claude Code, Antigravity and Grok Build have "max".
+        refused(Agent::Codex, Effort::Max);
+        // Antigravity's help lists "none" and no "minimal".
+        refused(Agent::Antigravity, Effort::Minimal);
+        assert!(efforts(Agent::Antigravity).contains(&Effort::None));
+        for a in [Agent::ClaudeCode, Agent::Codex] {
+            refused(a, Effort::None);
+            refused(a, Effort::Minimal);
+        }
+        assert_eq!(efforts(Agent::Cursor), Effort::ALL);
     }
 
     #[test]
@@ -264,30 +306,41 @@ mod choice_tests {
     }
 
     #[test]
-    fn a_model_is_one_plain_word() {
+    fn a_model_s_name_is_always_one_plain_argument() {
         for ok in [
             "opus",
             "claude-opus-4-7",
             "sonnet[1m]",
             "gpt-5.5",
             "us.anthropic.claude-x:0",
+            "Orchestrator (Neon)",
+            "Gemini 4 Carbon (High)",
         ] {
             assert_eq!(check_model(ok), Ok(()), "{ok}");
         }
         let long = "a".repeat(MODEL_MAX + 1);
         for bad in [
             "",
+            " ",
             "--dangerously-skip",
             "-m",
-            "two words",
+            " opus",
+            "opus ",
+            "two  spaces",
+            "a\tb",
+            "a\nb",
             "a;rm",
             "a'b",
+            "a\"b",
             "$(x)",
+            "a`b`",
             &long,
         ] {
             assert!(check_model(bad).is_err(), "{bad:?}");
-            let c = choice(Some(bad), None);
-            assert!(choice_args(Agent::ClaudeCode, &c).is_err(), "{bad:?}");
+            for a in Agent::ALL {
+                let c = choice(Some(bad), None);
+                assert!(choice_args(*a, &c).is_err(), "{bad:?}");
+            }
         }
     }
 }
