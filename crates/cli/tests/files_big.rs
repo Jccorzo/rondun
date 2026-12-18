@@ -164,6 +164,21 @@ async fn files_lists_gets_frees_and_puts_big_files_and_changes_the_setting() {
         )
     );
 
+    // Get of bytes that don't match their SHA-256: said, not "coming", and not a success.
+    fake.save_big_file(&bo, &project, "media/bad.mp4", &big(5), 0);
+    home.ok(&["files", "sync"]);
+    let bad_id = fake
+        .project_files(&project)
+        .into_iter()
+        .find(|f| f.path == "media/bad.mp4")
+        .unwrap()
+        .id;
+    fake.damage_file_bytes(&bad_id);
+    let r = home.run(&["files", "get", "media/bad.mp4", "--project", "shop"]);
+    assert!(!r.ok, "{}{}", r.out, r.err);
+    assert!(r.err.contains("couldn't be fetched"), "{}{}", r.out, r.err);
+    assert_eq!(read(&folder.join("media/bad.mp4")), None);
+
     // Get: fetched now, and its full path said.
     let out = home.ok(&["files", "get", "media/a.mp4", "--project", "shop"]);
     assert!(
@@ -197,6 +212,28 @@ async fn files_lists_gets_frees_and_puts_big_files_and_changes_the_setting() {
         "shop",
     ]);
     assert!(out.starts_with("media/cut.bin: saved, "), "{out}");
+    // A path outside the project is refused before anything is read there.
+    let r = home.run(&[
+        "files",
+        "put",
+        from.to_str().unwrap(),
+        "../cut.bin",
+        "--project",
+        "shop",
+    ]);
+    let why = rules::project_file::check_path("../cut.bin")
+        .unwrap_err()
+        .message;
+    assert!(!r.ok && r.err.contains(why.as_str()), "{}{}", r.out, r.err);
+    let r = home.run(&[
+        "files",
+        "put",
+        from.to_str().unwrap(),
+        "..",
+        "--project",
+        "shop",
+    ]);
+    assert!(!r.err.contains("plain file"), "{}", r.err);
     assert!(read(&folder.join("media/cut.bin")) == Some(cut.clone()));
     home.ok(&["files", "sync"]);
     let sent = fake

@@ -339,6 +339,13 @@ fn go(what: What) -> Result<(), Stop> {
             let at = files::folder_of(&c.folders, &p).join(&row.path);
             if row.on_disk && at.is_file() {
                 println!("{}: {}: {}", path, Presence::Here.label(), at.display());
+            } else if coming && row.presence == Some(Presence::NotHere) {
+                // The fetch failed for good (the bytes didn't match, or the version is gone).
+                eprintln!(
+                    "rondun: {path}: {}. It couldn't be fetched; ask again with rondun files get.",
+                    Presence::NotHere.label()
+                );
+                return Err(Stop(Exit::Conflict));
             } else {
                 println!(
                     "{}: {}. The core fetches it.",
@@ -369,6 +376,8 @@ fn go(what: What) -> Result<(), Stop> {
                     .map(|n| n.to_string_lossy().into_owned())
                     .ok_or_else(|| wrong_use("name the file to copy"))?,
             };
+            // A path outside the project is refused before anything is read at it.
+            rules::project_file::check_path(&path).map_err(|r| said(FilesError::Refused(r)))?;
             let seen = seen_now(&mut c, &p, &path)?;
             let row = files::put::put(
                 &mut c.store,
