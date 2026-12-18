@@ -226,7 +226,6 @@ pub enum Action {
     },
     /// Workspace / team switcher & native create team.
     ToggleTeamMenu,
-    ToggleSidebarProjects,
     ToggleAgentsNow,
     CloseTeamMenu,
     DismissOverlay,
@@ -560,7 +559,6 @@ impl Action {
                 file_path,
                 provider: Agent::parse(&provider)?,
             },
-            Action::ToggleSidebarProjects => Msg::ToggleSidebarProjects,
             Action::ToggleAgentsNow => Msg::ToggleAgentsNow,
             Action::ToggleTeamMenu => Msg::ToggleTeamMenu,
             Action::CloseTeamMenu => Msg::CloseTeamMenu,
@@ -737,18 +735,6 @@ pub fn look_of<T>(load: &Load<T>, now: Millis, offset: crate::clock::Offset) -> 
     }
 }
 
-/// One project shortcut in the left sidebar.
-#[derive(Clone, Debug, PartialEq, Eq, HotValue)]
-pub struct SidebarProjectProps {
-    pub id: String,
-    pub name: String,
-    pub open: bool,
-    pub needs_you: bool,
-    pub working: bool,
-    pub repo_count: usize,
-    pub is_local_only: bool,
-}
-
 /// One provider icon in the calm bottom status bar.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct StatusProviderProps {
@@ -923,15 +909,12 @@ pub struct ShellProps {
     pub active_team_name: String,
     pub active_team_sub: String,
     pub team_menu_open: bool,
-    pub sidebar_projects_collapsed: bool,
     pub agents_now_collapsed: bool,
     pub teams: Vec<TeamItemProps>,
     /// "Invite people…" in the team menu; `None`: not offered (signed out, or Local only).
     pub invite: Option<InviteMenuProps>,
     pub signed_in: bool,
     pub person_name: Option<String>,
-    /// Projects listed in the left sidebar (clean, no repo count badges).
-    pub projects: Vec<SidebarProjectProps>,
     /// Every live session with its dot, at the bottom of the left panel.
     pub agents: crate::sessions::AgentsNowProps,
     /// Bottom status bar segments.
@@ -1778,34 +1761,6 @@ impl AppModel {
             ("Local workspace".into(), "On this computer".into())
         };
         let needs = self.files.needs_in(&self.workspace_filter);
-        let needing: std::collections::BTreeSet<_> = needs.iter().map(|n| &n.project).collect();
-        let all_rows = self.rows();
-        let mut projects: Vec<SidebarProjectProps> = self
-            .files
-            .views_in(&self.workspace_filter)
-            .map(|v| {
-                let repo_ids: std::collections::BTreeSet<&api::RepositoryId> =
-                    v.repositories.iter().map(|r| &r.id).collect();
-                let working = all_rows
-                    .iter()
-                    .any(|r| r.group == Group::Working && repo_ids.contains(&r.repository));
-                let session_needs = all_rows
-                    .iter()
-                    .any(|r| r.group == Group::NeedsYou && repo_ids.contains(&r.repository));
-                SidebarProjectProps {
-                    id: v.project.id.as_str().to_owned(),
-                    name: v.project.name.clone(),
-                    open: section == Section::Files
-                        && self.files.open.as_ref() == Some(&v.project.id),
-                    needs_you: needing.contains(&v.project.id) || session_needs,
-                    working,
-                    repo_count: v.repositories.len(),
-                    is_local_only: v.home.known() == Some(rules::repository::Home::Machine),
-                }
-            })
-            .collect();
-        projects.sort_by(|a, b| a.name.cmp(&b.name));
-
         let mut providers: Vec<StatusProviderProps> = self
             .tool_views()
             .iter()
@@ -1877,7 +1832,6 @@ impl AppModel {
             active_team_name,
             active_team_sub,
             team_menu_open: self.team_menu_open,
-            sidebar_projects_collapsed: self.sidebar_projects_collapsed,
             agents_now_collapsed: self.agents_now_collapsed,
             invite: (!local_only_active)
                 .then(|| self.invite_menu(active_team_id))
@@ -1885,7 +1839,6 @@ impl AppModel {
             teams: account.teams,
             signed_in: self.account.signed_in().is_some(),
             person_name: account.person_name,
-            projects,
             agents: self.agents_now(),
             core_running,
             core_status,

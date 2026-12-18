@@ -1,4 +1,4 @@
-//! The window frame: left workspace sidebar (team switcher, 4 sections, clean projects list,
+//! The window frame: left workspace sidebar (team switcher, navigation, live agents,
 //! Add repo action), connection banner, active screen, overlay modals, and calm bottom status
 //! bar with clickable provider icons. During onboarding, the sidebar hides so the 4-step flow has
 //! full focus.
@@ -9,7 +9,6 @@ use desktop_model::props::{
     Action, AddRepoModalProps, CreateTeamModalProps, InviteMenuProps, NewFileModalProps,
     NewPlanModalProps, NewProjectModalProps, NewProjectRepoChoice, ShellProps,
 };
-use desktop_model::sessions::AgentsNowProps;
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
@@ -2866,7 +2865,6 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
         ),
     ];
     let team_cb = on_action.clone();
-    let add_plus_cb = on_action.clone();
     v_flex()
         .w_full()
         .min_w_0()
@@ -2981,60 +2979,22 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                         })
                 })),
         )
-        .child(
-            h_flex()
-                .flex_none()
-                .px(px(18.))
-                .pt_4()
-                .pb_1()
-                .gap(px(6.))
-                .items_center()
-                .child(sidebar_toggle(
-                    "Projects",
-                    props.sidebar_projects_collapsed,
-                    props.sidebar_projects_collapsed.then_some(props.projects.len()),
-                    Action::ToggleSidebarProjects,
-                    pal,
-                    on_action,
-                ))
-                .child(
-                    div()
-                        .id("sidebar-projects-plus")
-                        .size(px(20.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(brand::RADIUS_CONTROL)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c(pal.surface_2)))
-                        .on_click(move |_, window, cx| {
-                            add_plus_cb.emit(Action::OpenNewProject, window, cx)
-                        })
-                        .child(UiIcon::muted("plus", 12.)),
-                ),
-        )
-        .child(if props.sidebar_projects_collapsed {
-            div().flex_1().into_any_element()
-        } else {
-            sidebar_projects(props, pal, on_action)
-        })
-        .child(agents_now(&props.agents, props.agents_now_collapsed, pal, on_action))
+        .when(props.agents_now_collapsed, |el| el.child(div().flex_1()))
+        .child(agents_now(props, pal, on_action))
         .into_any_element()
 }
 
-fn sidebar_toggle(
-    title: &'static str,
+fn agents_toggle(
     collapsed: bool,
     count: Option<usize>,
-    action: Action,
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
     let cb = on_action.clone();
     let verb = if collapsed { "Expand" } else { "Collapse" };
-    let label = format!("{verb} {title}");
+    let label = format!("{verb} Agents Now");
     h_flex()
-        .id(title)
+        .id("agents-now-toggle")
         .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(match count {
@@ -3049,12 +3009,8 @@ fn sidebar_toggle(
         .text_size(px(11.))
         .text_color(c(pal.ink_3))
         .hover(|s| s.text_color(c(pal.ink)))
-        .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.to_uppercase()),
-        )
+        .on_click(move |_, window, cx| cb.emit(Action::ToggleAgentsNow, window, cx))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child("AGENTS NOW"))
         .child(UiIcon::muted(
             if collapsed {
                 "chevron-right"
@@ -3064,85 +3020,6 @@ fn sidebar_toggle(
             12.,
         ))
         .when_some(count, |el, n| el.child(div().flex_1()).child(n.to_string()))
-        .into_any_element()
-}
-
-fn sidebar_projects(
-    props: &ShellProps,
-    pal: &Palette,
-    on_action: &UiCallback<Action>,
-) -> AnyElement {
-    div()
-        .id("sidebar-projects")
-        .test_support()
-        .role(Role::Group)
-        .aria_label("Sidebar projects")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .px(px(10.))
-        .child(
-            v_flex()
-                .gap(px(2.))
-                .when(props.projects.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .px(px(9.))
-                            .py_1()
-                            .text_size(brand::TEXT_12)
-                            .text_color(c(pal.ink_3))
-                            .child("No projects yet"),
-                    )
-                })
-                .children(props.projects.iter().map(|p| {
-                    let cb = on_action.clone();
-                    let pid = p.id.clone();
-                    let warn = pal.signal(Tone::Warn);
-                    let ok = pal.signal(Tone::Ok);
-                    let repo_label = match p.repo_count {
-                        0 => String::new(),
-                        1 => "1 repo".into(),
-                        n => format!("{n} repos"),
-                    };
-                    h_flex()
-                        .id(SharedString::from(format!("side-proj-{}", p.id)))
-                        .h(px(30.))
-                        .px(px(9.))
-                        .gap(px(8.))
-                        .items_center()
-                        .rounded(brand::RADIUS_ROW)
-                        .cursor_pointer()
-                        .when(p.open, |el| el.bg(c(pal.surface_2)))
-                        .text_size(brand::TEXT_12)
-                        .text_color(if p.open { c(pal.ink) } else { c(pal.ink_2) })
-                        .font_weight(if p.open {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .hover(|s| s.bg(c(pal.surface_2)).text_color(c(pal.ink)))
-                        .on_click(move |_, window, cx| {
-                            cb.emit(Action::OpenProject(pid.clone()), window, cx)
-                        })
-                        .child(ProjectBadge::new(p.name.clone(), 18.))
-                        .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
-                        .when(!repo_label.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(11.))
-                                    .text_color(c(pal.ink_3))
-                                    .child(repo_label),
-                            )
-                        })
-                        .when(p.needs_you, |el| {
-                            el.child(div().size(px(6.)).rounded_full().bg(c(warn.mark)))
-                        })
-                        .when(!p.needs_you && p.working, |el| {
-                            el.child(div().size(px(6.)).rounded_full().bg(c(ok.mark)))
-                        })
-                })),
-        )
         .into_any_element()
 }
 
@@ -3180,20 +3057,23 @@ pub fn person_badge(
 
 /// "Agents now", pinned at the bottom of the left panel: every live session with its dot, by
 /// person in a team; a person's name filters Sessions to them.
-fn agents_now(
-    a: &AgentsNowProps,
-    collapsed: bool,
-    pal: &Palette,
-    on_action: &UiCallback<Action>,
-) -> AnyElement {
+fn agents_now(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+    let a = &props.agents;
+    let collapsed = props.agents_now_collapsed;
     let total: u32 = a.people.iter().map(|p| p.count).sum();
     let panel = v_flex()
         .id("agents-now")
         .test_support()
         .role(Role::Group)
         .aria_label(SharedString::from(format!("Agents now, {total}")))
-        .flex_none()
-        .max_h(px(300.))
+        .mt_2()
+        .map(|el| {
+            if !collapsed {
+                el.flex_1().min_h_0()
+            } else {
+                el.flex_none()
+            }
+        })
         .border_t_1()
         .border_color(c(pal.line))
         .child(
@@ -3201,11 +3081,9 @@ fn agents_now(
                 .px(px(18.))
                 .pt_3()
                 .pb(if collapsed { px(12.) } else { px(4.) })
-                .child(sidebar_toggle(
-                    "Agents Now",
+                .child(agents_toggle(
                     collapsed,
                     (collapsed || (!a.by_person && total > 0)).then_some(total as usize),
-                    Action::ToggleAgentsNow,
                     pal,
                     on_action,
                 )),
@@ -3328,7 +3206,8 @@ fn agents_now(
                                                 )
                                                 .child(
                                                     div()
-                                                        .truncate()
+                                                        .whitespace_normal()
+                                                        .line_clamp(2)
                                                         .text_size(px(11.))
                                                         .text_color(c(pal.ink_3))
                                                         .child(l.meta.clone()),

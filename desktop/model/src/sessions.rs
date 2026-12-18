@@ -320,7 +320,7 @@ pub struct SelectedProps {
 pub struct AgentLineProps {
     pub session: String,
     pub title: String,
-    /// "Claude Code · Stopped: usage limit".
+    /// "Claude Code · Stopped: usage limit", prefixed by the launcher in shared teams.
     pub meta: String,
     pub tone: Tone,
 }
@@ -1420,6 +1420,12 @@ impl AppModel {
     pub fn agents_now(&self) -> AgentsNowProps {
         let rows = self.filtered_rows();
         let teams = self.has_teammates(&rows);
+        // A teammate's live session also identifies a shared workspace while the roster loads.
+        let shared: std::collections::BTreeSet<_> = rows
+            .iter()
+            .filter(|r| r.group != Group::Ended && r.person.is_some())
+            .map(|r| self.repo_team(&r.repository))
+            .collect();
         // Every live session, put aside or not: this is the list of agents, not of what asks.
         let entries: Vec<Entry> = self
             .all_entries(&rows)
@@ -1445,10 +1451,23 @@ impl AppModel {
                 .filter(|e| e.whose() == w)
                 .filter_map(|e| {
                     let r = e.row.as_ref()?;
+                    let team = self.repo_team(&r.repository);
+                    let show_name = team
+                        .as_ref()
+                        .and_then(|id| self.agent_team_sizes.get(id))
+                        .and_then(|size| size.data())
+                        .map_or_else(|| shared.contains(&team), |count| *count > 1);
+                    let mut meta = format!("{} · {}", r.tool, self.status(e, r));
+                    if show_name
+                        && let Some(person) = &r.session_view.person
+                        && !person.name.is_empty()
+                    {
+                        meta = format!("{} · {meta}", person.name);
+                    }
                     Some(AgentLineProps {
                         session: r.session.0.clone(),
                         title: r.title.clone(),
-                        meta: format!("{} · {}", r.tool, self.status(e, r)),
+                        meta,
                         tone: dot_tone(e.dot()),
                     })
                 })
