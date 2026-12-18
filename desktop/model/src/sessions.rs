@@ -456,7 +456,7 @@ impl AppModel {
             .unwrap_or(out.len());
         let files: Vec<Entry> = self
             .files
-            .needs()
+            .needs_in(&self.workspace_filter)
             .into_iter()
             .filter_map(|n| {
                 let card = match n.kind {
