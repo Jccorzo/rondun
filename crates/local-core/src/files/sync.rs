@@ -15,7 +15,7 @@ use base64::Engine as _;
 use rules::project::{FolderMove, FolderState, Follow, ProjectHomeMove};
 use rules::project_file::{self as pf, FileSync, HeldBack, Place, SyncMove, VersionSource};
 use rules::project_media::{self as pm, PreviewSize, PreviewState};
-use rules::project_presence::Presence;
+use rules::project_presence::{Presence, fetches_again_by_itself};
 use rules::repository::Home;
 use rules::{Code, Millis, Refusal};
 use std::collections::HashMap;
@@ -44,10 +44,25 @@ pub struct PassOptions {
     /// every file is read, even one changed a moment ago, which a pass otherwise leaves for the
     /// next.
     pub last: bool,
-    /// A cloud sandbox's pass: a big file is never fetched by itself
-    /// (`rules::project_presence::fetches_by_itself`).
+    /// A cloud sandbox's pass: a big file is never read, sent or fetched by itself
+    /// (`rules::project_presence::sends_by_itself`, `fetches_by_itself`).
     pub sandbox: bool,
+    /// The path of a file a person or an agent asked for (`rondun files get|put`): its bytes
+    /// are read, sent and fetched in this pass even in a sandbox.
+    pub asked: Option<String>,
+    /// Told how far each big file's bytes are, as they go.
+    pub progress: Option<super::presence::Progress>,
+    /// How long one big file's bytes may go in this pass (but the file asked for, which has
+    /// the pass's whole time): it goes on in the next pass from where it is, so one long
+    /// transfer never holds up the other files and projects.
+    pub transfer_time: std::time::Duration,
 }
+
+/// A part file of a fetch or a put that no transfer owns is removed once untouched this long.
+const STRAY_PART_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// How long one big file's bytes go in a core's pass, at most.
+pub const TRANSFER_TIME: std::time::Duration = std::time::Duration::from_secs(8);
 
 impl PassOptions {
     /// The core's pass: everything, with `budget` to spend.
@@ -61,7 +76,16 @@ impl PassOptions {
             read_only: false,
             last: false,
             sandbox: false,
+            asked: None,
+            progress: None,
+            transfer_time: TRANSFER_TIME,
         }
+    }
+
+    /// Whether this pass moves the bytes of the big file at `path`: always outside a sandbox;
+    /// in one, only the file asked for.
+    fn moves_big(&self, path: &str) -> bool {
+        !self.sandbox || self.asked.as_deref() == Some(path)
     }
 }
 
@@ -328,6 +352,21 @@ impl Pass<'_> {
         Ok(())
     }
 
+    /// How long the transfer of the file at `path` may go on now: its share of the pass, or the
+    /// pass's whole time for the file asked for.
+    fn moving(&self, path: &str) -> super::presence::Moving {
+        let share = Instant::now() + self.options.transfer_time;
+        let until = if self.options.asked.as_deref() == Some(path) {
+            self.options.deadline
+        } else {
+            self.options.deadline.min(share)
+        };
+        super::presence::Moving {
+            until,
+            progress: self.options.progress,
+        }
+    }
+
     fn late(&mut self) -> bool {
         let late = Instant::now() >= self.options.deadline;
         self.report.late |= late;
@@ -364,7 +403,7 @@ impl Pass<'_> {
         }
         // 3. Scan.
         self.at = None;
-        if !self.scan(&p, &folder)? {
+        if !self.scan(&p, &folder).await? {
             return Ok(());
         }
         // 4. Send.
@@ -394,8 +433,18 @@ impl Pass<'_> {
     // ---- 1. Repair ----
 
     /// Temporary files of `platform::replace_file` (`.<name>.<pid>-<n>.tmp`) older than a minute:
-    /// a write that died half way. The file they were meant to replace is whole.
+    /// a write that died half way. The file they were meant to replace is whole. And part files
+    /// of fetches and puts that nothing goes on with ([`STRAY_PART_AGE`]).
     fn remove_stray_temps(&mut self, folder: &Path) {
+        // Part files of fetches that go on in a later pass: kept.
+        let owned: std::collections::HashSet<PathBuf> = self
+            .store
+            .transfers()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.project_id == self.project)
+            .map(|t| super::presence::part_path(&disk_path(folder, &t.path)))
+            .collect();
         fn is_temp(name: &str) -> bool {
             let Some(rest) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp")) else {
                 return false;
@@ -411,7 +460,7 @@ impl Pass<'_> {
                 && pid.bytes().all(|b| b.is_ascii_digit())
                 && n.bytes().all(|b| b.is_ascii_digit())
         }
-        fn walk(dir: &Path, depth: usize) {
+        fn walk(dir: &Path, depth: usize, owned: &std::collections::HashSet<PathBuf>) {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 return;
             };
@@ -422,20 +471,26 @@ impl Pass<'_> {
                 let name = e.file_name();
                 let name = name.to_string_lossy();
                 if meta.is_dir() && depth < 64 && !pf::ignored(&format!("{name}/")) {
-                    walk(&e.path(), depth + 1);
-                } else if meta.is_file()
-                    && is_temp(&name)
-                    && meta
-                        .modified()
-                        .ok()
-                        .and_then(|m| m.elapsed().ok())
-                        .is_some_and(|age| age.as_secs() >= 60)
-                {
+                    walk(&e.path(), depth + 1, owned);
+                    continue;
+                }
+                let age = meta
+                    .modified()
+                    .ok()
+                    .and_then(|m| m.elapsed().ok())
+                    .unwrap_or_default();
+                // A part file of a fetch or a put that no transfer owns, untouched for an
+                // hour: what a fetch whose file went away or moved to the database, or a put
+                // cut by a stop, left. Up to 5 GiB each.
+                let stray_part = super::presence::is_part(&name)
+                    && !owned.contains(&e.path())
+                    && age >= STRAY_PART_AGE;
+                if meta.is_file() && ((is_temp(&name) && age.as_secs() >= 60) || stray_part) {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
         }
-        walk(folder, 0);
+        walk(folder, 0, &owned);
     }
 
     /// A project on its way to a team (`joining`): the server is asked to keep it, through each
@@ -516,6 +571,9 @@ impl Pass<'_> {
         else {
             return Ok(p);
         };
+        if self.options.sandbox {
+            return self.learn_bucket(p, server, &team).await;
+        }
         let reply: Reply<One<Projects>> = server
             .route::<(), _>("projects", &[&team], None, None)
             .await;
@@ -541,6 +599,30 @@ impl Pass<'_> {
             }
             _ => Ok(p),
         }
+    }
+
+    /// A sandbox's key can't list the team's projects: whether the project's server keeps big
+    /// files is read from the project's own list, until it says it does.
+    async fn learn_bucket(
+        &mut self,
+        p: ProjectRow,
+        server: &Server,
+        team: &str,
+    ) -> Result<ProjectRow, FilesError> {
+        if p.bucket {
+            return Ok(p);
+        }
+        let reply: Reply<One<api::project::ProjectFiles>> = server
+            .route::<(), _>("project_files", &[team, &p.id], None, None)
+            .await;
+        if let Reply::Done { answer, .. } = reply
+            && self
+                .store
+                .set_project_bucket(&p.id, answer.view.project.bucket.is_some())?
+        {
+            return Ok(self.store.project(&p.id)?);
+        }
+        Ok(p)
     }
 
     /// What the server says of each team repository of this project (`GET …/repositories/{r}/
@@ -838,7 +920,7 @@ impl Pass<'_> {
 
     // ---- 3. Scan (5.3) ----
 
-    fn scan(&mut self, p: &ProjectRow, folder: &Path) -> Result<bool, FilesError> {
+    async fn scan(&mut self, p: &ProjectRow, folder: &Path) -> Result<bool, FilesError> {
         let _lock = lock_project(self.folders, &p.id)?;
         // A Free cut short: finished before the scan, so the file's absence is never a delete.
         for f in self.store.files(&p.id)? {
@@ -877,7 +959,24 @@ impl Pass<'_> {
         } else {
             Depth::Quick
         };
-        let found = scan::scan(folder, &known, &self.blobs, depth, now(), p.bucket)?;
+        let big = scan::BigFiles {
+            read: p.bucket,
+            sandbox: self.options.sandbox,
+            asked: self.options.asked.clone(),
+            // A sandbox reads a big file only when asked, within the command's time. The core
+            // reads each whole: a hash cut short would start again, and never end.
+            until: self.options.sandbox.then_some(self.options.deadline),
+        };
+        // Off the async threads: a big file's hash reads all of it.
+        let found = {
+            let (folder, known, blobs) = (folder.to_owned(), known.clone(), self.blobs.clone());
+            let at = now();
+            tokio::task::spawn_blocking(move || {
+                scan::scan_with(&folder, &known, &blobs, depth, at, &big)
+            })
+            .await
+            .map_err(|e| FilesError::Io(std::io::Error::other(e.to_string())))??
+        };
         self.report.scanned += known.len().max(found.findings.len());
         if found.many_gone {
             if self.options.record_deletes {
@@ -988,6 +1087,11 @@ impl Pass<'_> {
                 f.sync == FileSync::Pending
                     || (f.write_id.is_some() && f.sync != FileSync::Conflict)
             })
+            // A big file goes from a sandbox only when asked for.
+            .filter(|f| {
+                let size = f.write_size.or(f.disk_size).unwrap_or(0).max(0) as u64;
+                pf::place_for(size) == Place::Database || self.options.moves_big(&f.path)
+            })
             .collect();
         let first = self.options.first.clone();
         // Deletes first: a write refused `quota_full` ends the pass, and must not keep back the
@@ -1027,6 +1131,7 @@ impl Pass<'_> {
                         folder,
                         write: &write,
                         session: session.as_deref(),
+                        moving: self.moving(&write.path),
                     };
                     match up.send(self.store, now()).await {
                         Ok(super::upload::BigSent::Sent(sent)) => sent,
@@ -1408,11 +1513,9 @@ impl Pass<'_> {
             self.hold_read_only_changes(p)?;
         }
         self.put_heads_in_place(p, folder).await?;
-        // Big files asked for (Get), or small enough to come by themselves; never in a
-        // sandbox, which fetches none by itself.
-        if !self.options.sandbox {
-            self.fetch_coming(p).await?;
-        }
+        // Big files asked for (Get), or small enough to come by themselves; in a sandbox,
+        // which fetches none by itself, only the one asked for in the command.
+        self.fetch_coming(p).await?;
         Ok(())
     }
 
@@ -1422,6 +1525,7 @@ impl Pass<'_> {
             .files(&p.id)?
             .into_iter()
             .filter(|f| f.presence == Some(Presence::Coming))
+            .filter(|f| self.options.moves_big(&f.path))
             .collect();
         for f in todo {
             if self.late() {
@@ -1449,7 +1553,10 @@ impl Pass<'_> {
         let (Some(server), Some(team)) = (self.server, p.team_id.clone()) else {
             return Ok(());
         };
-        match super::presence::fetch_version(self.store, self.folders, server, &team, p, f).await? {
+        let moving = self.moving(&f.path);
+        let fetched =
+            super::presence::fetch_version(self.store, self.folders, server, &team, p, f, moving);
+        match fetched.await? {
             super::presence::Fetched::Done => self.report.fetched += 1,
             super::presence::Fetched::Later => self.report.left += 1,
             super::presence::Fetched::Failed | super::presence::Fetched::Dropped => {}
@@ -1713,10 +1820,17 @@ impl Pass<'_> {
             .files(&p.id)?
             .into_iter()
             .filter(|f| {
-                let held_read_only =
-                    f.sync == FileSync::HeldBack && f.held == Some(HeldBack::ReadOnly);
+                // A big change left unread in a read-only pass is never sent either.
+                let held_read_only = f.sync == FileSync::HeldBack
+                    && (f.held == Some(HeldBack::ReadOnly)
+                        || (self.options.read_only && f.held == Some(HeldBack::AskToSend)));
                 (f.head_version > f.base_version && (f.sync == FileSync::Synced || held_read_only))
                     || (self.options.read_only && held_read_only && f.head_version > 0)
+            })
+            // A version in the bucket whose fetch failed for good waits for a Get or a newer one.
+            .filter(|f| {
+                f.head_place != Some(Place::Bucket)
+                    || fetches_again_by_itself(f.fetch_failed_version, f.head_version)
             })
             // A row recorded before the store refused such paths: never written.
             .filter(|f| pf::check_path(&f.path).is_ok())
@@ -1744,8 +1858,9 @@ impl Pass<'_> {
             return self.remove_pulled(p, folder, f);
         }
         if f.head_place == Some(Place::Bucket) {
-            // A big file here gets the team's newest from the bucket, never in a sandbox.
-            if !self.options.sandbox {
+            // A big file here gets the team's newest from the bucket; in a sandbox, only when
+            // asked for.
+            if self.options.moves_big(&f.path) {
                 self.fetch_big(p, folder, f).await?;
             }
             return Ok(());

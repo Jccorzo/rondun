@@ -151,6 +151,7 @@ struct Team {
     fake: FakeServer,
     shop: api::ProjectId,
     key: String,
+    ana: testkit::server::TestPerson,
 }
 
 async fn team() -> Team {
@@ -163,7 +164,12 @@ async fn team() -> Team {
     let (status, _) = fake.save_project_file(&ana, &shop, "notes/rollout.md", b"roll out", 0);
     assert_eq!(status, 200);
     let key = fake.add_cloud_key(&ana, &team, &repo);
-    Team { fake, shop, key }
+    Team {
+        fake,
+        shop,
+        key,
+        ana,
+    }
 }
 
 fn sent(fake: &FakeServer, project: &api::ProjectId) -> Vec<String> {
@@ -315,6 +321,46 @@ async fn a_cloud_without_hooks_pulls_and_pushes_by_hand() {
     let ran = laptop.run(&["files", "pull"], b"", &[]);
     assert_eq!(ran.code, 0);
     assert!(ran.out.contains("Not in a cloud sandbox"), "{}", ran.out);
+}
+
+/// A sandbox's passes move no big file's bytes by themselves; `files get` and `files put`
+/// do, in the foreground, with the cloud key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sandbox_gets_and_puts_a_big_file_when_asked() {
+    let t = team().await;
+    t.fake.use_bucket(true);
+    let clip: Vec<u8> = (0..1_048_577u32).map(|i| (i % 251) as u8).collect();
+    t.fake
+        .save_big_file(&t.ana, &t.shop, "media/clip.mp4", &clip, 0);
+    let w = World::new().in_sandbox(&t.fake, Some(&t.key));
+    assert_eq!(w.run(&["files", "pull"], b"", &[]).code, 0);
+    assert!(!w.files().join("shop/media/clip.mp4").exists());
+    let got = w.run(&["files", "get", "media/clip.mp4"], b"", &[]);
+    assert_eq!(got.code, 0, "{}{}", got.out, got.err);
+    assert!(std::fs::read(w.files().join("shop/media/clip.mp4")).unwrap() == clip);
+    // A big file the agent wrote waits for a put, and says so.
+    let video: Vec<u8> = clip.iter().map(|b| b ^ 7).collect();
+    let at = w.files().join("shop/media/new.mov");
+    std::fs::write(&at, &video).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&at)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(10))
+        .unwrap();
+    w.run(&["files", "push"], b"", &[]);
+    assert!(!sent(&t.fake, &t.shop).contains(&"media/new.mov".to_owned()));
+    let list = w.run(&["files", "list"], b"", &[]);
+    let waits = rules::ClosedList::label(rules::project_file::HeldBack::AskToSend);
+    assert!(list.out.contains(waits), "{}", list.out);
+    let put = w.run(
+        &["files", "put", at.to_str().unwrap(), "media/new.mov"],
+        b"",
+        &[],
+    );
+    assert_eq!(put.code, 0, "{}{}", put.out, put.err);
+    assert!(put.out.contains("saved and sent"), "{}", put.out);
+    assert!(sent(&t.fake, &t.shop).contains(&"media/new.mov".to_owned()));
 }
 
 /// In a sandbox any turn's end may be the last: a second Stop with no prompt in between still

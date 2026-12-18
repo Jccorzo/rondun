@@ -224,6 +224,37 @@ pub fn scan(
     now: Millis,
     hash_big: bool,
 ) -> io::Result<Scanned> {
+    let big = BigFiles {
+        read: hash_big,
+        ..BigFiles::default()
+    };
+    scan_with(root, known, blobs, depth, now, &big)
+}
+
+/// How a scan treats files over 1 MiB.
+#[derive(Clone, Debug, Default)]
+pub struct BigFiles {
+    /// The project's server keeps big files in its bucket: a big file is read, as a stream, for
+    /// its SHA-256 (not put in the blob folder). Without it such a file is never read.
+    pub read: bool,
+    /// A sandbox's pass (`rules::project_presence::sends_by_itself`): a changed big file is not
+    /// read, only recorded, and waits as `ask_to_send`; except `asked`.
+    pub sandbox: bool,
+    /// The path a person or an agent asked to send: read even in a sandbox.
+    pub asked: Option<String>,
+    /// Reading a big file stops at this time; it is read in a later scan.
+    pub until: Option<std::time::Instant>,
+}
+
+/// [`scan`], with how big files are read.
+pub fn scan_with(
+    root: &Path,
+    known: &[Known],
+    blobs: &Blobs,
+    depth: Depth,
+    now: Millis,
+    big: &BigFiles,
+) -> io::Result<Scanned> {
     let walked = walk(root, &pf::ignored)?;
     let mut out = Scanned {
         skipped: walked.skipped,
@@ -265,10 +296,15 @@ pub fn scan(
         });
         let seen = row.and_then(|k| k.sha256.clone());
         if f.size > pf::MAX_FILE_BYTES as u64 {
-            let readable = hash_big && size <= pf::TOP_FILE_BYTES;
+            let asked = big.asked.as_deref() == Some(path.as_str());
+            let readable = big.read
+                && size <= pf::TOP_FILE_BYTES
+                && (rules::project_presence::sends_by_itself(f.size, big.sandbox) || asked);
             if !readable {
-                // Never read, never kept: the core never replaces such a file.
-                if !(same_stat && row.is_some_and(|k| k.sha256.is_none())) {
+                // Never read, never kept: the core never replaces such a file. In a sandbox, a
+                // file as it was recorded (fetched, or read when asked) is no change.
+                let kept = same_stat && (big.sandbox || row.is_some_and(|k| k.sha256.is_none()));
+                if !kept {
                     changed.push(Finding::Changed {
                         path,
                         seen,
@@ -292,7 +328,8 @@ pub fn scan(
                 out.unsettled += 1;
                 continue;
             }
-            let Some(sha) = super::bucket::hash_file(&root.join(&f.disk), f.size, f.mtime_ns)?
+            let at = root.join(&f.disk);
+            let Some(sha) = super::bucket::hash_file_until(&at, f.size, f.mtime_ns, big.until)?
             else {
                 out.unsettled += 1;
                 continue;

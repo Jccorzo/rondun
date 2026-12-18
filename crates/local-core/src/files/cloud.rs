@@ -20,6 +20,14 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Whether this runs in a cloud sandbox: the test `hook.sh` makes (`RONDUN_CLOUD`, or Claude
+/// Code's remote mark), or the mark `connect --cloud` leaves. `var` reads the environment.
+pub fn in_sandbox(folders: &platform::Folders, var: impl Fn(&str) -> Option<String>) -> bool {
+    var("RONDUN_CLOUD").is_some_and(|v| !v.is_empty())
+        || var("CLAUDE_CODE_REMOTE").as_deref() == Some("true")
+        || folders.dot().join("cloud").join("installed").is_file()
+}
+
 /// The folder inside a checkout that holds a sandbox's project files.
 pub const FILES_DIR: &str = ".rondun/files";
 /// The line `info/exclude` gets. The handover writes the same line
@@ -816,6 +824,9 @@ impl Sandbox for RealSandbox<'_> {
             read_only,
             last,
             sandbox: true,
+            asked: None,
+            progress: None,
+            transfer_time: super::sync::TRANSFER_TIME,
         };
         let report = super::pass(
             self.store,

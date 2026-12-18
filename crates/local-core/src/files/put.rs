@@ -317,6 +317,79 @@ fn finish_in_place(
     hold_secret(store, written, &path, &[])
 }
 
+/// A put of a big file already at its place in the project (`from` is the file itself): it is
+/// read as it is now, as a stream, and recorded, so the next pass sends it. A sandbox's agent
+/// asks this for a file its passes leave unread (`HeldBack::AskToSend`). Blocking.
+pub fn read_in_place(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    path: &str,
+    now: Millis,
+) -> Result<FileRow, FilesError> {
+    pf::check_path(path)?;
+    let p = store.project(project)?;
+    if p.read_only {
+        return Err(FilesError::Refused(Refusal::with_message(
+            Code::NotAllowed,
+            "A shortcut is read only. Write in this repository's project.",
+        )));
+    }
+    let folder = folder_of(folders, &p);
+    let at = folder.join(path);
+    let m = std::fs::symlink_metadata(platform::long_path(&at))
+        .map_err(|e| bad(format!("{path} can't be read: {e}.")))?;
+    if !m.is_file() {
+        return Err(bad(format!("{path} isn't a plain file.")));
+    }
+    let size = i64::try_from(m.len()).unwrap_or(i64::MAX);
+    pf::check_size(size)?;
+    let mtime = super::scan::mtime_ns(&m);
+    let Some(sha) = bucket::hash_file(&at, m.len(), mtime)? else {
+        return Err(stale());
+    };
+    let _lock = lock_project(folders, project)?;
+    let row = store.file_at(project, path)?;
+    if let Some(r) = row.as_ref().filter(|r| r.on_disk)
+        && r.disk_sha256.as_deref() == Some(sha.as_str())
+        && r.disk_size == Some(size)
+        && r.disk_mtime_ns == Some(mtime)
+    {
+        return Ok(r.clone());
+    }
+    let mut small = Vec::new();
+    if size as usize <= pf::MAX_FILE_BYTES {
+        // A small file is kept in the blob folder before a row points to it (I1).
+        small = std::fs::read(platform::long_path(&at))?;
+        if Blobs::new(folders).put(&small)? != sha {
+            return Err(stale());
+        }
+    }
+    let executable =
+        platform::is_executable(&m).unwrap_or_else(|| row.as_ref().is_some_and(|r| r.executable));
+    let written = store.record_change(
+        &DiskChange {
+            project: project.to_owned(),
+            path: row.as_ref().map_or(path.to_owned(), |r| r.path.clone()),
+            new_id: uuid::Uuid::new_v4().to_string(),
+            content: Some(DiskStat {
+                sha256: Some(sha),
+                size,
+                mtime_ns: mtime,
+                executable,
+            }),
+            seen: row
+                .as_ref()
+                .filter(|r| r.on_disk)
+                .and_then(|r| r.disk_sha256.clone()),
+            made_by: VersionSource::Folder,
+            session: None,
+        },
+        now,
+    )?;
+    hold_secret(store, written, path, &small)
+}
+
 fn stale() -> FilesError {
     FilesError::Refused(Refusal::with_message(Code::Stale, STALE_WRITE))
 }

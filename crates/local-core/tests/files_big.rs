@@ -17,7 +17,7 @@ use rules::project_upload::{
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use store::Store;
 use testkit::server::{FakeServer, TestPerson, new_id};
 
@@ -331,6 +331,89 @@ async fn a_file_changed_before_its_upload_finished_is_sent_again_as_it_is() {
     assert!(f.content.as_deref() == Some(edited.as_slice()));
 }
 
+/// The same size, another time: what an edit looks like to the guard of an upload.
+fn edit_in_place(at: &Path, seed: u8, ago: u64) {
+    std::fs::write(at, big(seed)).unwrap();
+    let f = std::fs::File::options().write(true).open(at).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(ago))
+        .unwrap();
+}
+
+fn upload_states(fake: &FakeServer) -> Vec<UploadState> {
+    let mut states: Vec<UploadState> = fake.uploads().iter().map(|u| u.state).collect();
+    states.sort_by_key(|s| rules::ClosedList::as_str(*s));
+    states
+}
+
+#[tokio::test]
+async fn a_file_changed_while_its_bytes_go_is_given_up_and_sent_again() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(3));
+    let at = m.folder().join("a.bin");
+    fake.on_next_bucket_put(move || edit_in_place(&at, 4, 20));
+    m.pass().await;
+    assert_eq!(upload_states(&fake), [UploadState::Abandoned]);
+    m.pass().await;
+    assert_eq!(
+        upload_states(&fake),
+        [UploadState::Abandoned, UploadState::Committed]
+    );
+    let f = on_server(&fake, &project, "a.bin").unwrap();
+    assert!(f.content.as_deref() == Some(big(4).as_slice()));
+}
+
+#[tokio::test]
+async fn a_file_changed_between_two_tries_of_its_upload_is_given_up_and_sent_again() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(3));
+    fake.cut_next_bucket_put();
+    m.pass().await;
+    // The same size, recorded by the scan: the write in flight is the old bytes', and the
+    // file in the folder now has others; they never go under the old SHA-256.
+    let at = m.folder().join("a.bin");
+    edit_in_place(&at, 5, 20);
+    m.pass().await;
+    m.pass().await;
+    assert_eq!(
+        upload_states(&fake),
+        [UploadState::Abandoned, UploadState::Committed]
+    );
+    let f = on_server(&fake, &project, "a.bin").unwrap();
+    assert!(f.content.as_deref() == Some(big(5).as_slice()));
+}
+
+#[tokio::test]
+async fn an_upload_given_up_without_an_answer_is_given_up_again_later() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(3));
+    fake.cut_next_bucket_put();
+    m.pass().await;
+    edit_in_place(&m.folder().join("a.bin"), 5, 20);
+    fake.refuse_once(
+        "project_file_upload_abandon",
+        rules::Refusal::with_message(rules::Code::Unavailable, "Not now."),
+    );
+    m.pass().await;
+    assert_eq!(upload_states(&fake), [UploadState::Begun]);
+    m.pass().await;
+    m.pass().await;
+    assert_eq!(
+        upload_states(&fake),
+        [UploadState::Abandoned, UploadState::Committed]
+    );
+    let f = on_server(&fake, &project, "a.bin").unwrap();
+    assert!(f.content.as_deref() == Some(big(5).as_slice()));
+}
+
 #[tokio::test]
 async fn a_full_bucket_holds_the_big_file_back_and_the_others_go_on() {
     let fake = FakeServer::start().await;
@@ -480,6 +563,244 @@ async fn a_sandbox_fetches_no_big_file_by_itself() {
     assert_eq!(m.row("media/a.mp4").presence, Some(Presence::NotHere));
 }
 
+/// A sandbox's pass with the file at `path` asked for (`rondun files get|put`).
+fn asked(path: &str) -> PassOptions {
+    PassOptions {
+        asked: Some(path.to_owned()),
+        ..sandbox()
+    }
+}
+
+#[tokio::test]
+async fn a_sandbox_reads_and_sends_a_big_file_only_when_asked() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass_with(&sandbox()).await;
+    let video = big(41);
+    m.put("media/v.mp4", &video);
+    m.put("notes.md", b"small goes");
+    let r = m.pass_with(&sandbox()).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    // Recorded, unread, and waiting with a plain reason; the small file went.
+    let row = m.row("media/v.mp4");
+    assert_eq!(
+        (row.sync, row.held, row.disk_sha256.as_deref()),
+        (FileSync::HeldBack, Some(HeldBack::AskToSend), None)
+    );
+    assert!(on_server(&fake, &project, "notes.md").is_some());
+    assert!(on_server(&fake, &project, "media/v.mp4").is_none());
+    assert!(fake.bucket_requests().is_empty());
+    // Another pass leaves it as it is.
+    m.pass_with(&sandbox()).await;
+    assert_eq!(m.row("media/v.mp4").held, Some(HeldBack::AskToSend));
+    assert!(fake.uploads().is_empty());
+    // Asked for: read now, and sent.
+    let row = local_core::files::put::read_in_place(
+        &mut m.store,
+        &m.folders,
+        &m.project.clone(),
+        "media/v.mp4",
+        rules::Millis(1),
+    )
+    .unwrap();
+    assert_eq!(row.sync, FileSync::Pending);
+    // A hook's pass still leaves it.
+    m.pass_with(&sandbox()).await;
+    assert!(on_server(&fake, &project, "media/v.mp4").is_none());
+    let r = m.pass_with(&asked("media/v.mp4")).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert_eq!(m.row("media/v.mp4").sync, FileSync::Synced);
+    let sent = on_server(&fake, &project, "media/v.mp4").unwrap().id;
+    assert!(fake.file_bytes(&sent).unwrap() == video);
+}
+
+#[tokio::test]
+async fn a_sandbox_fetches_a_big_file_when_asked_and_its_tool_says_how() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass_with(&sandbox()).await;
+    let clip = big(42);
+    fake.save_big_file(&bo, &project, "media/clip.mp4", &clip, 0);
+    m.pass_with(&sandbox()).await;
+    // The agent's tool: the command to run, and nothing waits as coming.
+    let socket = Socket::of(&m);
+    socket.local.in_sandbox(true);
+    let h = socket.session(&m.project);
+    let got = socket.tool(
+        "sync_file_get",
+        json!({"session": h, "path": "media/clip.mp4"}),
+    );
+    assert_eq!(got["run"], "rondun files get media/clip.mp4");
+    assert_eq!(got["file"]["stored"]["presence"], "not_here");
+    assert_eq!(m.row("media/clip.mp4").presence, Some(Presence::NotHere));
+    // The command: Get, then a pass that fetches only that file. A hook's pass doesn't.
+    let id = m.row("media/clip.mp4").id;
+    m.store.get_asked(&id).unwrap();
+    m.pass_with(&sandbox()).await;
+    assert!(fake.bucket_requests().is_empty());
+    let r = m.pass_with(&asked("media/clip.mp4")).await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    assert!(m.read("media/clip.mp4").as_deref() == Some(clip.as_slice()));
+    assert_eq!(m.row("media/clip.mp4").presence, Some(Presence::Here));
+}
+
+#[tokio::test]
+async fn an_upload_starts_no_piece_after_its_time_in_the_pass() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put_sparse("media/raw.mov", 70 * 1_048_576, 3);
+    let none = PassOptions {
+        transfer_time: Duration::ZERO,
+        ..options()
+    };
+    let r = m.pass_with(&none).await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert!(pieces_put(&fake).is_empty(), "{:?}", pieces_put(&fake));
+    assert!(on_server(&fake, &project, "media/raw.mov").is_none());
+    m.pass().await;
+    assert_eq!(pieces_put(&fake), [1, 2, 3, 4, 5]);
+    assert!(on_server(&fake, &project, "media/raw.mov").is_some());
+}
+
+#[tokio::test]
+async fn a_long_fetch_goes_on_over_passes_and_never_holds_up_another_project() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mill = fake.add_project(&team, "mill");
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    // This machine follows a second project too.
+    let Reply::Done { answer, .. } = m
+        .server
+        .route::<(), One<Projects>>("projects", &[team.as_str()], None, None)
+        .await
+    else {
+        panic!("the team's projects are listed");
+    };
+    let view = answer
+        .view
+        .projects
+        .into_iter()
+        .find(|p| p.id == mill)
+        .unwrap();
+    let mill_id = m
+        .store
+        .seen_project(&view, &|n: &str| n.to_owned())
+        .unwrap()
+        .id;
+    let o = PassOptions {
+        transfer_time: Duration::from_millis(150),
+        ..options()
+    };
+    m.pass_with(&o).await;
+    // An 8 MiB file on a slow link: about two seconds.
+    let clip: Vec<u8> = (0..8 * 1_048_576u32).map(|i| (i % 249) as u8).collect();
+    fake.save_big_file(&bo, &project, "media/clip.mp4", &clip, 0);
+    fake.pace_bucket_gets(256 * 1024, Duration::from_millis(60));
+    let mut passes = 0;
+    while m.read("media/clip.mp4").is_none() {
+        passes += 1;
+        assert!(passes < 60, "the fetch ends");
+        let started = Instant::now();
+        let r = m.pass_with(&o).await;
+        assert_eq!(r.failed, None, "{r:?}");
+        assert!(
+            started.elapsed() < Duration::from_millis(1200),
+            "a pass took {:?}",
+            started.elapsed()
+        );
+        // The other project syncs meanwhile.
+        let note = format!("note {passes}");
+        fake.save_project_file(&bo, &mill, "notes.md", note.as_bytes(), (passes - 1) as i64);
+        let mill_pass = pass(&mut m.store, &m.folders, &mill_id, Some(&m.server), &o).await;
+        assert_eq!(mill_pass.failed, None, "{mill_pass:?}");
+        let p = m.store.project(&mill_id).unwrap();
+        let at = folder_of(&m.folders, &p).join("notes.md");
+        assert_eq!(std::fs::read(at).unwrap(), note.as_bytes());
+    }
+    assert!(passes >= 3, "it took {passes} passes");
+    assert!(m.read("media/clip.mp4").unwrap() == clip);
+    // Each pass went on from where the last stopped.
+    let starts: Vec<u64> = fake
+        .bucket_requests()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path.starts_with("object/"))
+        .map(|r| {
+            r.range
+                .as_deref()
+                .and_then(|h| h.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok())
+                .unwrap_or(0)
+        })
+        .collect();
+    assert!(starts.len() >= 3, "{starts:?}");
+    assert!(starts.windows(2).all(|w| w[0] < w[1]), "{starts:?}");
+}
+
+fn age(at: &Path, secs: u64) {
+    let f = std::fs::File::options().write(true).open(at).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(secs))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn part_files_no_transfer_owns_are_removed_once_old() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    // A fetch whose time in the pass ran out: its part file goes on in the next, however old.
+    let clip = big(70);
+    fake.save_big_file(&bo, &project, "media/clip.mp4", &clip, 0);
+    fake.pace_bucket_gets(128 * 1024, Duration::from_millis(50));
+    m.pass_with(&PassOptions {
+        transfer_time: Duration::from_millis(120),
+        ..options()
+    })
+    .await;
+    let owned = m.folder().join("media/.clip.mp4.rondun.part");
+    assert!(std::fs::metadata(&owned).unwrap().len() > 0);
+    age(&owned, 2 * 3600);
+    // Left by a fetch of a file that went away, and by a put cut by a stop.
+    let dir = m.folder().join("media");
+    let left = [
+        dir.join(".gone.mp4.rondun.part"),
+        dir.join(".raw.mov.4b0e7c1e-5d7c-4a35-9a43-0c1f1d7e2a10.rondun.part"),
+    ];
+    for at in &left {
+        std::fs::write(at, b"half").unwrap();
+        age(at, 2 * 3600);
+    }
+    let fresh = dir.join(".new.mov.rondun.part");
+    std::fs::write(&fresh, b"going").unwrap();
+    let r = m.pass().await;
+    assert_eq!(r.failed, None, "{r:?}");
+    for at in &left {
+        assert!(!at.exists(), "{}", at.display());
+    }
+    assert!(fresh.exists(), "a part written a moment ago stays");
+    assert!(m.read("media/clip.mp4").unwrap() == clip);
+    let gets: Vec<Option<String>> = fake
+        .bucket_requests()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path.starts_with("object/"))
+        .map(|r| r.range.clone())
+        .collect();
+    assert_eq!(gets.len(), 2, "{gets:?}");
+    assert!(
+        gets[1].as_deref().is_some_and(|r| r != "bytes=0-"),
+        "{gets:?}"
+    );
+}
+
 #[tokio::test]
 async fn get_cancel_and_free() {
     let fake = FakeServer::start().await;
@@ -605,6 +926,83 @@ async fn bytes_that_dont_match_their_sha256_leave_the_folder_as_it_was() {
     m.pass().await;
     assert_eq!(m.read("b.mp4"), None);
     assert_eq!(m.row("b.mp4").presence, Some(Presence::NotHere));
+}
+
+#[tokio::test]
+async fn a_version_whose_bytes_fail_their_sha256_waits_for_a_get_or_a_newer_one() {
+    use rules::project_presence::FetchFailure;
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let first = big(30);
+    fake.save_big_file(&bo, &project, "a.mp4", &first, 0);
+    m.pass().await;
+    fake.save_big_file(&bo, &project, "a.mp4", &big(31), 1);
+    let a = on_server(&fake, &project, "a.mp4").unwrap().id;
+    fake.damage_file_bytes(&a);
+    m.pass().await;
+    let links = fake.count("project_file_link");
+    // Here, it keeps the version it has, says why, and doesn't fetch the bad one again.
+    m.pass().await;
+    assert_eq!(
+        fake.count("project_file_link"),
+        links,
+        "not fetched again by itself"
+    );
+    let row = m.row("a.mp4");
+    assert_eq!(
+        (row.presence, row.fetch_failed, row.fetch_failed_version),
+        (Some(Presence::Here), Some(FetchFailure::BadBytes), Some(2))
+    );
+    assert!(m.read("a.mp4").as_deref() == Some(first.as_slice()));
+    use rules::ClosedList;
+    let entry = local_core::files::stored::entry(&Blobs::new(&m.folders), None, &row).unwrap();
+    assert_eq!(
+        entry.fetch_failed.map(|f| f.line),
+        Some(FetchFailure::BadBytes.label().to_owned())
+    );
+    // A Get tries again.
+    m.store.get_asked(&row.id).unwrap();
+    m.pass().await;
+    assert_eq!(
+        fake.count("project_file_link"),
+        links + 1,
+        "a Get tries again"
+    );
+    m.pass().await;
+    assert_eq!(fake.count("project_file_link"), links + 1);
+    // A newer version comes by itself.
+    let third = big(32);
+    fake.save_big_file(&bo, &project, "a.mp4", &third, 2);
+    m.pass().await;
+    assert!(m.read("a.mp4").as_deref() == Some(third.as_slice()));
+    assert_eq!(m.row("a.mp4").fetch_failed, None);
+
+    // Not here: it stays not here until a newer version comes, which comes by itself.
+    fake.save_big_file(&bo, &project, "b.mp4", &big(33), 0);
+    let b = on_server(&fake, &project, "b.mp4").unwrap().id;
+    fake.damage_file_bytes(&b);
+    m.pass().await;
+    let links = fake.count("project_file_link");
+    m.pass().await;
+    assert_eq!(fake.count("project_file_link"), links);
+    let row = m.row("b.mp4");
+    assert_eq!(
+        (row.presence, row.fetch_failed),
+        (Some(Presence::NotHere), Some(FetchFailure::BadBytes))
+    );
+    let good = big(34);
+    fake.save_big_file(&bo, &project, "b.mp4", &good, 1);
+    m.pass().await;
+    assert!(m.read("b.mp4").as_deref() == Some(good.as_slice()));
+    let row = m.row("b.mp4");
+    assert_eq!(
+        (row.presence, row.fetch_failed),
+        (Some(Presence::Here), None)
+    );
 }
 
 #[tokio::test]
@@ -958,6 +1356,36 @@ fn jpeg(w: u32, h: u32) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn a_look_at_a_picture_changed_since_the_scan_shows_it_and_keeps_nothing_under_the_old_bytes()
+{
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let wide = png(400, 300);
+    m.put("shots/a.png", &wide);
+    m.pass().await;
+    let old = sha256_hex(&wide);
+    let cached = local_core::files::previews::cache_path(&m.folders, &old, PreviewSize::Large);
+    let _ = std::fs::remove_file(&cached);
+    // Changed after the scan, before any pass reads it again: now taller than wide.
+    m.put("shots/a.png", &png(300, 400));
+    let socket = Socket::of(&m);
+    let h = socket.session(&m.project);
+    let look = socket
+        .mcp()
+        .look(json!({"session": h, "path": "shots/a.png"}))
+        .unwrap();
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(look["content"][1]["data"].as_str().unwrap())
+        .unwrap();
+    let shown = image::load_from_memory(&bytes).unwrap();
+    assert!(shown.height() > shown.width(), "the picture as it is now");
+    assert!(!cached.exists(), "nothing kept under the scanned bytes");
+}
+
+#[tokio::test]
 async fn the_agent_tools_list_read_look_at_and_get_big_files() {
     use base64::Engine as _;
     let fake = FakeServer::start().await;
@@ -1139,6 +1567,51 @@ fn copy_of(fake: &FakeServer, project: &ProjectId, path: &str) -> testkit::serve
         .into_iter()
         .find(|f| f.conflict_of.as_ref() == Some(&of))
         .expect("a conflict copy")
+}
+
+#[tokio::test]
+async fn an_edit_moved_aside_for_a_big_version_is_sent_once_and_the_team_keeps_two_files() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("plan.md", b"first");
+    m.pass().await;
+    let theirs = big(52);
+    fake.save_big_file(&bo, &project, "plan.md", &theirs, 1);
+    let uploads = fake.uploads().len();
+    // An edit here that the scan hasn't taken yet: it is moved aside before the big version.
+    std::fs::write(m.folder().join("plan.md"), b"mine").unwrap();
+    // Passes come one after another, before the files written by the first have settled;
+    // then once they have.
+    for n in 0..5 {
+        let r = m.pass().await;
+        assert_eq!(r.failed, None, "{r:?}");
+        if n == 2 {
+            for f in std::fs::read_dir(m.folder()).unwrap().flatten() {
+                if f.path().is_file() {
+                    settle(&f.path());
+                }
+            }
+        }
+    }
+    assert!(m.read("plan.md").as_deref() == Some(theirs.as_slice()));
+    let mut live: Vec<(String, i64)> = fake
+        .project_files(&project)
+        .into_iter()
+        .map(|f| (f.path, f.version))
+        .collect();
+    live.sort();
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert_eq!(
+        fake.uploads().len(),
+        uploads,
+        "nothing big was sent from here"
+    );
+    let copy = live.iter().find(|(p, _)| p != "plan.md").unwrap();
+    assert_eq!(m.read(&copy.0).as_deref(), Some(&b"mine"[..]));
 }
 
 #[tokio::test]
@@ -1328,6 +1801,41 @@ async fn a_big_change_held_read_only_is_moved_aside_never_overwritten() {
             "{name}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_small_change_held_read_only_is_moved_aside_when_the_file_became_big() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    fake.save_project_file(&bo, &project, "a.md", b"team a", 0);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    let read_only = |pull: bool, asked: Option<&str>| PassOptions {
+        read_only: true,
+        push: false,
+        pull,
+        asked: asked.map(str::to_owned),
+        ..sandbox()
+    };
+    m.pass_with(&read_only(true, None)).await;
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"team a"[..]));
+    // The agent writes over it anyway; the team saves a version over 1 MiB.
+    m.put("a.md", b"mine");
+    m.pass_with(&read_only(false, None)).await;
+    fake.save_big_file(&bo, &project, "a.md", &big(63), 1);
+    // Not fetched by itself in a sandbox: the change stays where it is.
+    let r = m.pass_with(&read_only(true, None)).await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert_eq!(m.read("a.md").as_deref(), Some(&b"mine"[..]));
+    assert!(aside_of(&mut m, "a.md").is_empty());
+    // Asked for: the team's version comes, and the change is moved aside first.
+    let r = m.pass_with(&read_only(true, Some("a.md"))).await;
+    assert_eq!(r.failed, None, "{r:?}");
+    assert!(m.read("a.md").as_deref() == Some(big(63).as_slice()));
+    let aside = aside_of(&mut m, "a.md");
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(m.read(&aside[0]).as_deref(), Some(&b"mine"[..]));
 }
 
 #[tokio::test]

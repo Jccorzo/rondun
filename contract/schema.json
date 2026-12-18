@@ -2832,6 +2832,17 @@
             }
           ]
         },
+        "fetch_failed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FetchFailedView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team's newest version could not be fetched, for good: why, in plain words.\nsync_file_get tries again."
+        },
         "kind": {
           "anyOf": [
             {
@@ -3207,6 +3218,28 @@
       ],
       "type": "object"
     },
+    "FetchFailedView": {
+      "description": "Why this machine stopped fetching one version of a big file\n(`rules::project_presence::FetchFailure`).",
+      "properties": {
+        "line": {
+          "description": "The reason in plain words: the word's label.",
+          "type": "string"
+        },
+        "version": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "why": {
+          "$ref": "#/$defs/ProjectFileFetchFailureOrUnknown"
+        }
+      },
+      "required": [
+        "version",
+        "why",
+        "line"
+      ],
+      "type": "object"
+    },
     "FileAuthor": {
       "description": "Who made a version.",
       "properties": {
@@ -3439,6 +3472,13 @@
         },
         "file": {
           "$ref": "#/$defs/FileEntry"
+        },
+        "run": {
+          "description": "In a cloud sandbox, which fetches no big file by itself: the command to run in the\nshell to fetch it now (`rules::project_presence::sandbox_get_command`).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -7551,6 +7591,17 @@
             }
           ]
         },
+        "fetch_failed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FetchFailedView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The team's newest version could not be fetched, for good; it isn't fetched by itself\nagain until a newer one comes. Get tries again."
+        },
         "kind": {
           "anyOf": [
             {
@@ -9872,6 +9923,28 @@
       ],
       "type": "object"
     },
+    "ProjectFileFetchFailure": {
+      "enum": [
+        "bad_bytes",
+        "gone"
+      ],
+      "type": "string",
+      "x-labels": {
+        "bad_bytes": "Its bytes in the file storage don't match the version that was saved. Get tries again.",
+        "gone": "This version is no longer kept by the team server."
+      }
+    },
+    "ProjectFileFetchFailureOrUnknown": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectFileFetchFailure"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A word of the list, or a newer word this version doesn't know: show it as it is."
+    },
     "ProjectFileHeld": {
       "enum": [
         "secret",
@@ -9879,10 +9952,12 @@
         "too_large",
         "bad_name",
         "read_only",
-        "over_top"
+        "over_top",
+        "ask_to_send"
       ],
       "type": "string",
       "x-labels": {
+        "ask_to_send": "A big file in a cloud sandbox: rondun files put sends it",
         "bad_name": "Its name can't be used on every system",
         "over_top": "It is over 5 GiB",
         "read_only": "From another project: read only",
@@ -17451,6 +17526,10 @@
         {
           "label": "It is over 5 GiB",
           "word": "over_top"
+        },
+        {
+          "label": "A big file in a cloud sandbox: rondun files put sends it",
+          "word": "ask_to_send"
         }
       ]
     },
@@ -17649,6 +17728,20 @@
         {
           "label": "Getting",
           "word": "getting"
+        }
+      ]
+    },
+    {
+      "list": "project_file_fetch_failure",
+      "type": "ProjectFileFetchFailure",
+      "words": [
+        {
+          "label": "Its bytes in the file storage don't match the version that was saved. Get tries again.",
+          "word": "bad_bytes"
+        },
+        {
+          "label": "This version is no longer kept by the team server.",
+          "word": "gone"
         }
       ]
     },
@@ -19169,6 +19262,7 @@
     "project_file_presence",
     "project_file_presence_action",
     "project_file_transfer",
+    "project_file_fetch_failure",
     "project_file_kind",
     "project_file_preview_state",
     "shortcut_status",

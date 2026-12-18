@@ -41,13 +41,8 @@ pub(super) struct Cloud {
 }
 
 /// The routes a cloud key may call with its team only.
-const TEAM_ROUTES: &[&str] = &[
-    "project_changes",
-    "project_files",
-    "project_file",
-    "project_file_versions",
-    "project_file_write",
-];
+/// What a cloud key may call in a project: the contract's list, as the team server has it.
+const TEAM_ROUTES: &[&str] = api::routes::CLOUD_KEY_PROJECT_ROUTES;
 
 fn not_allowed(why: &str) -> Answer {
     refusal(Refusal::with_message(Code::NotAllowed, why))

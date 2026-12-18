@@ -14,7 +14,8 @@ use crate::{DiskStat, Result, Store};
 use api::project::ProjectFileView;
 use rules::project_file::{FileStatus, HeldBack, Place, VersionKind, VersionSource, place_for};
 use rules::project_presence::{
-    Presence, PresenceMove, TransferDirection, check_fetch_up_to, first_presence, presence_step,
+    FetchFailure, Presence, PresenceMove, TransferDirection, check_fetch_up_to,
+    fetches_again_by_itself, fetches_by_itself, first_presence, presence_step,
 };
 use rules::{ClosedList, Code, Millis, Refusal};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -129,7 +130,19 @@ pub(crate) fn settle_presence(tx: &Transaction<'_>, id: &str, sandbox: bool) -> 
     if !in_bucket {
         return leave_bucket(tx, &r);
     }
+    // A version newer than one whose fetch failed for good: that failure no longer counts.
+    let failure_passed = r.fetch_failed_version.is_some()
+        && fetches_again_by_itself(r.fetch_failed_version, r.head_version);
     let next = match r.presence {
+        Some(p) if failure_passed => {
+            let p = presence_step(p, PresenceMove::NewVersion)?;
+            let by_itself = fetches_by_itself(
+                r.head_size.unwrap_or(0).max(0) as u64,
+                settings(tx)?.fetch_up_to,
+                sandbox,
+            );
+            presence_step(p, PresenceMove::NewerThanFailed { by_itself })?
+        }
         Some(p) => presence_step(p, PresenceMove::NewVersion)?,
         None if r.on_disk => Presence::Here,
         None => first_presence(
@@ -142,6 +155,9 @@ pub(crate) fn settle_presence(tx: &Transaction<'_>, id: &str, sandbox: bool) -> 
         "UPDATE project_files SET presence = ?2 WHERE id = ?1",
         params![id, next.as_str()],
     )?;
+    if failure_passed {
+        clear_failure(tx, id)?;
+    }
     if matches!(next, Presence::NotHere | Presence::Coming) && clean(&r) && !r.on_disk {
         tx.execute(
             "UPDATE project_files SET base_version = head_version, base_sha256 = head_sha256,
@@ -180,7 +196,17 @@ fn leave_bucket(tx: &Transaction<'_>, r: &FileRow) -> Result<()> {
             [&r.id],
         )?;
     }
+    clear_failure(tx, &r.id)?;
     end_getting(tx, &r.id)
+}
+
+/// The file has no version whose fetch failed for good.
+fn clear_failure(tx: &Transaction<'_>, id: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE project_files SET fetch_failed = NULL, fetch_failed_version = NULL WHERE id = ?1",
+        [id],
+    )?;
+    Ok(())
 }
 
 fn end_getting(tx: &Transaction<'_>, id: &str) -> Result<()> {
@@ -291,14 +317,17 @@ impl Store {
         })
     }
 
-    /// Get: a file not here is fetched (`not_here → coming`). Asking again is fine.
+    /// Get: a file not here is fetched (`not_here → coming`). Asking again is fine. A version
+    /// whose fetch failed for good is tried again: for a file here, by the next pass.
     pub fn get_asked(&mut self, id: &str) -> Result<FileRow> {
         self.write(Millis::ZERO, |tx| {
             let r = get(tx, id)?;
             if r.presence == Some(Presence::Here) && r.on_disk {
-                return Ok(r);
+                clear_failure(tx, id)?;
+                return get(tx, id);
             }
             move_presence(tx, &r, PresenceMove::GetAsked, "")?;
+            clear_failure(tx, id)?;
             get(tx, id)
         })
     }
@@ -313,13 +342,21 @@ impl Store {
         })
     }
 
-    /// A fetch that failed for good (the SHA-256 didn't match, the version is gone): the file
-    /// stays not here. Nothing in the folder changed.
-    pub fn fetch_failed(&mut self, id: &str) -> Result<FileRow> {
+    /// The fetch of `version` failed for good (`why`): a file coming stays not here, a file
+    /// here keeps the version it has. Nothing in the folder changed. That version isn't fetched
+    /// by itself again (`rules::project_presence::fetches_again_by_itself`); a Get tries again.
+    pub fn fetch_failed(&mut self, id: &str, version: i64, why: FetchFailure) -> Result<FileRow> {
         self.write(Millis::ZERO, |tx| {
             let r = get(tx, id)?;
             if r.presence == Some(Presence::Coming) {
                 move_presence(tx, &r, PresenceMove::FetchFailed, "")?;
+            }
+            if r.presence.is_some() && version > 0 {
+                tx.execute(
+                    "UPDATE project_files SET fetch_failed = ?2, fetch_failed_version = ?3
+                     WHERE id = ?1",
+                    params![id, why.as_str(), version],
+                )?;
             }
             end_getting(tx, id)?;
             get(tx, id)
@@ -354,7 +391,8 @@ impl Store {
                 &r,
                 PresenceMove::Freed,
                 ", disk = 'gone', disk_sha256 = NULL, disk_size = NULL, disk_mtime_ns = NULL,
-                   base_version = head_version, base_sha256 = head_sha256, base_deleted = 0",
+                   base_version = head_version, base_sha256 = head_sha256, base_deleted = 0,
+                   fetch_failed = NULL, fetch_failed_version = NULL",
             )?;
             get(tx, id)
         })
@@ -403,6 +441,7 @@ impl Store {
             if n == 0 {
                 return Err(stale("This file changed meanwhile."));
             }
+            clear_failure(tx, id)?;
             add_version(
                 tx,
                 id,

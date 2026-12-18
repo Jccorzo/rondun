@@ -180,6 +180,7 @@ pub fn local_view(
         presence: presence.map(Into::into),
         actions,
         transfer: transfer.map(transfer_view),
+        fetch_failed: fetch_failed(f),
     })
 }
 
@@ -196,7 +197,16 @@ pub fn entry(blobs: &Blobs, disk: Option<&Path>, f: &FileRow) -> Option<EntrySto
         facts: what.and_then(|w| w.facts),
         presence: presence.map(Into::into),
         preview_path: preview_path(blobs, f),
+        fetch_failed: fetch_failed(f),
     })
+}
+
+/// Why the team's newest version of a big file isn't fetched by itself, if it failed for good.
+fn fetch_failed(f: &FileRow) -> Option<api::project_media::FetchFailedView> {
+    match (f.fetch_failed, f.fetch_failed_version) {
+        (Some(why), Some(v)) => Some(api::project_media::FetchFailedView::new(v, why)),
+        _ => None,
+    }
 }
 
 /// Whether a preview of the newest version may be asked of the server: it says it is ready.

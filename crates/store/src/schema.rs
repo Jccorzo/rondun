@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 22;
+pub const VERSION: i64 = 24;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -49,6 +49,8 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (20, version_share_refused),
     (21, version_moves),
     (22, version_big_files),
+    (23, version_fetch_failed),
+    (24, version_ask_to_send),
 ];
 
 /// Tool-call repetition digests on `loop_watch`, clearing any stale `NoChange` warnings left by
@@ -148,6 +150,134 @@ ALTER TABLE asides_now RENAME TO asides;
         answer = check_in_or_null::<TeamCopyAnswer>("team_copy_answer"),
         history = check_in::<MoveHistory>("history"),
         upload = check_in::<UploadState>("upload"),
+    )
+}
+
+/// A big file changed in a sandbox waits, unread, as `ask_to_send` (`rules::project_file::
+/// HeldBack::AskToSend`). `project_files` is made again for its CHECKs: `held` lists the words
+/// of today, and a file present without a hash may be held as `ask_to_send` too.
+fn version_ask_to_send() -> String {
+    use rules::project_file::{FileSync, HeldBack, Place};
+    use rules::project_media::{FileKind, PreviewState};
+    use rules::project_presence::{FetchFailure, Presence};
+    let columns = "id, project_id, path, path_key, personal, disk, disk_sha256, disk_size, \
+        disk_mtime_ns, executable, base_version, base_sha256, base_deleted, head_version, \
+        head_deleted, head_sha256, sync, held, answer, write_id, write_sha256, write_base, \
+        write_executable, conflict_of, plan_of_session, changed_at, plan_item, plan_item_sha256, \
+        presence, head_size, head_place, head_kind, head_media_type, head_facts, head_preview, \
+        write_size, fetch_failed, fetch_failed_version";
+    format!(
+        r#"
+CREATE TABLE project_files_24 (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects ON DELETE CASCADE,
+  path TEXT NOT NULL CHECK (length(path) > 0),
+  path_key TEXT NOT NULL,
+  personal INTEGER NOT NULL CHECK (personal IN (0, 1)),
+  -- What the last scan found on disk. A file over 1 MiB is read too (its bytes are not kept);
+  -- only one held back as too large is present without a hash.
+  disk TEXT NOT NULL CHECK (disk IN ('present','gone')),
+  disk_sha256 TEXT, disk_size INTEGER, disk_mtime_ns INTEGER,
+  executable INTEGER NOT NULL DEFAULT 0 CHECK (executable IN (0, 1)),
+  base_version INTEGER NOT NULL DEFAULT 0 CHECK (base_version >= 0),
+  base_sha256 TEXT,
+  base_deleted INTEGER NOT NULL DEFAULT 0 CHECK (base_deleted IN (0, 1)),
+  head_version INTEGER NOT NULL DEFAULT 0 CHECK (head_version >= base_version),
+  head_deleted INTEGER NOT NULL DEFAULT 0 CHECK (head_deleted IN (0, 1)),
+  head_sha256 TEXT,
+  sync TEXT NOT NULL DEFAULT '{pending}' {sync},
+  held TEXT {held},
+  answer TEXT CHECK (answer IS NULL OR json_valid(answer)),
+  write_id TEXT, write_sha256 TEXT, write_base INTEGER, write_executable INTEGER
+    CHECK (write_executable IS NULL OR write_executable IN (0, 1)),
+  conflict_of TEXT,
+  plan_of_session TEXT UNIQUE,
+  changed_at INTEGER NOT NULL,
+  plan_item TEXT,
+  plan_item_sha256 TEXT CHECK (plan_item_sha256 IS NOT NULL OR plan_item IS NULL),
+  -- For a file whose newest version is in the bucket: whether it is in the folder.
+  presence TEXT {presence},
+  -- What the team's newest version is, as the server said.
+  head_size INTEGER CHECK (head_size IS NULL OR head_size >= 0),
+  head_place TEXT {place},
+  head_kind TEXT {kind},
+  head_media_type TEXT,
+  head_facts TEXT CHECK (head_facts IS NULL OR json_valid(head_facts)),
+  head_preview TEXT {preview},
+  -- The size a claimed write of a big file sends.
+  write_size INTEGER CHECK (write_size IS NULL OR write_size >= 0),
+  -- The version whose fetch failed for good, and why.
+  fetch_failed TEXT {why},
+  fetch_failed_version INTEGER CHECK (fetch_failed_version IS NULL OR fetch_failed_version > 0)
+    CHECK ((fetch_failed_version IS NULL) = (fetch_failed IS NULL)),
+  CHECK (personal = (path_key LIKE 'personal/%')),
+  CHECK (disk = 'present' OR disk_sha256 IS NULL),
+  CHECK (disk = 'gone' OR disk_sha256 IS NOT NULL
+         OR held IN ('{too_large}','{over_top}','{ask_to_send}')),
+  CHECK ((sync = '{held_back}') = (held IS NOT NULL)),
+  CHECK ((sync IN ('{refused}','{conflict}')) = (answer IS NOT NULL)),
+  CHECK (base_version > 0 OR base_deleted = 0),
+  CHECK ((base_version = 0 OR base_deleted = 1) = (base_sha256 IS NULL)),
+  -- Up to date: gone with its base a delete, a file the team has that never was here, or a big
+  -- file not in the folder (its base is the team's newest); or on disk exactly as its base.
+  CHECK (sync <> '{synced}' OR (disk = 'gone' AND (base_deleted = 1 OR base_version = 0
+           OR coalesce(presence IN ('{not_here}','{coming}'), 0)))
+         OR (disk = 'present' AND disk_sha256 = base_sha256)),
+  CHECK ((head_version = 0 OR head_deleted = 1) = (head_sha256 IS NULL)),
+  CHECK (head_version > 0 OR head_deleted = 0),
+  CHECK ((write_id IS NULL) = (write_base IS NULL)),
+  CHECK ((write_id IS NULL) = (write_executable IS NULL)),
+  CHECK (write_id IS NOT NULL OR write_sha256 IS NULL),
+  CHECK (write_id IS NOT NULL OR write_size IS NULL),
+  CHECK (sync <> '{conflict}' OR write_id IS NOT NULL),
+  -- Only a file whose newest version is in the bucket has a presence, and one that is not in
+  -- the folder is not on disk.
+  CHECK (presence IS NULL OR head_place = '{bucket}'),
+  CHECK (presence IS NULL OR presence NOT IN ('{not_here}','{coming}') OR disk = 'gone')
+) STRICT;
+INSERT INTO project_files_24 ({columns}) SELECT {columns} FROM project_files;
+DROP TABLE project_files;
+ALTER TABLE project_files_24 RENAME TO project_files;
+CREATE UNIQUE INDEX project_files_path ON project_files (project_id, path_key)
+  WHERE disk = 'present' AND (held IS NULL OR held <> '{bad_name}');
+CREATE INDEX project_files_sync ON project_files (project_id, sync);
+CREATE UNIQUE INDEX project_files_write ON project_files (write_id) WHERE write_id IS NOT NULL;
+CREATE INDEX project_files_plan_item ON project_files (project_id, plan_item)
+  WHERE plan_item IS NOT NULL;
+"#,
+        pending = FileSync::Pending.as_str(),
+        sync = check_in::<FileSync>("sync"),
+        held = check_in_or_null::<HeldBack>("held"),
+        presence = check_in_or_null::<Presence>("presence"),
+        place = check_in_or_null::<Place>("head_place"),
+        kind = check_in_or_null::<FileKind>("head_kind"),
+        preview = check_in_or_null::<PreviewState>("head_preview"),
+        why = check_in_or_null::<FetchFailure>("fetch_failed"),
+        too_large = HeldBack::TooLarge.as_str(),
+        over_top = HeldBack::OverTop.as_str(),
+        ask_to_send = HeldBack::AskToSend.as_str(),
+        bad_name = HeldBack::BadName.as_str(),
+        held_back = FileSync::HeldBack.as_str(),
+        refused = FileSync::Refused.as_str(),
+        conflict = FileSync::Conflict.as_str(),
+        synced = FileSync::Synced.as_str(),
+        not_here = Presence::NotHere.as_str(),
+        coming = Presence::Coming.as_str(),
+        bucket = Place::Bucket.as_str(),
+    )
+}
+
+/// A version of a big file whose fetch failed for good (`rules::project_presence::FetchFailure`):
+/// why, and which version. It isn't fetched by itself again until a newer one comes.
+fn version_fetch_failed() -> String {
+    format!(
+        r#"
+ALTER TABLE project_files ADD COLUMN fetch_failed TEXT {why};
+ALTER TABLE project_files ADD COLUMN fetch_failed_version INTEGER
+  CHECK ((fetch_failed_version IS NULL) = (fetch_failed IS NULL))
+  CHECK (fetch_failed_version IS NULL OR fetch_failed_version > 0);
+"#,
+        why = check_in_or_null::<rules::project_presence::FetchFailure>("fetch_failed"),
     )
 }
 
@@ -1846,6 +1976,18 @@ INSERT INTO file_transfers (file_id, direction, version, sha256, total_bytes, do
     started_at)
   VALUES ('file-video', 'sending', 0, 'ff', 40000000, 16777216, 650);
 UPDATE files_settings SET fetch_up_to = 104857600, version = 2;"#,
+        ),
+        (
+            23,
+            "UPDATE project_files SET fetch_failed = 'bad_bytes', fetch_failed_version = 2
+               WHERE id = 'file-away';",
+        ),
+        (
+            24,
+            "INSERT INTO project_files (id, project_id, path, path_key, personal, disk,
+                 disk_size, disk_mtime_ns, sync, held, changed_at)
+               VALUES ('file-waits', 'proj-team', 'media/new.mov', 'media/new.mov', 0, 'present',
+                 90000000, 800, 'held_back', 'ask_to_send', 800);",
         ),
     ];
 

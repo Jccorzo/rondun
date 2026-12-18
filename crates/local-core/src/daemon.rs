@@ -123,6 +123,9 @@ pub fn run_mcp(folders: &Folders) -> Result<(), String> {
     let store = open_store(folders)?;
     let local = StoreLocal::new(store, system_now);
     local.keep_files_in(folders.clone());
+    local.in_sandbox(crate::files::cloud::in_sandbox(folders, |name| {
+        std::env::var(name).ok()
+    }));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
