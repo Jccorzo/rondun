@@ -9,7 +9,10 @@
 //! `made: false`.
 //!
 //! The cache is `<data>/files/previews/<sha256 of the version, first 2>/<sha256>.<size>.jpg`. It
-//! holds at most [`CACHE_MAX_BYTES`]: past that, the files used longest ago go first.
+//! holds at most [`CACHE_MAX_BYTES`]: past that, the files used longest ago go first. It holds
+//! the previews this machine made, and the large previews of pictures not on this machine,
+//! fetched by the core a few per pass while the cache is under three quarters full, so the app
+//! and the look tool (which has no network) can show them.
 
 use super::bucket;
 use crate::net::{Reply, Server};
@@ -107,8 +110,9 @@ pub enum PreviewsSent {
 /// them, with the picture's size in pixels as its facts.
 pub async fn send(
     server: &Server,
+    folders: &platform::Folders,
     params: [&str; 3],
-    version: i64,
+    (version, sha256): (i64, &str),
     path: &Path,
     size: i64,
 ) -> PreviewsSent {
@@ -190,21 +194,54 @@ pub async fn send(
         )
         .await;
     match reply {
-        Reply::Done { answer, .. } => PreviewsSent::Made(Box::new(answer.view)),
+        Reply::Done { answer, .. } => {
+            keep(folders, sha256, &previews);
+            PreviewsSent::Made(Box::new(answer.view))
+        }
         _ => PreviewsSent::Later,
     }
 }
 
+/// How many bytes the cache at `dir` holds.
+pub fn cache_bytes(dir: &Path) -> u64 {
+    let Ok(heads) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    heads
+        .flatten()
+        .filter_map(|h| std::fs::read_dir(h.path()).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
 /// Where the preview cache is.
 pub fn cache_dir(folders: &platform::Folders) -> PathBuf {
-    folders.data().join("files").join("previews")
+    cache_dir_beside(&super::blobs::Blobs::new(folders))
+}
+
+/// The preview cache beside a blob folder: both are under `<data>/files/`.
+pub fn cache_dir_beside(blobs: &super::blobs::Blobs) -> PathBuf {
+    blobs.root().with_file_name("previews")
 }
 
 /// The cached preview of a version with this SHA-256.
 pub fn cache_path(folders: &platform::Folders, sha256: &str, size: PreviewSize) -> PathBuf {
+    cache_path_in(&cache_dir(folders), sha256, size)
+}
+
+/// [`cache_path`] in the cache at `dir`. A name that isn't a SHA-256 never becomes part of a
+/// path: it names a file that is never written.
+pub fn cache_path_in(dir: &Path, sha256: &str, size: PreviewSize) -> PathBuf {
+    let sha256 = if super::blobs::is_sha256(sha256) {
+        sha256
+    } else {
+        "none"
+    };
     let head = sha256.get(..2).unwrap_or("00");
-    cache_dir(folders)
-        .join(head)
+    dir.join(head)
         .join(format!("{sha256}.{}.jpg", rules::ClosedList::as_str(size)))
 }
 
@@ -214,6 +251,23 @@ pub fn cached(folders: &platform::Folders, sha256: &str, size: PreviewSize) -> O
     let file = std::fs::OpenOptions::new().write(true).open(&at).ok()?;
     let _ = file.set_modified(std::time::SystemTime::now());
     Some(at)
+}
+
+/// Keeps previews this machine made of a version in the cache, so the app and the look tool
+/// find them without asking the server.
+pub fn keep(folders: &platform::Folders, sha256: &str, made: &[(PreviewSize, Vec<u8>)]) {
+    if !super::blobs::is_sha256(sha256) {
+        return;
+    }
+    for (size, bytes) in made {
+        let at = cache_path(folders, sha256, *size);
+        if let Some(parent) = at.parent()
+            && std::fs::create_dir_all(parent).is_ok()
+        {
+            let _ = platform::replace_file(&at, bytes);
+        }
+    }
+    trim_cache(&cache_dir(folders), CACHE_MAX_BYTES);
 }
 
 /// The preview of version `version` of a file (`params`: team, project, file), from the cache
@@ -229,6 +283,9 @@ pub async fn fetch(
 ) -> Option<PathBuf> {
     if let Some(at) = cached(folders, sha256, size) {
         return Some(at);
+    }
+    if !super::blobs::is_sha256(sha256) {
+        return None;
     }
     let query = format!(
         "version={version}&preview={}",

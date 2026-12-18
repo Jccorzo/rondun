@@ -16,6 +16,7 @@
 //! - [`cloud`]: the files of a cloud sandbox, beside its checkout.
 //! - [`bucket`], [`upload`], [`previews`]: big files sent to and fetched from the team's file
 //!   storage, and pictures' previews;
+//! - [`stored`]: what a file is and where its bytes are, for the views and the tools;
 //! - [`mirror`]: two-way repo-local mirror (`.rondun/files/<project>/`) hidden via git exclude.
 
 pub mod blobs;
@@ -28,8 +29,10 @@ pub mod mirror;
 pub mod presence;
 pub mod previews;
 pub mod push;
+pub mod put;
 pub mod resolve;
 pub mod scan;
+pub mod stored;
 pub mod sync;
 pub mod tools;
 pub mod upload;

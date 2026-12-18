@@ -15,6 +15,7 @@ use rules::project_presence::{Presence, UNSENT_NOT_FREED};
 use rules::project_upload::{
     MAX_TEAM_BUCKET_BYTES, ONE_REQUEST_MAX_BYTES, TEAM_BUCKET_FULL, UploadState,
 };
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use store::Store;
@@ -676,4 +677,203 @@ async fn a_pictures_previews_are_made_and_sent_and_a_broken_one_says_so() {
     let before = fake.count("project_file_previews_commit");
     m.pass().await;
     assert_eq!(fake.count("project_file_previews_commit"), before);
+}
+
+/// The local socket and the MCP server of a machine, on the same store file.
+struct Socket {
+    routes: local_core::local_routes::LocalRoutes,
+}
+
+impl Socket {
+    fn of(m: &Machine) -> Socket {
+        let local = std::sync::Arc::new(local_core::stored::StoreLocal::new(
+            open_store(&m.folders),
+            local_core::daemon::system_now,
+        ));
+        local.keep_files_in(m.folders.clone());
+        let routes = local_core::local_routes::LocalRoutes {
+            setup: Err("no settings files in this test".into()),
+            facts: local.clone(),
+            now: local_core::daemon::system_now,
+        };
+        Socket { routes }
+    }
+
+    fn ask(&self, name: &str, params: &[&str], body: Option<Value>) -> (u16, Value) {
+        let r = api::routes::route(name).unwrap();
+        let path = api::routes::fill(r.path, params);
+        let a = self
+            .routes
+            .answer(&local_core::local::ApiCall {
+                method: r.method,
+                path: &path,
+                body: body.as_ref(),
+                surface: rules::actions::Surface::App,
+            })
+            .expect("a local route");
+        (a.status, a.body)
+    }
+}
+
+fn file_in<'a>(files: &'a Value, path: &str) -> &'a Value {
+    files
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path)
+        .unwrap_or_else(|| panic!("{path} is listed: {files}"))
+}
+
+#[tokio::test]
+async fn the_socket_gets_frees_cancels_and_puts_big_files_and_keeps_the_setting() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let socket = Socket::of(&m);
+    let p = m.project.clone();
+    let mut answered = Vec::new();
+
+    // The setting: read, refused with an old version, changed.
+    let (status, body) = socket.ask("local_files_settings", &[], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["fetch_up_to"],
+        rules::project_presence::FETCH_UP_TO_DEFAULT
+    );
+    assert_eq!(
+        body["fetch_up_to_min"],
+        rules::project_presence::FETCH_UP_TO_MIN
+    );
+    let version = body["version"].as_i64().unwrap();
+    answered.push("local_files_settings");
+    let change = |seen: i64| {
+        socket.ask(
+            "local_files_settings_change",
+            &[],
+            Some(json!({"seen_version": seen, "fetch_up_to": rules::project_presence::FETCH_UP_TO_MIN})),
+        )
+    };
+    assert_eq!(change(version + 7).0, 409);
+    let (status, body) = change(version);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["fetch_up_to"],
+        rules::project_presence::FETCH_UP_TO_MIN
+    );
+    answered.push("local_files_settings_change");
+
+    // A teammate's big file: not here, listed and counted.
+    let bytes = big(30);
+    fake.save_big_file(&bo, &project, "media/a.mp4", &bytes, 0);
+    m.pass().await;
+    let (status, body) = socket.ask("local_project_files", &[&p], None);
+    assert_eq!(status, 200, "{body}");
+    let a = file_in(&body["files"], "media/a.mp4");
+    assert_eq!(a["stored"]["place"], "bucket");
+    assert_eq!(a["stored"]["presence"], "not_here");
+    let get = a["stored"]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["action"] == "get")
+        .expect("get is offered");
+    assert_eq!(get["allowed"], true);
+    let id = a["id"].as_str().unwrap().to_owned();
+    let (_, body) = socket.ask("local_projects", &[], None);
+    let shop = body["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["project"]["id"] == p.as_str())
+        .unwrap();
+    assert_eq!(shop["counts"]["not_here"], 1);
+
+    // Get, then Cancel before the core fetched it.
+    let (status, body) = socket.ask("local_project_file_get", &[&p, &id], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["stored"]["presence"], "coming");
+    answered.push("local_project_file_get");
+    let (status, body) = socket.ask("local_project_file_cancel", &[&p, &id], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["stored"]["presence"], "not_here");
+    answered.push("local_project_file_cancel");
+    // Get again, and the next pass fetches it.
+    socket.ask("local_project_file_get", &[&p, &id], None);
+    m.pass().await;
+    assert!(m.read("media/a.mp4").as_deref() == Some(bytes.as_slice()));
+    // Free: out of the folder; the team keeps it.
+    let (status, body) = socket.ask("local_project_file_free", &[&p, &id], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["stored"]["presence"], "not_here");
+    assert_eq!(m.read("media/a.mp4"), None);
+    answered.push("local_project_file_free");
+
+    // Put: a big file from elsewhere on the machine, copied as it is, never kept in the blob
+    // folder, and sent by the next pass.
+    let elsewhere = Temp::new();
+    let from = elsewhere.0.join("cut.mp4");
+    let cut = big(31);
+    std::fs::write(&from, &cut).unwrap();
+    let (status, body) = socket.ask(
+        "local_project_file_put",
+        &[&p],
+        Some(json!({"from": from.to_string_lossy(), "path": "media/cut.mp4"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["stored"]["place"], "bucket");
+    assert_eq!(body["seen"], sha256_hex(&cut));
+    answered.push("local_project_file_put");
+    assert!(m.read("media/cut.mp4").as_deref() == Some(cut.as_slice()));
+    assert!(!Blobs::new(&m.folders).has(&sha256_hex(&cut)));
+    // A path that has a file needs what the person saw: the file not here is seen by its
+    // version's SHA-256.
+    let over = |seen: Option<String>| {
+        socket.ask(
+            "local_project_file_put",
+            &[&p],
+            Some(json!({"from": from.to_string_lossy(), "path": "media/a.mp4", "seen": seen})),
+        )
+    };
+    assert_eq!(over(None).0, 409);
+    let (status, body) = over(Some(sha256_hex(&bytes)));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["stored"]["presence"], "here");
+    // A small file is written as any write.
+    std::fs::write(elsewhere.0.join("n.md"), "note").unwrap();
+    let (status, body) = socket.ask(
+        "local_project_file_put",
+        &[&p],
+        Some(json!({"from": elsewhere.0.join("n.md").to_string_lossy(), "path": "n.md"})),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["stored"]["place"], "database");
+    let r = m.pass().await;
+    assert_eq!((&r.stopped, r.sent), (&None, 3), "{r:?}");
+    assert!(
+        on_server(&fake, &project, "media/cut.mp4")
+            .unwrap()
+            .content
+            .as_deref()
+            == Some(cut.as_slice())
+    );
+    assert!(
+        on_server(&fake, &project, "media/a.mp4")
+            .unwrap()
+            .content
+            .as_deref()
+            == Some(cut.as_slice())
+    );
+
+    let (status, body) = socket.ask("local_transfers", &[], None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["transfers"], json!([]));
+    answered.push("local_transfers");
+
+    let mut all = api::routes::LOCAL_BIG_FILE_ROUTES.to_vec();
+    all.sort_unstable();
+    answered.sort_unstable();
+    assert_eq!(answered, all);
 }

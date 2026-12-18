@@ -298,6 +298,11 @@ impl MachineFacts for StoreLocal {
 
     fn project_route(&self, call: &ApiCall<'_>) -> Option<ApiAnswer> {
         let folders = self.files_folders()?.clone();
+        if api::routes::find(call.method, call.path)
+            .is_some_and(|m| m.route.name == "local_project_file_put")
+        {
+            return Some(self.put_file(&folders, call));
+        }
         Some(self.with(|s, now| project_answer(s, &folders, call, now)))
     }
 
@@ -1101,6 +1106,16 @@ fn project_answer(
                 surface,
             ))
         }),
+        "local_project_file_get" => view(views::get_file(s, folders, &project, &param("file"))),
+        "local_project_file_free" => view(views::free_file(s, folders, &project, &param("file"))),
+        "local_project_file_cancel" => {
+            view(views::cancel_get(s, folders, &project, &param("file")))
+        }
+        "local_transfers" => view(views::transfers(s)),
+        "local_files_settings" => view(views::files_settings(s)),
+        "local_files_settings_change" => {
+            input(call).and_then(|b| view(views::change_files_settings(s, &b)))
+        }
         "local_shortcut_remove" => view(views::remove_shortcut(
             s,
             &param("repository"),
@@ -1122,6 +1137,74 @@ fn project_answer(
             let body = ErrorBody::from_refusal(&r, current);
             json(body.http_status(), &body)
         }
+    }
+}
+
+impl StoreLocal {
+    /// `local_project_file_put`: a file up to 1 MiB is written at once; a bigger one is copied
+    /// into the project without holding the store, then put in place and recorded under it.
+    fn put_file(&self, folders: &platform::Folders, call: &ApiCall<'_>) -> ApiAnswer {
+        use crate::files::{FilesError, put, views};
+        let Some(matched) = api::routes::find(call.method, call.path) else {
+            return refuse(Code::NotFound, "No such route.", None);
+        };
+        let project = matched.param("project").unwrap_or_default().to_owned();
+        let body: api::project_media::LocalFilePut =
+            match serde_json::from_value(call.body.cloned().unwrap_or_default()) {
+                Ok(b) => b,
+                Err(e) => {
+                    return refuse(
+                        Code::BadInput,
+                        &format!("The request's body doesn't fit: {e}"),
+                        None,
+                    );
+                }
+            };
+        let made_by = if call.surface.is_person() {
+            rules::project_file::VersionSource::Folder
+        } else {
+            rules::project_file::VersionSource::Tool
+        };
+        let planned = self.with(|s, now| put::plan(s, folders, &project, &body, made_by, now));
+        let row = match planned {
+            Ok(put::Put::Done(row)) => Ok(*row),
+            Ok(put::Put::Copy(planned)) => put::copy(&planned).and_then(|copied| {
+                self.with(|s, now| {
+                    put::finish(
+                        s,
+                        folders,
+                        &planned,
+                        &copied,
+                        body.seen.as_deref(),
+                        made_by,
+                        now,
+                    )
+                })
+            }),
+            Err(e) => Err(e),
+        };
+        self.with(|s, now| match row {
+            Ok(row) => {
+                let blobs = crate::files::blobs::Blobs::new(folders);
+                let mut v =
+                    serde_json::to_value(views::file_view(s, &blobs, &row)).unwrap_or_default();
+                if let Some(o) = v.as_object_mut() {
+                    o.insert(
+                        "server_time".into(),
+                        serde_json::to_value(api::Time::from(now)).unwrap_or_default(),
+                    );
+                }
+                ApiAnswer {
+                    status: 200,
+                    body: v,
+                }
+            }
+            Err(e) => {
+                let r = FilesError::refusal(&e);
+                let body = ErrorBody::from_refusal(&r, None);
+                json(body.http_status(), &body)
+            }
+        })
     }
 }
 
@@ -1364,7 +1447,9 @@ impl LocalRoutes {
             | "local_project_delete" => self.facts.project_route(call).unwrap_or_else(|| {
                 refuse(Code::Unavailable, "This core keeps no project files.", None)
             }),
-            _ if api::routes::LOCAL_PROJECT_ROUTES.contains(&name) => {
+            _ if api::routes::LOCAL_PROJECT_ROUTES.contains(&name)
+                || api::routes::LOCAL_BIG_FILE_ROUTES.contains(&name) =>
+            {
                 self.facts.project_route(call).unwrap_or_else(|| {
                     refuse(Code::Unavailable, "This core keeps no project files.", None)
                 })

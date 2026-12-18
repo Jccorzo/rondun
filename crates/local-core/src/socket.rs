@@ -251,6 +251,36 @@ async fn respond<A: LocalApi>(c: &Connection<A>, req: &SocketRequest) -> SocketA
                 })
             })
         }
+        // A big file is copied into its project as a stream: off the socket's threads.
+        Some(routes)
+            if matched
+                .as_ref()
+                .is_some_and(|m| m.route.name == "local_project_file_put") =>
+        {
+            let facts = routes.facts.clone();
+            let body = req.body.clone();
+            let path = req.path.clone();
+            let method = req.method;
+            tokio::task::spawn_blocking(move || {
+                facts.project_route(&ApiCall {
+                    method,
+                    path: &path,
+                    body: body.as_ref(),
+                    surface: Surface::App,
+                })
+            })
+            .await
+            .unwrap_or_else(|_| {
+                Some(crate::local::ApiAnswer {
+                    status: 500,
+                    body: serde_json::to_value(ErrorBody::from_refusal(
+                        &Refusal::new(Code::Internal),
+                        None,
+                    ))
+                    .unwrap(),
+                })
+            })
+        }
         Some(routes) => routes.answer(&call),
         None => None,
     }

@@ -20,6 +20,7 @@ use api::{ErrorBody, ErrorDetail, Time};
 use rules::actions::{Actor, Surface};
 use rules::project::{FolderChoice, FolderMove, FolderState, local_project_actions};
 use rules::project_file::{self as pf, FileSync, VersionKind, VersionSource};
+use rules::project_presence::Presence;
 use rules::{ClosedList, Code, Millis, Refusal};
 use store::{FileRow, ProjectRow, Store};
 
@@ -59,6 +60,11 @@ pub fn file_view(store: &mut Store, blobs: &Blobs, f: &FileRow) -> LocalFileView
         .and_then(|id| store.file(id).ok())
         .map(|o| o.path);
     let copy = super::resolve::copy_view(store, f);
+    let transfer = store
+        .transfers()
+        .ok()
+        .and_then(|ts| ts.into_iter().find(|t| t.file_id == f.id));
+    let stored = super::stored::local_view(blobs, f, transfer.as_ref()).map(Box::new);
     LocalFileView {
         id: api::ProjectFileId::new(&f.id),
         path: f.path.clone(),
@@ -73,7 +79,7 @@ pub fn file_view(store: &mut Store, blobs: &Blobs, f: &FileRow) -> LocalFileView
         plan_of: f.plan_of_session.as_deref().map(api::SessionId::new),
         secret,
         copy,
-        stored: None,
+        stored,
     }
 }
 
@@ -104,7 +110,10 @@ pub fn project_view(
             .iter()
             .filter(|f| f.head_version > f.base_version)
             .count() as i64,
-        not_here: 0,
+        not_here: files
+            .iter()
+            .filter(|f| matches!(f.presence, Some(Presence::NotHere | Presence::Coming)))
+            .count() as i64,
     };
     let missing = (p.folder_state != FolderState::Ok).then(|| {
         let gone: Vec<String> = on_disk
@@ -237,7 +246,8 @@ pub fn projects(
     Ok(LocalProjects { projects: out })
 }
 
-/// `local_project_files`: every file on disk or waiting to be sent, by path.
+/// `local_project_files`: every file on disk, waiting to be sent, or in the file storage and not
+/// on this machine, by path.
 pub fn files(
     store: &mut Store,
     folders: &platform::Folders,
@@ -249,7 +259,9 @@ pub fn files(
     let mut files = Vec::new();
     let mut more = false;
     for f in rows.iter().filter(|f| {
-        f.on_disk || (p.home != rules::repository::Home::Machine && f.sync != FileSync::Synced)
+        f.on_disk
+            || f.presence.is_some()
+            || (p.home != rules::repository::Home::Machine && f.sync != FileSync::Synced)
     }) {
         if files.len() >= pf::LIST_LIMIT {
             more = true;
@@ -316,7 +328,22 @@ pub fn content(
     let f = file_of(store, project, file)?;
     let blobs = Blobs::new(folders);
     let full = folder_of(folders, &p).join(&f.path);
-    let bytes = std::fs::read(platform::long_path(&full)).ok().or_else(|| {
+    // A big file is read only as far as the preview goes, never whole.
+    let from_disk = || -> Option<(Vec<u8>, i64)> {
+        use std::io::Read;
+        let file = std::fs::File::open(platform::long_path(&full)).ok()?;
+        let size = file.metadata().ok()?.len() as i64;
+        let mut bytes = Vec::new();
+        file.take(PREVIEW_MAX as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some((bytes, size))
+    };
+    let (bytes, full_size) = match from_disk() {
+        Some((b, size)) => (Some(b), Some(size)),
+        None => (None, None),
+    };
+    let bytes = bytes.or_else(|| {
         f.disk_sha256
             .as_deref()
             .or(f.base_sha256.as_deref())
@@ -338,7 +365,7 @@ pub fn content(
             binary: false,
         });
     };
-    let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+    let size = full_size.unwrap_or_else(|| i64::try_from(bytes.len()).unwrap_or(i64::MAX));
     let truncated = bytes.len() > PREVIEW_MAX;
     let slice = &bytes[..bytes.len().min(PREVIEW_MAX)];
     if slice.contains(&0) {
@@ -1487,4 +1514,83 @@ pub fn card_asides(
             at: a.at.into(),
         })
         .collect())
+}
+
+/// `local_project_file_get`: a file in the file storage and not on this machine is fetched
+/// (`not_here → coming`). The socket pokes the core: its next pass fetches it.
+pub fn get_file(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    file: &str,
+) -> Result<LocalFileView, FilesError> {
+    let f = file_of(store, project, file)?;
+    let row = store.get_asked(&f.id)?;
+    Ok(file_view(store, &Blobs::new(folders), &row))
+}
+
+/// `local_project_file_free`: the file leaves this machine; the team keeps it. Refused for a
+/// file with changes not sent.
+pub fn free_file(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    file: &str,
+) -> Result<LocalFileView, FilesError> {
+    let f = file_of(store, project, file)?;
+    let p = store.project(project)?;
+    let row = super::presence::free(store, folders, &p, &f.id)?;
+    Ok(file_view(store, &Blobs::new(folders), &row))
+}
+
+/// `local_project_file_cancel`: a fetch stops, and what was fetched of it goes.
+pub fn cancel_get(
+    store: &mut Store,
+    folders: &platform::Folders,
+    project: &str,
+    file: &str,
+) -> Result<LocalFileView, FilesError> {
+    let f = file_of(store, project, file)?;
+    let p = store.project(project)?;
+    let row = super::presence::cancel(store, folders, &p, &f.id)?;
+    Ok(file_view(store, &Blobs::new(folders), &row))
+}
+
+/// `local_transfers`: every transfer of big files on this machine now, oldest first.
+pub fn transfers(store: &mut Store) -> Result<api::project_media::LocalTransfers, FilesError> {
+    Ok(api::project_media::LocalTransfers {
+        transfers: store
+            .transfers()?
+            .iter()
+            .map(super::stored::transfer_view)
+            .collect(),
+    })
+}
+
+fn settings_view(s: store::FilesSettingsRow) -> api::project_media::LocalFilesSettings {
+    api::project_media::LocalFilesSettings {
+        version: s.version,
+        fetch_up_to: s.fetch_up_to,
+        fetch_up_to_min: rules::project_presence::FETCH_UP_TO_MIN,
+        fetch_up_to_max: rules::project_presence::FETCH_UP_TO_MAX,
+    }
+}
+
+/// `local_files_settings`: this machine's settings of project files.
+pub fn files_settings(
+    store: &mut Store,
+) -> Result<api::project_media::LocalFilesSettings, FilesError> {
+    Ok(settings_view(store.files_settings()?))
+}
+
+/// `local_files_settings_change`: "fetch by itself up to". Another `seen_version` than the one
+/// now is `stale`.
+pub fn change_files_settings(
+    store: &mut Store,
+    body: &api::project_media::LocalFilesSettingsChange,
+) -> Result<api::project_media::LocalFilesSettings, FilesError> {
+    Ok(settings_view(store.change_files_settings(
+        body.seen_version,
+        body.fetch_up_to,
+    )?))
 }

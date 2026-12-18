@@ -104,13 +104,51 @@ pub(crate) fn write_bytes(
         let disk = folder.join(&path);
         let long = platform::long_path(&disk);
         let blobs = Blobs::new(folders);
-        let on_disk = match std::fs::symlink_metadata(&long) {
-            Ok(m) if m.is_file() => Some((std::fs::read(&long)?, m)),
+        let meta = match std::fs::symlink_metadata(&long) {
+            Ok(m) if m.is_file() => Some(m),
             Ok(_) => return Err(bad(format!("{path} isn't a plain file."))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        let now_sha = on_disk.as_ref().map(|(b, _)| sha256_hex(b));
+        // A big file in the folder is never read whole: it is hashed as a stream, and replaced
+        // only when the team has its bytes (I1). A file not on this machine is seen by its
+        // version's SHA-256.
+        let (now_sha, on_disk) = match meta {
+            None => {
+                let away = row
+                    .as_ref()
+                    .filter(|r| !r.on_disk && r.presence.is_some() && !r.head_deleted);
+                (away.and_then(|r| r.head_sha256.clone()), None)
+            }
+            Some(m) if m.len() as usize <= pf::MAX_FILE_BYTES => {
+                let bytes = std::fs::read(&long)?;
+                (Some(sha256_hex(&bytes)), Some((bytes, m)))
+            }
+            Some(m) => {
+                let (size, mtime) = (m.len() as i64, super::scan::mtime_ns(&m));
+                let as_recorded = row.as_ref().is_some_and(|r| {
+                    r.on_disk
+                        && r.disk_sha256.is_some()
+                        && r.disk_size == Some(size)
+                        && r.disk_mtime_ns == Some(mtime)
+                });
+                let now_sha = if as_recorded {
+                    row.as_ref().and_then(|r| r.disk_sha256.clone())
+                } else {
+                    super::bucket::hash_file(&disk, size as u64, mtime)?
+                };
+                if now_sha.is_some()
+                    && now_sha.as_deref() == seen
+                    && (!as_recorded || row.as_ref().is_some_and(FileRow::unsent))
+                {
+                    return Err(FilesError::Refused(Refusal::with_message(
+                        Code::WrongState,
+                        super::put::BIG_UNSENT,
+                    )));
+                }
+                (now_sha, None)
+            }
+        };
         if now_sha.as_deref() != seen {
             return Err(FilesError::Refused(Refusal::with_message(
                 Code::Stale,

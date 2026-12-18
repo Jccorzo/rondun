@@ -14,7 +14,7 @@ use api::{Current, ErrorBody};
 use base64::Engine as _;
 use rules::project::{FolderMove, FolderState, Follow, ProjectHomeMove};
 use rules::project_file::{self as pf, FileSync, HeldBack, Place, SyncMove, VersionSource};
-use rules::project_media::{self as pm, PreviewState};
+use rules::project_media::{self as pm, PreviewSize, PreviewState};
 use rules::project_presence::Presence;
 use rules::repository::Home;
 use rules::{Code, Millis, Refusal};
@@ -128,6 +128,9 @@ static FULL_SCANS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 static STOPPED_TRIES: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 /// How many pictures' previews one pass makes: each is a decode of up to 50 million pixels.
 const PREVIEWS_PER_PASS: usize = 4;
+
+/// How many previews of pictures not on this machine one pass fetches into the cache.
+const PREVIEW_FETCHES_PER_PASS: usize = 8;
 
 /// When a project's big files refused for the bucket's room last went again.
 static BUCKET_TRIES: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
@@ -1459,9 +1462,16 @@ impl Pass<'_> {
             self.at = Some(f.path.clone());
             let at = disk_path(folder, &f.path);
             let size = f.disk_size.unwrap_or_default();
-            let answer =
-                super::previews::send(server, [&team, &p.id, &f.id], f.head_version, &at, size)
-                    .await;
+            let sha = f.head_sha256.clone().unwrap_or_default();
+            let answer = super::previews::send(
+                server,
+                self.folders,
+                [&team, &p.id, &f.id],
+                (f.head_version, &sha),
+                &at,
+                size,
+            )
+            .await;
             match answer {
                 super::previews::PreviewsSent::Made(v)
                 | super::previews::PreviewsSent::Failed(v) => {
@@ -1471,12 +1481,56 @@ impl Pass<'_> {
                         .and_then(|s| s.preview.as_ref())
                         .and_then(|s| s.known())
                         .unwrap_or(PreviewState::Failed);
-                    self.store.set_head_preview(&f.id, v.version, state)?;
+                    let facts = v.stored.as_ref().and_then(|s| s.facts.as_ref());
+                    self.store
+                        .set_head_preview(&f.id, v.version, state, facts)?;
                 }
                 super::previews::PreviewsSent::Later => self.report.left += 1,
             }
         }
+        self.fetch_previews(p, server, &team).await;
         Ok(())
+    }
+
+    /// Fetches the large preview of each picture not on this machine whose previews are ready,
+    /// a few per pass, into the cache, while the cache is under three quarters full: the app
+    /// and the look tool show it from there.
+    async fn fetch_previews(&mut self, p: &ProjectRow, server: &Server, team: &str) {
+        let dir = super::previews::cache_dir(self.folders);
+        if super::previews::cache_bytes(&dir) >= super::previews::CACHE_MAX_BYTES / 4 * 3 {
+            return;
+        }
+        let Ok(files) = self.store.files(&p.id) else {
+            return;
+        };
+        let todo: Vec<FileRow> = files
+            .into_iter()
+            .filter(|f| {
+                !f.on_disk
+                    && matches!(f.presence, Some(Presence::NotHere | Presence::Coming))
+                    && super::stored::preview_ready(f)
+                    && f.head_sha256.as_deref().is_some_and(|sha| {
+                        !super::previews::cache_path(self.folders, sha, PreviewSize::Large)
+                            .is_file()
+                    })
+            })
+            .take(PREVIEW_FETCHES_PER_PASS)
+            .collect();
+        for f in todo {
+            if self.late() {
+                break;
+            }
+            let sha = f.head_sha256.clone().unwrap_or_default();
+            let _ = super::previews::fetch(
+                self.folders,
+                server,
+                [team, &p.id, &f.id],
+                f.head_version,
+                &sha,
+                PreviewSize::Large,
+            )
+            .await;
+        }
     }
 
     /// In a read-only pass, a change the agent made since the last send is held back as
