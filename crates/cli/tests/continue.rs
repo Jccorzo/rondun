@@ -573,7 +573,9 @@ printf '%s\n%s\n' "$RONDUN_TAKEOVER" "$*" > out.txt
     let path = format!("{}:/usr/bin:/bin", w.root.display());
     let out = w.rondun(
         &w.work,
-        &["continue", "--here", "--with", "codex"],
+        &[
+            "continue", "--here", "--with", "codex", "--model", "gpt-5.5", "--effort", "high",
+        ],
         &[("PATH", &path)],
     );
     assert!(out.status.success(), "{}", text(&out));
@@ -592,6 +594,11 @@ printf '%s\n%s\n' "$RONDUN_TAKEOVER" "$*" > out.txt
     let args = lines.next().unwrap_or("");
     assert!(!takeover.is_empty(), "RONDUN_TAKEOVER missing: {result}");
     assert!(args.contains("--sandbox workspace-write"), "{result}");
+    // The model and the effort asked for reach the tool, before the prompt.
+    assert!(
+        args.contains("--model gpt-5.5 --config model_reasoning_effort=\"high\" "),
+        "{result}"
+    );
     let _ = std::fs::remove_dir_all(&w.sync_home);
     let _ = std::fs::remove_dir_all(&w.root);
 }
@@ -790,6 +797,33 @@ fn a_missing_tool_refuses_continue_and_keeps_handover_files() {
     );
     assert!(save.status.success(), "{}", text(&save));
 
+    // A model or an effort the tool can't be started with is refused before anything is
+    // written, and both need the tool named.
+    for (args, says) in [
+        (
+            vec!["continue", &item, "--with", "antigravity", "--model", "x"],
+            "Antigravity can't be started with a model",
+        ),
+        (
+            vec!["continue", &item, "--with", "codex", "--effort", "max"],
+            "Codex can't be started with Max effort",
+        ),
+        (
+            vec!["continue", &item, "--with", "codex", "--effort", "most"],
+            "unknown effort `most`",
+        ),
+        (
+            vec!["continue", &item, "--with", "claude-code", "--model", "a b"],
+            "A model's name is one word",
+        ),
+        (vec!["continue", &item, "--model", "opus"], "--with"),
+    ] {
+        let out = w.rondun(&w.work, &args, &[]);
+        assert!(!out.status.success(), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains(says), "{args:?}: {}", text(&out));
+        assert!(!w.work.join(".rondun/handoff").exists(), "{args:?}");
+    }
+
     // A PATH without `codex` refuses cleanly while leaving handover files on disk.
     let out = w.rondun(
         &w.work,
@@ -852,7 +886,8 @@ fn a_symlinked_tool_chain_and_tool_inside_own_home_pass_the_probe() {
 
 #[tokio::test]
 async fn local_continue_start_restores_hands_over_and_reuses_running_launch() {
-    if platform::Os::current() != platform::Os::MacOs {
+    // The start script is `sh`: everywhere but Windows.
+    if platform::Os::current() == platform::Os::Windows {
         return;
     }
     let mut w = World::new("c3-start");
@@ -944,6 +979,50 @@ async fn local_continue_start_restores_hands_over_and_reuses_running_launch() {
         .expect("second click reuses running launch");
     assert_eq!(first.launch, second.launch);
     assert_eq!(first.folder, second.folder);
+    assert!(!script_text.contains("--model") && !script_text.contains("--effort"));
+
+    // A click with a model and an effort is not the same start: it gets its own launch and
+    // a script that carries them before the prompt.
+    let chosen = api::local::ContinueStart::Session {
+        session: api::SessionId::new(&old_id),
+        with: api::Word(Agent::ClaudeCode),
+        model: Some("opus".into()),
+        effort: Some(api::Word(rules::launch::Effort::High)),
+    };
+    let third = local_core::continue_work::start_local(local.clone(), &folders, &chosen, now())
+        .expect("a start with a model and an effort");
+    assert_ne!(third.launch, first.launch);
+    let chosen_text = std::fs::read_to_string(&third.script).unwrap();
+    assert!(
+        chosen_text.contains("exec claude --model opus --effort high "),
+        "{chosen_text}"
+    );
+    let again = local_core::continue_work::start_local(local.clone(), &folders, &chosen, now())
+        .expect("the same choice again reuses its launch");
+    assert_eq!(third.launch, again.launch);
+    // A choice the provider has no setting for is refused, and the script stays as it was.
+    for (with, model, effort) in [
+        (Agent::Antigravity, Some("opus"), None),
+        (Agent::Cursor, None, Some(rules::launch::Effort::Low)),
+        (Agent::Codex, None, Some(rules::launch::Effort::Max)),
+        (
+            Agent::ClaudeCode,
+            Some("--dangerously-skip-permissions"),
+            None,
+        ),
+    ] {
+        let bad = api::local::ContinueStart::Session {
+            session: api::SessionId::new(&old_id),
+            with: api::Word(with),
+            model: model.map(str::to_owned),
+            effort: effort.map(api::Word),
+        };
+        let (refusal, _) =
+            local_core::continue_work::start_local(local.clone(), &folders, &bad, now())
+                .expect_err("refused");
+        assert_eq!(refusal.code, rules::Code::BadInput, "{}", refusal.message);
+    }
+    assert_eq!(std::fs::read_to_string(&third.script).unwrap(), chosen_text);
     #[allow(unsafe_code)]
     unsafe {
         if let Some(h) = prev_home {

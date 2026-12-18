@@ -879,7 +879,7 @@ mod tests {
             Agent::Cursor,
             Agent::Antigravity,
         ] {
-            let l = crate::launch::manual(a, Path::new("/w"), "go on", "t-1");
+            let l = crate::launch::manual(a, Path::new("/w"), "go on", "t-1", &[]);
             assert!(l.env.contains(&(TAKEOVER_VAR.into(), "t-1".into())));
             assert!(l.line().contains("'go on'"), "{}", l.line());
         }
