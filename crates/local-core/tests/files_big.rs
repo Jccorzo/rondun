@@ -711,7 +711,11 @@ async fn a_version_whose_bytes_fail_their_sha256_waits_for_a_get_or_a_newer_one(
     let links = fake.count("project_file_link");
     // Here, it keeps the version it has, says why, and doesn't fetch the bad one again.
     m.pass().await;
-    assert_eq!(fake.count("project_file_link"), links, "not fetched again by itself");
+    assert_eq!(
+        fake.count("project_file_link"),
+        links,
+        "not fetched again by itself"
+    );
     let row = m.row("a.mp4");
     assert_eq!(
         (row.presence, row.fetch_failed, row.fetch_failed_version),
@@ -727,7 +731,11 @@ async fn a_version_whose_bytes_fail_their_sha256_waits_for_a_get_or_a_newer_one(
     // A Get tries again.
     m.store.get_asked(&row.id).unwrap();
     m.pass().await;
-    assert_eq!(fake.count("project_file_link"), links + 1, "a Get tries again");
+    assert_eq!(
+        fake.count("project_file_link"),
+        links + 1,
+        "a Get tries again"
+    );
     m.pass().await;
     assert_eq!(fake.count("project_file_link"), links + 1);
     // A newer version comes by itself.
@@ -755,7 +763,10 @@ async fn a_version_whose_bytes_fail_their_sha256_waits_for_a_get_or_a_newer_one(
     m.pass().await;
     assert!(m.read("b.mp4").as_deref() == Some(good.as_slice()));
     let row = m.row("b.mp4");
-    assert_eq!((row.presence, row.fetch_failed), (Some(Presence::Here), None));
+    assert_eq!(
+        (row.presence, row.fetch_failed),
+        (Some(Presence::Here), None)
+    );
 }
 
 #[tokio::test]
@@ -1290,6 +1301,51 @@ fn copy_of(fake: &FakeServer, project: &ProjectId, path: &str) -> testkit::serve
         .into_iter()
         .find(|f| f.conflict_of.as_ref() == Some(&of))
         .expect("a conflict copy")
+}
+
+#[tokio::test]
+async fn an_edit_moved_aside_for_a_big_version_is_sent_once_and_the_team_keeps_two_files() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("plan.md", b"first");
+    m.pass().await;
+    let theirs = big(52);
+    fake.save_big_file(&bo, &project, "plan.md", &theirs, 1);
+    let uploads = fake.uploads().len();
+    // An edit here that the scan hasn't taken yet: it is moved aside before the big version.
+    std::fs::write(m.folder().join("plan.md"), b"mine").unwrap();
+    // Passes come one after another, before the files written by the first have settled;
+    // then once they have.
+    for n in 0..5 {
+        let r = m.pass().await;
+        assert_eq!(r.failed, None, "{r:?}");
+        if n == 2 {
+            for f in std::fs::read_dir(m.folder()).unwrap().flatten() {
+                if f.path().is_file() {
+                    settle(&f.path());
+                }
+            }
+        }
+    }
+    assert!(m.read("plan.md").as_deref() == Some(theirs.as_slice()));
+    let mut live: Vec<(String, i64)> = fake
+        .project_files(&project)
+        .into_iter()
+        .map(|f| (f.path, f.version))
+        .collect();
+    live.sort();
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert_eq!(
+        fake.uploads().len(),
+        uploads,
+        "nothing big was sent from here"
+    );
+    let copy = live.iter().find(|(p, _)| p != "plan.md").unwrap();
+    assert_eq!(m.read(&copy.0).as_deref(), Some(&b"mine"[..]));
 }
 
 #[tokio::test]

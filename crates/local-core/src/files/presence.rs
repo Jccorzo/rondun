@@ -289,7 +289,9 @@ pub async fn fetch_version(
             // Changes not sent, or held back, exist only in the folder: they move aside by a
             // rename that never replaces another file, never lost.
             let held = f.sync == rules::project_file::FileSync::HeldBack;
-            if before_replacing(f.unsent() || held || !as_scanned) == Replace::MoveAsideFirst {
+            let moved =
+                before_replacing(f.unsent() || held || !as_scanned) == Replace::MoveAsideFirst;
+            if moved {
                 let taken = |path: &str| folder.join(path).symlink_metadata().is_ok();
                 let aside = pf::conflict_path(&f.path, "this machine", now(), taken);
                 if let Err(e) = platform::move_file(&at, &disk_path(&folder, &aside)) {
@@ -307,7 +309,9 @@ pub async fn fetch_version(
             }
             platform::set_executable(&at, executable)?;
             let stat = stat_of(&at, Some(sha.clone()), executable)?;
-            if as_scanned && !f.unsent() {
+            // The path holds the team's version now. A file moved aside is a new file of this
+            // machine's, which the scan finds at its own path: this one is not sent again.
+            if moved || (as_scanned && !f.unsent()) {
                 store.pulled(&f.id, version, Some(&sha), Some(&stat), None, now())?;
             }
         }
