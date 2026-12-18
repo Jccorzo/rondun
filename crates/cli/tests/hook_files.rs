@@ -330,7 +330,8 @@ async fn a_sandbox_gets_and_puts_a_big_file_when_asked() {
     let t = team().await;
     t.fake.use_bucket(true);
     let clip: Vec<u8> = (0..1_048_577u32).map(|i| (i % 251) as u8).collect();
-    t.fake.save_big_file(&t.ana, &t.shop, "media/clip.mp4", &clip, 0);
+    t.fake
+        .save_big_file(&t.ana, &t.shop, "media/clip.mp4", &clip, 0);
     let w = World::new().in_sandbox(&t.fake, Some(&t.key));
     assert_eq!(w.run(&["files", "pull"], b"", &[]).code, 0);
     assert!(!w.files().join("shop/media/clip.mp4").exists());

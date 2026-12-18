@@ -123,8 +123,7 @@ pub fn sandbox_get_command(path: &str, project: Option<&str>) -> String {
 /// A word as a POSIX shell reads it back: as it is when plain, else in single quotes.
 fn shell_word(w: &str) -> String {
     let plain = !w.is_empty()
-        && w
-            .chars()
+        && w.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '+' | ','));
     if plain {
         w.to_owned()
