@@ -58,6 +58,9 @@ pub struct PassOptions {
     pub transfer_time: std::time::Duration,
 }
 
+/// A part file of a fetch or a put that no transfer owns is removed once untouched this long.
+const STRAY_PART_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// How long one big file's bytes go in a core's pass, at most.
 pub const TRANSFER_TIME: std::time::Duration = std::time::Duration::from_secs(8);
 
@@ -430,8 +433,18 @@ impl Pass<'_> {
     // ---- 1. Repair ----
 
     /// Temporary files of `platform::replace_file` (`.<name>.<pid>-<n>.tmp`) older than a minute:
-    /// a write that died half way. The file they were meant to replace is whole.
+    /// a write that died half way. The file they were meant to replace is whole. And part files
+    /// of fetches and puts that nothing goes on with ([`STRAY_PART_AGE`]).
     fn remove_stray_temps(&mut self, folder: &Path) {
+        // Part files of fetches that go on in a later pass: kept.
+        let owned: std::collections::HashSet<PathBuf> = self
+            .store
+            .transfers()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.project_id == self.project)
+            .map(|t| super::presence::part_path(&disk_path(folder, &t.path)))
+            .collect();
         fn is_temp(name: &str) -> bool {
             let Some(rest) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp")) else {
                 return false;
@@ -447,7 +460,7 @@ impl Pass<'_> {
                 && pid.bytes().all(|b| b.is_ascii_digit())
                 && n.bytes().all(|b| b.is_ascii_digit())
         }
-        fn walk(dir: &Path, depth: usize) {
+        fn walk(dir: &Path, depth: usize, owned: &std::collections::HashSet<PathBuf>) {
             let Ok(entries) = std::fs::read_dir(dir) else {
                 return;
             };
@@ -458,20 +471,26 @@ impl Pass<'_> {
                 let name = e.file_name();
                 let name = name.to_string_lossy();
                 if meta.is_dir() && depth < 64 && !pf::ignored(&format!("{name}/")) {
-                    walk(&e.path(), depth + 1);
-                } else if meta.is_file()
-                    && is_temp(&name)
-                    && meta
-                        .modified()
-                        .ok()
-                        .and_then(|m| m.elapsed().ok())
-                        .is_some_and(|age| age.as_secs() >= 60)
-                {
+                    walk(&e.path(), depth + 1, owned);
+                    continue;
+                }
+                let age = meta
+                    .modified()
+                    .ok()
+                    .and_then(|m| m.elapsed().ok())
+                    .unwrap_or_default();
+                // A part file of a fetch or a put that no transfer owns, untouched for an
+                // hour: what a fetch whose file went away or moved to the database, or a put
+                // cut by a stop, left. Up to 5 GiB each.
+                let stray_part = super::presence::is_part(&name)
+                    && !owned.contains(&e.path())
+                    && age >= STRAY_PART_AGE;
+                if meta.is_file() && ((is_temp(&name) && age.as_secs() >= 60) || stray_part) {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
         }
-        walk(folder, 0);
+        walk(folder, 0, &owned);
     }
 
     /// A project on its way to a team (`joining`): the server is asked to keep it, through each

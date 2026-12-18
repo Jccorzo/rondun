@@ -717,6 +717,64 @@ async fn a_long_fetch_goes_on_over_passes_and_never_holds_up_another_project() {
     assert!(starts.windows(2).all(|w| w[0] < w[1]), "{starts:?}");
 }
 
+fn age(at: &Path, secs: u64) {
+    let f = std::fs::File::options().write(true).open(at).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(secs))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn part_files_no_transfer_owns_are_removed_once_old() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    // A fetch whose time in the pass ran out: its part file goes on in the next, however old.
+    let clip = big(70);
+    fake.save_big_file(&bo, &project, "media/clip.mp4", &clip, 0);
+    fake.pace_bucket_gets(128 * 1024, Duration::from_millis(50));
+    m.pass_with(&PassOptions {
+        transfer_time: Duration::from_millis(120),
+        ..options()
+    })
+    .await;
+    let owned = m.folder().join("media/.clip.mp4.rondun.part");
+    assert!(std::fs::metadata(&owned).unwrap().len() > 0);
+    age(&owned, 2 * 3600);
+    // Left by a fetch of a file that went away, and by a put cut by a stop.
+    let dir = m.folder().join("media");
+    let left = [
+        dir.join(".gone.mp4.rondun.part"),
+        dir.join(".raw.mov.4b0e7c1e-5d7c-4a35-9a43-0c1f1d7e2a10.rondun.part"),
+    ];
+    for at in &left {
+        std::fs::write(at, b"half").unwrap();
+        age(at, 2 * 3600);
+    }
+    let fresh = dir.join(".new.mov.rondun.part");
+    std::fs::write(&fresh, b"going").unwrap();
+    let r = m.pass().await;
+    assert_eq!(r.failed, None, "{r:?}");
+    for at in &left {
+        assert!(!at.exists(), "{}", at.display());
+    }
+    assert!(fresh.exists(), "a part written a moment ago stays");
+    assert!(m.read("media/clip.mp4").unwrap() == clip);
+    let gets: Vec<Option<String>> = fake
+        .bucket_requests()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path.starts_with("object/"))
+        .map(|r| r.range.clone())
+        .collect();
+    assert_eq!(gets.len(), 2, "{gets:?}");
+    assert!(
+        gets[1].as_deref().is_some_and(|r| r != "bytes=0-"),
+        "{gets:?}"
+    );
+}
+
 #[tokio::test]
 async fn get_cancel_and_free() {
     let fake = FakeServer::start().await;
