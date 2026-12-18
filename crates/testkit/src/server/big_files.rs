@@ -139,6 +139,8 @@ pub(super) struct Big {
     cut: Option<Cut>,
     /// Every `GET` of an object sends this many bytes, then waits this long, and so on.
     pace: Option<(usize, std::time::Duration)>,
+    /// Runs when the next `PUT` to the bucket has arrived, before it is answered.
+    on_put: Option<Box<dyn FnOnce() + Send>>,
     log: Vec<BucketRequest>,
 }
 
@@ -999,6 +1001,9 @@ pub(super) async fn serve_bucket(
             Ok(answer(403, b"Request has expired.".to_vec(), &[]))
         }
         ("PUT", Some((what, rest))) => {
+            if let Some(f) = w.files.big.on_put.take() {
+                f();
+            }
             if matches!(cut, Some(Cut::Put)) {
                 w.files.big.cut = None;
                 log.status = 0;
@@ -1130,6 +1135,12 @@ impl FakeServer {
     /// on: a slow link.
     pub fn pace_bucket_gets(&self, chunk: usize, every: std::time::Duration) {
         self.with(|w| w.files.big.pace = Some((chunk, every)));
+    }
+
+    /// Runs `f` when the next `PUT` to the bucket has arrived, before it is answered: what a
+    /// sender sees as a change while its bytes were going.
+    pub fn on_next_bucket_put(&self, f: impl FnOnce() + Send + 'static) {
+        self.with(|w| w.files.big.on_put = Some(Box::new(f)));
     }
 
     /// The next `PUT` to the bucket is answered 403, as when its link ran out.
