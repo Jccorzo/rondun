@@ -280,8 +280,8 @@ fn people_templates() -> Vec<Template> {
         "runs_out_in_minutes" people::RUNS_OUT_IN_MINUTES, "people::invitation_runs_out_line, 2 to 59 minutes left; {n} is whole minutes, rounded down";
         "runs_out_in_an_hour" people::RUNS_OUT_IN_AN_HOUR, "people::invitation_runs_out_line, 1 hour to under 2 hours left";
         "runs_out_in_hours" people::RUNS_OUT_IN_HOURS, "people::invitation_runs_out_line, 2 to 23 hours left; {n} is whole hours, rounded down";
-        "runs_out_tomorrow" people::RUNS_OUT_TOMORROW, "people::invitation_runs_out_line, a day or more left and expires_at on the next UTC day; {time} is HH:MM in UTC";
-        "runs_out_on" people::RUNS_OUT_ON, "people::invitation_runs_out_line, a later UTC day; {day} is reset_day and {time} HH:MM, both in UTC";
+        "runs_out_tomorrow" people::RUNS_OUT_TOMORROW, "people::invitation_runs_out_line, a day or more left and expires_at on the reader's next day; {time} is HH:MM on the reader's clock";
+        "runs_out_on" people::RUNS_OUT_ON, "people::invitation_runs_out_line, a later day; {day} is reset_day and {time} HH:MM, both on the reader's clock";
         "invitation_accepted_by" people::INVITATION_ACCEPTED_BY, "people::invitation_outcome, accepted; {person} is accepted_by's name";
         "invitation_was_accepted" people::INVITATION_WAS_ACCEPTED, "people::invitation_outcome, accepted, by nobody known (accepted_by left out)";
         "invitation_was_revoked" people::INVITATION_WAS_REVOKED, "people::invitation_outcome, revoked, to an admin";

@@ -19611,14 +19611,14 @@
       "text": "Runs out in {n} hours"
     },
     {
-      "doc": "people::invitation_runs_out_line, a day or more left and expires_at on the next UTC day; {time} is HH:MM in UTC",
+      "doc": "people::invitation_runs_out_line, a day or more left and expires_at on the reader's next day; {time} is HH:MM on the reader's clock",
       "name": "runs_out_tomorrow",
-      "text": "Runs out tomorrow at {time} UTC"
+      "text": "Runs out tomorrow at {time}"
     },
     {
-      "doc": "people::invitation_runs_out_line, a later UTC day; {day} is reset_day and {time} HH:MM, both in UTC",
+      "doc": "people::invitation_runs_out_line, a later day; {day} is reset_day and {time} HH:MM, both on the reader's clock",
       "name": "runs_out_on",
-      "text": "Runs out on {day} at {time} UTC"
+      "text": "Runs out on {day} at {time}"
     },
     {
       "doc": "people::invitation_outcome, accepted; {person} is accepted_by's name",
