@@ -89,6 +89,8 @@ pub fn start(
     let mut env = Vec::new();
     let mut args: Vec<String> = Vec::new();
     let mut note = None;
+    // The flag whose value is the prompt, for a tool that doesn't take it as a plain argument.
+    let mut prompt_flag = None;
     match agent {
         Agent::ClaudeCode => {
             if read {
@@ -118,10 +120,11 @@ pub fn start(
             if read {
                 args.extend(["--mode".into(), "plan".into()]);
             }
-            args.push("--prompt-interactive".into());
+            prompt_flag = Some("--prompt-interactive");
         }
     }
     args.extend(chosen.iter().cloned());
+    args.extend(prompt_flag.map(String::from));
     args.push(prompt.into());
     let dir = if read { REVIEW_DIR } else { DIR };
     Launch {
@@ -518,6 +521,43 @@ mod launch_regressions {
                 "go"
             ]
         );
+        // Antigravity's prompt is the value of a flag: what was chosen goes before that flag.
+        let named = Choice {
+            model: Some("Orchestrator (Neon)".into()),
+            effort: Some(Effort::High),
+        };
+        let agy = choice_args(Agent::Antigravity, &named).unwrap();
+        let l = manual(Agent::Antigravity, w, "go", "t", &agy);
+        assert_eq!(
+            l.args,
+            [
+                "--model",
+                "Orchestrator (Neon)",
+                "--effort",
+                "high",
+                "--prompt-interactive",
+                "go"
+            ]
+        );
+        assert!(
+            l.line().ends_with(
+                "agy --model 'Orchestrator (Neon)' --effort high --prompt-interactive go"
+            ),
+            "{}",
+            l.line()
+        );
+        let grok = choice_args(
+            Agent::Cursor,
+            &Choice {
+                model: Some("grok-4.6".into()),
+                effort: Some(Effort::Low),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            manual(Agent::Cursor, w, "go", "t", &grok).args,
+            ["--model", "grok-4.6", "--effort", "low", "go"]
+        );
         // A review starts with the tool's own setting.
         assert_eq!(
             review_args(Agent::ClaudeCode),
@@ -561,6 +601,14 @@ mod launch_regressions {
         assert!(written_for(&script, &codex));
         assert!(!written_for(&script, &[]));
         assert!(!written_for(&script, &claude));
+        // A name with spaces reaches the tool as one argument.
+        let spaced = ["--model".to_owned(), "Orchestrator (Neon)".to_owned()];
+        let (script, got) = run(&spaced);
+        assert!(
+            got.ends_with("--model\nOrchestrator (Neon)\ngo on\n"),
+            "{got}"
+        );
+        assert!(written_for(&script, &spaced));
         let (plain, got) = run(&[]);
         assert!(got.ends_with("workspace-write\ngo on\n"), "{got}");
         assert!(written_for(&plain, &[]) && !written_for(&plain, &codex));

@@ -31,12 +31,13 @@ pub enum Command {
         /// The tool to continue in: claude-code, codex, antigravity or grok.
         #[arg(long = "with")]
         with: Option<String>,
-        /// The model the tool starts with, as the tool names it (Claude Code: fable, opus,
-        /// sonnet, haiku or a full name). Needs --with; Claude Code and Codex take it.
+        /// The model the tool starts with, as the tool names it: fable or opus for Claude
+        /// Code, an id from `grok models`, a name from `agy models` such as
+        /// "Orchestrator (Neon)". Needs --with.
         #[arg(long, requires = "with")]
         model: Option<String>,
-        /// How hard the model works: low, medium, high, xhigh or max. Needs --with; Claude
-        /// Code and Codex take it, and Codex has no max.
+        /// How hard the model works: none, minimal, low, medium, high, xhigh or max. Needs
+        /// --with; each tool takes some of them.
         #[arg(long, requires = "with")]
         effort: Option<String>,
         /// Continue in this folder, even if the old session may still run.
@@ -382,8 +383,13 @@ fn chosen_args(
     let effort = effort
         .map(|word| {
             rules::launch::Effort::parse(&word).ok_or_else(|| {
+                let all: Vec<&str> = rules::launch::Effort::ALL
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect();
                 wrong(format!(
-                    "unknown effort `{word}`: use low, medium, high, xhigh or max"
+                    "unknown effort `{word}`: use one of {}",
+                    all.join(", ")
                 ))
             })
         })

@@ -801,8 +801,15 @@ fn a_missing_tool_refuses_continue_and_keeps_handover_files() {
     // written, and both need the tool named.
     for (args, says) in [
         (
-            vec!["continue", &item, "--with", "antigravity", "--model", "x"],
-            "Antigravity can't be started with a model",
+            vec![
+                "continue",
+                &item,
+                "--with",
+                "antigravity",
+                "--effort",
+                "minimal",
+            ],
+            "Antigravity can't be started with Minimal effort",
         ),
         (
             vec!["continue", &item, "--with", "codex", "--effort", "max"],
@@ -813,8 +820,8 @@ fn a_missing_tool_refuses_continue_and_keeps_handover_files() {
             "unknown effort `most`",
         ),
         (
-            vec!["continue", &item, "--with", "claude-code", "--model", "a b"],
-            "A model's name is one word",
+            vec!["continue", &item, "--with", "grok", "--model", "a;b"],
+            "A model's name is letters, digits, spaces",
         ),
         (vec!["continue", &item, "--model", "opus"], "--with"),
     ] {
@@ -1002,8 +1009,12 @@ async fn local_continue_start_restores_hands_over_and_reuses_running_launch() {
     assert_eq!(third.launch, again.launch);
     // A choice the provider has no setting for is refused, and the script stays as it was.
     for (with, model, effort) in [
-        (Agent::Antigravity, Some("opus"), None),
-        (Agent::Cursor, None, Some(rules::launch::Effort::Low)),
+        (
+            Agent::Antigravity,
+            None,
+            Some(rules::launch::Effort::Minimal),
+        ),
+        (Agent::Cursor, Some("$(x)"), None),
         (Agent::Codex, None, Some(rules::launch::Effort::Max)),
         (
             Agent::ClaudeCode,
