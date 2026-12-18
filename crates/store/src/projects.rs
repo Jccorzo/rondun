@@ -145,6 +145,28 @@ fn person() -> Actor {
     }
 }
 
+fn insert_seen(
+    tx: &Transaction<'_>,
+    view: &api::project::ProjectView,
+    folder: &dyn Fn(&str) -> String,
+) -> Result<()> {
+    let id = view.id.as_str();
+    let folder = free_folder(tx, &view.name, folder)?;
+    tx.execute(
+        "INSERT INTO projects (id, name, home, team_id, follow, folder)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            id,
+            view.name,
+            Home::Team.as_str(),
+            view.team.as_str(),
+            Follow::On.as_str(),
+            folder
+        ],
+    )?;
+    Ok(())
+}
+
 /// The first free folder for a project named `name`: the name, else `name-2`, `name-3`…
 fn free_folder(
     tx: &Transaction<'_>,
@@ -400,20 +422,27 @@ impl Store {
             if let Some(p) = find(tx, id)? {
                 return Ok(p);
             }
-            let folder = free_folder(tx, &view.name, folder)?;
-            tx.execute(
-                "INSERT INTO projects (id, name, home, team_id, follow, folder)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO NOTHING",
-                params![
-                    id,
-                    view.name,
-                    Home::Team.as_str(),
-                    view.team.as_str(),
-                    Follow::On.as_str(),
-                    folder
-                ],
-            )?;
+            insert_seen(tx, view, folder)?;
             get(tx, id)
+        })
+    }
+
+    /// Add a newly listed project once. A local removal survives later team listings.
+    pub fn discover_project(&mut self, view: &api::project::ProjectView) -> Result<bool> {
+        rules::project::check_name(&view.name)?;
+        let id = view.id.as_str();
+        self.write(Millis::ZERO, |tx| {
+            let known: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?1)
+                     OR EXISTS (SELECT 1 FROM removed_projects WHERE id = ?1)",
+                [id],
+                |r| r.get(0),
+            )?;
+            if known {
+                return Ok(false);
+            }
+            insert_seen(tx, view, &str::to_owned)?;
+            Ok(true)
         })
     }
 
@@ -617,6 +646,12 @@ impl Store {
     pub fn delete_project(&mut self, id: &str) -> Result<ProjectRow> {
         self.write(Millis::ZERO, |tx| {
             let current = get(tx, id)?;
+            if current.team_id.is_some() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO removed_projects (id) VALUES (?1)",
+                    [id],
+                )?;
+            }
             tx.execute(
                 "DELETE FROM project_shortcuts WHERE source_project_id = ?1",
                 [id],
@@ -955,6 +990,20 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(s.project_repositories("p-mine").unwrap(), vec![r.id]);
+    }
+
+    #[test]
+    fn discovery_respects_projects_that_stopped_syncing_or_were_removed() {
+        let mut s = store();
+        let project = view("p-team", "app");
+        assert!(s.discover_project(&project).unwrap());
+        s.set_follow("p-team", Follow::Off, &super::person())
+            .unwrap();
+        assert!(!s.discover_project(&project).unwrap());
+        assert_eq!(s.project("p-team").unwrap().follow, Follow::Off);
+        s.delete_project("p-team").unwrap();
+        assert!(!s.discover_project(&project).unwrap());
+        assert!(s.discover_project(&view("p-new", "app")).unwrap());
     }
 
     fn other_repo(s: &mut crate::Store, name: &str) -> crate::RepositoryRow {

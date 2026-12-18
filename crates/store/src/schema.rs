@@ -21,7 +21,7 @@ use rules::sql::{
 };
 
 /// The schema's version, kept in `PRAGMA user_version`.
-pub const VERSION: i64 = 24;
+pub const VERSION: i64 = 25;
 
 /// Each version's step from the one before, in order: version `n` is the `n`th. A new version
 /// adds its step here and its rows to the test's `ROWS_ADDED_AT`; whoever lands second after
@@ -51,7 +51,12 @@ pub const MIGRATIONS: &[(i64, Step)] = &[
     (22, version_big_files),
     (23, version_fetch_failed),
     (24, version_ask_to_send),
+    (25, version_removed_projects),
 ];
+
+fn version_removed_projects() -> String {
+    "CREATE TABLE removed_projects (id TEXT PRIMARY KEY NOT NULL);".to_owned()
+}
 
 /// Tool-call repetition digests on `loop_watch`, clearing any stale `NoChange` warnings left by
 /// earlier versions (warned rows with neither failing-test nor command repeats).
@@ -1989,6 +1994,7 @@ UPDATE files_settings SET fetch_up_to = 104857600, version = 2;"#,
                VALUES ('file-waits', 'proj-team', 'media/new.mov', 'media/new.mov', 0, 'present',
                  90000000, 800, 'held_back', 'ask_to_send', 800);",
         ),
+        (25, "INSERT INTO removed_projects (id) VALUES ('removed');"),
     ];
 
     #[test]
