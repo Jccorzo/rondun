@@ -1715,3 +1715,19 @@ BF12. **Open: an edit that keeps a big file's size and time.** The core takes a 
 BF13. **Open: a put cut short leaves its part file.** `rondun files put` and the socket's put copy
     a big file into `.<name>.<uuid>.rondun.part` beside its place. A copy cut by a crash leaves
     that file; the scan ignores it (`.part`), and nothing removes it.
+
+## Big project files in the desktop app (desktop, 2026-12-18)
+
+BD1. **Open: no file picker on Windows.** "Add a file…" opens the system's picker on macOS
+    (NSOpenPanel) and Linux (zenity or kdialog). On Windows `desktop_native::pick_file` answers
+    nothing, as `pick_folder` does there; a file dropped on the list is added on every system.
+BD2. **Open: adding a file whose name is taken.** The app puts a picked or dropped file at the
+    top of the open project, by its name, without `seen`; if a file has that path, the core
+    refuses and the sentence is shown. Replacing a file from the app, or choosing a folder of
+    the project, is not offered yet.
+BD3. **Decided: Free is shown on the row only when the core allows it.** A file's row shows the
+    actions the core allows now; the file's own view shows Get, Free and Cancel each, with why
+    not. Free asks nothing more: it deletes nothing for the team.
+BD4. **Decided: one preview path for both sizes.** The row and the file's view both draw the one
+    `preview_path` the core gives (small in the row, contained in the view); a preview that is
+    missing or can't be read shows the file's icon in the row and a sentence in the view.
