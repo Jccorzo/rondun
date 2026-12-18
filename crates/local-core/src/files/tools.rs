@@ -3,14 +3,19 @@
 //! sends it later.
 
 use super::blobs::{Blobs, sha256_hex};
-use super::{FilesError, folder_of, project_of_repository, write_text};
+use super::{FilesError, folder_of, project_of_repository, stored, write_text};
 use api::Time;
 use api::project::{
     FileEntry, FileHistory, FileHistoryEntry, FileHistoryInput, FileRead, FileReadInput,
     FileWriteInput, FileWritten, FilesList, FilesListInput, ProjectRef, ReadOnlyPlace,
 };
+use api::project_media::{
+    FileFacts, FileGetInput, FileGot, FileLook, FileLookInput, LookImage, NotText,
+};
 use rules::project::{Reach, agent_reach};
 use rules::project_file::{self as pf, HeldBack, VersionKind, VersionSource};
+use rules::project_media::{self as pm, FileKind, PreviewSize};
+use rules::project_presence::Presence;
 use rules::{Code, Millis, Refusal};
 use store::{FileRow, ProjectRow, Store};
 
@@ -64,25 +69,43 @@ fn target(
     Ok(Target { project })
 }
 
-fn entry(store: &mut Store, p: &ProjectRow, f: &FileRow, read_only: bool) -> FileEntry {
+fn entry(
+    store: &mut Store,
+    folders: &platform::Folders,
+    p: &ProjectRow,
+    f: &FileRow,
+    read_only: bool,
+) -> FileEntry {
     let conflict_of = f
         .conflict_of
         .as_deref()
         .and_then(|id| store.file(id).ok())
         .map(|o| o.path);
+    let disk = folder_of(folders, p).join(&f.path);
+    // A file not on this machine is seen by its newest version.
+    let seen = match &f.disk_sha256 {
+        Some(sha) if f.on_disk => sha.clone(),
+        _ if away(f) => f.head_sha256.clone().unwrap_or_default(),
+        _ => String::new(),
+    };
     FileEntry {
         project: p.name.clone(),
         path: f.path.clone(),
         visibility: pf::visibility(&f.path).into(),
-        size: f.disk_size.unwrap_or_default(),
+        size: stored::size(f),
         changed_at: Time(f.changed_at.0),
         word: f.word.into(),
         held: f.held.map(Into::into),
         read_only,
         conflict_of,
-        seen: f.disk_sha256.clone().unwrap_or_default(),
-        stored: None,
+        seen,
+        stored: stored::entry(&Blobs::new(folders), Some(&disk), f),
     }
+}
+
+/// A file in the file storage that isn't in the folder: not here, or coming.
+fn away(f: &FileRow) -> bool {
+    !f.on_disk && matches!(f.presence, Some(Presence::NotHere | Presence::Coming))
 }
 
 fn reach(scope: &rules::project::Scope, p: &ProjectRow, path: &str) -> Reach {
@@ -109,7 +132,7 @@ pub fn files_list(
     let mut files = Vec::new();
     let mut more = false;
     for f in store.files(&t.project.id)? {
-        if !f.on_disk {
+        if !f.on_disk && !away(&f) {
             continue;
         }
         if input.prefix.as_deref().is_some_and(|pre| {
@@ -125,7 +148,7 @@ pub fn files_list(
             more = true;
             break;
         }
-        let e = entry(store, &t.project, &f, r == Reach::Read);
+        let e = entry(store, folders, &t.project, &f, r == Reach::Read);
         files.push(e);
     }
     let read_only = store
@@ -171,7 +194,7 @@ fn reachable(
         return Err(not_found());
     }
     match store.file_at(&t.project.id, path)? {
-        Some(f) if f.on_disk => Ok((f, r)),
+        Some(f) if f.on_disk || away(&f) => Ok((f, r)),
         _ => Err(not_found()),
     }
 }
@@ -188,6 +211,60 @@ fn text_of(bytes: Vec<u8>, full_path: &std::path::Path) -> Result<String, FilesE
     })
 }
 
+/// The text of bytes that are UTF-8, or what they are when they aren't.
+fn text_or_not(bytes: Vec<u8>) -> Result<String, Box<NotText>> {
+    String::from_utf8(bytes).map_err(|e| {
+        let bytes = e.into_bytes();
+        let sniffed = pm::sniff(&bytes);
+        // Bytes that aren't UTF-8 aren't text, whatever their start looks like.
+        let kind = match sniffed.kind {
+            FileKind::Text => FileKind::Other,
+            k => k,
+        };
+        let media_type = match sniffed.kind {
+            FileKind::Text => pm::UNKNOWN_MEDIA_TYPE,
+            _ => sniffed.media_type,
+        };
+        let facts = (kind == FileKind::Picture)
+            .then(|| image_size(&bytes))
+            .flatten();
+        not_text(
+            &stored::What {
+                kind,
+                media_type: media_type.to_owned(),
+                facts,
+            },
+            bytes.len() as i64,
+        )
+    })
+}
+
+/// A picture's size in pixels, from its header in memory.
+fn image_size(bytes: &[u8]) -> Option<FileFacts> {
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    Some(FileFacts {
+        width: Some(i64::from(w)),
+        height: Some(i64::from(h)),
+        duration_ms: None,
+        pages: None,
+    })
+}
+
+/// What `sync_file_read` answers for a file that isn't text.
+fn not_text(w: &stored::What, size: i64) -> Box<NotText> {
+    let facts = w.facts.as_ref().map(FileFacts::rules).unwrap_or_default();
+    Box::new(NotText {
+        kind: w.kind.into(),
+        media_type: w.media_type.clone(),
+        facts: w.facts.clone(),
+        line: pm::not_text_line(w.kind, &w.media_type, size, &facts),
+    })
+}
+
 /// `sync_file_read`.
 pub fn file_read(
     store: &mut Store,
@@ -201,8 +278,8 @@ pub fn file_read(
     let (f, r) = reachable(store, repository, &t, &input.path)?;
     let full = folder_of(folders, &t.project).join(&f.path);
     let blobs = Blobs::new(folders);
-    let mut file = entry(store, &t.project, &f, r == Reach::Read);
-    let bytes = match input.version {
+    let mut file = entry(store, folders, &t.project, &f, r == Reach::Read);
+    let read = match input.version {
         Some(n) => {
             let v = store
                 .versions(&f.id)?
@@ -215,15 +292,49 @@ pub fn file_read(
                     format!("Version {n} of {} is a delete: it has no text.", f.path),
                 ));
             };
-            blobs.get(&sha).map_err(|_| {
+            let bytes = blobs.get(&sha).map_err(|_| {
                 refused(
                     Code::NotFound,
                     format!("Version {n} of {} isn't kept on this machine.", f.path),
                 )
-            })?
+            })?;
+            text_or_not(bytes)
+        }
+        None if !f.on_disk => {
+            // Not on this machine: what the team's newest version is.
+            match stored::what_of_head(&f) {
+                Some(w) if w.kind != FileKind::Text => Err(not_text(&w, stored::size(&f))),
+                _ => {
+                    return Err(refused(
+                        Code::BadInput,
+                        format!(
+                            "This file is over 1 MiB and isn't on this machine. \
+                             sync_file_get brings it to {}.",
+                            full.display()
+                        ),
+                    ));
+                }
+            }
+        }
+        None if f.disk_sha256.is_none()
+            || f.disk_size.unwrap_or_default() > pf::MAX_FILE_BYTES as i64 =>
+        {
+            match stored::what(&blobs, Some(&full), &f) {
+                Some(w) if w.kind != FileKind::Text => Err(not_text(&w, stored::size(&f))),
+                _ => {
+                    return Err(refused(
+                        Code::BadInput,
+                        format!(
+                            "This file is over 1 MiB. Open it from the folder: {}.",
+                            full.display()
+                        ),
+                    ));
+                }
+            }
         }
         None => {
-            if f.disk_sha256.is_none() {
+            let bytes = std::fs::read(platform::long_path(&full))?;
+            if bytes.len() > pf::MAX_FILE_BYTES {
                 return Err(refused(
                     Code::BadInput,
                     format!(
@@ -232,23 +343,34 @@ pub fn file_read(
                     ),
                 ));
             }
-            let bytes = std::fs::read(platform::long_path(&full))?;
             // What is read is what `seen` names, even if the scan hasn't seen it yet.
             file.seen = sha256_hex(&bytes);
-            bytes
+            text_or_not(bytes).map_err(|w| match (w, stored::what_of_head(&f)) {
+                // The server's facts, when it says what this version is.
+                (_, Some(head)) if head.kind != FileKind::Text && stored::is_head(&f) => {
+                    not_text(&head, stored::size(&f))
+                }
+                (w, _) => w,
+            })
         }
     };
-    let text = text_of(bytes, &full)?;
     let source = if r == Reach::Read {
         "Shortcut read"
     } else {
         "MCP read"
     };
     let _ = store.record_session_access(session, &t.project.id, &f.path, "read", source, now);
-    Ok(FileRead {
-        file,
-        text,
-        not_text: None,
+    Ok(match read {
+        Ok(text) => FileRead {
+            file,
+            text,
+            not_text: None,
+        },
+        Err(not_text) => FileRead {
+            file,
+            text: String::new(),
+            not_text: Some(*not_text),
+        },
     })
 }
 
@@ -288,7 +410,7 @@ pub fn file_write(
     )?;
     let said =
         matches!(row.held, Some(HeldBack::Secret | HeldBack::SecretFile)).then_some(HELD_SECRET);
-    let file = entry(store, &t.project, &row, false);
+    let file = entry(store, folders, &t.project, &row, false);
     Ok((FileWritten { file, created }, said))
 }
 
@@ -332,8 +454,147 @@ pub fn file_history(
         })
         .collect();
     Ok(FileHistory {
-        file: entry(store, &t.project, &f, r == Reach::Read),
+        file: entry(store, folders, &t.project, &f, r == Reach::Read),
         versions,
         text,
+    })
+}
+
+/// The sentence of a look at a picture whose preview isn't on this machine yet.
+pub const NO_PREVIEW_YET: &str = "No preview of this picture is on this machine yet; rondun \
+fetches it in the background. Look again in a minute, or bring the file here with sync_file_get.";
+
+/// What `sync_file_look` answers: the JSON, and the preview's JPEG bytes when there is one.
+#[derive(Debug)]
+pub struct Looked {
+    pub look: FileLook,
+    pub jpeg: Option<Vec<u8>>,
+    /// Said beside the answer, when the preview isn't here.
+    pub message: Option<&'static str>,
+}
+
+/// `sync_file_look`: what a file is in one line, and for a picture, its preview. A picture in
+/// the folder gets previews made here (and kept in the cache); one not here shows the preview
+/// the core fetched into the cache. This tool has no network.
+pub fn file_look(
+    store: &mut Store,
+    folders: &platform::Folders,
+    repository: &str,
+    session: &str,
+    input: &FileLookInput,
+    now: Millis,
+) -> Result<Looked, FilesError> {
+    let t = target(store, folders, repository, input.project.as_deref(), now)?;
+    let (f, r) = reachable(store, repository, &t, &input.path)?;
+    let full = folder_of(folders, &t.project).join(&f.path);
+    let blobs = Blobs::new(folders);
+    let file = entry(store, folders, &t.project, &f, r == Reach::Read);
+    let size = input
+        .size
+        .as_ref()
+        .map(|s| s.0)
+        .unwrap_or(PreviewSize::Large);
+    // The bytes looked at: a kept version, or the file now (in the folder, or not here).
+    let (what, bytes_size, source, sha) = match input.version {
+        Some(n) => {
+            let v = store
+                .versions(&f.id)?
+                .into_iter()
+                .find(|v| v.n == n)
+                .ok_or_else(|| refused(Code::NotFound, format!("No version {n} of {}.", f.path)))?;
+            let kept = v
+                .sha256
+                .as_deref()
+                .and_then(|sha| blobs.path(sha).ok().filter(|p| p.is_file()).zip(Some(sha)));
+            let Some((at, sha)) = kept else {
+                return Err(refused(
+                    Code::NotFound,
+                    format!("Version {n} of {} isn't kept on this machine.", f.path),
+                ));
+            };
+            let what = stored::what_at(&at);
+            (what, v.size.unwrap_or_default(), Some(at), sha.to_owned())
+        }
+        None if f.on_disk => (
+            stored::what(&blobs, Some(&full), &f),
+            f.disk_size.unwrap_or_default(),
+            Some(full.clone()),
+            f.disk_sha256.clone().unwrap_or_default(),
+        ),
+        None => (
+            stored::what_of_head(&f),
+            stored::size(&f),
+            None,
+            f.head_sha256.clone().unwrap_or_default(),
+        ),
+    };
+    let what = what.unwrap_or(stored::What {
+        kind: FileKind::Other,
+        media_type: pm::UNKNOWN_MEDIA_TYPE.to_owned(),
+        facts: None,
+    });
+    let facts = what
+        .facts
+        .as_ref()
+        .map(FileFacts::rules)
+        .unwrap_or_default();
+    let line = pm::facts_line(what.kind, &what.media_type, bytes_size, &facts);
+    let wants = pm::previews_for(what.kind, &what.media_type).contains(&size);
+    let mut message = None;
+    let jpeg = if !wants {
+        None
+    } else if let Some(at) = super::previews::cached(folders, &sha, size) {
+        std::fs::read(at).ok()
+    } else if let Some(at) = source {
+        // Made here, at most once per version: kept in the cache.
+        match super::previews::make(&at, bytes_size) {
+            Some((made, _)) => {
+                super::previews::keep(folders, &sha, &made);
+                made.into_iter().find(|(s, _)| *s == size).map(|(_, b)| b)
+            }
+            None => None,
+        }
+    } else {
+        message = Some(NO_PREVIEW_YET);
+        None
+    };
+    let source = if r == Reach::Read {
+        "Shortcut read"
+    } else {
+        "MCP read"
+    };
+    let _ = store.record_session_access(session, &t.project.id, &f.path, "read", source, now);
+    Ok(Looked {
+        look: FileLook {
+            file,
+            line,
+            image: jpeg.as_ref().map(|b| LookImage {
+                size: size.into(),
+                media_type: pm::PREVIEW_MEDIA_TYPE.to_owned(),
+                bytes: b.len() as i64,
+            }),
+        },
+        jpeg,
+        message,
+    })
+}
+
+/// `sync_file_get`: a file not on this machine is fetched into the folder (`not_here →
+/// coming`); the core's next pass fetches it. Answers its full path once it is there.
+pub fn file_get(
+    store: &mut Store,
+    folders: &platform::Folders,
+    repository: &str,
+    input: &FileGetInput,
+    now: Millis,
+) -> Result<FileGot, FilesError> {
+    let t = target(store, folders, repository, input.project.as_deref(), now)?;
+    let (f, r) = reachable(store, repository, &t, &input.path)?;
+    let row = if away(&f) { store.get_asked(&f.id)? } else { f };
+    let full = folder_of(folders, &t.project).join(&row.path);
+    let here = row.on_disk && full.is_file();
+    Ok(FileGot {
+        file: entry(store, folders, &t.project, &row, r == Reach::Read),
+        disk_path: here.then(|| full.to_string_lossy().into_owned()),
     })
 }

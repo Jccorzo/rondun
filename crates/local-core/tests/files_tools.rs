@@ -319,15 +319,16 @@ fn a_binary_file_is_not_read_as_text() {
         )
         .unwrap();
     });
+    // Not an error: what the file is, in place of its text.
     let (status, body) = s
         .call("sync_file_read", json!({"session": h, "path": "logo.png"}))
         .unwrap();
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(body["error"]["code"], "bad_input");
-    let message = body["error"]["message"].as_str().unwrap();
-    assert!(
-        message.starts_with("This file isn't text. Open it from the folder: "),
-        "{message}"
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["text"], "");
+    assert_eq!(body["not_text"]["kind"], "other");
+    assert_eq!(
+        body["not_text"]["line"],
+        "This file isn't text: Other, application/octet-stream, 6 bytes. Use sync_file_look to see it."
     );
 }
 

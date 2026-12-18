@@ -300,6 +300,19 @@ pub trait LocalApi: Send + Sync {
         ))
     }
 
+    /// `sync_file_look`, for this session: the answer's JSON, and a preview's JPEG bytes to send
+    /// as an image block.
+    fn file_look(
+        &self,
+        _session: &HandleRef,
+        _input: &api::project_media::FileLookInput,
+    ) -> Result<(serde_json::Value, Option<Vec<u8>>), rules::Refusal> {
+        Err(rules::Refusal::with_message(
+            rules::Code::Unavailable,
+            "Project files are kept by rondun's store on this machine, which this server doesn't open.",
+        ))
+    }
+
     /// `sync_lookup`: search the checkpoint this session continues.
     fn lookup(
         &self,
@@ -322,6 +335,7 @@ pub enum FilesCall {
     Write(api::project::FileWriteInput),
     History(api::project::FileHistoryInput),
     Search(api::project::FilesSearchInput),
+    Get(api::project_media::FileGetInput),
 }
 
 /// The routes whose writes wait in the outbox of a team repository.

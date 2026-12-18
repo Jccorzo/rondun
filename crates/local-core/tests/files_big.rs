@@ -681,6 +681,7 @@ async fn a_pictures_previews_are_made_and_sent_and_a_broken_one_says_so() {
 
 /// The local socket and the MCP server of a machine, on the same store file.
 struct Socket {
+    local: std::sync::Arc<local_core::stored::StoreLocal>,
     routes: local_core::local_routes::LocalRoutes,
 }
 
@@ -696,7 +697,7 @@ impl Socket {
             facts: local.clone(),
             now: local_core::daemon::system_now,
         };
-        Socket { routes }
+        Socket { local, routes }
     }
 
     fn ask(&self, name: &str, params: &[&str], body: Option<Value>) -> (u16, Value) {
@@ -712,6 +713,58 @@ impl Socket {
             })
             .expect("a local route");
         (a.status, a.body)
+    }
+
+    /// A session of an agent in a repository whose project is `project`; its handle.
+    fn session(&self, project: &str) -> String {
+        let event = store::Event {
+            root_key: "path:/work/shop".into(),
+            repository_name: "shop".into(),
+            agent: api::Word(rules::session::Agent::ClaudeCode),
+            external_id: "c1".into(),
+            parent_id: None,
+            event: api::Word(rules::session::HookEvent::Start),
+            reason: None,
+            attended: None,
+            at: local_core::daemon::system_now().0,
+            seq: 1,
+            paths: vec![],
+            tool_digests: vec![],
+            title: None,
+            repeat_key: None,
+            ran_shell: false,
+            carries_context: true,
+            transcript_path: None,
+            prompt: None,
+            folder: Some("/work/shop".into()),
+            limit_resets_at: None,
+        };
+        self.local.with(|s, now| {
+            let session = s.apply_event(&event, now).unwrap().session.unwrap();
+            let own = s.project_of(&session.repository_id).unwrap();
+            s.set_repository_project(
+                &session.repository_id,
+                project,
+                own.as_ref().map(|p| p.id.as_str()),
+            )
+            .unwrap();
+            session.handle
+        })
+    }
+
+    fn mcp(&self) -> local_core::mcp::Mcp<'_, local_core::stored::StoreLocal> {
+        local_core::mcp::Mcp {
+            api: &*self.local,
+            now: local_core::daemon::system_now,
+            new_id,
+            folder: None,
+        }
+    }
+
+    fn tool(&self, tool: &str, args: Value) -> Value {
+        let (status, body) = self.mcp().call(tool, args).unwrap();
+        assert_eq!(status, 200, "{tool}: {body}");
+        body
     }
 }
 
@@ -876,4 +929,167 @@ async fn the_socket_gets_frees_cancels_and_puts_big_files_and_keeps_the_setting(
     all.sort_unstable();
     answered.sort_unstable();
     assert_eq!(answered, all);
+}
+
+/// A picture of noise: its PNG is over 1 MiB.
+fn noise_png() -> Vec<u8> {
+    let mut x: u32 = 7;
+    let img = image::RgbImage::from_fn(700, 700, |_, _| {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let b = x.to_le_bytes();
+        image::Rgb([b[1], b[2], b[3]])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    let out = out.into_inner();
+    assert!(out.len() > MAX_FILE_BYTES);
+    out
+}
+
+fn jpeg(w: u32, h: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, h, |x, _| image::Rgb([x as u8, 40, 200]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut out, image::ImageFormat::Jpeg)
+        .unwrap();
+    out.into_inner()
+}
+
+#[tokio::test]
+async fn the_agent_tools_list_read_look_at_and_get_big_files() {
+    use base64::Engine as _;
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let bo = fake.add_person("bo");
+    fake.add_member(&team, &bo, rules::people::Role::Member);
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    let s = m.store.files_settings().unwrap();
+    m.store
+        .change_files_settings(s.version, rules::project_presence::FETCH_UP_TO_MIN)
+        .unwrap();
+    // Two of Bo's big files, not here; the picture's previews are ready on the server.
+    let clip = big(32);
+    fake.save_big_file(&bo, &project, "media/clip.mp4", &clip, 0);
+    fake.save_big_file(&bo, &project, "shots/wide.png", &noise_png(), 0);
+    let wide = on_server(&fake, &project, "shots/wide.png").unwrap().id;
+    let large = jpeg(64, 64);
+    fake.set_file_previews(&wide, &large, &jpeg(16, 16));
+    // And a picture of this machine's.
+    m.put("shots/home.png", &png(400, 300));
+    let r = m.pass().await;
+    assert_eq!(r.stopped, None, "{r:?}");
+    let socket = Socket::of(&m);
+    let h = socket.session(&m.project);
+
+    // The list shows what each is and whether it is here.
+    let list = socket.tool("sync_files_list", json!({"session": h}));
+    let c = file_in(&list["files"], "media/clip.mp4");
+    assert_eq!(c["stored"]["presence"], "not_here");
+    assert_eq!(c["size"], clip.len());
+    assert_eq!(c["seen"], sha256_hex(&clip));
+    let w = file_in(&list["files"], "shots/wide.png");
+    assert_eq!(w["stored"]["kind"], "picture");
+    assert_eq!(w["stored"]["media_type"], "image/png");
+    // Its large preview was fetched into the cache by the pass.
+    let preview = w["stored"]["preview_path"]
+        .as_str()
+        .expect("a preview here");
+    assert!(std::fs::read(preview).unwrap() == large);
+    let home = file_in(&list["files"], "shots/home.png");
+    assert_eq!(home["stored"]["kind"], "picture");
+    assert!(home["stored"].get("presence").is_none(), "in the database");
+
+    // Read: what a file that isn't text is, not an error.
+    let read = socket.tool(
+        "sync_file_read",
+        json!({"session": h, "path": "shots/wide.png"}),
+    );
+    assert_eq!(read["text"], "");
+    assert_eq!(read["not_text"]["kind"], "picture");
+    let line = read["not_text"]["line"].as_str().unwrap();
+    assert!(
+        line.starts_with("This file isn't text: Picture, image/png,"),
+        "{line}"
+    );
+    let read = socket.tool(
+        "sync_file_read",
+        json!({"session": h, "path": "shots/home.png"}),
+    );
+    assert_eq!(
+        read["not_text"]["line"],
+        format!(
+            "This file isn't text: Picture, image/png, 400 × 300 pixels, {}. Use sync_file_look to see it.",
+            rules::project_file::size_words(png(400, 300).len() as i64)
+        )
+    );
+
+    // Look: the preview as an MCP image block, after the JSON as text.
+    let request = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+        "name": "sync_file_look", "arguments": {"session": h, "path": "shots/wide.png"}}});
+    let reply = socket
+        .mcp()
+        .handle_line(&request.to_string())
+        .expect("an answer");
+    // The bytes the server writes on standard output (keys in the order serde_json keeps).
+    let sent = serde_json::to_string(&reply).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(&large);
+    let block = format!(r#"{{"data":"{data}","mimeType":"image/jpeg","type":"image"}}"#);
+    assert!(sent.contains(&block), "{sent}");
+    assert_eq!(
+        reply["result"]["content"][1],
+        json!({"type": "image", "data": data, "mimeType": "image/jpeg"})
+    );
+    assert_eq!(reply["result"]["isError"], false);
+    assert_eq!(reply["result"]["content"][0]["type"], "text");
+    let look = &reply["result"]["structuredContent"];
+    assert_eq!(look["image"]["bytes"], large.len());
+    assert_eq!(look["image"]["size"], "large");
+    // A picture here: its preview is made here (or was, by the pass), never asked of anyone.
+    let reply = socket
+        .mcp()
+        .handle_line(
+            &json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+                "name": "sync_file_look",
+                "arguments": {"session": h, "path": "shots/home.png", "size": "small"}}})
+            .to_string(),
+        )
+        .unwrap();
+    let image = &reply["result"]["content"][1];
+    assert_eq!(image["mimeType"], "image/jpeg");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(&bytes[..3], &[0xff, 0xd8, 0xff]);
+    assert_eq!(
+        reply["result"]["structuredContent"]["line"],
+        format!(
+            "Picture, image/png, 400 × 300 pixels, {}.",
+            rules::project_file::size_words(png(400, 300).len() as i64)
+        )
+    );
+    // A file with no preview: the line only.
+    let look = socket
+        .mcp()
+        .look(json!({"session": h, "path": "media/clip.mp4"}))
+        .unwrap();
+    assert_eq!(look["content"].as_array().unwrap().len(), 1);
+
+    // Get: coming until the core fetched it, then its full path.
+    let got = socket.tool(
+        "sync_file_get",
+        json!({"session": h, "path": "media/clip.mp4"}),
+    );
+    assert_eq!(got["file"]["stored"]["presence"], "coming");
+    assert!(got.get("disk_path").is_none());
+    m.pass().await;
+    let got = socket.tool(
+        "sync_file_get",
+        json!({"session": h, "path": "media/clip.mp4"}),
+    );
+    let at = got["disk_path"].as_str().expect("here now");
+    assert!(std::fs::read(at).unwrap() == clip);
+    assert_eq!(got["file"]["stored"]["presence"], "here");
 }

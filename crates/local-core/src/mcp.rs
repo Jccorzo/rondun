@@ -123,6 +123,12 @@ impl<A: LocalApi> Mcp<'_, A> {
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                if name == "sync_file_look" {
+                    return Some(match self.look(args) {
+                        Ok(result) => rpc_result(id, result),
+                        Err(message) => rpc_error(id, INVALID_PARAMS, &message),
+                    });
+                }
                 match self.call(name, args) {
                     Ok((status, body)) => rpc_result(id, tool_result(status, body)),
                     Err(message) => rpc_error(id, INVALID_PARAMS, &message),
@@ -312,13 +318,14 @@ impl<A: LocalApi> Mcp<'_, A> {
                 })
             }
             "sync_files_list" | "sync_file_read" | "sync_file_write" | "sync_file_history"
-            | "sync_files_search" => {
+            | "sync_files_search" | "sync_file_get" => {
                 use crate::local::FilesCall;
                 let call = match tool {
                     "sync_files_list" => FilesCall::List(input(args)?),
                     "sync_file_read" => FilesCall::Read(input(args)?),
                     "sync_file_write" => FilesCall::Write(input(args)?),
                     "sync_files_search" => FilesCall::Search(input(args)?),
+                    "sync_file_get" => FilesCall::Get(input(args)?),
                     _ => FilesCall::History(input(args)?),
                 };
                 let session = match &call {
@@ -327,6 +334,7 @@ impl<A: LocalApi> Mcp<'_, A> {
                     FilesCall::Write(i) => i.session.clone(),
                     FilesCall::History(i) => i.session.clone(),
                     FilesCall::Search(i) => i.session.clone(),
+                    FilesCall::Get(i) => i.session.clone(),
                 };
                 self.with_session(&session, |s| match self.api.files_tool(s, &call) {
                     Ok(v) => (200, v),
@@ -335,6 +343,30 @@ impl<A: LocalApi> Mcp<'_, A> {
             }
             _ => return Err(format!("unknown tool {tool}")),
         })
+    }
+
+    /// `sync_file_look`: the answer as any tool's, and the preview, when there is one, as an
+    /// image block after the text (`{"type":"image","data":<base64>,"mimeType":"image/jpeg"}`).
+    pub fn look(&self, args: Value) -> Result<Value, String> {
+        use base64::Engine as _;
+        let i: api::project_media::FileLookInput =
+            serde_json::from_value(args).map_err(|e| format!("arguments: {e}"))?;
+        let mut jpeg = None;
+        let (status, body) = self.with_session(&i.session, |s| match self.api.file_look(s, &i) {
+            Ok((v, bytes)) => {
+                jpeg = bytes;
+                (200, v)
+            }
+            Err(r) => refusal(r),
+        });
+        let mut result = ToolResult::new(status, body);
+        if let Some(bytes) = jpeg {
+            result = result.with_image(
+                rules::project_media::PREVIEW_MEDIA_TYPE,
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+            );
+        }
+        serde_json::to_value(result).map_err(|e| e.to_string())
     }
 
     fn with_session(

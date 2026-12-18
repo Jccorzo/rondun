@@ -711,6 +711,9 @@ impl crate::local::LocalApi for StoreLocal {
             FilesCall::History(i) => tools::file_history(s, folders, repository, i, now)
                 .map_err(|e| e.refusal())
                 .and_then(|v| json(serde_json::to_value(v))),
+            FilesCall::Get(i) => tools::file_get(s, folders, repository, i, now)
+                .map_err(|e| e.refusal())
+                .and_then(|v| json(serde_json::to_value(v))),
             FilesCall::Write(i) => {
                 let (written, said) =
                     tools::file_write(s, folders, repository, session.session.as_str(), i, now)
@@ -722,6 +725,38 @@ impl crate::local::LocalApi for StoreLocal {
                 Ok(v)
             }
         })
+    }
+
+    fn file_look(
+        &self,
+        session: &HandleRef,
+        input: &api::project_media::FileLookInput,
+    ) -> Result<(serde_json::Value, Option<Vec<u8>>), Refusal> {
+        let Some(folders) = self.folders.get() else {
+            return Err(Refusal::with_message(
+                Code::Unavailable,
+                "Project files aren't kept by this server.",
+            ));
+        };
+        let repository = session.repository.as_str();
+        let looked = self
+            .with(|s, now| {
+                crate::files::tools::file_look(
+                    s,
+                    folders,
+                    repository,
+                    session.session.as_str(),
+                    input,
+                    now,
+                )
+            })
+            .map_err(|e| e.refusal())?;
+        let mut v = serde_json::to_value(&looked.look)
+            .map_err(|e| Refusal::with_message(Code::Internal, e.to_string()))?;
+        if let (Some(said), Some(o)) = (looked.message, v.as_object_mut()) {
+            o.insert("message".into(), said.into());
+        }
+        Ok((v, looked.jpeg))
     }
 
     fn server_repository(&self, team: &str, repository: &str) -> Option<RepositoryId> {
