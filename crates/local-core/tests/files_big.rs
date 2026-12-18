@@ -331,6 +331,63 @@ async fn a_file_changed_before_its_upload_finished_is_sent_again_as_it_is() {
     assert!(f.content.as_deref() == Some(edited.as_slice()));
 }
 
+/// The same size, another time: what an edit looks like to the guard of an upload.
+fn edit_in_place(at: &Path, seed: u8, ago: u64) {
+    std::fs::write(at, big(seed)).unwrap();
+    let f = std::fs::File::options().write(true).open(at).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(ago))
+        .unwrap();
+}
+
+fn upload_states(fake: &FakeServer) -> Vec<UploadState> {
+    let mut states: Vec<UploadState> = fake.uploads().iter().map(|u| u.state).collect();
+    states.sort_by_key(|s| rules::ClosedList::as_str(*s));
+    states
+}
+
+#[tokio::test]
+async fn a_file_changed_while_its_bytes_go_is_given_up_and_sent_again() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(3));
+    let at = m.folder().join("a.bin");
+    fake.on_next_bucket_put(move || edit_in_place(&at, 4, 20));
+    m.pass().await;
+    assert_eq!(upload_states(&fake), [UploadState::Abandoned]);
+    m.pass().await;
+    assert_eq!(
+        upload_states(&fake),
+        [UploadState::Abandoned, UploadState::Committed]
+    );
+    let f = on_server(&fake, &project, "a.bin").unwrap();
+    assert!(f.content.as_deref() == Some(big(4).as_slice()));
+}
+
+#[tokio::test]
+async fn a_file_changed_between_two_tries_of_its_upload_is_given_up_and_sent_again() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.pass().await;
+    m.put("a.bin", &big(3));
+    fake.cut_next_bucket_put();
+    m.pass().await;
+    // The same size, recorded by the scan: the write in flight is the old bytes', and the
+    // file in the folder now has others; they never go under the old SHA-256.
+    let at = m.folder().join("a.bin");
+    edit_in_place(&at, 5, 20);
+    m.pass().await;
+    m.pass().await;
+    assert_eq!(
+        upload_states(&fake),
+        [UploadState::Abandoned, UploadState::Committed]
+    );
+    let f = on_server(&fake, &project, "a.bin").unwrap();
+    assert!(f.content.as_deref() == Some(big(5).as_slice()));
+}
+
 #[tokio::test]
 async fn a_full_bucket_holds_the_big_file_back_and_the_others_go_on() {
     let fake = FakeServer::start().await;

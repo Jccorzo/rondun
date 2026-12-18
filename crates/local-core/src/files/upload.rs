@@ -132,7 +132,10 @@ impl Upload<'_> {
         let at = disk_path(self.folder, &w.path);
         let row = store.file(&w.file_id)?;
         let mtime = row.disk_mtime_ns.unwrap_or_default();
-        // The bytes to send are the file on disk; the row says what they are.
+        // The bytes to send are the file on disk; the row says what they are. A change the
+        // scan recorded since the write was claimed shows as another SHA-256 (or size) here; one
+        // while a piece goes, by the time after it (`bucket::put_range`). The time checked here
+        // and before each piece only spares a begin, or bytes, for a file changed already.
         let whole = row.on_disk
             && row.disk_sha256.as_deref() == Some(sha.as_str())
             && row.disk_size == Some(size)
