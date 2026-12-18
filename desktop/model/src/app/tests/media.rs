@@ -446,3 +446,42 @@ fn a_file_that_isnt_text_is_never_read_as_a_plan() {
     assert!(!h.is_plan);
     assert_eq!(h.plan_progress, None);
 }
+
+/// The not-here example as another kind, with no preview.
+fn without_preview(kind: &str, media_type: &str) -> Value {
+    let mut f = big("not_here");
+    f["stored"]["kind"] = kind.into();
+    f["stored"]["media_type"] = media_type.into();
+    f["stored"]["facts"] = json!({});
+    f["stored"]["preview"] = if kind == "picture" { "waiting" } else { "none" }.into();
+    f["stored"].as_object_mut().unwrap().remove("preview_path");
+    f
+}
+
+#[test]
+fn a_file_without_a_preview_shows_its_kinds_picture() {
+    for (kind, media_type, icon) in [
+        ("video", "video/mp4", "kind-video"),
+        ("sound", "audio/mpeg", "kind-sound"),
+        ("pdf", "application/pdf", "kind-pdf"),
+        ("archive", "application/zip", "kind-archive"),
+        ("other", "application/octet-stream", "kind-other"),
+        ("picture", "image/png", "kind-picture"),
+        (
+            "a-kind-from-a-newer-core",
+            "application/x-new",
+            "kind-other",
+        ),
+    ] {
+        let m = opened(files(&[without_preview(kind, media_type)]), 1);
+        let s = stored(&m);
+        assert_eq!(s.preview, None, "{kind}");
+        assert_eq!(s.icon, icon, "{kind}");
+    }
+    let m = opened(files(&[big("not_here")]), 1);
+    assert_eq!(
+        stored(&m).icon,
+        "kind-picture",
+        "a preview that can't be read falls back to it"
+    );
+}

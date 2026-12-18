@@ -64,6 +64,14 @@ const ARROW_LEFT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewB
 const ARROW_RIGHT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8h8.7M8.5 4.2 12.2 8l-3.7 3.8"/></svg>"##;
 const CLOSE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8"/></svg>"##;
 const REFRESH_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a5 5 0 1 0 1.4-3.5L3 5.8"/><path d="M3 3v2.8h2.8"/></svg>"##;
+// The pictures of a file's kind, drawn where a file has no preview (`media::kind_icon`). The
+// web app draws the same ones (`web/src/screens/kind-picture.tsx` in the server's repository).
+const KIND_PICTURE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3" width="11.6" height="10" rx="1.2"/><circle cx="5.8" cy="6.4" r="1.1"/><path d="M2.6 11.6 6 8.4l2.6 2.4 1.6-1.4 3.2 2.8"/></svg>"##;
+const KIND_VIDEO_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="4" width="9" height="8" rx="1.2"/><path d="M10.8 7.2 14.2 5.2v5.6l-3.4-2"/></svg>"##;
+const KIND_SOUND_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12.2V4.2l7-1.6v8.2"/><circle cx="4.4" cy="12.2" r="1.6"/><circle cx="11.4" cy="10.8" r="1.6"/></svg>"##;
+const KIND_PDF_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.2h5.2L12.8 5.8v8a1.2 1.2 0 0 1-1.2 1.2H4A1.2 1.2 0 0 1 2.8 13.8V3.4A1.2 1.2 0 0 1 4 2.2Z"/><path d="M9 2.4V6h3.6"/><rect x="4.6" y="8.6" width="6.4" height="3.6" rx=".6"/></svg>"##;
+const KIND_ARCHIVE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="3.2" rx=".8"/><path d="M3.2 6v6.8a1.2 1.2 0 0 0 1.2 1.2h7.2a1.2 1.2 0 0 0 1.2-1.2V6"/><path d="M6.4 8.8h3.2"/></svg>"##;
+const KIND_OTHER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.2h5.2L12.8 5.8v8a1.2 1.2 0 0 1-1.2 1.2H4A1.2 1.2 0 0 1 2.8 13.8V3.4A1.2 1.2 0 0 1 4 2.2Z"/><path d="M9 2.4V6h3.6"/><path d="M5.6 10.4h.01M7.8 10.4h.01M10 10.4h.01"/></svg>"##;
 const LOCK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>"##;
 const MAXIMIZE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 2.8h3.4v3.4M6.2 13.2H2.8V9.8M13.2 2.8 9 7M2.8 13.2 7 9"/></svg>"##;
 const MINIMIZE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 6.8V3.4M9.2 6.8h3.4M6.8 9.2v3.4M6.8 9.2H3.4M13.2 2.8 9.2 6.8M2.8 13.2 6.8 9.2"/></svg>"##;
@@ -307,6 +315,12 @@ impl RenderOnce for UiIcon {
             "mac" => Some(MAC_SVG),
             "cloud" => Some(CLOUD_SVG),
             "lock" => Some(LOCK_SVG),
+            "kind-picture" => Some(KIND_PICTURE_SVG),
+            "kind-video" => Some(KIND_VIDEO_SVG),
+            "kind-sound" => Some(KIND_SOUND_SVG),
+            "kind-pdf" => Some(KIND_PDF_SVG),
+            "kind-archive" => Some(KIND_ARCHIVE_SVG),
+            "kind-other" => Some(KIND_OTHER_SVG),
             "plus" => Some(PLUS_SVG),
             "check" => Some(CHECK_SVG),
             "search" => Some(SEARCH_SVG),

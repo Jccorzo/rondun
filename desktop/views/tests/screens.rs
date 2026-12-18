@@ -279,6 +279,49 @@ fn now_team() {
     check("now-team", scene, &["Agents now, 5", "Ben, 2 sessions"]);
 }
 
+fn sidebar_sections() {
+    let mut scene = scenes::now_team();
+    let toggle = |scene: &mut Scene, action: Action| {
+        scene.send(action.msg(scene.now, || unreachable!()).unwrap());
+    };
+    let mut one_project = scenes::files_up_to_date();
+    toggle(&mut one_project, Action::ToggleSidebarProjects);
+    check_without(
+        "sidebar-projects-collapsed",
+        one_project,
+        &["Expand Projects, 1"],
+        &["Sidebar projects"],
+    );
+
+    toggle(&mut scene, Action::ToggleSidebarProjects);
+    assert!(!scene.model.shell_props().agents_now_collapsed);
+    toggle(&mut scene, Action::ToggleAgentsNow);
+    check_without(
+        "sidebar-collapsed",
+        scene,
+        &["Expand Projects, 0", "Expand Agents Now, 5"],
+        &["Ben, 2 sessions"],
+    );
+
+    let mut scene = scenes::now_team();
+    toggle(&mut scene, Action::ToggleAgentsNow);
+    assert!(!scene.model.shell_props().sidebar_projects_collapsed);
+    toggle(&mut scene, Action::ToggleSidebarProjects);
+    toggle(&mut scene, Action::ToggleAgentsNow);
+    assert!(scene.model.shell_props().sidebar_projects_collapsed);
+    toggle(&mut scene, Action::ToggleSidebarProjects);
+    check(
+        "sidebar-expanded",
+        scene,
+        &[
+            "Collapse Projects",
+            "Sidebar projects",
+            "Collapse Agents Now",
+            "Ben, 2 sessions",
+        ],
+    );
+}
+
 fn now_their_turn() {
     let scene = scenes::now_their_turn();
     let p = scene.model.now_props(scene.now);
@@ -951,11 +994,11 @@ fn files_big_picture() {
             "Cancel",
             "Free design/hero.png",
         ],
-        &["Copy"],
+        &["Copy", "Picture, no preview"],
     );
 }
 
-/// A video not on this machine: Get, and nothing to open.
+/// A video not on this machine: Get, nothing to open, and its kind's picture for a preview.
 fn files_big_video() {
     check_without(
         "files-big-video",
@@ -965,6 +1008,7 @@ fn files_big_video() {
             "Get",
             "Get media/launch-video.mov",
             "It isn't on this machine.",
+            "Video, no preview",
         ],
         &["Open", "Show in Finder"],
     );
@@ -1387,6 +1431,7 @@ const TESTS: &[(&str, fn())] = &[
     ("first_steps", first_steps),
     ("now", now),
     ("now_team", now_team),
+    ("sidebar_sections", sidebar_sections),
     ("now_their_turn", now_their_turn),
     ("now_person", now_person),
     ("now_pill", now_pill),

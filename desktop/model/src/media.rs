@@ -58,6 +58,25 @@ fn kind_of(s: &api::project_media::LocalStoredView) -> Option<FileKind> {
     s.kind.as_ref().and_then(OpenWord::known)
 }
 
+/// The picture drawn for a file of this kind where it has no preview: no service makes
+/// previews of videos, sounds, PDFs or archives, and a picture's may not be made yet. `file`
+/// for text and for a file whose kind the core didn't read; `kind-other` for a kind this
+/// version doesn't know. The web app draws the same pictures (`web/src/screens/kind-picture.tsx`
+/// in the server's repository).
+pub fn kind_icon(kind: Option<FileKind>, read: bool) -> &'static str {
+    match kind {
+        Some(FileKind::Picture) => "kind-picture",
+        Some(FileKind::Video) => "kind-video",
+        Some(FileKind::Sound) => "kind-sound",
+        Some(FileKind::Pdf) => "kind-pdf",
+        Some(FileKind::Archive) => "kind-archive",
+        Some(FileKind::Other) => "kind-other",
+        Some(FileKind::Text) => "file",
+        None if read => "kind-other",
+        None => "file",
+    }
+}
+
 fn label<T: ClosedList>(w: &OpenWord<T>) -> String {
     w.known()
         .map_or_else(|| w.as_str().to_owned(), |k| k.label().to_owned())
@@ -180,6 +199,7 @@ impl Media {
             presence_tone: presence_tone(presence),
             here: !in_bucket || presence == Some(Presence::Here),
             preview: s.preview_path.clone(),
+            icon: kind_icon(kind, s.kind.is_some()).to_owned(),
             transfer: self.transfer_of(f).map(transfer_props),
             actions,
             said: act.and_then(Act::sentence),
@@ -301,8 +321,10 @@ pub struct StoredProps {
     /// Its bytes are in the folder.
     pub here: bool,
     /// A preview picture on this machine, as a full path. It may be missing or unreadable: the
-    /// screen draws the file's icon then.
+    /// screen draws [`StoredProps::icon`] then.
     pub preview: Option<String>,
+    /// The picture of the file's kind, drawn where it has no preview ([`kind_icon`]).
+    pub icon: String,
     pub transfer: Option<TransferProps>,
     /// Get, Free, Cancel as the core offers them, in its order.
     pub actions: Vec<PresenceButtonProps>,

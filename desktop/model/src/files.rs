@@ -27,6 +27,7 @@ use rules::project::{FolderChoice, FolderState, Follow};
 use rules::project_file::{CopyAnswer, FileWord, Visibility, copy_moved_line};
 use rules::repository::Home;
 
+use crate::app::WorkspaceFilter;
 use crate::clock::{Offset, when};
 use crate::load::{Failure, Load};
 use crate::now::ProjectNames;
@@ -463,6 +464,17 @@ impl Files {
         self.projects.data().map_or(&[], |p| p.projects.as_slice())
     }
 
+    pub(crate) fn views_in<'a>(
+        &'a self,
+        filter: &'a WorkspaceFilter,
+    ) -> impl Iterator<Item = &'a LocalProjectView> {
+        self.views().iter().filter(move |v| match filter {
+            WorkspaceFilter::All => true,
+            WorkspaceFilter::Team(t) => v.team.as_ref() == Some(t),
+            WorkspaceFilter::LocalOnly => v.home.known() == Some(Home::Machine),
+        })
+    }
+
     pub fn project(&self, id: &ProjectId) -> Option<&LocalProjectView> {
         self.views().iter().find(|v| &v.project.id == id)
     }
@@ -512,8 +524,12 @@ impl Files {
 
     /// Everything that needs the person, decisions first.
     pub fn needs(&self) -> Vec<Need> {
+        self.needs_in(&WorkspaceFilter::All)
+    }
+
+    pub(crate) fn needs_in(&self, filter: &WorkspaceFilter) -> Vec<Need> {
         let mut out = Vec::new();
-        for v in self.views() {
+        for v in self.views_in(filter) {
             let name = &v.project.name;
             let need = |kind, text: String| Need {
                 kind,
@@ -1098,8 +1114,8 @@ impl Files {
     }
 
     /// Every need as a row.
-    pub fn need_rows(&self, enabled: bool) -> Vec<NeedProps> {
-        self.needs()
+    fn need_rows(&self, enabled: bool, needs: Vec<Need>) -> Vec<NeedProps> {
+        needs
             .into_iter()
             .enumerate()
             .map(|(i, n)| {
@@ -1188,16 +1204,9 @@ impl Files {
         delete_busy: bool,
         delete_error: Option<String>,
     ) -> FilesProps {
-        let mut views: Vec<&LocalProjectView> = self
-            .views()
-            .iter()
-            .filter(|v| match filter {
-                crate::app::WorkspaceFilter::All => true,
-                crate::app::WorkspaceFilter::Team(t) => v.team.as_ref() == Some(t),
-                crate::app::WorkspaceFilter::LocalOnly => v.home.known() == Some(Home::Machine),
-            })
-            .collect();
-        let needing: Vec<ProjectId> = self.needs().into_iter().map(|n| n.project).collect();
+        let mut views: Vec<_> = self.views_in(filter).collect();
+        let needs = self.needs_in(filter);
+        let needing: BTreeSet<_> = needs.iter().map(|n| &n.project).collect();
         views.sort_by_key(|v| (!needing.contains(&v.project.id), v.project.name.clone()));
         let list_look = self
             .open
@@ -1205,7 +1214,7 @@ impl Files {
             .and_then(|id| self.lists.get(id))
             .map(|l| crate::props::look_of(l, now, offset));
         FilesProps {
-            needs: self.need_rows(enabled),
+            needs: self.need_rows(enabled, needs),
             projects: views
                 .into_iter()
                 .map(|v| {

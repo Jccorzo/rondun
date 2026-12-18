@@ -225,6 +225,8 @@ pub enum Action {
     },
     /// Workspace / team switcher & native create team.
     ToggleTeamMenu,
+    ToggleSidebarProjects,
+    ToggleAgentsNow,
     CloseTeamMenu,
     DismissOverlay,
     SelectTeam(Option<String>),
@@ -555,6 +557,8 @@ impl Action {
                 file_path,
                 provider: Agent::parse(&provider)?,
             },
+            Action::ToggleSidebarProjects => Msg::ToggleSidebarProjects,
+            Action::ToggleAgentsNow => Msg::ToggleAgentsNow,
             Action::ToggleTeamMenu => Msg::ToggleTeamMenu,
             Action::CloseTeamMenu => Msg::CloseTeamMenu,
             Action::DismissOverlay => Msg::DismissOverlay,
@@ -889,6 +893,8 @@ pub struct ShellProps {
     pub active_team_name: String,
     pub active_team_sub: String,
     pub team_menu_open: bool,
+    pub sidebar_projects_collapsed: bool,
+    pub agents_now_collapsed: bool,
     pub teams: Vec<TeamItemProps>,
     /// "Invite people…" in the team menu; `None`: not offered (signed out, or Local only).
     pub invite: Option<InviteMenuProps>,
@@ -1741,20 +1747,12 @@ impl AppModel {
         } else {
             ("Local workspace".into(), "On this computer".into())
         };
-        let needing: std::collections::BTreeSet<api::ProjectId> =
-            self.files.needs().into_iter().map(|n| n.project).collect();
+        let needs = self.files.needs_in(&self.workspace_filter);
+        let needing: std::collections::BTreeSet<_> = needs.iter().map(|n| &n.project).collect();
         let all_rows = self.rows();
         let mut projects: Vec<SidebarProjectProps> = self
             .files
-            .views()
-            .iter()
-            .filter(|v| match &self.workspace_filter {
-                crate::app::WorkspaceFilter::All => true,
-                crate::app::WorkspaceFilter::Team(t) => v.team.as_ref() == Some(t),
-                crate::app::WorkspaceFilter::LocalOnly => {
-                    v.home.known() == Some(rules::repository::Home::Machine)
-                }
-            })
+            .views_in(&self.workspace_filter)
             .map(|v| {
                 let repo_ids: std::collections::BTreeSet<&api::RepositoryId> =
                     v.repositories.iter().map(|r| &r.id).collect();
@@ -1804,12 +1802,7 @@ impl AppModel {
             Connection::TooOld { .. } => "Core update needed".into(),
         };
 
-        let needs_count = self
-            .files
-            .needs()
-            .iter()
-            .filter(|n| n.kind.decides())
-            .count();
+        let needs_count = needs.iter().filter(|n| n.kind.decides()).count();
         let (files_status, files_tone) = if needs_count > 0 {
             (
                 if needs_count == 1 {
@@ -1819,21 +1812,15 @@ impl AppModel {
                 },
                 Tone::Warn,
             )
-        } else if self
-            .files
-            .needs()
-            .iter()
-            .any(|n| n.kind == NeedKind::Stopped)
-        {
+        } else if needs.iter().any(|n| n.kind == NeedKind::Stopped) {
             ("Sync stopped".into(), Tone::Stop)
+        } else if needs.iter().any(|n| n.kind == NeedKind::Refused) {
+            ("Some files not sent".into(), Tone::Stop)
         } else if self
             .files
-            .needs()
-            .iter()
-            .any(|n| n.kind == NeedKind::Refused)
+            .views_in(&self.workspace_filter)
+            .all(|v| v.team.is_none())
         {
-            ("Some files not sent".into(), Tone::Stop)
-        } else if self.files.views().iter().all(|v| v.team.is_none()) {
             // Nothing here is in a team, so nothing is sent anywhere.
             ("Local".into(), Tone::Off)
         } else {
@@ -1860,6 +1847,8 @@ impl AppModel {
             active_team_name,
             active_team_sub,
             team_menu_open: self.team_menu_open,
+            sidebar_projects_collapsed: self.sidebar_projects_collapsed,
+            agents_now_collapsed: self.agents_now_collapsed,
             invite: (!local_only_active)
                 .then(|| self.invite_menu(active_team_id))
                 .flatten(),
@@ -2163,7 +2152,7 @@ impl AppModel {
             read_only: !self.connection.may_write(),
             files_need: self
                 .files
-                .needs()
+                .needs_in(&self.workspace_filter)
                 .into_iter()
                 .find(|n| matches!(n.kind, NeedKind::FolderMissing | NeedKind::ManyMissing))
                 .map(|n| format!("Project files need you: {}", n.text)),

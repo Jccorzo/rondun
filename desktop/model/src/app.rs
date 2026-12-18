@@ -726,6 +726,8 @@ pub enum Msg {
     },
     /// Sidebar workspace / team switcher & native team creation.
     ToggleTeamMenu,
+    ToggleSidebarProjects,
+    ToggleAgentsNow,
     CloseTeamMenu,
     DismissOverlay,
     SelectTeam(Option<TeamId>),
@@ -1011,6 +1013,8 @@ pub struct AppModel {
     /// Active workspace filter (`All`, `Team(id)`, or `LocalOnly`).
     pub workspace_filter: WorkspaceFilter,
     pub team_menu_open: bool,
+    pub sidebar_projects_collapsed: bool,
+    pub agents_now_collapsed: bool,
     /// Last error from a repository management action (Move / Unlink / Join / Leave).
     pub repo_manage_error: Option<String>,
     /// Last error moving a plan/doc between projects.
@@ -1115,6 +1119,8 @@ impl AppModel {
             ob_show_cli: false,
             workspace_filter: WorkspaceFilter::All,
             team_menu_open: false,
+            sidebar_projects_collapsed: false,
+            agents_now_collapsed: false,
             me: MeLink::Down,
             invite_asking: false,
             repo_manage_error: None,
@@ -1245,7 +1251,7 @@ impl AppModel {
     /// show it.
     pub fn files_need(&self) -> Option<String> {
         self.files
-            .needs()
+            .needs_in(&self.workspace_filter)
             .into_iter()
             .find(|n| n.kind.decides())
             .map(|n| n.text)
@@ -3536,6 +3542,10 @@ impl AppModel {
             } => {
                 self.launch_plan_in_provider(&mut out, &project, &file_path, provider, true);
             }
+            Msg::ToggleSidebarProjects => {
+                self.sidebar_projects_collapsed = !self.sidebar_projects_collapsed
+            }
+            Msg::ToggleAgentsNow => self.agents_now_collapsed = !self.agents_now_collapsed,
             Msg::ToggleTeamMenu => {
                 self.team_menu_open = !self.team_menu_open;
                 self.invite_asking = false;

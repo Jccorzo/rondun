@@ -21,9 +21,15 @@ use crate::parts;
 use crate::widgets::UiIcon;
 
 /// The file's icon, or its preview picture when the core keeps one. A preview that is missing
-/// or can't be read shows the icon.
+/// or can't be read shows the icon: the lock for a personal file, else the picture of its kind.
 pub fn file_icon(f: &FileRowProps, personal: bool, side: f32) -> AnyElement {
-    let icon = if personal { "lock" } else { "file" };
+    let icon: String = if personal {
+        "lock".to_owned()
+    } else {
+        f.stored
+            .as_ref()
+            .map_or_else(|| "file".to_owned(), |s| s.icon.clone())
+    };
     let boxed = |el: AnyElement| {
         div()
             .size(px(side))
@@ -40,7 +46,7 @@ pub fn file_icon(f: &FileRowProps, personal: bool, side: f32) -> AnyElement {
             .flex_none()
             .rounded(px(3.))
             .object_fit(ObjectFit::Cover)
-            .with_fallback(move || UiIcon::muted(icon, 13.).into_any_element())
+            .with_fallback(move || UiIcon::muted(icon.clone(), 13.).into_any_element())
             .into_any_element(),
         None => UiIcon::muted(icon, 13.).into_any_element(),
     })
@@ -278,9 +284,34 @@ pub fn file_view(
                 })))
             })
             .children(row_said(f, pal))
-            .when_some(picture, |el, p| el.child(p))
+            .child(picture.unwrap_or_else(|| kind_placeholder(f, &s.icon, comfortable, pal)))
             .into_any_element(),
     )
+}
+
+/// The picture of the file's kind, in the place of a preview it doesn't have.
+fn kind_placeholder(f: &FileRowProps, icon: &str, comfortable: bool, pal: &Palette) -> AnyElement {
+    let kind = f
+        .stored
+        .as_ref()
+        .and_then(|s| s.kind.clone())
+        .unwrap_or_else(|| "File".to_owned());
+    div()
+        .id(SharedString::from(format!("kind-picture-{}", f.id)))
+        .test_support()
+        .role(gpui_kit::Role::Image)
+        .aria_label(SharedString::from(format!("{kind}, no preview")))
+        .w_full()
+        .h(px(if comfortable { 180. } else { 112. }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(brand::RADIUS_CONTROL)
+        .border_1()
+        .border_color(c(pal.line))
+        .bg(c(pal.ground))
+        .child(UiIcon::muted(icon, if comfortable { 48. } else { 32. }))
+        .into_any_element()
 }
 
 /// Every transfer of the machine, a line each: above Projects and an opened project.
