@@ -61,9 +61,9 @@ closed_list! {
     }
 }
 
-/// The efforts `agent`'s tool can be started with, as the tool's own help or guide lists them.
-/// A tool may still refuse one for the model in use: Grok Build takes `none`, `minimal` and
-/// `max` only for some models. It says so itself, in the terminal it started in.
+/// The efforts `agent`'s tool can be started with, as the tool itself lists them (its help,
+/// or for Grok Build its message for a wrong level). A tool may still refuse one for the
+/// model in use. It says so itself, in the terminal it started in.
 pub fn efforts(agent: Agent) -> &'static [Effort] {
     match agent {
         Agent::ClaudeCode => &[
