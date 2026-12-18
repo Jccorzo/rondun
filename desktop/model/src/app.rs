@@ -1245,7 +1245,7 @@ impl AppModel {
     /// show it.
     pub fn files_need(&self) -> Option<String> {
         self.files
-            .needs()
+            .needs_in(&self.workspace_filter)
             .into_iter()
             .find(|n| n.kind.decides())
             .map(|n| n.text)

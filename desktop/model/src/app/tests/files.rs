@@ -85,6 +85,35 @@ fn the_status_bar_never_says_synced_when_nothing_is_sent() {
 }
 
 #[test]
+fn file_warnings_follow_the_selected_workspace() {
+    let mut healthy = project("p1", "storefront", &[], "ok");
+    healthy["team"] = "t1".into();
+    let mut stopped = project("p2", "catalog", &[], "ok");
+    stopped["team"] = "t2".into();
+    stopped["stopped"] = json!({"code": "over_limit", "message": "project full"});
+    let mut local = project("p3", "notes", &[], "ok");
+    local["team"] = Value::Null;
+    local["home"] = "machine".into();
+    let mut m = with_projects(&[], &[healthy, stopped, local]);
+
+    m.update(Msg::SelectTeam(Some(api::TeamId::new("t1"))));
+    assert!(files_props(&m).needs.is_empty());
+    assert_eq!(m.shell_props().files_status, "Synced");
+
+    m.update(Msg::SelectTeam(Some(api::TeamId::new("t2"))));
+    assert_eq!(files_props(&m).needs[0].project, "p2");
+    assert_eq!(m.shell_props().files_status, "Sync stopped");
+
+    m.update(Msg::SelectLocalWorkspace);
+    assert!(files_props(&m).needs.is_empty());
+    assert_eq!(m.shell_props().files_status, "Local");
+
+    m.update(Msg::SelectTeam(None));
+    assert_eq!(files_props(&m).needs[0].project, "p2");
+    assert_eq!(m.shell_props().files_status, "Sync stopped");
+}
+
+#[test]
 fn a_session_names_its_projects_name() {
     let m = with_projects(
         &[("working", "a"), ("waiting", "b")],
