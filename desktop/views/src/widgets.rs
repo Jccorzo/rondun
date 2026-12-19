@@ -38,6 +38,34 @@ const CODEX_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 /// Official Grok Build (`cursor`) slash-orbit SVG.
 const GROK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M18.9 3.6L5.1 20.4l2.1 1.4L21 5l-2.1-1.4zM12 4.5a7.5 7.5 0 1 0 7.1 9.9l-2.2-.8A5.2 5.2 0 1 1 12 6.8c1.1 0 2.1.3 3 .9l1.6-1.9A7.4 7.4 0 0 0 12 4.5z"/></svg>"##;
 
+// Sidebar outlines use a 24-unit grid. Keep smaller inline icons separate.
+macro_rules! nav_icon {
+    ($paths:expr) => {
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"#,
+            $paths,
+            "</svg>"
+        )
+        .as_bytes()
+    };
+}
+
+const NAV_SESSIONS: &[u8] = nav_icon!(
+    r#"<rect x="2" y="3.5" width="20" height="17" rx="4"/><path d="m6.5 8.5 3.5 3.5-3.5 3.5M13 15.5h4.5"/>"#
+);
+const NAV_PLANS: &[u8] = nav_icon!(
+    r#"<path d="m2.5 6 1.8 1.8L7.8 4M11.5 6H21m-18.5 6 1.8 1.8L7.8 10M11.5 12H21M11.5 18H21"/><circle cx="5" cy="18" r="1.65"/>"#
+);
+const NAV_PEOPLE: &[u8] = nav_icon!(
+    r#"<circle cx="9" cy="8" r="4"/><path d="M2 20c0-3.2 2.9-5 7-5s7 1.8 7 5M16 4.5a3.7 3.7 0 0 1 0 7.1M18 15.5c2.5.7 4 2.2 4 4.5"/>"#
+);
+const NAV_PROJECTS: &[u8] = nav_icon!(
+    r#"<path d="M2 7a3 3 0 0 1 3-3h3.6c.9 0 1.5.25 2.1.85l1.45 1.45c.5.5 1.1.7 1.85.7h5a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3Z"/>"#
+);
+const NAV_PROVIDERS: &[u8] = nav_icon!(
+    r#"<g transform="rotate(45 12 12)"><path d="M9 7V2.5M15 7V2.5M5 7h14M6.5 7v4.5a5.5 5.5 0 0 0 11 0V7M12 17v5"/></g>"#
+);
+
 /// Bespoke unified 1.5px-stroke SVG UI icons matching rondun's clean geometric brand craft.
 const SESSIONS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5h4.2l1.6-2.5 2 6 1.5-3.5H14"/><path d="M2 11.5h3.5l1.3 1.5 1.7-3.5 1.4 2H14" opacity="0.45"/></svg>"##;
 const PROJECT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 13.8 5.4 8 8.6 2.2 5.4 8 2.2Z"/><path d="M2.2 8.4 8 11.6l5.8-3.2"/><path d="M2.2 11.2 8 14.4l5.8-3.2" opacity="0.55"/></svg>"##;
@@ -46,8 +74,18 @@ const FOLDER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 const FOLDER_OPEN_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 4.5a1.4 1.4 0 0 1 1.4-1.4h2.5l1.3 1.4h4.2a1.4 1.4 0 0 1 1.4 1.4V7H3.6l-1.4 4.8V4.5Z"/><path d="M2.2 11.8 3.6 7h10.2l-1.3 4.8a1.2 1.2 0 0 1-1.2.9H3.4a1.2 1.2 0 0 1-1.2-.9Z"/></svg>"##;
 const PROVIDERS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="4.5" r="1.6"/><circle cx="12" cy="4.5" r="1.6"/><circle cx="8" cy="12" r="1.6"/><path d="M5.3 5.6 7 10.6M10.7 5.6 9 10.6M5.6 4.5h4.8"/></svg>"##;
 const HISTORY_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v5l3 2"/></svg>"##;
-const SETTINGS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
-<path d="M11.00 2.00L13.00 2.00Q13.90 2.00 14.00 3.00C14.25 5.00 15.36 5.46 16.95 4.22Q17.73 3.59 18.36 4.22L19.78 5.64Q20.41 6.27 19.78 7.05C18.54 8.64 19.00 9.75 21.00 10.00Q22.00 10.10 22.00 11.00L22.00 13.00Q22.00 13.90 21.00 14.00C19.00 14.25 18.54 15.36 19.78 16.95Q20.41 17.73 19.78 18.36L18.36 19.78Q17.73 20.41 16.95 19.78C15.36 18.54 14.25 19.00 14.00 21.00Q13.90 22.00 13.00 22.00L11.00 22.00Q10.10 22.00 10.00 21.00C9.75 19.00 8.64 18.54 7.05 19.78Q6.27 20.41 5.64 19.78L4.22 18.36Q3.59 17.73 4.22 16.95C5.46 15.36 5.00 14.25 3.00 14.00Q2.00 13.90 2.00 13.00L2.00 11.00Q2.00 10.10 3.00 10.00C5.00 9.75 5.46 8.64 4.22 7.05Q3.59 6.27 4.22 5.64L5.64 4.22Q6.27 3.59 7.05 4.22C8.64 5.46 9.75 5.00 10.00 3.00Q10.10 2.00 11.00 2.00Z"/><circle cx="12" cy="12" r="3.4"/></svg>"##;
+macro_rules! gear_paths {
+    () => {
+        r#"<path d="M11.00 2.00L13.00 2.00Q13.90 2.00 14.00 3.00C14.25 5.00 15.36 5.46 16.95 4.22Q17.73 3.59 18.36 4.22L19.78 5.64Q20.41 6.27 19.78 7.05C18.54 8.64 19.00 9.75 21.00 10.00Q22.00 10.10 22.00 11.00L22.00 13.00Q22.00 13.90 21.00 14.00C19.00 14.25 18.54 15.36 19.78 16.95Q20.41 17.73 19.78 18.36L18.36 19.78Q17.73 20.41 16.95 19.78C15.36 18.54 14.25 19.00 14.00 21.00Q13.90 22.00 13.00 22.00L11.00 22.00Q10.10 22.00 10.00 21.00C9.75 19.00 8.64 18.54 7.05 19.78Q6.27 20.41 5.64 19.78L4.22 18.36Q3.59 17.73 4.22 16.95C5.46 15.36 5.00 14.25 3.00 14.00Q2.00 13.90 2.00 13.00L2.00 11.00Q2.00 10.10 3.00 10.00C5.00 9.75 5.46 8.64 4.22 7.05Q3.59 6.27 4.22 5.64L5.64 4.22Q6.27 3.59 7.05 4.22C8.64 5.46 9.75 5.00 10.00 3.00Q10.10 2.00 11.00 2.00Z"/><circle cx="12" cy="12" r="3.4"/>"#
+    };
+}
+const NAV_SETTINGS: &[u8] = nav_icon!(gear_paths!());
+const SETTINGS_SVG: &[u8] = concat!(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">"#,
+    gear_paths!(),
+    "</svg>"
+)
+.as_bytes();
 const PLANS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4.2 3.8 5.4 5.8 3.2"/><path d="M8 4.4h5.4"/><path d="M2.6 8.2 3.8 9.4 5.8 7.2"/><path d="M8 8.4h5.4"/><circle cx="4.1" cy="12.3" r="1.2" opacity="0.55"/><path d="M8 12.4h5.4" opacity="0.55"/></svg>"##;
 const DOCS_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.2h5.2L12.8 5.8v8a1.2 1.2 0 0 1-1.2 1.2H4A1.2 1.2 0 0 1 2.8 13.8V3.4A1.2 1.2 0 0 1 4 2.2Z"/><path d="M9 2.4V6h3.6"/><path d="M5.5 8.6h5M5.5 11.2h3.4"/></svg>"##;
 const SHORTCUT_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5 12.5 3.5"/><path d="M8.5 3.5h4v4"/><path d="M12 9.2v2.6a1.4 1.4 0 0 1-1.4 1.4H4.2a1.4 1.4 0 0 1-1.4-1.4V5.4A1.4 1.4 0 0 1 4.2 4h2.6"/></svg>"##;
@@ -319,6 +357,13 @@ impl RenderOnce for UiIcon {
         });
         let n = px(self.size);
         let custom: Option<&'static [u8]> = match self.name.as_str() {
+            "nav-sessions" => Some(NAV_SESSIONS),
+            "nav-plans" => Some(NAV_PLANS),
+            "nav-people" => Some(NAV_PEOPLE),
+            "nav-projects" => Some(NAV_PROJECTS),
+            "nav-providers" => Some(NAV_PROVIDERS),
+            "nav-settings" => Some(NAV_SETTINGS),
+            "settings" => Some(SETTINGS_SVG),
             "sessions" => Some(SESSIONS_SVG),
             "history" => Some(HISTORY_SVG),
             "projects" | "project" => Some(PROJECT_SVG),
@@ -326,7 +371,6 @@ impl RenderOnce for UiIcon {
             "folder" => Some(FOLDER_SVG),
             "folder-open" => Some(FOLDER_OPEN_SVG),
             "providers" => Some(PROVIDERS_SVG),
-            "settings" => Some(SETTINGS_SVG),
             "plans" => Some(PLANS_SVG),
             "file" | "docs" => Some(DOCS_SVG),
             "shortcut" | "external" => Some(SHORTCUT_SVG),

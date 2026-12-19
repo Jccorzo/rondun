@@ -2848,35 +2848,35 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
     let mut nav_items = vec![
         (
             "Sessions",
-            "sessions",
+            "nav-sessions",
             matches!(props.section, Section::Now | Section::History),
             Action::ShowNow,
             props.needs_you,
         ),
         (
             "Plans",
-            "plans",
+            "nav-plans",
             props.section == Section::Plans,
             Action::ShowPlans,
             0,
         ),
         (
             "Projects",
-            "projects",
+            "nav-projects",
             props.section == Section::Files,
             Action::ShowFiles,
             0,
         ),
         (
             "Providers",
-            "providers",
+            "nav-providers",
             props.section == Section::Tools,
             Action::ShowTools,
             0,
         ),
         (
             "Settings",
-            "settings",
+            "nav-settings",
             props.section == Section::Settings,
             Action::ShowSettings,
             0,
@@ -2892,7 +2892,7 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
             2,
             (
                 "People",
-                "team",
+                "nav-people",
                 props.people_open,
                 Action::OpenPeople(team.clone()),
                 0,
@@ -2978,8 +2978,9 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                         .role(Role::Tab)
                         .aria_label(spoken)
                         .h(px(31.))
-                        .px(px(9.))
-                        .gap(px(9.))
+                        .pl(px(7.5))
+                        .pr(px(9.))
+                        .gap(px(7.5))
                         .items_center()
                         .rounded(brand::RADIUS_ROW)
                         .cursor_pointer()
@@ -2993,9 +2994,9 @@ fn sidebar(props: &ShellProps, pal: &Palette, on_action: &UiCallback<Action>) ->
                         .hover(|s| s.bg(brand::nav_selection(pal)).text_color(c(pal.ink)))
                         .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
                         .child(if selected {
-                            UiIcon::new(icon, 15.)
+                            UiIcon::new(icon, 18.)
                         } else {
-                            UiIcon::muted(icon, 15.)
+                            UiIcon::muted(icon, 18.)
                         })
                         .child(div().flex_1().child(label))
                         .when(count > 0, |el| {
