@@ -88,7 +88,7 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 # The platform crate's system calls, each only on its own system (06, section 2.1).
 security-framework = { version = "3.7.0", default-features = false }
 secret-service = { version = "6.0.0", features = ["crypto-rust"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time"] }
 # The local time's offset from UTC on macOS and Linux (`localtime_r`), at the version already in
 # Cargo.lock.
 libc = "0.2.191"
