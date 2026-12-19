@@ -1,8 +1,8 @@
 //! The commit trailer end to end (open question G1): the real binary as a tool's hook notes the
 //! tool's process (here, this test), then as the repository's `prepare-commit-msg` hook below
 //! that process adds `Rondun-Session: <id>`, once, and only while the session is live.
-//! Where the system's process ancestry isn't read (Windows, for now), no trailer is ever added,
-//! and the test checks only that.
+//! Where the system's process ancestry can't be read, no trailer is ever added, and the test
+//! checks only that.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -63,9 +63,11 @@ impl World {
     fn tool_event(&self, name: &str, conv: &str) {
         let s = testkit::hooks::sample(name);
         let old = s.expect["session"].as_str().unwrap_or_default().to_owned();
+        // Inside JSON text the path is written escaped: a Windows path has backslashes.
+        let repo = serde_json::to_string(&self.repo.to_string_lossy()).unwrap();
         let input = String::from_utf8(s.input.clone())
             .unwrap()
-            .replace(SAMPLE_ROOT, &self.repo.to_string_lossy())
+            .replace(SAMPLE_ROOT, &repo[1..repo.len() - 1])
             .replace(&old, conv);
         self.rondun(
             &["hook", &s.event_arg, "--agent", &s.agent_flag],

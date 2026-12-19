@@ -188,11 +188,14 @@ fn done(n: u32, at: &str) -> [serde_json::Value; 2] {
 
 /// A session of Claude Code started in the place's repository.
 fn start_session(place: &Place) -> store::SessionRow {
+    // `/` between names, as the hooks write a path key on every system.
     let root_key = format!(
         "path:{}",
         platform::canonical_path(&place.root.join("shop"))
             .unwrap()
             .display()
+            .to_string()
+            .replace('\\', "/")
     );
     let mut store = place.store();
     let event = store::Event {
@@ -226,11 +229,14 @@ fn one_machine_with_no_server_keeps_files_plans_and_history() {
     let folders = place.folders();
     // A session starts in the repository: its key is its folder, as a repository with no
     // remote has.
+    // `/` between names, as the hooks write a path key on every system.
     let root_key = format!(
         "path:{}",
         platform::canonical_path(&place.root.join("shop"))
             .unwrap()
             .display()
+            .to_string()
+            .replace('\\', "/")
     );
     let mut store = place.store();
     let event = store::Event {
@@ -426,11 +432,14 @@ fn the_plan_file_keeps_its_name_when_the_session_takes_an_item_later() {
 #[test]
 fn a_decision_run_by_an_agent_is_refused() {
     let place = Place::new();
+    // `/` between names, as the hooks write a path key on every system.
     let root_key = format!(
         "path:{}",
         platform::canonical_path(&place.root.join("shop"))
             .unwrap()
             .display()
+            .to_string()
+            .replace('\\', "/")
     );
     let mut store = place.store();
     let event = store::Event {
