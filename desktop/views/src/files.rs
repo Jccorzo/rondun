@@ -1,8 +1,7 @@
 //! Projects & Project Files:
 //! - Hub: clean 2-row project cards (workspace, status, live writing/reading count, linked repos)
 //!   plus local-only repos and `+ Add repo`.
-//! - Detail: compact 2-line header, split Folder Tree (`Tree | Attention | Recent` + search +
-//!   `+ New file`), and right-hand File Inspector with local version history and Restore.
+//! - Detail: project tabs, a file browser and a resizable inspector.
 
 use desktop_model::files::{
     ContentFormat, ContentProps, FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode,
@@ -339,78 +338,6 @@ fn project_card(
         .into_any_element()
 }
 
-/// Flat file row for `Attention` and `Recent` modes.
-fn flat_file_row(
-    f: &FileRowProps,
-    project: &str,
-    pal: &Palette,
-    on_action: &UiCallback<Action>,
-) -> AnyElement {
-    let s = pal.signal(f.tone);
-    let cb = on_action.clone();
-    let (p, id) = (project.to_owned(), f.id.clone());
-    let spoken = match &f.reason {
-        Some(r) => format!("{}: {}, {}", f.path, f.word, r),
-        None => format!("{}: {}", f.path, f.word),
-    };
-    h_flex()
-        .id(SharedString::from(format!("file-{}", f.id)))
-        .test_support()
-        .role(Role::Button)
-        .aria_label(SharedString::from(spoken))
-        .w_full()
-        .min_h(px(36.))
-        .px_4()
-        .py_1()
-        .gap_2()
-        .items_center()
-        .border_b_1()
-        .border_color(c(pal.line))
-        .cursor_pointer()
-        .when(f.open, |el| el.bg(c(pal.surface_2)))
-        .hover(|st| st.bg(c(pal.surface)))
-        .on_click(move |ev, window, cx| {
-            if ev.click_count() >= 2 {
-                cb.emit(
-                    Action::OpenFileFullScreen(p.clone(), id.clone()),
-                    window,
-                    cx,
-                )
-            } else {
-                cb.emit(Action::OpenFileHistory(p.clone(), id.clone()), window, cx)
-            }
-        })
-        .child(crate::media::file_icon(f, !f.visibility.is_empty(), 22.))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(1.))
-                .child(parts::mono(f.path.clone(), pal).truncate())
-                .when_some(f.reason.clone(), |el, r| {
-                    el.child(parts::quiet(r, pal).truncate())
-                })
-                .children(crate::media::row_detail(f, pal))
-                .children(crate::media::row_said(f, pal).filter(|_| !f.open)),
-        )
-        .children(crate::media::row_end(f, project, pal, on_action))
-        .when(f.needs_attention, |el| {
-            el.child(
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(brand::RADIUS_CONTROL)
-                    .bg(c(s.wash))
-                    .text_color(c(s.text))
-                    .text_size(px(11.))
-                    .child(f.word.clone()),
-            )
-        })
-        .child(parts::quiet(f.when.clone(), pal))
-        .into_any_element()
-}
-
-/// One indented folder or file row in the collapsible Folder Tree.
 /// The tick before a file that may be deleted with others.
 fn select_box(f: &FileRowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let cb = on_action.clone();
@@ -523,11 +450,12 @@ fn tree_row(
                 el.child(
                     parts::ghost(
                         SharedString::from(format!("delete-dir-{}", r.full_path)),
-                        "Delete folder",
+                        "Delete",
                         Action::AskDeleteFolder(delete_dir),
                         on_action,
                     )
                     .accessibility_label(format!("Delete folder {}", r.full_path))
+                    .text_color(c(pal.ink_2))
                     .xsmall(),
                 )
             })
@@ -575,7 +503,7 @@ fn tree_row(
         .child(
             v_flex()
                 .flex_1()
-                .min_w(px(96.))
+                .min_w_0()
                 .py(px(3.))
                 .child(
                     div()
@@ -584,21 +512,18 @@ fn tree_row(
                         .truncate()
                         .child(r.name.clone()),
                 )
+                .when(f.needs_attention, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(c(s.text))
+                            .child(f.word.clone()),
+                    )
+                })
                 .children(crate::media::row_detail(f, pal))
                 .children(crate::media::row_said(f, pal).filter(|_| !f.open)),
         )
-        .children(crate::media::row_end(f, project, pal, on_action))
-        .when(f.needs_attention, |el| {
-            el.child(
-                div()
-                    .px(px(5.))
-                    .rounded(brand::RADIUS_CONTROL)
-                    .bg(c(s.wash))
-                    .text_color(c(s.text))
-                    .text_size(px(11.))
-                    .child(f.word.clone()),
-            )
-        })
+        .children(crate::media::row_end(f, project, on_action))
         .child(
             div()
                 .text_size(px(11.))
@@ -819,7 +744,7 @@ fn content_viewer(
     }
     let Some(text) = content.text.as_deref() else {
         return parts::quiet(
-            "This file isn't available on disk yet. Press Open folder or wait for sync.",
+            "This file isn't available on disk yet. Wait for sync or open the project folder from Repositories.",
             pal,
         )
         .into_any_element();
@@ -1049,13 +974,7 @@ fn inspector(
             .justify_center()
             .gap_2()
             .child(UiIcon::muted("file", 20.))
-            .child(
-                parts::quiet(
-                    "Select any file to preview, or double-click to read full screen.",
-                    pal,
-                )
-                .text_center(),
-            )
+            .child(parts::quiet("Select a file to preview it.", pal).text_center())
             .into_any_element();
     };
     let s = pal.signal(f.tone);
@@ -1950,44 +1869,29 @@ fn repo_detail_row(
         .into_any_element()
 }
 
-fn opened(
+fn deleted_button(on_action: &UiCallback<Action>) -> Button {
+    parts::ghost(
+        "show-deleted",
+        "Deleted",
+        Action::SetFilesViewMode(FilesViewMode::Deleted),
+        on_action,
+    )
+}
+
+fn project_docs(
     inspector_width: Pixels,
     o: &OpenProjectProps,
     pal: &Palette,
     slots: &mut UiSlots,
     on_action: &UiCallback<Action>,
+    create: impl Fn() -> gpui_kit::Div,
 ) -> AnyElement {
-    let p = &o.project;
-    let id = p.id.clone();
-    let s = pal.signal(p.tone);
-    let live = activity_suffix(p.active_writing, p.active_reading);
-    let workspace = p.team_name.as_deref().unwrap_or(if p.is_local_only {
-        "Local only"
-    } else {
-        "Team"
-    });
-
-    let mode_btn = |label: &'static str, mode: FilesViewMode| {
-        let cb = on_action.clone();
-        parts::segment(
-            SharedString::from(format!("files-mode-{label}")),
-            label,
-            o.view_mode == mode,
-            pal,
-        )
-        .on_click(move |_, window, cx| cb.emit(Action::SetFilesViewMode(mode), window, cx))
-    };
-
-    let project_tab = |id: &'static str, label: String, tab: ProjectTab| {
-        let cb = on_action.clone();
-        parts::segment(id, label, o.tab == tab, pal)
-            .role(Role::Tab)
-            .on_click(move |_, window, cx| cb.emit(Action::SetProjectTab(tab), window, cx))
-    };
-
+    let id = &o.project.id;
+    let deleted = o.view_mode == FilesViewMode::Deleted;
+    let show_start = o.empty.is_some() && !deleted;
     let search_slot = slots.try_take("file-search").unwrap_or_else(|| {
         div()
-            .w(px(164.))
+            .w_full()
             .h(px(27.))
             .px_2()
             .flex()
@@ -2008,170 +1912,168 @@ fn opened(
             .into_any_element()
     });
 
-    let list_body: AnyElement = if let Some(empty) = &o.empty {
-        v_flex()
-            .p_6()
-            .items_center()
-            .gap_2()
-            .child(parts::quiet(empty.clone(), pal).text_center())
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(parts::primary(
-                        "empty-new-plan",
-                        "+ New plan",
-                        Action::OpenNewPlan(Some(id.clone()), None),
-                        on_action,
-                    ))
-                    .child(parts::plain(
-                        "empty-new-file",
-                        "+ New file",
-                        Action::OpenNewFile,
-                        on_action,
-                    )),
-            )
-            .into_any_element()
-    } else {
-        match o.view_mode {
-            FilesViewMode::Tree => v_flex()
-                .w_full()
-                .py_1()
-                .children(
-                    o.tree
-                        .iter()
-                        .map(|r| tree_row(r, &id, o.space.team, pal, on_action)),
-                )
-                .into_any_element(),
-            FilesViewMode::Attention => {
-                if o.attention.is_empty() {
-                    div()
-                        .p_6()
-                        .child(parts::quiet("All files are up to date.", pal))
-                        .into_any_element()
-                } else {
-                    v_flex()
-                        .w_full()
-                        .children(
-                            o.attention
-                                .iter()
-                                .map(|f| flat_file_row(f, &id, pal, on_action)),
-                        )
-                        .into_any_element()
-                }
-            }
-            FilesViewMode::Recent => v_flex()
-                .w_full()
-                .children(
-                    o.recent
-                        .iter()
-                        .map(|f| flat_file_row(f, &id, pal, on_action)),
-                )
-                .into_any_element(),
-            FilesViewMode::Deleted => deleted_files(&o.space, pal, on_action),
-        }
-    };
-    let list_body = v_flex()
-        .w_full()
-        .child(space_panel(&o.space, pal, on_action))
-        .child(list_body)
-        .into_any_element();
-
-    let tab_body: AnyElement = match o.tab {
-        ProjectTab::Docs => div()
-            .flex_1()
-            .min_h_0()
+    let list_body = match o.view_mode {
+        FilesViewMode::Tree if o.tree.is_empty() && !o.search.trim().is_empty() => div()
+            .p_4()
+            .child(parts::quiet("No files match your search.", pal))
+            .into_any_element(),
+        FilesViewMode::Tree => v_flex()
             .w_full()
-            .child(
-                h_resizable("files-docs-split")
-                    .child(
-                        resizable_panel()
-                            .size_range(px(220.)..Pixels::MAX)
-                            .child(
-                                v_flex()
-                                    .size_full()
-                                    .min_w_0()
-                                    .child(
-                                        h_flex()
-                                            .px_4()
-                                            .py_2()
-                                            .gap_2()
-                                            .items_center()
-                                            .flex_wrap()
-                                            .border_b_1()
-                                            .border_color(c(pal.line))
-                                            .child(
-                                                parts::segments(pal)
-                                                    .child(mode_btn("Tree", FilesViewMode::Tree))
-                                                    .child(mode_btn(
-                                                        "Attention",
-                                                        FilesViewMode::Attention,
-                                                    ))
-                                                    .child(mode_btn(
-                                                        "Recent",
-                                                        FilesViewMode::Recent,
-                                                    ))
-                                                    .when(o.space.team, |el| {
-                                                        el.child(mode_btn(
-                                                            "Deleted",
-                                                            FilesViewMode::Deleted,
-                                                        ))
-                                                    }),
-                                            )
-                                            .child(div().flex_1())
-                                            .child(search_slot)
-                                            .child(parts::primary(
-                                                "open-new-plan",
-                                                "+ New plan",
-                                                Action::OpenNewPlan(Some(id.clone()), None),
-                                                on_action,
-                                            ))
-                                            .child(parts::plain(
-                                                "open-new-file",
-                                                "+ New file",
-                                                Action::OpenNewFile,
-                                                on_action,
-                                            ))
-                                            .child(
-                                                parts::plain(
-                                                    "open-add-file",
-                                                    "Add a file…",
-                                                    Action::PickProjectFile,
-                                                    on_action,
-                                                )
-                                                .disabled(!o.add.enabled),
-                                            ),
-                                    )
-                                    .children(add_lines(&o.add, pal))
-                                    .child(
-                                        div()
-                                            .id("tree-scroll")
-                                            .flex_1()
-                                            .min_h_0()
-                                            .overflow_y_scroll()
-                                            .when(o.add.enabled, |el| {
-                                                let cb = on_action.clone();
-                                                el.on_drop(move |paths: &ExternalPaths, window, cx| {
-                                                    let paths = paths
-                                                        .paths()
-                                                        .iter()
-                                                        .map(|p| p.to_string_lossy().into_owned())
-                                                        .collect();
-                                                    cb.emit(Action::PutProjectFiles(paths), window, cx)
-                                                })
-                                            })
-                                            .child(list_body),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        resizable_panel()
-                            .size(inspector_width)
-                            .size_range(px(260.)..Pixels::MAX)
-                            .fixed()
-                            .child(inspector(o, pal, slots, on_action)),
-                    ),
+            .py_1()
+            .children(
+                o.tree
+                    .iter()
+                    .map(|r| tree_row(r, id, o.space.team, pal, on_action)),
             )
             .into_any_element(),
+        FilesViewMode::Deleted => deleted_files(&o.space, pal, on_action),
+    };
+
+    let browser = v_flex()
+        .size_full()
+        .min_w_0()
+        .children(add_lines(&o.add, pal))
+        .child(space_panel(&o.space, pal, on_action));
+
+    let content = if let Some(title) = o.empty.as_ref().filter(|_| !deleted) {
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .p_5()
+            .child(UiIcon::muted("folder", 36.))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(parts::title(title.clone(), pal))
+                    .child(parts::quiet(
+                        if o.add.enabled {
+                            "Start a plan, create a file or drop files here."
+                        } else {
+                            "Start a plan or create a file in this project."
+                        },
+                        pal,
+                    )),
+            )
+            .child(create())
+            .into_any_element()
+    } else {
+        list_body
+    };
+    let list = div()
+        .id("tree-scroll")
+        .size_full()
+        .overflow_y_scroll()
+        .when(o.add.enabled && !deleted, |el| {
+            let cb = on_action.clone();
+            el.on_drop(move |paths: &ExternalPaths, window, cx| {
+                let paths = paths
+                    .paths()
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                cb.emit(Action::PutProjectFiles(paths), window, cx)
+            })
+        })
+        .child(content);
+    let body = if show_start || deleted {
+        list.into_any_element()
+    } else {
+        h_resizable("files-docs-split")
+            .child(
+                resizable_panel().size_range(px(220.)..Pixels::MAX).child(
+                    v_flex()
+                        .size_full()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap_1()
+                                .px_3()
+                                .py_2()
+                                .child(div().min_w(px(104.)).flex_1().child(search_slot))
+                                .when(o.space.team, |el| el.child(deleted_button(on_action))),
+                        )
+                        .child(div().flex_1().min_h_0().w_full().child(list)),
+                ),
+            )
+            .child(
+                resizable_panel()
+                    .size(inspector_width)
+                    .size_range(px(260.)..Pixels::MAX)
+                    .fixed()
+                    .child(inspector(o, pal, slots, on_action)),
+            )
+            .into_any_element()
+    };
+    browser
+        .flex_1()
+        .min_h_0()
+        .child(div().flex_1().min_h_0().w_full().child(body))
+        .into_any_element()
+}
+
+fn opened(
+    inspector_width: Pixels,
+    o: &OpenProjectProps,
+    pal: &Palette,
+    slots: &mut UiSlots,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let p = &o.project;
+    let id = p.id.clone();
+    let s = pal.signal(p.tone);
+    let live = activity_suffix(p.active_writing, p.active_reading);
+    let deleted = o.view_mode == FilesViewMode::Deleted;
+    let show_start = o.empty.is_some() && !deleted;
+    let create = || {
+        h_flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                parts::primary(
+                    "open-new-plan",
+                    "New plan",
+                    Action::OpenNewPlan(Some(id.clone()), None),
+                    on_action,
+                )
+                .accessibility_label("New plan in this project")
+                .h(px(30.))
+                .px_3()
+                .rounded(px(8.)),
+            )
+            .child(
+                parts::plain("open-new-file", "New file", Action::OpenNewFile, on_action)
+                    .h(px(30.))
+                    .px_3()
+                    .rounded(px(8.)),
+            )
+            .child(
+                parts::ghost(
+                    "open-add-file",
+                    "Import…",
+                    Action::PickProjectFile,
+                    on_action,
+                )
+                .h(px(30.))
+                .px_3()
+                .rounded(px(8.))
+                .disabled(!o.add.enabled),
+            )
+    };
+
+    let project_tab = |id: &'static str, label: &'static str, tab: ProjectTab| {
+        let cb = on_action.clone();
+        parts::segment(id, label, o.tab == tab, pal)
+            .role(Role::Tab)
+            .on_click(move |_, window, cx| cb.emit(Action::SetProjectTab(tab), window, cx))
+    };
+
+    let tab_body: AnyElement = match o.tab {
+        ProjectTab::Docs => project_docs(inspector_width, o, pal, slots, on_action, create),
         ProjectTab::Sessions => div()
             .id("project-sessions-scroll")
             .flex_1()
@@ -2232,6 +2134,11 @@ fn opened(
                                 on_action,
                             )),
                     )
+                    .when(!p.shortcuts.is_empty(), |el| {
+                        el.child(parts::quiet(
+                            format!("Also reads (read-only) · {}", p.shortcuts.join(", ")), pal,
+                        ))
+                    })
                     .when(p.team_id.is_some(), |el| {
                         let input = slots.try_take("github-address").unwrap_or_else(|| parts::quiet("owner/repository or GitHub URL", pal).into_any_element());
                         el.child(h_flex().items_center().gap_2()
@@ -2353,7 +2260,7 @@ fn opened(
                         v_flex()
                             .pt_2()
                             .gap_2()
-                            .child(parts::heading("Shared project files location", pal))
+                            .child(parts::heading("Project folder", pal))
                             .child(
                                 h_flex()
                                     .p(px(12.))
@@ -2373,13 +2280,17 @@ fn opened(
                                             )
                                             .child(parts::mono(p.folder.clone(), pal).truncate()),
                                     )
+                                    .when(p.has_follow, |el| el.child(follow(p, on_action)))
                                     .child(parts::ghost(
                                         "repos-open-proj-folder",
                                         "Open folder",
                                         Action::OpenPath(p.folder.clone()),
                                         on_action,
                                     )),
-                            ),
+                            )
+                            .when_some(p.follow_said.clone(), |el, said| {
+                                el.child(parts::banner("project-sync-error", &said, Tone::Stop, pal))
+                            }),
                     )
                     .child({
                         let stop = pal.signal(Tone::Stop);
@@ -2512,232 +2423,105 @@ fn opened(
             .into_any_element(),
     };
 
-    let team_project = p.team_id.is_some();
-    let link_strip_cb = on_action.clone();
     v_flex()
         .size_full()
-        // Header bar
         .child(
             h_flex()
                 .px_5()
                 .py_3()
-                .gap_3()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(c(pal.line))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .items_center()
-                        .overflow_hidden()
-                        .child(
-                            div().flex_none().child(parts::ghost(
-                                "files-back",
-                                "← Projects",
-                                Action::ShowFiles,
-                                on_action,
-                            )),
-                        )
-                        .child(div().flex_none().child(parts::quiet("/", pal)))
-                        .child(ProjectBadge::new(p.name.clone(), 22.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("project-{}", p.id)))
-                                .test_support()
-                                .role(Role::Group)
-                                .aria_label(SharedString::from(format!(
-                                    "{}: {}",
-                                    p.name, p.sentence
-                                )))
-                                .flex_none()
-                                .text_size(brand::TEXT_15)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(pal.ink))
-                                .child(p.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(brand::RADIUS_CONTROL)
-                                .bg(c(pal.surface_2))
-                                .text_size(px(11.))
-                                .text_color(c(pal.ink_2))
-                                .child(workspace.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .max_w(px(280.))
-                                .truncate()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(brand::RADIUS_CONTROL)
-                                .bg(c(s.wash))
-                                .text_color(c(s.text))
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(p.sentence.clone()),
-                        )
-                        .when_some(live, |el, txt| {
-                            el.child(div().flex_none().child(parts::quiet(format!("· {txt}"), pal)))
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap_2()
-                        .items_center()
-                        .child(parts::ghost(
-                            SharedString::from(format!("open-folder-{}", p.id)),
-                            "Open folder",
-                            Action::OpenPath(p.folder.clone()),
-                            on_action,
-                        ))
-                        .when(p.has_follow, |el| el.child(follow(p, on_action))),
-                ),
-        )
-        // Option C: Visual Repository-Level Connection Strip
-        .child(
-            v_flex()
-                .px_5()
-                .py_3()
+                .min_w_0()
                 .gap_2()
-                .bg(c(pal.surface))
-                .border_b_1()
-                .border_color(c(pal.line))
+                .items_center()
+                .overflow_hidden()
+                .child(div().flex_none().child(parts::ghost(
+                    "files-back",
+                    "← Projects",
+                    Action::ShowFiles,
+                    on_action,
+                )))
+                .child(div().flex_none().child(parts::quiet("/", pal)))
+                .child(ProjectBadge::new(p.name.clone(), 22.))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .w(px(92.))
-                                .flex_none()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c(pal.ink_3))
-                                .child("Repositories"),
-                        )
-                        .children(p.repo_details.iter().map(|r| {
-                            let cb = on_action.clone();
-                            let icon_name = if !r.has_local_checkout && r.home_label == "Team" {
-                                "cloud"
-                            } else if r.is_git {
-                                "repo"
-                            } else {
-                                "folder"
-                            };
-                            h_flex()
-                                .id(SharedString::from(format!("strip-repo-{}", r.id)))
-                                .h(px(26.))
-                                .px(px(9.))
-                                .gap(px(6.))
-                                .items_center()
-                                .rounded(brand::RADIUS_CONTROL)
-                                .bg(c(pal.surface_2))
-                                .cursor_pointer()
-                                .hover(|st| st.opacity(0.86))
-                                .on_click(move |_, window, cx| {
-                                    cb.emit(
-                                        Action::SetProjectTab(ProjectTab::Repositories),
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .child(UiIcon::muted(icon_name, 13.))
-                                .child(
-                                    div()
-                                        .text_size(brand::TEXT_12)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(c(pal.ink))
-                                        .child(r.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(c(pal.ink_3))
-                                        .child(r.mode_tag.clone()),
-                                )
-                        }))
-                        .child(
-                            h_flex()
-                                .id("strip-link-repo")
-                                .h(px(26.))
-                                .px(px(9.))
-                                .gap(px(5.))
-                                .items_center()
-                                .rounded(brand::RADIUS_CONTROL)
-                                .border_1()
-                                .border_color(c(pal.line_strong))
-                                .cursor_pointer()
-                                .text_size(brand::TEXT_12)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(c(pal.ink_2))
-                                .hover(|st| st.bg(c(pal.surface_2)).text_color(c(pal.ink)))
-                                .on_click(move |_, window, cx| {
-                                    link_strip_cb.emit(
-                                        if team_project { Action::SetProjectTab(ProjectTab::Repositories) }
-                                        else { Action::OpenAddRepoForProject(id.clone()) },
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .child(UiIcon::muted("plus", 12.))
-                                .child("Link repo"),
-                        ),
+                    div()
+                        .id(SharedString::from(format!("project-{}", p.id)))
+                        .test_support()
+                        .role(Role::Group)
+                        .aria_label(SharedString::from(format!("{}: {}", p.name, p.sentence)))
+                        .min_w_0()
+                        .truncate()
+                        .text_size(brand::TEXT_15)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(pal.ink))
+                        .child(p.name.clone()),
                 )
-                .when(!p.shortcuts.is_empty(), |el| {
+                .when(p.tone != Tone::Ok, |el| {
                     el.child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .flex_wrap()
-                            .child(
-                                div()
-                                    .w(px(92.))
-                                    .flex_none()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(pal.ink_3))
-                                    .child("Also reads"),
-                            )
-                            .children(p.shortcuts.iter().map(|sc| {
-                                h_flex()
-                                    .h(px(25.))
-                                    .px(px(8.))
-                                    .gap(px(5.))
-                                    .items_center()
-                                    .rounded(brand::RADIUS_CONTROL)
-                                    .bg(c(pal.surface_2))
-                                    .child(UiIcon::muted("shortcut", 12.))
-                                    .child(
-                                        div()
-                                            .text_size(brand::TEXT_12)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(c(pal.ink))
-                                            .child(sc.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(c(pal.ink_3))
-                                            .child("read-only"),
-                                    )
-                            })),
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(brand::RADIUS_CONTROL)
+                            .bg(c(s.wash))
+                            .text_color(c(s.text))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(p.sentence.clone()),
+                    )
+                })
+                .when_some(live, |el, txt| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .child(parts::quiet(format!("· {txt}"), pal)),
                     )
                 }),
         )
-        .child(h_flex().px_5().py_2().border_b_1().border_color(c(pal.line))
-            .child(parts::segments(pal)
-                .child(project_tab("proj-subtab-docs",format!("Docs & Plans  {}", p.file_count), ProjectTab::Docs))
-                .child(project_tab("proj-subtab-sessions",format!("Sessions  {}", o.sessions.len()), ProjectTab::Sessions))
-                .child(project_tab("proj-subtab-repos",format!("Repositories  {}",p.repo_count),ProjectTab::Repositories))))
+        .child(
+            h_flex()
+                .px_5()
+                .pb_3()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .border_b_1()
+                .border_color(c(pal.line))
+                .child(
+                    parts::segments(pal)
+                        .child(project_tab(
+                            "proj-subtab-docs",
+                            "Docs & Plans",
+                            ProjectTab::Docs,
+                        ))
+                        .child(project_tab(
+                            "proj-subtab-sessions",
+                            "Sessions",
+                            ProjectTab::Sessions,
+                        ))
+                        .child(project_tab(
+                            "proj-subtab-repos",
+                            "Repositories",
+                            ProjectTab::Repositories,
+                        )),
+                )
+                .when(o.tab == ProjectTab::Docs, |el| {
+                    if show_start && o.space.team {
+                        el.child(deleted_button(on_action))
+                    } else if deleted {
+                        el.child(parts::ghost(
+                            "back-to-files",
+                            "← All files",
+                            Action::SetFilesViewMode(FilesViewMode::Tree),
+                            on_action,
+                        ))
+                    } else if !show_start {
+                        el.child(create())
+                    } else {
+                        el
+                    }
+                }),
+        )
         .children(parts::look_line(&o.look, pal).map(|l| div().px_5().pt_2().child(l)))
         .child(tab_body)
         .into_any_element()

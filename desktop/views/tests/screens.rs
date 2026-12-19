@@ -909,6 +909,40 @@ fn files_empty() {
     check("files-empty", scenes::files_empty(), &[]);
 }
 
+fn files_project_empty() {
+    let mut project = scenes::project("ok");
+    project["counts"]["files"] = 0.into();
+    let mut scene = scenes::files_with(vec![project], vec![], true);
+    scene.send(desktop_model::app::Msg::SetFilesViewMode(
+        desktop_model::files::FilesViewMode::Deleted,
+    ));
+    check(
+        "files-empty-recovery",
+        scene,
+        &["← All files", "design/old-logo.png"],
+    );
+    let mut project = scenes::project("ok");
+    project["counts"]["files"] = 0.into();
+    check_without(
+        "files-project-empty",
+        scenes::files_with(vec![project], vec![], true),
+        &[
+            "New plan in this project",
+            "New file",
+            "Import…",
+            "Deleted",
+            "Repositories",
+        ],
+        &[
+            "All files",
+            "Recent",
+            "Attention",
+            "Open folder",
+            "Synced on this machine",
+        ],
+    );
+}
+
 fn files_up_to_date() {
     check(
         "files-up-to-date",
@@ -1020,7 +1054,7 @@ fn files_deleted() {
         "files-deleted",
         scenes::files_deleted(),
         &[
-            "Deleted",
+            "← All files",
             "design/old-logo.png",
             "notes/draft.md",
             "Delete design/old-logo.png permanently",
@@ -1064,7 +1098,7 @@ fn files_big() {
             "Get media/launch-video.mov",
             "Cancel media/standup.m4a",
             "Free design/hero.png",
-            "Add a file…",
+            "Import…",
         ],
     );
 }
@@ -1386,19 +1420,24 @@ fn narrow_tabs() {
 
 fn project_and_settings_tabs() {
     use desktop_model::app::{Msg, SettingsTab};
-    use desktop_model::files::{ContentFormat, FilesViewMode, ProjectTab};
+    use desktop_model::files::{ContentFormat, ProjectTab};
 
     let mut project = scenes::files_waiting();
     project.send(Msg::SetProjectTab(ProjectTab::Sessions));
     check("project-sessions", project, &[]);
-    for (name, mode) in [
-        ("files-attention", FilesViewMode::Attention),
-        ("files-recent", FilesViewMode::Recent),
-    ] {
-        let mut scene = scenes::files_waiting();
-        scene.send(Msg::SetFilesViewMode(mode));
-        check(name, scene, &[]);
-    }
+    let mut filtered = scenes::files_waiting();
+    filtered.send(Msg::SetFileSearch("standup".into()));
+    check_without(
+        "files-filtered",
+        filtered,
+        &["notes/standup.md: Waiting to send"],
+        &[
+            "Recent",
+            "Attention",
+            "Tree",
+            "design/colours.md: A newer version is coming",
+        ],
+    );
     let mut raw = scenes::files_fullscreen();
     raw.send(Msg::SetContentFormat(ContentFormat::Raw));
     check("files-raw", raw, &["Exit full screen"]);
@@ -1431,7 +1470,7 @@ fn files_repos_tab() {
     check(
         "files-repos-tab",
         scenes::files_repos_tab(),
-        &["Link GitHub repository"],
+        &["Link GitHub repository", "Synced on this machine"],
     );
 }
 
@@ -1960,6 +1999,7 @@ const TESTS: &[(&str, fn())] = &[
     ("saved_week", saved_week),
     ("saved_empty", saved_empty),
     ("files_empty", files_empty),
+    ("files_project_empty", files_project_empty),
     ("files_up_to_date", files_up_to_date),
     ("files_waiting", files_waiting),
     ("files_only_here", files_only_here),

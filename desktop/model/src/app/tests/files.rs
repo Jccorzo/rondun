@@ -172,7 +172,7 @@ fn rows_that_need_a_decision_come_first() {
             .is_some_and(|n| n.contains("zulu"))
     );
 
-    // Inside a project: files that aren't up to date first, worst first, then the rest.
+    // One tree keeps the file order and marks every unsynced file.
     let out = m.update(Msg::OpenProject {
         project: api::ProjectId::new("p1"),
         now: T0,
@@ -191,10 +191,21 @@ fn rows_that_need_a_decision_come_first() {
         ),
     );
     let open = files_props(&m).open.expect("the project is open");
-    let first: Vec<_> = open.attention.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(first, ["c-conflict.md", "d-held.md", "b-pending.md"]);
-    let rest: Vec<_> = open.recent.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(rest, ["a-synced.md"]);
+    let rows: Vec<_> = open
+        .tree
+        .iter()
+        .filter_map(|r| r.file.as_ref())
+        .map(|f| (f.path.as_str(), f.needs_attention))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("a-synced.md", false),
+            ("b-pending.md", true),
+            ("c-conflict.md", true),
+            ("d-held.md", true)
+        ]
+    );
     // The conflict is named on top too, with the file to show.
     let p = files_props(&m);
     let conflict = p
@@ -231,9 +242,9 @@ fn an_older_file_list_is_dropped() {
     );
     let open = files_props(&m).open.unwrap();
     let paths: Vec<_> = open
-        .attention
+        .tree
         .iter()
-        .chain(&open.recent)
+        .filter_map(|r| r.file.as_ref())
         .map(|f| f.path.as_str())
         .collect();
     assert_eq!(paths, ["new.md"]);
@@ -564,7 +575,7 @@ fn a_list_asked_while_the_core_was_away_is_read_again_when_it_is_back() {
         files_of("p1", &[("back.md", "synced")]),
     );
     let open = files_props(&m).open.unwrap();
-    assert_eq!(open.recent[0].path, "back.md");
+    assert_eq!(open.tree[0].full_path, "back.md");
 }
 
 #[test]

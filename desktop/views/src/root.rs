@@ -9,7 +9,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _, Render,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Window, div,
 };
 
 use crate::brand::{self, Palette};
@@ -639,7 +639,7 @@ impl Render for Root {
                     Input::new(&inputs.file_search)
                         .small()
                         .cleanable(true)
-                        .w(px(136.))
+                        .w_full()
                         .into_any_element(),
                 )
                 .with(

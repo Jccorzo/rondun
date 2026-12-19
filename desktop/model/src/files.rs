@@ -245,8 +245,6 @@ pub enum ProjectTab {
 pub enum FilesViewMode {
     #[default]
     Tree,
-    Attention,
-    Recent,
     /// The deleted files the team server keeps (a team project).
     Deleted,
 }
@@ -313,7 +311,7 @@ pub struct Files {
     /// The core said a project changed after the projects read now out was sent: its answer
     /// may be from before, so one more read follows it. Cleared by every read sent.
     pub changed_since_read: bool,
-    /// Active view mode inside an opened project (`Tree`, `Attention`, `Recent`).
+    /// Show the folder tree or the team’s deleted files.
     pub view_mode: FilesViewMode,
     /// Collapsed folder paths (`"notes"`, `"notes/archive"`) inside the opened project.
     pub collapsed_dirs: BTreeSet<String>,
@@ -488,22 +486,6 @@ pub fn folder_choices(v: &LocalProjectView) -> Vec<(FolderChoice, String)> {
     .map(|(a, c)| (c, a.label().to_owned()))
     .collect()
 }
-
-/// The order of a file that isn't up to date: what needs the person first.
-fn attention_rank(w: Option<FileWord>) -> Option<u8> {
-    match w {
-        Some(FileWord::Conflict) => Some(0),
-        Some(FileWord::Refused) => Some(1),
-        Some(FileWord::HeldBack) => Some(2),
-        Some(FileWord::Pending) => Some(3),
-        Some(FileWord::Incoming) => Some(4),
-        None => Some(5),
-        Some(FileWord::Synced | FileWord::OnlyHere) => None,
-    }
-}
-
-/// At most this many recently changed files under an opened project.
-pub const RECENT: usize = 20;
 
 impl Files {
     pub(crate) fn select_project(&mut self, project: Option<ProjectId>) {
@@ -970,7 +952,8 @@ impl Files {
                 .as_ref()
                 .map(|o| format!("A conflict copy of {o}")),
         };
-        let needs_attention = attention_rank(f.word.known()).is_some();
+        let needs_attention =
+            !matches!(f.word.known(), Some(FileWord::Synced | FileWord::OnlyHere));
         FileRowProps {
             id: f.id.as_str().to_owned(),
             path: f.path.clone(),
@@ -1019,21 +1002,6 @@ impl Files {
         let q = self.search.trim().to_lowercase();
         let matches_search =
             |f: &&LocalFileView| q.is_empty() || f.path.to_lowercase().contains(&q);
-        let mut attention: Vec<&LocalFileView> = files
-            .iter()
-            .filter(|f| attention_rank(f.word.known()).is_some() && matches_search(f))
-            .collect();
-        attention.sort_by(|a, b| {
-            (attention_rank(a.word.known()), &a.path)
-                .cmp(&(attention_rank(b.word.known()), &b.path))
-        });
-        let mut recent: Vec<&LocalFileView> = files
-            .iter()
-            .filter(|f| attention_rank(f.word.known()).is_none() && matches_search(f))
-            .collect();
-        recent.sort_by_key(|f| (std::cmp::Reverse(f.changed_at), f.path.clone()));
-        recent.truncate(RECENT);
-
         let all_rows: Vec<FileRowProps> = files
             .iter()
             .filter(|f| matches_search(f))
@@ -1186,26 +1154,13 @@ impl Files {
             delete_busy,
             delete_error,
             project_web_url,
-            attention: attention
-                .into_iter()
-                .map(|f| self.file_row(f, now, offset, enabled))
-                .collect(),
-            recent: recent
-                .into_iter()
-                .map(|f| self.file_row(f, now, offset, enabled))
-                .collect(),
             tree,
             view_mode: self.view_mode,
             search: self.search.clone(),
             selected_file,
             history,
             look,
-            empty: (list_loaded && files.is_empty()).then(|| {
-                format!(
-                    "No files in this project yet. Put a file in {} or click + New file.",
-                    v.folder
-                )
-            }),
+            empty: (list_loaded && files.is_empty()).then(|| "No files yet".to_owned()),
         })
     }
 
@@ -1761,10 +1716,6 @@ pub struct OpenProjectProps {
     pub delete_error: Option<String>,
     /// Web dashboard URL for deleting a team project across the whole team.
     pub project_web_url: Option<String>,
-    /// Files that aren't up to date, first.
-    pub attention: Vec<FileRowProps>,
-    /// Then the 20 most recently changed.
-    pub recent: Vec<FileRowProps>,
     /// Collapsible folder tree of all matching files.
     pub tree: Vec<FileTreeRowProps>,
     pub view_mode: FilesViewMode,

@@ -141,28 +141,19 @@ fn button(
         })
 }
 
-/// The right side of a file's row: the kind and size of a file in the database, and the actions
-/// the core allows now for a big one. Nothing for a file without `stored`.
-pub fn row_end(
-    f: &FileRowProps,
-    project: &str,
-    pal: &Palette,
-    on_action: &UiCallback<Action>,
-) -> Vec<AnyElement> {
+/// Keep transfer actions next to the file. The inspector shows kind and size.
+pub fn row_end(f: &FileRowProps, project: &str, on_action: &UiCallback<Action>) -> Vec<AnyElement> {
     let Some(s) = &f.stored else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    if s.presence.is_none()
-        && let Some(k) = kind_and_size(f)
-    {
-        out.push(parts::quiet(k, pal).flex_none().into_any_element());
-    }
-    out.extend(s.actions.iter().filter(|a| a.allowed).map(|a| {
-        let spoken = format!("{} {}", a.label, f.path);
-        button(project, &f.id, spoken, a, on_action).into_any_element()
-    }));
-    out
+    s.actions
+        .iter()
+        .filter(|a| a.allowed)
+        .map(|a| {
+            let spoken = format!("{} {}", a.label, f.path);
+            button(project, &f.id, spoken, a, on_action).into_any_element()
+        })
+        .collect()
 }
 
 /// The line under a big file's name: its kind and size, or how far its transfer is, and where
