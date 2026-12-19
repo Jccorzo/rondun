@@ -820,6 +820,11 @@ pub enum Msg {
     },
     /// "Invite people…" in All workspaces, with several teams to invite to: ask which.
     AskInviteTeam,
+    OpenInvite {
+        team: TeamId,
+        now: Millis,
+    },
+    ToggleInviteForm,
     SetPeopleEmail(String),
     SetPeopleRole(rules::people::InvitedRole),
     /// "Invite by email"; `id` is a fresh one, used unless this repeats a write that got no
@@ -3883,6 +3888,19 @@ impl AppModel {
                 }
             }
             Msg::OpenPeople { team, now } => self.open_people(&mut out, team, now),
+            Msg::OpenInvite { team, now } => {
+                self.open_people(&mut out, team, now);
+                if let Some(p) = self.people.as_mut() {
+                    p.inviting = true;
+                }
+            }
+            Msg::ToggleInviteForm => {
+                if let Some(p) = self.people.as_mut()
+                    && !p.busy()
+                {
+                    p.inviting = !p.inviting;
+                }
+            }
             Msg::AskInviteTeam => self.invite_asking = self.team_menu_open,
             Msg::SetPeopleEmail(email) => {
                 if let Some(p) = self.people.as_mut() {

@@ -698,7 +698,7 @@ impl Render for Root {
                 .with(
                     "people-email",
                     Input::new(&inputs.people_email)
-                        .small()
+                        .h(gpui_kit::px(32.))
                         .w_full()
                         .into_any_element(),
                 )

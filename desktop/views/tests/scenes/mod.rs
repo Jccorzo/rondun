@@ -2816,11 +2816,10 @@ pub fn people_list() -> Scene {
 
 /// People of a team with no open invitation.
 pub fn people_empty() -> Scene {
-    people_with(Some(members_answer(
-        rules::people::Role::Owner,
-        false,
-        vec![],
-    )))
+    let mut team = members_answer(rules::people::Role::Owner, false, vec![]);
+    team["members"].as_array_mut().unwrap().truncate(1);
+    team["members"][0]["email_display"] = Value::Null;
+    people_with(Some(team))
 }
 
 /// People of a team Ana is a member of: every write is refused, with the server's reasons.
@@ -2851,7 +2850,7 @@ pub fn people_old_server() -> Scene {
     people_with(Some(m))
 }
 
-/// The members read failed: why, and the web app.
+/// The members read failed.
 pub fn people_failed() -> Scene {
     let mut s = people_loading();
     let read = s.model.people.as_ref().unwrap().list.generation();

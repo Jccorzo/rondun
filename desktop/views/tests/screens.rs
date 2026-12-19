@@ -2008,6 +2008,7 @@ fn tools_signed_in() {
 const TESTS: &[(&str, fn())] = &[
     ("people_loading", people_loading),
     ("people_list", people_list),
+    ("people_invite", people_invite),
     ("people_empty", people_empty),
     ("people_member", people_member),
     ("people_personal", people_personal),
@@ -2261,12 +2262,17 @@ fn people(scene: &scenes::Scene) -> desktop_model::people::PeopleProps {
     }
 }
 
-/// People, before the team server answered: grey rows, and the web app already offered.
+/// People, before the team server answered: grey rows.
 fn people_loading() {
     let scene = scenes::people_loading();
     let p = people(&scene);
     assert!(p.loading);
-    check("people-loading", scene, &["Manage on the web ↗"]);
+    check_without(
+        "people-loading",
+        scene,
+        &["People"],
+        &["Manage on the web ↗", "Invite people"],
+    );
 }
 
 /// People of a team Ana owns: every button on, Send again held for its 10 minutes.
@@ -2284,9 +2290,7 @@ fn people_list() {
         &[
             "People",
             "ana@example.com",
-            "Invite by email",
-            "Create an invitation link",
-            "Manage on the web ↗",
+            "Invite people",
             "It was sent a moment ago. You can send it again in 8 minutes.",
             "Opened 10 min ago",
             // Each open invitation says when it runs out, on the local clock (UTC in this
@@ -2297,11 +2301,30 @@ fn people_list() {
     );
 }
 
+fn people_invite() {
+    let mut scene = scenes::people_empty();
+    scene.send(desktop_model::app::Msg::ToggleInviteForm);
+    check(
+        "people-invite",
+        scene,
+        &["Invite by email", "Create an invitation link", "Close"],
+    );
+}
+
 /// No invitation.
 fn people_empty() {
     let scene = scenes::people_empty();
     assert!(people(&scene).invitations.is_empty());
-    check("people-empty", scene, &["No invitations."]);
+    check_without(
+        "people-empty",
+        scene,
+        &["Invite people", "People"],
+        &[
+            "Manage on the web ↗",
+            "Invite by email",
+            "Create an invitation link",
+        ],
+    );
 }
 
 /// A member: every write is off, each with the server's reason.
@@ -2328,7 +2351,8 @@ fn people_personal() {
 
 /// An older server: no invite by email, only a link.
 fn people_old_server() {
-    let scene = scenes::people_old_server();
+    let mut scene = scenes::people_old_server();
+    scene.send(desktop_model::app::Msg::ToggleInviteForm);
     assert!(people(&scene).by_email.is_none());
     check_without(
         "people-old-server",
@@ -2356,7 +2380,7 @@ fn people_link_made() {
     assert!(url.ends_with("#pXk2vQ9mWc4tLr7sYb1nHd8fGj3aZe6u"), "{url}");
     assert!(!p.busy);
     let said = p.said.unwrap().1;
-    check("people-link-made", scene, &[&said]);
+    check("people-link-made", scene, &[&said, "Copy link"]);
 }
 
 /// Invite by email refused for the day.

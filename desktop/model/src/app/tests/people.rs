@@ -173,10 +173,7 @@ fn the_screen_loads_then_lists_members_and_open_invitations() {
     let p = props(&m, T0);
     assert!(p.loading && p.members.is_empty());
     assert_eq!(p.team, "Acme");
-    assert_eq!(
-        p.web_url.as_deref(),
-        Some("https://app.rondun.com/t/7ea40000-0000-4000-8000-000000000001/people")
-    );
+    assert!(!p.inviting);
 
     let invitations = vec![
         invitation(1, None, Millis(0), Role::Owner),
@@ -206,7 +203,7 @@ fn the_screen_loads_then_lists_members_and_open_invitations() {
     assert_eq!(link.sent, None);
     let bob = row(&p, "Bob@example.com");
     assert_eq!(bob.mail.as_deref(), Some("Sent"));
-    assert_eq!(bob.sent.as_deref(), Some("sent 30 min ago"));
+    assert_eq!(bob.sent.as_deref(), Some("30 min ago"));
     assert_eq!(bob.runs_out, "Runs out on Tue 15 Dec at 12:00");
     assert!(
         bob.resend
@@ -265,7 +262,6 @@ fn an_empty_team_shows_no_invitation_and_a_failed_read_says_why() {
         p.failed.as_deref(),
         Some("A person does this in the browser.")
     );
-    assert!(p.web_url.is_some(), "the web app is still offered");
 }
 
 #[test]
@@ -802,6 +798,15 @@ fn the_team_menu_and_sidebar_open_the_people_screen() {
             now: T0
         })
     );
+    let (mut m, _) = opened();
+    let menu = crate::props::Action::OpenInvite(ACME.into());
+    m.update(menu.msg(T0, String::new).unwrap());
+    assert!(props(&m, T0).inviting);
+    m.update(Msg::SetPeopleEmail("draft@example.com".into()));
+    m.update(Msg::ToggleInviteForm);
+    assert!(!props(&m, T0).inviting);
+    m.update(Msg::ToggleInviteForm);
+    assert_eq!(m.people.as_ref().unwrap().email, "draft@example.com");
     let a = crate::props::Action::InviteByEmail;
     assert_eq!(
         a.msg(T0, || "fresh".into()),
@@ -1188,7 +1193,7 @@ fn a_late_send_again_shows_the_invitation_the_answer_carries() {
     // Still open, its row is updated at once.
     let p = props(&m, T0);
     let r = row(&p, "bob@example.com");
-    assert_eq!(r.sent.as_deref(), Some("sent 1 min ago"));
+    assert_eq!(r.sent.as_deref(), Some("1 min ago"));
     assert_eq!(r.runs_out, "Runs out on Tue 15 Dec at 11:59");
     let reread = ask_for(&out, "/members");
     answer_at(

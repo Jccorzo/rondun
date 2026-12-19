@@ -316,8 +316,10 @@ pub enum Action {
     SetSettingsTab(SettingsTab),
     ToggleRepoAdvanced(String),
     SetTheme(ThemeChoice),
-    /// The People screen of a team (its id): from the sidebar or the team menu.
+    /// The People screen of a team (its id): from the sidebar.
     OpenPeople(String),
+    OpenInvite(String),
+    ToggleInviteForm,
     /// "Invite people…" in All workspaces, with several teams: ask which.
     AskInviteTeam,
     SetPeopleEmail(String),
@@ -706,6 +708,11 @@ impl Action {
                 team: api::TeamId::new(team),
                 now,
             },
+            Action::OpenInvite(team) => Msg::OpenInvite {
+                team: api::TeamId::new(team),
+                now,
+            },
+            Action::ToggleInviteForm => Msg::ToggleInviteForm,
             Action::AskInviteTeam => Msg::AskInviteTeam,
             Action::SetPeopleEmail(email) => Msg::SetPeopleEmail(email),
             Action::SetPeopleRole(role) => {

@@ -2519,7 +2519,7 @@ fn invite_items(
         return Vec::new();
     };
     if let Some(team) = &invite.team {
-        let press = Some(Action::OpenPeople(team.clone()));
+        let press = Some(Action::OpenInvite(team.clone()));
         return vec![menu_row(ID, LABEL.into(), press, pal, on_action)];
     }
     if invite.asking {
@@ -2537,7 +2537,7 @@ fn invite_items(
                 .into_any_element(),
         ];
         rows.extend(invite.choices.iter().map(|t| {
-            let press = Some(Action::OpenPeople(t.id.clone()));
+            let press = Some(Action::OpenInvite(t.id.clone()));
             menu_row(
                 format!("popover-invite-to-{}", t.id),
                 t.name.clone(),
