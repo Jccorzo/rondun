@@ -401,6 +401,66 @@ fn long_path_text(os: Os, text: &str) -> Option<String> {
     absolute.then(|| format!(r"\\?\{text}"))
 }
 
+/// The real path of an existing file or folder: links followed, `.` and `..` gone, as
+/// [`fs::canonicalize`] gives it, but on Windows without the `\\?\` in front when the path can
+/// do without it (a drive or share path of at most 240 characters with no name Windows reserves).
+/// Windows' own answer always has it, and git, the tools and people don't read that form: a
+/// repository's key made from it would never match the folder a tool names.
+pub fn canonical_path(path: &Path) -> io::Result<PathBuf> {
+    let real = fs::canonicalize(path)?;
+    Ok(
+        match short_path_text(Os::current(), &real.to_string_lossy()) {
+            Some(short) => PathBuf::from(short),
+            None => real,
+        },
+    )
+}
+
+/// The text of a `\\?\` path without that prefix, for [`canonical_path`]; `None` when it stays
+/// as it is. Pure, so the rule is tested on every system.
+fn short_path_text(os: Os, text: &str) -> Option<String> {
+    if os != Os::Windows {
+        return None;
+    }
+    let (short, rest) = if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        (format!(r"\\{share}"), share)
+    } else {
+        let rest = text.strip_prefix(r"\\?\")?;
+        let b = rest.as_bytes();
+        let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+        if !drive {
+            return None;
+        }
+        (rest.to_owned(), &rest[3..])
+    };
+    if short.encode_utf16().count() > LONG_PATH || rest.contains('/') {
+        return None;
+    }
+    let reserved = |name: &str| {
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or(name)
+            .trim_end()
+            .to_ascii_uppercase();
+        matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
+    };
+    let plain = rest.split('\\').filter(|n| !n.is_empty()).all(|name| {
+        name != "."
+            && name != ".."
+            && !name.ends_with('.')
+            && !name.ends_with(' ')
+            && !reserved(name)
+    });
+    plain.then_some(short)
+}
+
 /// The filesystem a file or folder is on, to tell a mount point inside a folder (plan 07, 5.3).
 /// `None` on Windows, where a mount point inside a folder is a reparse point and reads as a link.
 pub fn device_of(meta: &fs::Metadata) -> Option<u64> {
@@ -588,6 +648,58 @@ mod tests {
         assert_eq!(
             long_path_text(Os::Linux, &format!("/{}", "f".repeat(300))),
             None
+        );
+    }
+
+    #[test]
+    fn a_canonical_windows_path_loses_its_prefix_when_it_can() {
+        let w = |t: &str| short_path_text(Os::Windows, t);
+        assert_eq!(
+            w(r"\\?\C:\Users\ana\shop").as_deref(),
+            Some(r"C:\Users\ana\shop")
+        );
+        assert_eq!(w(r"\\?\C:\").as_deref(), Some(r"C:\"));
+        assert_eq!(
+            w(r"\\?\UNC\server\share\shop").as_deref(),
+            Some(r"\\server\share\shop")
+        );
+        // Names Windows reserves or trims, a long path, and other kinds stay as they are.
+        for kept in [
+            r"\\?\C:\work\con".to_owned(),
+            r"\\?\C:\work\nul.txt".to_owned(),
+            r"\\?\C:\work\COM1".to_owned(),
+            r"\\?\C:\work\dot.".to_owned(),
+            r"\\?\C:\work\space ".to_owned(),
+            format!(r"\\?\C:\{}", "a".repeat(240)),
+            r"\\?\Volume{0}\x".to_owned(),
+            r"\\.\pipe\x".to_owned(),
+            r"C:\already\short".to_owned(),
+        ] {
+            assert_eq!(w(&kept), None, "{kept}");
+        }
+        assert_eq!(w(r"\\?\C:\work\COM0").as_deref(), Some(r"C:\work\COM0"));
+        assert_eq!(
+            w(r"\\?\C:\work\console").as_deref(),
+            Some(r"C:\work\console")
+        );
+        assert_eq!(short_path_text(Os::Linux, r"\\?\C:\x"), None);
+        assert_eq!(short_path_text(Os::MacOs, r"\\?\C:\x"), None);
+    }
+
+    #[test]
+    fn a_canonical_path_names_the_same_folder() {
+        let dir = TestDir::new("canonical");
+        let sub = dir.path().join("a").join("b");
+        fs::create_dir_all(&sub).unwrap();
+        let real = canonical_path(&sub.join("..").join("b")).unwrap();
+        assert!(
+            !real.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            real.display()
+        );
+        assert_eq!(
+            fs::canonicalize(&real).unwrap(),
+            fs::canonicalize(&sub).unwrap()
         );
     }
 
