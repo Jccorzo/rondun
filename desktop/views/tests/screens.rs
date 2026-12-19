@@ -820,10 +820,15 @@ fn work_stopped() {
 }
 
 fn work_stop_hero() {
-    check(
+    check_without(
         "work-stop-hero",
         scenes::work_stop_hero(),
-        &["Claude Code hit its usage limit", "Continue"],
+        &[
+            "Claude Code hit its usage limit",
+            "Continue",
+            "Session plan",
+        ],
+        &["Hand over session"],
     );
 }
 
@@ -938,7 +943,30 @@ fn continue_waiting() {
 }
 
 fn continued() {
-    check("continued", scenes::continued(), &["Hand over session"]);
+    let scene = scenes::continued();
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Work(w) = screen else {
+        panic!("the work is open")
+    };
+    assert_eq!(w.tab, desktop_model::work::WorkTab::Plan);
+    assert!(w.cont.message.contains("Antigravity"));
+    check_without(
+        "continued",
+        scene,
+        &["Session plan", &w.cont.message],
+        &["Hand over session"],
+    );
+}
+
+fn cancelled_picker() {
+    let mut scene = scenes::continue_picking();
+    scene.send(desktop_model::app::Msg::CancelContinue { now: scene.now });
+    check_without(
+        "cancelled-picker",
+        scene,
+        &["Session plan", "Continue"],
+        &["Hand over session"],
+    );
 }
 
 fn history() {
@@ -2188,6 +2216,7 @@ const TESTS: &[(&str, fn())] = &[
     ("files_plan_start", files_plan_start),
     ("continue_waiting", continue_waiting),
     ("continued", continued),
+    ("cancelled_picker", cancelled_picker),
     ("history", history),
     ("plans", plans),
     ("plans_by_provider", plans_by_provider),

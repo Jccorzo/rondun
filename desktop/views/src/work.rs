@@ -370,50 +370,6 @@ fn file_activity(ws: &SessionWorkspaceProps, limit: usize, pal: &Palette) -> Any
         .into_any_element()
 }
 
-fn stop_hero_card(props: &WorkProps, pal: &Palette) -> AnyElement {
-    let stop = pal.signal(Tone::Stop);
-    let headline = props
-        .stop_headline
-        .clone()
-        .unwrap_or_else(|| "This session stopped".into());
-    h_flex()
-        .id("work-stop-hero")
-        .test_support()
-        .role(Role::Region)
-        .aria_label(SharedString::from(headline.clone()))
-        .w_full()
-        .px_4()
-        .py_3()
-        .gap_4()
-        .items_center()
-        .rounded(brand::RADIUS_PANEL)
-        .bg(c(stop.wash))
-        .border_1()
-        .border_color(brand::stop_rim(pal))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(3.))
-                .child(
-                    div()
-                        .text_size(brand::TEXT_15)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(pal.ink))
-                        .child(headline),
-                )
-                .child(
-                    div()
-                        .text_size(brand::TEXT_12)
-                        .text_color(c(pal.ink_2))
-                        .child(
-                            "Pick up right where it left off with your files and plan preserved.",
-                        ),
-                ),
-        )
-        .into_any_element()
-}
-
 fn provider_card(
     i: usize,
     t: &desktop_model::props::ToolChoiceProps,
@@ -528,64 +484,7 @@ fn continue_panel(
         .p_4()
         .rounded(brand::RADIUS_PANEL)
         .bg(c(pal.surface));
-    if p.phase == ContinuePhase::Closed {
-        return if p.allowed && !read_only {
-            let cb = on_action.clone();
-            panel
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(parts::title("Continue", pal))
-                        .child(parts::quiet(
-                            "Pick up right where it left off with your files, plan, and latest checkpoint.",
-                            pal,
-                        )),
-                )
-                .child(
-                    h_flex().child(
-                        h_flex()
-                            .id("open-continue")
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Continue")
-                            .h(px(36.))
-                            .px(px(16.))
-                            .gap(px(8.))
-                            .items_center()
-                            .rounded(brand::RADIUS_ROW)
-                            .bg(c(pal.ink))
-                            .text_color(c(pal.on_ink))
-                            .text_size(brand::TEXT_13)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .cursor_pointer()
-                            .hover(|st| st.opacity(0.9))
-                            .on_click(move |_, window, cx| {
-                                cb.emit(Action::OpenContinue, window, cx)
-                            })
-                            .child("Continue"),
-                    ),
-                )
-                .into_any_element()
-        } else {
-            panel
-                .child(parts::title("Continue", pal))
-                .child(parts::quiet(
-                    if read_only {
-                        "rondun on this computer is not answering, so nothing can move now."
-                            .to_owned()
-                    } else {
-                        p.refused.clone()
-                    },
-                    pal,
-                ))
-                .into_any_element()
-        };
-    }
-
-    let can_pick = matches!(
-        p.phase,
-        ContinuePhase::Picking | ContinuePhase::Failed | ContinuePhase::Cancelled
-    );
+    let can_pick = matches!(p.phase, ContinuePhase::Picking | ContinuePhase::Failed);
     let any_picked = p.tools.iter().any(|t| t.selected && t.enabled);
     let pair_rows =
         v_flex()
@@ -638,7 +537,6 @@ fn continue_panel(
     let cancel_cb = on_action.clone();
     let start_cb = on_action.clone();
     let terminal_cb = on_action.clone();
-    let back_cb = on_action.clone();
     let is_busy = matches!(
         p.phase,
         ContinuePhase::Offering | ContinuePhase::Launching | ContinuePhase::Cancelling
@@ -744,33 +642,21 @@ fn continue_panel(
                     .disabled(true),
             )
         })
-        .when(p.phase == ContinuePhase::Continued, |el| {
+        .when(can_pick || p.phase == ContinuePhase::Waiting, |el| {
             el.child(
-                Button::new("continue-done-back")
-                    .outline()
+                Button::new("cancel-continue")
+                    .ghost()
                     .small()
-                    .label("Back to Sessions")
-                    .on_click(move |_, window, cx| back_cb.emit(Action::Back, window, cx)),
+                    .label(if can_pick {
+                        "Cancel"
+                    } else {
+                        "Cancel continue"
+                    })
+                    .on_click(move |_, window, cx| {
+                        cancel_cb.emit(Action::CancelContinue, window, cx)
+                    }),
             )
-        })
-        .when(
-            matches!(p.phase, ContinuePhase::Picking | ContinuePhase::Waiting),
-            |el| {
-                el.child(
-                    Button::new("cancel-continue")
-                        .ghost()
-                        .small()
-                        .label(if p.phase == ContinuePhase::Picking {
-                            "Cancel"
-                        } else {
-                            "Cancel continue"
-                        })
-                        .on_click(move |_, window, cx| {
-                            cancel_cb.emit(Action::CancelContinue, window, cx)
-                        }),
-                )
-            },
-        );
+        });
 
     let command = (!p.command.is_empty()).then(|| {
         v_flex()
@@ -820,7 +706,7 @@ fn continue_panel(
         .child(buttons)
         .children(command)
         .children(fallback)
-        .child(moves)
+        .when(can_pick, |el| el.child(moves))
         .into_any_element()
 }
 
@@ -854,15 +740,19 @@ pub fn render_work(
                             .child(parts::title(r.title.clone(), pal).min_w_0().truncate())
                             .child(parts::quiet(format!("{} · {}", r.tool, r.project), pal)),
                     )
-                    .child(StateChip::new(r.style.clone(), r.lane.pulse)),
+                    .child(
+                        div()
+                            .id("work-status")
+                            .test_support()
+                            .when_some(props.stop_headline.clone(), |el, label| {
+                                el.role(Role::Status).aria_label(SharedString::from(label))
+                            })
+                            .child(StateChip::new(r.style.clone(), r.lane.pulse)),
+                    ),
             )
             .when_some(r.loop_warning.as_ref(), |el, w| {
                 el.child(crate::now::loop_warning(w, &r.id, pal, &on_action))
             })
-            .when(
-                props.is_stopped && props.can_continue && props.tab != WorkTab::Handover,
-                |el| el.child(stop_hero_card(props, pal)),
-            )
             .into_any_element(),
         None => parts::quiet("This session is no longer on the board.", pal).into_any_element(),
     };
@@ -883,62 +773,66 @@ pub fn render_work(
     };
     let files_label = "Project files".to_owned();
     let direct = props.row.as_ref().is_some_and(|r| r.direct_continue)
-        && props.cont.phase == ContinuePhase::Closed;
+        && matches!(
+            props.cont.phase,
+            ContinuePhase::Closed | ContinuePhase::Cancelled
+        );
 
     let handover = props.tab == WorkTab::Handover;
-    let continue_btn: Option<AnyElement> = if !handover && props.can_continue {
-        let cb = on_action.clone();
-        let suggested_word = props.suggested_tool.as_ref().map(|(w, _)| w.clone());
-        let action = if direct {
-            Action::QuickContinue {
-                session: props.session_id.clone(),
-                tool: suggested_word.clone(),
-            }
-        } else {
-            Action::SetWorkTab(WorkTab::Handover)
-        };
-        let label = if props.handover_active {
-            "Continuing…"
-        } else {
-            "Continue"
-        };
-        Some(
-            h_flex()
-                .id("work-tab-handover")
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Continue")
-                .h(px(30.))
-                .px(px(12.))
-                .gap(px(7.))
-                .items_center()
-                .rounded(brand::RADIUS_ROW)
-                .bg(c(pal.ink))
-                .text_color(c(pal.on_ink))
-                .text_size(brand::TEXT_12)
-                .font_weight(FontWeight::SEMIBOLD)
-                .cursor_pointer()
-                .hover(|st| st.opacity(0.9))
-                .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
-                .when(props.handover_active, |el| {
-                    el.child(
-                        div()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(c(pal.signal(Tone::Wait).mark)),
-                    )
-                })
-                .when(direct, |el| {
-                    el.when_some(suggested_word, |el, word| {
-                        el.child(ProviderIcon::on_ink(word, 14.))
+    let continue_btn: Option<AnyElement> =
+        if !handover && props.can_continue && props.cont.phase != ContinuePhase::Continued {
+            let cb = on_action.clone();
+            let suggested_word = props.suggested_tool.as_ref().map(|(w, _)| w.clone());
+            let action = if direct {
+                Action::QuickContinue {
+                    session: props.session_id.clone(),
+                    tool: suggested_word.clone(),
+                }
+            } else {
+                Action::SetWorkTab(WorkTab::Handover)
+            };
+            let label = if props.handover_active {
+                "Continuing…"
+            } else {
+                "Continue"
+            };
+            Some(
+                h_flex()
+                    .id("work-tab-handover")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Continue")
+                    .h(px(30.))
+                    .px(px(12.))
+                    .gap(px(7.))
+                    .items_center()
+                    .rounded(brand::RADIUS_ROW)
+                    .bg(c(pal.ink))
+                    .text_color(c(pal.on_ink))
+                    .text_size(brand::TEXT_12)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .hover(|st| st.opacity(0.9))
+                    .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
+                    .when(props.handover_active, |el| {
+                        el.child(
+                            div()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(c(pal.signal(Tone::Wait).mark)),
+                        )
                     })
-                })
-                .child(label)
-                .into_any_element(),
-        )
-    } else {
-        None
-    };
+                    .when(direct, |el| {
+                        el.when_some(suggested_word, |el, word| {
+                            el.child(ProviderIcon::on_ink(word, 14.))
+                        })
+                    })
+                    .child(label)
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
 
     let compact = f32::from(window.viewport_size().width) < 960.;
     let tab_body = if props.tab == WorkTab::Files {
@@ -996,15 +890,29 @@ pub fn render_work(
                         .child(tab_btn("work-tab-plan", plan_label, WorkTab::Plan))
                         .child(tab_btn("work-tab-files", files_label, WorkTab::Files)),
                 )
-                .when(!handover && props.can_continue && direct, |el| {
-                    el.child(parts::ghost(
-                        "choose-provider",
-                        "Choose provider",
-                        Action::OpenContinue,
-                        &on_action,
-                    ))
-                })
-                .children(continue_btn),
+                .child(h_flex().items_center().gap_1().children(continue_btn).when(
+                    !handover && props.can_continue && direct,
+                    |el| {
+                        let cb = on_action.clone();
+                        el.child(
+                            h_flex()
+                                .id("choose-provider")
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Choose provider")
+                                .h(px(30.))
+                                .px_2()
+                                .items_center()
+                                .rounded(brand::RADIUS_ROW)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(c(pal.surface_2)))
+                                .on_click(move |_, window, cx| {
+                                    cb.emit(Action::OpenContinue, window, cx)
+                                })
+                                .child(UiIcon::muted("chevron-down", 12.)),
+                        )
+                    },
+                )),
         )
         .child(
             div()
@@ -1016,7 +924,28 @@ pub fn render_work(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .child(v_flex().p_5().gap_4().child(head).child(tab_body)),
+                .child(
+                    v_flex()
+                        .p_5()
+                        .gap_4()
+                        .child(head)
+                        .when(
+                            matches!(
+                                props.cont.phase,
+                                ContinuePhase::Continued | ContinuePhase::Cancelled
+                            ),
+                            |el| {
+                                el.child(
+                                    parts::quiet(props.cont.message.clone(), pal)
+                                        .id("handover-result")
+                                        .test_support()
+                                        .role(Role::Status)
+                                        .aria_label(SharedString::from(props.cont.message.clone())),
+                                )
+                            },
+                        )
+                        .child(tab_body),
+                ),
         )
         .into_any_element()
 }

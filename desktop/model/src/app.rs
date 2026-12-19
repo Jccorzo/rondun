@@ -2764,7 +2764,9 @@ impl AppModel {
                 };
                 if let Screen::Work(w) = &mut self.screen {
                     w.tab = tab;
-                    if tab == WorkTab::Handover && w.cont == Continue::Closed {
+                    if tab == WorkTab::Handover
+                        && matches!(w.cont, Continue::Closed | Continue::Cancelled { .. })
+                    {
                         w.cont = Continue::Picking { tool: preselected };
                     }
                 }
@@ -2964,9 +2966,6 @@ impl AppModel {
                         | Continue::Launched { .. }
                         | Continue::Failed { .. } => {
                             self.move_continue(ContinueMove::Close);
-                            if let Screen::Work(w) = &mut self.screen {
-                                w.tab = WorkTab::Plan;
-                            }
                         }
                         Continue::Waiting { takeover, .. } => {
                             if let Some(repo) = self.repo_of(&w.session) {
@@ -4388,6 +4387,17 @@ impl AppModel {
     fn move_continue(&mut self, mv: ContinueMove) {
         if let Screen::Work(w) = &mut self.screen {
             w.cont = std::mem::take(&mut w.cont).step(mv);
+            if w.tab == WorkTab::Handover
+                && matches!(
+                    w.cont,
+                    Continue::Closed
+                        | Continue::Cancelled { .. }
+                        | Continue::Continued { .. }
+                        | Continue::ContinuedLocal { .. }
+                )
+            {
+                w.tab = WorkTab::Plan;
+            }
         }
     }
 
