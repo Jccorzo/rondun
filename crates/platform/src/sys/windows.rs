@@ -198,11 +198,15 @@ pub(crate) fn detach(cmd: &mut Command) -> io::Result<std::process::Child> {
 }
 
 /// The local zone's offset from UTC at `at` (seconds since the epoch): the moment as UTC, turned
-/// into the current zone's wall clock by the system, which knows its summer time rules.
+/// into the current zone's wall clock by the system, with that year's summer time rules
+/// (`GetTimeZoneInformationForYear` with the current zone). The one-call
+/// `SystemTimeToTzSpecificLocalTimeEx` does the same, but Wine doesn't have it, and a call
+/// there ends the process.
 pub(crate) fn utc_offset_seconds(at: i64) -> io::Result<i32> {
     use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows_sys::Win32::System::Time::{
-        FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+        FileTimeToSystemTime, GetTimeZoneInformationForYear, SystemTimeToFileTime,
+        SystemTimeToTzSpecificLocalTime, TIME_ZONE_INFORMATION,
     };
     // FILETIME counts 100 ns from 1601-01-01.
     let ticks = at
@@ -215,15 +219,28 @@ pub(crate) fn utc_offset_seconds(at: i64) -> io::Result<i32> {
         dwHighDateTime: (t >> 32) as u32,
     };
     let utc_file = file_time(ticks);
-    // SAFETY: every pointer is to a local of the right type; a NULL zone means the current one.
+    // SAFETY: every pointer is to a local of the right type; a NULL dynamic zone means the
+    // current one.
     unsafe {
         let mut utc: SYSTEMTIME = std::mem::zeroed();
         if FileTimeToSystemTime(&utc_file, &mut utc) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut local: SYSTEMTIME = std::mem::zeroed();
-        if SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) == 0 {
-            return Err(io::Error::last_os_error());
+        let local_in = |year: u16| -> io::Result<SYSTEMTIME> {
+            let mut zone: TIME_ZONE_INFORMATION = std::mem::zeroed();
+            if GetTimeZoneInformationForYear(year, std::ptr::null(), &mut zone) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut local: SYSTEMTIME = std::mem::zeroed();
+            if SystemTimeToTzSpecificLocalTime(&zone, &utc, &mut local) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(local)
+        };
+        // The rules are the local year's: near New Year that can be the next or the last one.
+        let mut local = local_in(utc.wYear)?;
+        if local.wYear != utc.wYear {
+            local = local_in(local.wYear)?;
         }
         let mut local_file: FILETIME = std::mem::zeroed();
         if SystemTimeToFileTime(&local, &mut local_file) == 0 {
