@@ -511,9 +511,11 @@ pub(crate) mod socket {
 
     impl OnlyThisUser {
         fn new() -> io::Result<OnlyThisUser> {
-            // D:P = a protected access list (no inherited entries); A;;GA;;;<sid> = allow all
-            // to this user.
-            let sddl = wide(format!("D:P(A;;GA;;;{})", user_id()?));
+            // O:<sid> = owned by this user, named so the owner doesn't depend on the token's
+            // default (Administrators in an elevated process, or a group); D:P = a protected
+            // access list (no inherited entries); A;;GA;;;<sid> = allow all to this user.
+            let me = user_id()?;
+            let sddl = wide(format!("O:{me}D:P(A;;GA;;;{me})"));
             let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
             // SAFETY: `sddl` is NUL-terminated; `sd` is freed in Drop.
             let ok = unsafe {
