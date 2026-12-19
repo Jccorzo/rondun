@@ -14,10 +14,9 @@ use testkit::core::{FakeCore, STOPPED};
 #[cfg(unix)]
 mod served {
     use std::io::BufReader;
-    use std::net::Shutdown;
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use testkit::core::FakeCore;
 
@@ -26,8 +25,7 @@ mod served {
 
     /// A socket path short enough for `sun_path` (104 bytes on macOS).
     pub fn place(name: &str) -> Place {
-        let dir = std::env::temp_dir();
-        let p = dir.join(format!("as-{}-{name}.sock", std::process::id()));
+        let p = std::env::temp_dir().join(format!("as-{}-{name}.sock", std::process::id()));
         Place(if p.as_os_str().len() < 100 {
             p
         } else {
@@ -40,37 +38,21 @@ mod served {
             platform::CoreAddress::Socket(self.0.clone())
         }
 
-        /// The socket file goes, as when the core stops.
         pub fn remove(&self) {
             let _ = std::fs::remove_file(&self.0);
         }
     }
 
-    /// The fake core served on a socket, with the connections it accepted.
-    pub struct Served {
-        streams: Arc<Mutex<Vec<UnixStream>>>,
-    }
+    /// The fake core served on a socket; the accepting thread lives as long as the test.
+    pub struct Served;
 
-    impl Served {
-        /// Ends every accepted connection, as a core that stops does.
-        pub fn kill(&mut self) {
-            for s in self.streams.lock().unwrap().drain(..) {
-                let _ = s.shutdown(Shutdown::Both);
-            }
-        }
-    }
-
-    /// Serves `core` at `place`. The accepting thread lives as long as the test.
     pub fn serve(core: Arc<FakeCore>, place: &Place) -> Served {
         let path = &place.0;
         let _ = std::fs::remove_file(path);
         let listener = UnixListener::bind(path).expect("bind the socket");
-        let streams = Arc::new(Mutex::new(Vec::new()));
-        let kept = streams.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
-                kept.lock().unwrap().push(stream.try_clone().unwrap());
                 let core = core.clone();
                 std::thread::spawn(move || {
                     let read = BufReader::new(stream.try_clone().unwrap());
@@ -78,7 +60,7 @@ mod served {
                 });
             }
         });
-        Served { streams }
+        Served
     }
 }
 
