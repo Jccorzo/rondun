@@ -61,6 +61,14 @@ pub fn render_window(
             .and_then(|o| files::render_fullscreen_file(o, &pal, &on_action)),
         _ => None,
     };
+    if let ScreenProps::Files(f) = screen
+        && let Some(o) = &f.open
+        && o.tab == desktop_model::files::ProjectTab::Repositories
+        && let Some(tab) = o.repo_picker
+    {
+        let picker = files::repo_picker(o, tab, &pal, &mut slots, &on_action);
+        slots = slots.with("repo-picker", picker);
+    }
     let content = render_screen(screen, &pal, &mut slots, on_action.clone(), window, cx);
     let mut shell_slots = slots.with("screen", content);
     if let Some(fs) = fullscreen_file {
@@ -73,6 +81,7 @@ pub fn render_window(
 struct LastSynced {
     history_search: String,
     file_search: String,
+    repo_query: String,
     github_address: String,
     add_repo_folder: String,
     add_repo_project: String,
@@ -91,6 +100,7 @@ struct LastSynced {
 struct Inputs {
     history_search: Entity<InputState>,
     file_search: Entity<InputState>,
+    repo_query: Entity<InputState>,
     github_address: Entity<InputState>,
     add_repo_folder: Entity<InputState>,
     add_repo_project: Entity<InputState>,
@@ -163,6 +173,7 @@ impl Root {
         let make = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Root>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
+        let repo_query = make("Search by name or path", window, cx);
         let github_address = make("owner/repository or GitHub URL", window, cx);
         let history_search = make("Search sessions…", window, cx);
         let file_search = make("Filter files…", window, cx);
@@ -224,6 +235,15 @@ impl Root {
                     },
                 ));
             };
+        bind(
+            &mut subs,
+            &repo_query,
+            Action::SetRepoQuery,
+            None,
+            self.on_action.clone(),
+            window,
+            cx,
+        );
         bind(
             &mut subs,
             &github_address,
@@ -385,6 +405,7 @@ impl Root {
         self.inputs = Some(Inputs {
             history_search,
             file_search,
+            repo_query,
             github_address,
             add_repo_folder,
             add_repo_project,
@@ -424,6 +445,17 @@ impl Root {
                 }
             }
         };
+        let repo_want = match &self.screen {
+            ScreenProps::Files(f) => f.open.as_ref().map_or("", |o| o.repo_query.as_str()),
+            _ => "",
+        };
+        sync(
+            &inputs.repo_query,
+            &mut inputs.last_synced.repo_query,
+            repo_want,
+            window,
+            cx,
+        );
         let github_want = match &self.screen {
             ScreenProps::Files(f) => f.open.as_ref().map_or("", |o| o.github_address.as_str()),
             _ => "",
@@ -651,6 +683,13 @@ impl Render for Root {
         if let Some(inputs) = &self.inputs {
             slots = slots
                 .with(
+                    "repo-query",
+                    Input::new(&inputs.repo_query)
+                        .cleanable(true)
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
                     "github-address",
                     Input::new(&inputs.github_address)
                         .small()
@@ -698,7 +737,7 @@ impl Render for Root {
                 .with(
                     "people-email",
                     Input::new(&inputs.people_email)
-                        .small()
+                        .h(gpui_kit::px(32.))
                         .w_full()
                         .into_any_element(),
                 )
@@ -778,6 +817,7 @@ impl Render for Root {
             let mut fields = vec![
                 i.history_search.read(cx).focus_handle(cx),
                 i.file_search.read(cx).focus_handle(cx),
+                i.repo_query.read(cx).focus_handle(cx),
                 i.github_address.read(cx).focus_handle(cx),
                 i.add_repo_folder.read(cx).focus_handle(cx),
                 i.add_repo_project.read(cx).focus_handle(cx),

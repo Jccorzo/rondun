@@ -416,18 +416,60 @@ fn now_cards() {
             "no {kind}: {statuses:?}"
         );
     }
-    check(
-        "now-cards",
-        scene,
-        &[
-            "Open the plan",
-            "Keep mine",
-            "Keep theirs",
-            "Keep both",
-            "Show both in the folder",
-            "Share with Acme",
-        ],
-    );
+    let props = scene.model.now_props(scene.now);
+    let mut scene = scene;
+    for (name, kind, labels) in [
+        ("now-plan", "Plan to approve", &["Open the plan"][..]),
+        (
+            "now-cards",
+            "Two versions",
+            &[
+                "Keep mine",
+                "Keep theirs",
+                "Keep both",
+                "Show both in the folder",
+            ][..],
+        ),
+        (
+            "now-share",
+            "Share with the team?",
+            &["Share with Acme"][..],
+        ),
+    ] {
+        let k = props
+            .groups
+            .iter()
+            .flat_map(|g| &g.cards)
+            .find(|k| k.status == kind)
+            .unwrap();
+        let action = k
+            .session
+            .clone()
+            .map_or_else(|| Action::SelectCard(k.id.clone()), Action::SelectSession);
+        scene.send(action.msg(scene.now, || unreachable!()).unwrap());
+        let mut cx = context();
+        let window = open(&mut cx, &scene);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            shoot(&mut cx, window, name, mode);
+        }
+        cx.update_window(window, |_, window, _| {
+            for label in labels {
+                assert!(
+                    window.try_find_by_label(label).is_some(),
+                    "{name}: missing {label}"
+                );
+            }
+            for card in props.groups.iter().flat_map(|g| &g.cards) {
+                let row = window.try_find(format!("card-{}", card.id)).unwrap();
+                assert!(
+                    row.bounds().size.height <= px(68.),
+                    "oversized row for {}",
+                    card.title
+                );
+            }
+        })
+        .unwrap();
+    }
 }
 
 /// The copy was made on another computer: the answers say what they do to the copy.
@@ -479,8 +521,7 @@ fn now_wide_mine() {
     check("now-wide-mine", scenes::now_wide_mine(), &[]);
 }
 
-/// The session that waits for its next message offers a review by another provider, on its
-/// card and in its pane, with the same key.
+/// The inspector uses the same shortcuts as the narrow session card.
 fn now_ask_review() {
     let scene = scenes::now_ask_review();
     let p = scene.model.now_props(scene.now);
@@ -509,17 +550,47 @@ fn now_ask_review() {
         shoot(&mut cx, window, "now-ask-review", mode);
     }
     cx.update_window(window, |_, window, _| {
-        // One on the card, one in the pane.
-        assert_eq!(
-            window.find_all_by_label("Ask Antigravity to review").len(),
-            2
-        );
-        assert!(window.try_find("answer-pane-review-antigravity").is_some());
+        assert!(window.try_find("selected-pane").is_some());
+        assert_eq!(window.find_all_by_label("Request review").len(), 1);
+        assert_eq!(window.find_all_by_label("Clear").len(), 1);
     })
     .unwrap();
 }
 
-/// The review could not start: one plain line says why, on the card and in the pane.
+fn now_inspector_toggle() {
+    let mut scene = scenes::now_ask_review();
+    let toggle = |s: &mut Scene| {
+        s.send(
+            Action::ToggleInspector
+                .msg(s.now, || unreachable!())
+                .unwrap(),
+        )
+    };
+    let before = scene.model.now_props(scene.now);
+    assert!(!before.inspector_collapsed);
+    toggle(&mut scene);
+    let after = scene.model.now_props(scene.now);
+    assert!(after.inspector_collapsed);
+    assert_eq!(before.selected, after.selected);
+    assert_eq!(before.groups, after.groups);
+    let mut cx = context();
+    let window = open(&mut cx, &scene);
+    shoot(&mut cx, window, "now-inspector-closed", ThemeMode::Dark);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("selected-pane").is_none());
+        assert!(
+            window
+                .try_find(format!("card-{}", scenes::WAITING))
+                .is_some()
+        );
+        assert_eq!(window.find_all_by_label("Inspector").len(), 1);
+    })
+    .unwrap();
+    toggle(&mut scene);
+    assert_eq!(before, scene.model.now_props(scene.now));
+}
+
+/// A failed request has one explanation in the inspector.
 fn now_ask_review_refused() {
     let said = "Antigravity was not found on this computer.";
     let scene = scenes::now_ask_review_refused();
@@ -535,7 +606,7 @@ fn now_ask_review_refused() {
         assert!(
             window
                 .try_find(format!("card-note-{}", scenes::WAITING))
-                .is_some()
+                .is_none()
         );
     })
     .unwrap();
@@ -749,10 +820,15 @@ fn work_stopped() {
 }
 
 fn work_stop_hero() {
-    check(
+    check_without(
         "work-stop-hero",
         scenes::work_stop_hero(),
-        &["Claude Code hit its usage limit", "Continue in Antigravity"],
+        &[
+            "Claude Code hit its usage limit",
+            "Continue",
+            "Session plan",
+        ],
+        &["Hand over session"],
     );
 }
 
@@ -760,7 +836,7 @@ fn work_launching() {
     check(
         "work-launching",
         scenes::work_launching(),
-        &["Continue", "Open Antigravity in Terminal"],
+        &["Hand over session", "Open Antigravity in Terminal"],
     );
 }
 
@@ -768,7 +844,7 @@ fn work_fence_refused() {
     check(
         "work-fence-refused",
         scenes::work_fence_refused(),
-        &["Continue", "Try again in Antigravity"],
+        &["Hand over session", "Try again in Antigravity"],
     );
 }
 
@@ -862,12 +938,35 @@ fn continue_waiting() {
     check(
         "continue-waiting",
         scenes::continue_waiting(),
-        &["Continue"],
+        &["Hand over session"],
     );
 }
 
 fn continued() {
-    check("continued", scenes::continued(), &["Continue"]);
+    let scene = scenes::continued();
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Work(w) = screen else {
+        panic!("the work is open")
+    };
+    assert_eq!(w.tab, desktop_model::work::WorkTab::Plan);
+    assert!(w.cont.message.contains("Antigravity"));
+    check_without(
+        "continued",
+        scene,
+        &["Session plan", &w.cont.message],
+        &["Hand over session"],
+    );
+}
+
+fn cancelled_picker() {
+    let mut scene = scenes::continue_picking();
+    scene.send(desktop_model::app::Msg::CancelContinue { now: scene.now });
+    check_without(
+        "cancelled-picker",
+        scene,
+        &["Session plan", "Continue"],
+        &["Hand over session"],
+    );
 }
 
 fn history() {
@@ -1383,6 +1482,47 @@ fn files_double_click_opens_fullscreen() {
     );
 }
 
+fn handover_with_plan() {
+    let mut scene = scenes::work_with_plan();
+    scene.wide = true;
+    scene.send(desktop_model::app::Msg::OpenContinue);
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Work(w) = screen else {
+        panic!("the work is open")
+    };
+    assert_eq!(w.plan_detail.done, 3);
+    assert_eq!(w.cont.picked_word, "antigravity");
+    let mut cx = context();
+    for (name, size) in [
+        ("handover-with-plan", scene.size()),
+        ("handover-compact", (800., 660.)),
+    ] {
+        let window = open_at(&mut cx, &scene, size);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            shoot(&mut cx, window, name, mode);
+            cx.update_window(window, |_, window, _| {
+                let panel = window
+                    .try_find_by_label("Hand over session")
+                    .unwrap()
+                    .bounds();
+                let plan = window.try_find_by_label("Session plan").unwrap().bounds();
+                assert!(window.try_find_by_label("Continue").is_some());
+                assert!(
+                    window
+                        .try_find_by_label("Continue in Antigravity")
+                        .is_none()
+                );
+                if size.0 > 1000. {
+                    assert!(panel.right() <= plan.left());
+                } else {
+                    assert!(plan.bottom() <= panel.top());
+                }
+            })
+            .unwrap();
+        }
+    }
+}
+
 fn work_with_plan() {
     let scene = scenes::work_with_plan();
     let (_, screen) = scene.props();
@@ -1549,11 +1689,42 @@ fn settings_advanced() {
 }
 
 fn files_repos_tab() {
-    check(
+    use desktop_model::app::Msg;
+    use desktop_model::files::{ProjectTab, RepoPicker};
+
+    let project = || {
+        let mut scene = scenes::projects_multi();
+        scene.send(Msg::OpenProject {
+            project: api::ProjectId::new(scenes::PROJECT),
+            now: scene.now,
+        });
+        scene.send(Msg::SetProjectTab(ProjectTab::Repositories));
+        scene
+    };
+    check_without(
         "files-repos-tab",
-        scenes::files_repos_tab(),
-        &["Link GitHub repository", "Synced on this machine"],
+        project(),
+        &["+ Add repository", "▸ Project options"],
+        &[
+            "Link GitHub repository",
+            "Add from disk…",
+            "Keep local only",
+        ],
     );
+    let mut local = project();
+    local.send(Msg::SetRepoPicker(Some(RepoPicker::Local)));
+    check_without(
+        "files-repos-local",
+        local,
+        &["Add repository", "Add from disk…", "Link"],
+        &["Link GitHub repository"],
+    );
+    let mut github = scenes::files_repos_tab();
+    github.send(Msg::SetRepoPicker(Some(RepoPicker::Github)));
+    check("files-repos-github", github, &["Link GitHub repository"]);
+    let mut options = scenes::files_repos_tab();
+    options.send(Msg::ToggleProjectOptions);
+    check("files-repos-options", options, &["Synced on this machine"]);
 }
 
 fn plans_empty() {
@@ -2008,6 +2179,7 @@ fn tools_signed_in() {
 const TESTS: &[(&str, fn())] = &[
     ("people_loading", people_loading),
     ("people_list", people_list),
+    ("people_invite", people_invite),
     ("people_empty", people_empty),
     ("people_member", people_member),
     ("people_personal", people_personal),
@@ -2046,6 +2218,7 @@ const TESTS: &[(&str, fn())] = &[
     ("now_cards", now_cards),
     ("now_wide", now_wide),
     ("now_wide_mine", now_wide_mine),
+    ("now_inspector_toggle", now_inspector_toggle),
     ("now_ask_review", now_ask_review),
     ("now_ask_review_refused", now_ask_review_refused),
     ("now_aside", now_aside),
@@ -2074,6 +2247,7 @@ const TESTS: &[(&str, fn())] = &[
     ("files_plan_start", files_plan_start),
     ("continue_waiting", continue_waiting),
     ("continued", continued),
+    ("cancelled_picker", cancelled_picker),
     ("history", history),
     ("plans", plans),
     ("plans_by_provider", plans_by_provider),
@@ -2113,6 +2287,7 @@ const TESTS: &[(&str, fn())] = &[
         files_double_click_opens_fullscreen,
     ),
     ("work_with_plan", work_with_plan),
+    ("handover_with_plan", handover_with_plan),
     ("work_project_files", work_project_files),
     ("add_repo_modal", add_repo_modal),
     ("welcome_try_it", welcome_try_it),
@@ -2261,12 +2436,17 @@ fn people(scene: &scenes::Scene) -> desktop_model::people::PeopleProps {
     }
 }
 
-/// People, before the team server answered: grey rows, and the web app already offered.
+/// People, before the team server answered: grey rows.
 fn people_loading() {
     let scene = scenes::people_loading();
     let p = people(&scene);
     assert!(p.loading);
-    check("people-loading", scene, &["Manage on the web ↗"]);
+    check_without(
+        "people-loading",
+        scene,
+        &["People"],
+        &["Manage on the web ↗", "Invite people"],
+    );
 }
 
 /// People of a team Ana owns: every button on, Send again held for its 10 minutes.
@@ -2284,9 +2464,7 @@ fn people_list() {
         &[
             "People",
             "ana@example.com",
-            "Invite by email",
-            "Create an invitation link",
-            "Manage on the web ↗",
+            "Invite people",
             "It was sent a moment ago. You can send it again in 8 minutes.",
             "Opened 10 min ago",
             // Each open invitation says when it runs out, on the local clock (UTC in this
@@ -2297,11 +2475,30 @@ fn people_list() {
     );
 }
 
+fn people_invite() {
+    let mut scene = scenes::people_empty();
+    scene.send(desktop_model::app::Msg::ToggleInviteForm);
+    check(
+        "people-invite",
+        scene,
+        &["Invite by email", "Create an invitation link", "Close"],
+    );
+}
+
 /// No invitation.
 fn people_empty() {
     let scene = scenes::people_empty();
     assert!(people(&scene).invitations.is_empty());
-    check("people-empty", scene, &["No invitations."]);
+    check_without(
+        "people-empty",
+        scene,
+        &["Invite people", "People"],
+        &[
+            "Manage on the web ↗",
+            "Invite by email",
+            "Create an invitation link",
+        ],
+    );
 }
 
 /// A member: every write is off, each with the server's reason.
@@ -2328,7 +2525,8 @@ fn people_personal() {
 
 /// An older server: no invite by email, only a link.
 fn people_old_server() {
-    let scene = scenes::people_old_server();
+    let mut scene = scenes::people_old_server();
+    scene.send(desktop_model::app::Msg::ToggleInviteForm);
     assert!(people(&scene).by_email.is_none());
     check_without(
         "people-old-server",
@@ -2356,7 +2554,7 @@ fn people_link_made() {
     assert!(url.ends_with("#pXk2vQ9mWc4tLr7sYb1nHd8fGj3aZe6u"), "{url}");
     assert!(!p.busy);
     let said = p.said.unwrap().1;
-    check("people-link-made", scene, &[&said]);
+    check("people-link-made", scene, &[&said, "Copy link"]);
 }
 
 /// Invite by email refused for the day.

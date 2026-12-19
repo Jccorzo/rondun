@@ -1,6 +1,6 @@
 //! People: a team's members and open invitations, and inviting someone by email or with a link.
 //! Every button is one the team server listed; a refused one is drawn off with the server's
-//! reason under it. Changing a role and removing someone happen in the web app.
+//! reason under it.
 
 use desktop_model::people::{ButtonProps, InvitationRowProps, MemberRowProps, PeopleProps};
 use desktop_model::props::Action;
@@ -30,7 +30,17 @@ fn gated(
     } else {
         parts::plain(id, b.label.clone(), action, on_action)
     };
-    button.disabled(!b.enabled)
+    styled(button).disabled(!b.enabled)
+}
+
+fn styled(button: Button) -> Button {
+    button
+        .flex_none()
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(8.))
+        .text_size(brand::TEXT_12)
+        .font_weight(FontWeight::MEDIUM)
 }
 
 /// A small label in a pill.
@@ -38,10 +48,10 @@ fn pill(text: &str, pal: &Palette) -> AnyElement {
     div()
         .flex_none()
         .px(px(6.))
-        .py(px(1.))
+        .py(px(2.))
         .rounded(brand::RADIUS_CONTROL)
-        .bg(c(pal.surface))
-        .text_size(px(11.))
+        .bg(c(pal.surface_2))
+        .text_size(brand::TEXT_12)
         .text_color(c(pal.ink_2))
         .child(text.to_owned())
         .into_any_element()
@@ -61,14 +71,18 @@ fn mail(text: &str, tone: Tone, pal: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-fn card(title: String, pal: &Palette, body: impl IntoElement) -> AnyElement {
+fn section(title: &str, count: usize, pal: &Palette, body: impl IntoElement) -> AnyElement {
     v_flex()
         .w_full()
-        .gap_3()
-        .p_4()
-        .rounded(brand::RADIUS_PANEL)
-        .bg(c(pal.surface))
-        .child(parts::heading(title, pal))
+        .flex_none()
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .pb_2()
+                .child(parts::title(title.to_owned(), pal))
+                .child(parts::quiet(count.to_string(), pal)),
+        )
         .child(body)
         .into_any_element()
 }
@@ -108,15 +122,16 @@ fn reasons(id: &str, buttons: &[&ButtonProps], skip: &[&str], pal: &Palette) -> 
     })
 }
 
+fn can_invite(props: &PeopleProps) -> bool {
+    props.link.enabled || props.by_email.as_ref().is_some_and(|f| f.send.enabled)
+}
+
 fn invite_card(
     props: &PeopleProps,
-    said: Option<&str>,
     pal: &Palette,
     slots: &mut UiSlots,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
-    // The role is only chosen for an invitation that may be made.
-    let may_invite = props.link.enabled || props.by_email.as_ref().is_some_and(|f| f.send.enabled);
     let roles = parts::segments(pal).children(props.roles.iter().map(|(value, label)| {
         let cb = on_action.clone();
         let v = value.clone();
@@ -126,20 +141,20 @@ fn invite_card(
             &props.role == value,
             pal,
         )
-        .disabled(props.busy || !may_invite)
+        .disabled(!can_invite(props))
         .on_click(move |_, window, cx| cb.emit(Action::SetPeopleRole(v.clone()), window, cx))
     }));
     let role_line = h_flex()
         .gap_2()
         .items_center()
-        .child(parts::quiet("Joins as", pal))
+        .child(parts::body("Invite as", pal).font_weight(FontWeight::MEDIUM))
         .child(roles);
     let by_email = props.by_email.as_ref().map(|f| {
         let input = slots.try_take("people-email").unwrap_or_else(|| {
             let empty = f.email.is_empty();
             div()
                 .w_full()
-                .h(px(28.))
+                .h(px(32.))
                 .px_2()
                 .flex()
                 .items_center()
@@ -165,16 +180,13 @@ fn invite_card(
                     .gap_2()
                     .items_center()
                     .child(div().flex_1().min_w_0().child(input))
-                    .child(
-                        gated(
-                            "people-invite-email",
-                            &f.send,
-                            true,
-                            Action::InviteByEmail,
-                            on_action,
-                        )
-                        .loading(props.busy),
-                    ),
+                    .child(gated(
+                        "people-invite-email",
+                        &f.send,
+                        true,
+                        Action::InviteByEmail,
+                        on_action,
+                    )),
             )
             .when_some(f.error.clone(), |el, e| {
                 el.child(
@@ -185,90 +197,91 @@ fn invite_card(
                 )
             })
     });
+    let role = props
+        .roles
+        .iter()
+        .find(|(v, _)| v == &props.role)
+        .map_or(props.role.as_str(), |(_, label)| label);
     let link_line = h_flex()
-        .gap_2()
+        .gap_3()
         .items_center()
         .flex_wrap()
         .when(props.by_email.is_some(), |el| {
-            el.child(parts::quiet("Or", pal))
+            el.pt_3().border_t_1().border_color(c(pal.line))
         })
+        .child(
+            parts::quiet(
+                format!("Anyone with this link gets {} access.", role.to_lowercase()),
+                pal,
+            )
+            .flex_1()
+            .min_w(px(160.)),
+        )
         .child(gated(
             "people-invite-link",
             &props.link,
             props.by_email.is_none(),
             Action::CreateInvitationLink,
             on_action,
-        ))
-        .child(parts::quiet("Anyone who opens the link joins.", pal));
-    card(
-        "Invite someone".into(),
-        pal,
-        v_flex()
-            .gap_3()
-            .child(role_line)
-            .when_some(by_email, |el, f| el.child(f))
-            .child(link_line)
-            .when_some(
-                reasons(
-                    "people-invite",
-                    &[
-                        props.by_email.as_ref().map_or(&props.link, |f| &f.send),
-                        &props.link,
-                    ],
-                    &said.into_iter().collect::<Vec<_>>(),
-                    pal,
-                ),
-                |el, r| el.child(r),
-            )
-            .when_some(props.new_link.clone(), |el, url| {
-                el.child(
-                    v_flex()
-                        .gap_2()
-                        .p_3()
-                        .rounded(brand::RADIUS_ROW)
-                        .bg(c(pal.surface_2))
-                        .child(parts::body("The invitation link, shown only now:", pal))
-                        // In full, wrapped: it is shown once, and must be readable whole.
-                        .child(
-                            parts::mono(url.clone(), pal)
-                                .w_full()
-                                .min_w_0()
-                                .whitespace_normal(),
-                        )
-                        .child(
-                            h_flex().child(
-                                parts::primary(
-                                    "people-link-copy",
-                                    "Copy link",
-                                    Action::Copy(url),
-                                    on_action,
-                                ),
-                            ),
-                        ),
-                )
-            }),
-    )
+        ));
+    v_flex()
+        .w_full()
+        .flex_none()
+        .p_5()
+        .rounded(brand::RADIUS_PANEL)
+        .border_1()
+        .border_color(c(pal.line))
+        .bg(c(pal.surface))
+        .gap_4()
+        .child(role_line)
+        .when_some(by_email, |el, f| el.child(f))
+        .child(link_line)
+        .into_any_element()
 }
 
 fn member_row(i: usize, m: &MemberRowProps, pal: &Palette) -> AnyElement {
+    let initials: String = m
+        .name
+        .split_whitespace()
+        .take(2)
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect();
+    let (bg, fg) = brand::project_badge_colors(&m.name, pal.dark);
     h_flex()
         .id(("people-member", i))
-        .px_3()
-        .py_2()
-        .gap_2()
+        .py(px(12.))
+        .gap_3()
         .items_center()
-        .when(i > 0, |r| r.border_t_1().border_color(c(pal.line)))
+        .child(
+            div()
+                .flex_none()
+                .size(px(34.))
+                .rounded_full()
+                .bg(c(bg))
+                .text_color(c(fg))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(brand::TEXT_12)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(initials),
+        )
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .child(
-                    div()
-                        .truncate()
-                        .text_size(brand::TEXT_13)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(pal.ink))
-                        .child(m.name.clone()),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            parts::body(m.name.clone(), pal)
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .when(m.you, |el| el.child(parts::quiet("(you)", pal).flex_none())),
                 )
                 .when_some(m.email.clone(), |el, email| {
                     el.child(
@@ -278,11 +291,11 @@ fn member_row(i: usize, m: &MemberRowProps, pal: &Palette) -> AnyElement {
                             .aria_label(SharedString::from(email.clone()))
                             .text_size(brand::TEXT_12)
                             .text_color(c(pal.ink_2))
+                            .truncate()
                             .child(email),
                     )
                 }),
         )
-        .when(m.you, |el| el.child(parts::quiet("you", pal)))
         .child(pill(&m.role, pal))
         .into_any_element()
 }
@@ -301,10 +314,8 @@ fn invitation_row(
     }
     v_flex()
         .id(("people-invitation", i))
-        .px_3()
-        .py_2()
+        .py(px(12.))
         .gap_1()
-        .when(i > 0, |el| el.border_t_1().border_color(c(pal.line)))
         .child(
             h_flex()
                 .gap_2()
@@ -334,6 +345,7 @@ fn invitation_row(
                             h_flex()
                                 .gap_2()
                                 .items_center()
+                                .flex_wrap()
                                 .when_some(r.mail.clone().zip(r.mail_tone), |el, (m, t)| {
                                     el.child(mail(&m, t, pal))
                                 })
@@ -399,9 +411,10 @@ fn invitation_row(
 fn list(rows: Vec<AnyElement>, pal: &Palette) -> AnyElement {
     v_flex()
         .w_full()
-        .rounded(brand::RADIUS_ROW)
-        .bg(c(pal.surface_2))
-        .children(rows)
+        .children(
+            rows.into_iter()
+                .map(|row| div().border_t_1().border_color(c(pal.line)).child(row)),
+        )
         .into_any_element()
 }
 
@@ -420,24 +433,19 @@ pub fn render_people(
     } else if let Some(failed) = &props.failed {
         parts::banner("people-failed", failed, Tone::Stop, pal)
     } else {
-        let members = card(
-            format!("Members ({})", props.members.len()),
+        let members = section(
+            "Members",
+            props.members.len(),
             pal,
-            v_flex()
-                .gap_2()
-                .child(list(
-                    props
-                        .members
-                        .iter()
-                        .enumerate()
-                        .map(|(i, m)| member_row(i, m, pal))
-                        .collect(),
-                    pal,
-                ))
-                .child(parts::quiet(
-                    "Changing someone's role or removing them is done in the web app.",
-                    pal,
-                )),
+            list(
+                props
+                    .members
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| member_row(i, m, pal))
+                    .collect(),
+                pal,
+            ),
         );
         // A reason every invitation's button of one kind shares (not an admin) is said once,
         // under the list, not on every row.
@@ -474,12 +482,11 @@ pub fn render_people(
                 ..ButtonProps::default()
             })
             .collect();
-        let invitations = card(
-            format!("Invitations ({})", props.invitations.len()),
-            pal,
-            if props.invitations.is_empty() {
-                said_quietly("people-none".into(), "No invitations.".into(), pal)
-            } else {
+        let invitations = (!props.invitations.is_empty()).then(|| {
+            section(
+                "Pending invitations",
+                props.invitations.len(),
+                pal,
                 v_flex()
                     .gap_2()
                     .child(list(
@@ -499,53 +506,109 @@ pub fn render_people(
                             pal,
                         ),
                         |el, r| el.child(r),
-                    )
-                    .into_any_element()
-            },
-        );
+                    ),
+            )
+        });
+        let mut buttons = vec![&props.link];
+        if let Some(form) = &props.by_email {
+            buttons.push(&form.send);
+        }
         v_flex()
-            .gap_4()
+            .gap_6()
+            .w_full()
             .when_some(props.stale.clone(), |el, s| {
                 el.child(parts::banner("people-stale", &s, Tone::Warn, pal))
             })
-            .child(invite_card(props, said, pal, slots, &on_action))
+            .when(props.inviting, |el| {
+                el.child(invite_card(props, pal, slots, &on_action))
+            })
+            .children(reasons("people-invite", &buttons, &skip, pal))
+            .when_some(props.new_link.clone(), |el, url| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .p_4()
+                        .rounded(brand::RADIUS_ROW)
+                        .bg(c(pal.surface))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .child(parts::heading("Invitation link", pal))
+                                .child(styled(parts::primary(
+                                    "people-link-copy",
+                                    "Copy link",
+                                    Action::Copy(url.clone()),
+                                    &on_action,
+                                ))),
+                        )
+                        .child(parts::mono(url, pal).w_full().min_w_0().whitespace_normal()),
+                )
+            })
             .child(members)
-            .child(invitations)
+            .children(invitations)
             .into_any_element()
     };
+    let header = h_flex()
+        .w_full()
+        .gap_3()
+        .items_center()
+        .child(
+            parts::title("People", pal)
+                .text_size(px(28.))
+                .line_height(px(34.))
+                .flex_none(),
+        )
+        .child(
+            parts::quiet(props.team.clone(), pal)
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        )
+        .when(!props.loading && props.failed.is_none(), |el| {
+            let button = if props.inviting {
+                parts::plain(
+                    "people-close",
+                    "Close",
+                    Action::ToggleInviteForm,
+                    &on_action,
+                )
+                .disabled(props.busy)
+            } else {
+                parts::primary(
+                    "people-invite",
+                    "Invite people",
+                    Action::ToggleInviteForm,
+                    &on_action,
+                )
+                .disabled(!can_invite(props))
+            };
+            el.child(styled(button))
+        });
     v_flex()
         .id("people")
         .size_full()
         .child(
-            h_flex()
-                .px_5()
-                .py_3()
-                .gap_3()
-                .items_center()
-                .border_b_1()
-                .border_color(c(pal.line))
-                .child(parts::title(format!("People · {}", props.team), pal))
-                .child(div().flex_1())
-                .when_some(props.web_url.clone(), |el, url| {
-                    el.child(parts::plain(
-                        "people-web",
-                        "Manage on the web ↗",
-                        Action::OpenUrl(url),
-                        &on_action,
-                    ))
-                }),
-        )
-        .child(
             div()
-                .id("people-scroll")
+                .id(if props.inviting {
+                    "people-compose-scroll"
+                } else {
+                    "people-scroll"
+                })
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(
                     v_flex()
-                        .p_5()
-                        .gap_4()
-                        .max_w(px(680.))
+                        .w_full()
+                        .max_w(px(960.))
+                        .mx_auto()
+                        .px_6()
+                        .pt_5()
+                        .pb_6()
+                        .gap_6()
+                        .child(header)
                         .when_some(props.said.clone(), |el, (tone, text)| {
                             el.child(parts::banner("people-said", &text, tone, pal))
                         })

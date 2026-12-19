@@ -710,6 +710,9 @@ pub enum Msg {
     /// Project file tree & search & file creation.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
+    SetRepoPicker(Option<crate::files::RepoPicker>),
+    SetRepoQuery(String),
+    ToggleProjectOptions,
     SetGithubAddress(String),
     LinkGithub,
     SetFileSearch(String),
@@ -766,6 +769,7 @@ pub enum Msg {
     },
     /// Sidebar workspace / team switcher & native team creation.
     ToggleTeamMenu,
+    ToggleInspector,
     ToggleAgentsNow,
     SetHistorySearch(String),
     CloseTeamMenu,
@@ -820,6 +824,11 @@ pub enum Msg {
     },
     /// "Invite people…" in All workspaces, with several teams to invite to: ask which.
     AskInviteTeam,
+    OpenInvite {
+        team: TeamId,
+        now: Millis,
+    },
+    ToggleInviteForm,
     SetPeopleEmail(String),
     SetPeopleRole(rules::people::InvitedRole),
     /// "Invite by email"; `id` is a fresh one, used unless this repeats a write that got no
@@ -1034,6 +1043,7 @@ pub struct AppModel {
     pub aside_sent: BTreeMap<u64, crate::cards::AsideSent>,
     /// The cards put aside are shown at the end of the list.
     pub show_aside: bool,
+    pub inspector_collapsed: bool,
     /// The one undo of the Sessions screen.
     pub undo: crate::undo::Undo,
     /// Answers about a team's copy sent and not answered yet.
@@ -1157,6 +1167,7 @@ impl AppModel {
             asides: (0, Vec::new()),
             aside_sent: BTreeMap::new(),
             show_aside: false,
+            inspector_collapsed: false,
             undo: crate::undo::Undo::Nothing,
             team_copy_busy: BTreeSet::new(),
             team_copy_said: BTreeMap::new(),
@@ -2756,7 +2767,9 @@ impl AppModel {
                 };
                 if let Screen::Work(w) = &mut self.screen {
                     w.tab = tab;
-                    if tab == WorkTab::Handover && w.cont == Continue::Closed {
+                    if tab == WorkTab::Handover
+                        && matches!(w.cont, Continue::Closed | Continue::Cancelled { .. })
+                    {
                         w.cont = Continue::Picking { tool: preselected };
                     }
                 }
@@ -3410,10 +3423,15 @@ impl AppModel {
             Msg::ToggleOnboardingCli => self.ob_show_cli = !self.ob_show_cli,
             Msg::SetProjectTab(tab) => {
                 self.files.tab = tab;
+                self.files.close_repo_picker();
                 if tab == crate::files::ProjectTab::Repositories {
                     self.read_team_links(&mut out);
                 }
             }
+            Msg::SetRepoPicker(None) => self.files.close_repo_picker(),
+            Msg::SetRepoPicker(Some(tab)) => self.files.repo_picker = Some(tab),
+            Msg::SetRepoQuery(query) => self.files.repo_query = query,
+            Msg::ToggleProjectOptions => self.files.project_options = !self.files.project_options,
             Msg::SetGithubAddress(value) => {
                 if self.files.github.write.is_none() {
                     self.files.github.address = value;
@@ -3714,6 +3732,7 @@ impl AppModel {
             Msg::TypeLaunchModel { tool, text } => self.type_launch_model(tool, text),
             Msg::SetLaunchEffort { tool, effort } => self.set_launch_effort(tool, effort),
             Msg::SetHistorySearch(q) => self.history_search = q,
+            Msg::ToggleInspector => self.inspector_collapsed = !self.inspector_collapsed,
             Msg::ToggleAgentsNow => self.agents_now_collapsed = !self.agents_now_collapsed,
             Msg::ToggleTeamMenu => {
                 self.team_menu_open = !self.team_menu_open;
@@ -3733,6 +3752,8 @@ impl AppModel {
                     self.create_team.open = false;
                 } else if self.add_repo.open {
                     self.add_repo.open = false;
+                } else if self.files.repo_picker.is_some() {
+                    self.files.close_repo_picker();
                 } else if self.confirm_delete_project.is_some() {
                     self.confirm_delete_project = None;
                 } else if let Some(h) = self.files.history.as_mut()
@@ -3784,6 +3805,7 @@ impl AppModel {
             } => {
                 if self.connection.may_write() {
                     self.repo_manage_error = None;
+                    self.files.close_repo_picker();
                     let body = RepositoryProjectSet {
                         project: to_project,
                         name: None,
@@ -3883,6 +3905,19 @@ impl AppModel {
                 }
             }
             Msg::OpenPeople { team, now } => self.open_people(&mut out, team, now),
+            Msg::OpenInvite { team, now } => {
+                self.open_people(&mut out, team, now);
+                if let Some(p) = self.people.as_mut() {
+                    p.inviting = true;
+                }
+            }
+            Msg::ToggleInviteForm => {
+                if let Some(p) = self.people.as_mut()
+                    && !p.busy()
+                {
+                    p.inviting = !p.inviting;
+                }
+            }
             Msg::AskInviteTeam => self.invite_asking = self.team_menu_open,
             Msg::SetPeopleEmail(email) => {
                 if let Some(p) = self.people.as_mut() {
@@ -4056,6 +4091,7 @@ impl AppModel {
                 self.scan_repositories(&mut out, now);
             }
             Msg::OpenAddRepoForProject { project, now } => {
+                self.files.close_repo_picker();
                 self.team_menu_open = false;
                 let team = self.files.project(&project).and_then(|v| v.team.clone());
                 self.add_repo.open = true;
@@ -4363,6 +4399,17 @@ impl AppModel {
     fn move_continue(&mut self, mv: ContinueMove) {
         if let Screen::Work(w) = &mut self.screen {
             w.cont = std::mem::take(&mut w.cont).step(mv);
+            if w.tab == WorkTab::Handover
+                && matches!(
+                    w.cont,
+                    Continue::Closed
+                        | Continue::Cancelled { .. }
+                        | Continue::Continued { .. }
+                        | Continue::ContinuedLocal { .. }
+                )
+            {
+                w.tab = WorkTab::Plan;
+            }
         }
     }
 
@@ -5065,6 +5112,9 @@ impl AppModel {
                     match parse::<One<api::project::RepositoryProject>>(result) {
                         Ok(answer) if answer.view.project.id == project => {
                             self.files.github.address.clear();
+                            if self.files.repo_picker == Some(crate::files::RepoPicker::Github) {
+                                self.files.close_repo_picker();
+                            }
                             self.files.github.remote = Some(answer.view.project);
                         }
                         Ok(answer) => {

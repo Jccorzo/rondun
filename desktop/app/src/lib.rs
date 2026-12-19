@@ -180,6 +180,9 @@ pub fn run() {
         })
         .ok();
         let mut model = AppModel::new(offset_at(now()));
+        model.inspector_collapsed = folders.as_ref().is_some_and(|f| {
+            std::fs::read(f.data().join("sessions-inspector")).is_ok_and(|v| v == b"collapsed")
+        });
         model.update(Msg::ReduceMotion(desktop_native::reduce_motion()));
         let tray = if status.is_some() {
             desktop_native::tray()
@@ -392,7 +395,17 @@ fn send(cx: &mut App, msg: Msg) {
 fn apply(cx: &mut App, msg: Msg) {
     let rest = {
         let desk = cx.global_mut::<Desk>();
+        let save_inspector = matches!(msg, Msg::ToggleInspector);
         let outs = desk.model.update(msg);
+        if save_inspector && let Some(f) = &desk.folders {
+            let state = if desk.model.inspector_collapsed {
+                "collapsed"
+            } else {
+                "open"
+            };
+            // A read-only data directory should still allow toggling for this run.
+            let _ = platform::replace_file(&f.data().join("sessions-inspector"), state.as_bytes());
+        }
         if !desk.first_open_decided
             && desk.model.pending() == 0
             && desk.model.tools.data().is_some()

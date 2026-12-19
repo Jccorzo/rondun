@@ -26,7 +26,6 @@ pub fn render_history(
         .child(now::sessions_header(
             false,
             (props.live_count, props.history_count),
-            "",
             (props.history_count > 0).then(|| {
                 div()
                     .w(gpui_kit::px(224.))

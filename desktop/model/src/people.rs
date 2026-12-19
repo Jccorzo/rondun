@@ -5,7 +5,6 @@
 //! forwards it with the machine token as the desktop app; every button is one of the answer's
 //! actions, and a refused one shows the server's reason. "Invite by email" is offered only when
 //! the answer lists `invite_by_email`: an older server ignores `email` and would make a link.
-//! Changing a member's role and removing a member stay in the web app.
 //!
 //! One write at a time: [`Step`] is the one place that says what is on its way and what is said
 //! after. Busy lasts until the server answered **and** the list read after that answer is on
@@ -172,6 +171,7 @@ pub struct People {
     pub asked_at: Option<Millis>,
     /// The feed woke the screen while a read was in flight: read once more after it.
     pub again: bool,
+    pub inviting: bool,
     /// The address being typed.
     pub email: String,
     /// The role the next invitation gives.
@@ -193,6 +193,7 @@ impl People {
             list: Load::Idle,
             asked_at: None,
             again: false,
+            inviting: false,
             email: String::new(),
             role: InvitedRole::Member,
             step: Step::Idle,
@@ -573,6 +574,7 @@ impl People {
         }
         match write {
             Write::ByEmail { email, .. } => {
+                self.inviting = false;
                 self.email.clear();
                 self.email_error = None;
                 ok(rules::words::fill(
@@ -586,6 +588,7 @@ impl People {
             }
             Write::Link { .. } => match view.secret.clone() {
                 Some(secret) => {
+                    self.inviting = false;
                     self.link = Some((view.id.clone(), secret));
                     ok(format!(
                         "Made an invitation link: anyone who opens it joins as {}. It is shown only now; copy it and send it yourself.",
@@ -713,7 +716,7 @@ pub struct InvitationRowProps {
     /// "Sending", "Sent", "Couldn't send", for one by email.
     pub mail: Option<String>,
     pub mail_tone: Option<Tone>,
-    /// "sent 4 min ago", for one by email.
+    /// "4 min ago", beside the email delivery status.
     pub sent: Option<String>,
     /// "Runs out in 5 hours", "Runs out on Tue 15 Dec at 07:00"
     /// (`rules::people::invitation_runs_out_line`: the time left by the server's clock, the day
@@ -758,8 +761,7 @@ pub struct PeopleProps {
     pub new_link: Option<String>,
     pub said: Option<(Tone, String)>,
     pub busy: bool,
-    /// The team's People page in the web app, where roles are changed and members removed.
-    pub web_url: Option<String>,
+    pub inviting: bool,
 }
 
 impl People {
@@ -796,13 +798,7 @@ impl People {
                 .map(|r| (r.as_str().to_owned(), r.label().to_owned()))
                 .collect(),
             busy: self.busy(),
-            web_url: web.map(|w| {
-                format!(
-                    "{}/t/{}/people",
-                    w.trim_end_matches('/'),
-                    self.team.as_str()
-                )
-            }),
+            inviting: self.inviting,
             // Said with the list read after it, never before it.
             said: match &self.step {
                 Step::Said(said) => Some((said.tone, said.text.clone())),
@@ -875,9 +871,7 @@ impl People {
                         .map_or_else(|| i.role.as_str().to_owned(), |r| r.label().to_owned()),
                     mail_tone: mail.as_ref().map(|(_, t)| *t),
                     mail: mail.map(|(m, _)| m),
-                    sent: i
-                        .sent_at
-                        .map(|at| format!("sent {}", ago(server_now, Millis::from(at)))),
+                    sent: i.sent_at.map(|at| ago(server_now, Millis::from(at))),
                     runs_out,
                     resend: has(Do::ResendInvitation).then(|| {
                         button(

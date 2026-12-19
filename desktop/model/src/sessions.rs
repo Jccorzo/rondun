@@ -161,7 +161,8 @@ pub struct CardProps {
     pub title: String,
     /// "You" or the teammate's name, first in the line under the title (teams only).
     pub who: Option<String>,
-    /// "Claude Code · shop · 4 min ago".
+    /// Provider and project, with the elapsed time shown separately for sessions.
+    pub age: Option<String>,
     pub meta: String,
     pub status: String,
     pub tone: Tone,
@@ -233,6 +234,7 @@ pub struct LineProps {
 /// One group of the Sessions screen with its count.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct SessionGroupProps {
+    pub group: Group,
     pub title: String,
     pub count: u32,
     pub cards: Vec<CardProps>,
@@ -940,7 +942,8 @@ impl AppModel {
                     badge: self.badge(r, teams),
                     title: r.title.clone(),
                     who: Self::who(r, teams),
-                    meta: Self::meta(r, Some(Self::ago(now, r.last_event_at))),
+                    meta: Self::meta(r, None),
+                    age: Some(Self::ago(now, r.last_event_at)),
                     spoken: format!("{status}, {}, {}", r.title, r.tool),
                     status,
                     tone,
@@ -968,6 +971,7 @@ impl AppModel {
                     selected: self.selected_file.as_ref() == Some(&id),
                     id,
                     session: None,
+                    age: None,
                     agent_word: None,
                     badge: None,
                     who: None,
@@ -1016,6 +1020,7 @@ impl AppModel {
                     selected: self.selected_file.as_ref() == Some(&id),
                     id,
                     session: None,
+                    age: None,
                     agent_word: None,
                     badge: None,
                     who: None,
@@ -1223,6 +1228,7 @@ impl AppModel {
         {
             if groups.last().is_none_or(|g| g.title != e.group.title()) {
                 groups.push(SessionGroupProps {
+                    group: e.group,
                     title: e.group.title().into(),
                     count: count(Some(e.group)),
                     cards: Vec::new(),

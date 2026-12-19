@@ -6,14 +6,7 @@ use desktop_model::moves::{NEW_REPOSITORIES_HEADING, NewRepositoriesProps};
 use desktop_model::props::{Action, SettingsProps, SettingsRepoDetailProps, SettingsRepoItemProps};
 use desktop_model::style::Tone;
 
-use gpui_kit::component::{
-    Disableable as _, Sizable as _,
-    button::Button,
-    h_flex,
-    menu::{DropdownMenu, PopupMenuItem},
-    switch::Switch,
-    v_flex,
-};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, switch::Switch, v_flex};
 use gpui_kit::{
     AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, SharedString, Styled as _,
     TestSupportExt as _, Window, div, prelude::*, px,
@@ -115,41 +108,6 @@ fn rule(pal: &Palette) -> gpui_kit::Div {
     div().w_full().h(px(1.)).bg(c(pal.line))
 }
 
-fn menu(
-    id: String,
-    label: &str,
-    items: Vec<(String, Action)>,
-    enabled: bool,
-    on_action: &UiCallback<Action>,
-) -> AnyElement {
-    let cb = on_action.clone();
-    let trigger = Button::new(SharedString::from(id))
-        .outline()
-        .small()
-        .h(px(28.))
-        .px_3()
-        .rounded(brand::RADIUS_CONTROL)
-        .label(label.to_owned())
-        .dropdown_caret(true);
-    if !enabled {
-        return trigger.disabled(true).into_any_element();
-    }
-    trigger
-        .dropdown_menu(move |menu, _, _| {
-            items
-                .iter()
-                .fold(menu.scrollable(true), |menu, (label, action)| {
-                    let cb = cb.clone();
-                    let action = action.clone();
-                    menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx)),
-                    )
-                })
-        })
-        .into_any_element()
-}
-
 fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     let theme_btn = |label: &'static str, choice: ThemeChoice| {
         let cb = on_action.clone();
@@ -239,7 +197,7 @@ fn general_tab(props: &SettingsProps, pal: &Palette, on_action: &UiCallback<Acti
         .child(
             row()
                 .child(parts::body("Continue sessions in", pal))
-                .child(menu(
+                .child(parts::menu(
                     "continue-with".into(),
                     selected,
                     providers
@@ -602,7 +560,7 @@ fn repositories_tab(
                             )
                         })
                         .collect();
-                    e.child(menu(
+                    e.child(parts::menu(
                         format!("settings-link-{}", r.id),
                         "Link project",
                         choices,
@@ -651,7 +609,7 @@ fn repositories_tab(
                                         )
                                     })
                                     .collect();
-                                e.child(menu(
+                                e.child(parts::menu(
                                     format!("settings-join-{}", r.id),
                                     "Share with",
                                     choices,

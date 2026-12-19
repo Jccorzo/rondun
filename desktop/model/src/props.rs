@@ -205,6 +205,9 @@ pub enum Action {
     /// Project file tree, search & create file.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
+    SetRepoPicker(Option<crate::files::RepoPicker>),
+    SetRepoQuery(String),
+    ToggleProjectOptions,
     SetGithubAddress(String),
     LinkGithub,
     SetFileSearch(String),
@@ -247,6 +250,7 @@ pub enum Action {
     },
     /// Workspace / team switcher & native create team.
     ToggleTeamMenu,
+    ToggleInspector,
     ToggleAgentsNow,
     CloseTeamMenu,
     DismissOverlay,
@@ -316,8 +320,10 @@ pub enum Action {
     SetSettingsTab(SettingsTab),
     ToggleRepoAdvanced(String),
     SetTheme(ThemeChoice),
-    /// The People screen of a team (its id): from the sidebar or the team menu.
+    /// The People screen of a team (its id): from the sidebar.
     OpenPeople(String),
+    OpenInvite(String),
+    ToggleInviteForm,
     /// "Invite people…" in All workspaces, with several teams: ask which.
     AskInviteTeam,
     SetPeopleEmail(String),
@@ -554,6 +560,9 @@ impl Action {
             Action::CancelFreeSpace => Msg::CancelFreeSpace,
             Action::SetFilesViewMode(mode) => Msg::SetFilesViewMode(mode),
             Action::ToggleDir(dir) => Msg::ToggleDir(dir),
+            Action::SetRepoPicker(tab) => Msg::SetRepoPicker(tab),
+            Action::SetRepoQuery(query) => Msg::SetRepoQuery(query),
+            Action::ToggleProjectOptions => Msg::ToggleProjectOptions,
             Action::SetGithubAddress(value) => Msg::SetGithubAddress(value),
             Action::LinkGithub => Msg::LinkGithub,
             Action::SetFileSearch(q) => Msg::SetFileSearch(q),
@@ -601,6 +610,7 @@ impl Action {
                     None => None,
                 },
             },
+            Action::ToggleInspector => Msg::ToggleInspector,
             Action::ToggleAgentsNow => Msg::ToggleAgentsNow,
             Action::ToggleTeamMenu => Msg::ToggleTeamMenu,
             Action::CloseTeamMenu => Msg::CloseTeamMenu,
@@ -706,6 +716,11 @@ impl Action {
                 team: api::TeamId::new(team),
                 now,
             },
+            Action::OpenInvite(team) => Msg::OpenInvite {
+                team: api::TeamId::new(team),
+                now,
+            },
+            Action::ToggleInviteForm => Msg::ToggleInviteForm,
             Action::AskInviteTeam => Msg::AskInviteTeam,
             Action::SetPeopleEmail(email) => Msg::SetPeopleEmail(email),
             Action::SetPeopleRole(role) => {
@@ -1212,6 +1227,8 @@ pub struct LiveEmpty {
 /// the selected session.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct NowProps {
+    pub inspector_collapsed: bool,
+    pub reduce_motion: bool,
     /// "6 need you · 1 your turn · 2 working".
     pub summary: String,
     /// The person the list is filtered to ("You" or a teammate's name), with [Show everyone].
@@ -1538,6 +1555,7 @@ pub struct PlanStepProps {
 /// The Plan tab of Session Detail.
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct SessionPlanProps {
+    pub provider_history: Option<String>,
     pub loading: bool,
     pub file_path: Option<String>,
     pub full_path: Option<String>,
@@ -2339,6 +2357,8 @@ impl AppModel {
             })
         };
         NowProps {
+            inspector_collapsed: self.inspector_collapsed,
+            reduce_motion: self.reduce_motion,
             aside: screen.aside,
             undo: screen.undo,
             summary: screen.summary,
@@ -3020,7 +3040,7 @@ impl AppModel {
             .filter(|r| !r.is_fallback_title)
             .map(|r| r.title.clone());
         let plan = self.files.plan_of(session).map(|(full, path)| (path, full));
-        let plan_detail = match work.plan.data() {
+        let mut plan_detail = match work.plan.data() {
             Some(p) => {
                 let steps: Vec<PlanStepProps> = p
                     .steps
@@ -3060,6 +3080,7 @@ impl AppModel {
                     })
                     .or_else(|| plan.as_ref().map(|(_, full)| full.clone()));
                 SessionPlanProps {
+                    provider_history: None,
                     loading: false,
                     file_path: p
                         .file_path
@@ -3088,6 +3109,20 @@ impl AppModel {
                 ..SessionPlanProps::default()
             },
         };
+        plan_detail.provider_history = self.plans.data().and_then(|list| {
+            list.plans
+                .iter()
+                .find(
+                    |entry| match (&plan_detail.project_id, &plan_detail.file_path) {
+                        (Some(project), Some(path)) => {
+                            entry.project.id.as_str() == project && &entry.path == path
+                        }
+                        _ => entry.session.as_ref() == Some(session),
+                    },
+                )
+                .filter(|entry| entry.agents.len() > 1)
+                .map(crate::plans::by_line)
+        });
         let workspace_detail = match work.workspace.data() {
             Some(ws) => SessionWorkspaceProps {
                 loading: false,

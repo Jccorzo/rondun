@@ -5,8 +5,8 @@
 
 use desktop_model::files::{
     ContentFormat, ContentProps, FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode,
-    HistoryProps, InspectorTab, NeedProps, OpenProjectProps, ProjectRepoProps, ProjectRowProps,
-    ProjectTab,
+    HistoryProps, InspectorTab, LinkableRepoProps, NeedProps, OpenProjectProps, ProjectRepoProps,
+    ProjectRowProps, ProjectTab, RepoPicker,
 };
 use desktop_model::free_space::{GatedProps, SpaceProps};
 use desktop_model::props::Action;
@@ -1642,6 +1642,226 @@ pub fn render_fullscreen_file(
     )
 }
 
+// The same folder can have several repository IDs. Keep every source choice.
+fn repo_groups<'a>(repos: &'a [LinkableRepoProps], query: &str) -> Vec<Vec<&'a LinkableRepoProps>> {
+    let query = query.trim().to_lowercase();
+    let mut indexes = std::collections::BTreeMap::new();
+    let mut groups: Vec<Vec<&LinkableRepoProps>> = Vec::new();
+    for r in repos {
+        let idx = *indexes.entry(&r.folder).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[idx].push(r);
+    }
+    groups.retain(|group| {
+        group.iter().any(|r| {
+            r.name.to_lowercase().contains(&query) || r.folder.to_lowercase().contains(&query)
+        })
+    });
+    groups
+}
+
+#[test]
+fn picker_groups_exact_paths_and_keeps_each_source() {
+    let candidate = |id: &str, name: &str, folder: &str| LinkableRepoProps {
+        id: id.into(),
+        name: name.into(),
+        folder: folder.into(),
+        is_git: true,
+        current_project_id: None,
+        current_project_name: None,
+    };
+    let repos = [
+        candidate("one", "app", "/Code/app"),
+        candidate("two", "app", "/Other/app"),
+        candidate("three", "alias", "/Code/app"),
+    ];
+    assert_eq!(repo_groups(&repos, "").len(), 2);
+    let by_path = repo_groups(&repos, " code/ ");
+    assert_eq!(by_path, vec![vec![&repos[0], &repos[2]]]);
+    assert_eq!(repo_groups(&repos, "ALIAS"), by_path);
+    assert!(repo_groups(&repos, "missing").is_empty());
+}
+
+fn repo_choice(
+    group: &[&LinkableRepoProps],
+    p: &ProjectRowProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let r = group[0];
+    let action = |lr: &LinkableRepoProps| {
+        let label = lr
+            .current_project_name
+            .as_ref()
+            .map_or_else(|| "Link".to_owned(), |name| format!("Move from {name}"));
+        (
+            label,
+            Action::LinkExistingRepo {
+                repo: lr.id.clone(),
+                from_project: lr.current_project_id.clone(),
+                to_project: p.id.clone(),
+            },
+        )
+    };
+    let id = format!("quick-link-repo-{}", r.id);
+    let control = if group.len() == 1 {
+        let (label, link) = action(r);
+        parts::plain(SharedString::from(id), label, link, on_action)
+            .disabled(!p.enabled)
+            .into_any_element()
+    } else {
+        let actions = group.iter().copied().map(action).collect();
+        parts::menu(id, "Choose source", actions, p.enabled, on_action)
+    };
+    let path = parts::mono(r.folder.clone(), pal)
+        .text_color(c(pal.ink_2))
+        .truncate();
+    let name = div()
+        .font_weight(FontWeight::MEDIUM)
+        .truncate()
+        .child(r.name.clone());
+    h_flex()
+        .items_center()
+        .gap_3()
+        .py_3()
+        .border_b_1()
+        .border_color(c(pal.line))
+        .child(UiIcon::muted(if r.is_git { "repo" } else { "folder" }, 15.))
+        .child(v_flex().flex_1().min_w_0().gap_1().child(name).child(path))
+        .child(control)
+        .into_any_element()
+}
+
+pub(crate) fn repo_picker(
+    o: &OpenProjectProps,
+    tab: RepoPicker,
+    pal: &Palette,
+    slots: &mut UiSlots,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let p = &o.project;
+    let close = on_action.clone();
+    let choice = |id: &'static str, label: &'static str, mode: RepoPicker| {
+        let cb = on_action.clone();
+        parts::segment(id, label, tab == mode, pal)
+            .flex_1()
+            .role(Role::Tab)
+            .on_click(move |_, window, cx| cb.emit(Action::SetRepoPicker(Some(mode)), window, cx))
+    };
+    let body = match tab {
+        RepoPicker::Github if p.team_id.is_none() => parts::quiet(
+            "Share this project to link a GitHub URL, or add a local clone from This computer.",
+            pal,
+        )
+        .into_any_element(),
+        RepoPicker::Github => {
+            let input = slots.try_take("github-address").unwrap_or_else(|| {
+                parts::quiet("owner/repository or GitHub URL", pal).into_any_element()
+            });
+            let label = o.github_from.as_ref().map_or_else(
+                || "Link GitHub repository".to_owned(),
+                |name| format!("Move from {name}"),
+            );
+            let link = parts::plain("link-github", label, Action::LinkGithub, on_action)
+                .disabled(o.github_busy || o.github_address.trim().is_empty());
+            v_flex().gap_2()
+                .child(h_flex().items_center().gap_2().child(div().flex_1().min_w_0().child(input)).child(link))
+                .when_some(o.github_from.clone(), |el, name| {
+                    let message = format!("Already linked to {name}. Moving it changes which files its agents can access.");
+                    el.child(parts::quiet(message, pal))
+                })
+                .when_some(o.github_error.clone(), |el, error| {
+                    el.child(parts::banner("github-link-error", &error, Tone::Stop, pal))
+                })
+                .into_any_element()
+        }
+        RepoPicker::Local => {
+            let groups = repo_groups(&o.linkable_repos, &o.repo_query);
+            let search = slots
+                .try_take("repo-query")
+                .unwrap_or_else(|| parts::quiet("Search by name or path", pal).into_any_element());
+            let empty = if o.repo_query.trim().is_empty() {
+                "No other repositories found on this computer."
+            } else {
+                "No matching repositories."
+            };
+            let results = div()
+                .id("repo-results")
+                .min_h_0()
+                .max_h(px(300.))
+                .overflow_y_scroll()
+                .when(groups.is_empty(), |el| el.child(parts::quiet(empty, pal)))
+                .children(
+                    groups
+                        .iter()
+                        .map(|group| repo_choice(group, p, pal, on_action)),
+                );
+            let disk = parts::plain(
+                "browse-project-repo",
+                "Add from disk…",
+                Action::OpenAddRepoForProject(p.id.clone()),
+                on_action,
+            );
+            v_flex()
+                .min_h_0()
+                .gap_3()
+                .child(search)
+                .child(results)
+                .child(h_flex().child(disk))
+                .into_any_element()
+        }
+    };
+    div()
+        .id("repo-picker-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(brand::backdrop(pal.dark))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .on_click(move |_, window, cx| close.emit(Action::SetRepoPicker(None), window, cx))
+        .child(
+            v_flex()
+                .id("repo-picker-dialog")
+                .test_support()
+                .role(Role::Dialog)
+                .aria_label("Add repository")
+                .w(px(570.))
+                .max_w_full()
+                .max_h_full()
+                .gap_3()
+                .p_5()
+                .rounded(brand::RADIUS_OVERLAY)
+                .bg(brand::floating_bg(pal.dark))
+                .border_1()
+                .border_color(brand::floating_rim(pal.dark))
+                .shadow_lg()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .child(parts::title(format!("Add repository to {}", p.name), pal))
+                        .child(parts::ghost(
+                            "close-repo-picker",
+                            "Close",
+                            Action::SetRepoPicker(None),
+                            on_action,
+                        )),
+                )
+                .child(
+                    parts::segments(pal)
+                        .child(choice("repo-local", "This computer", RepoPicker::Local))
+                        .child(choice("repo-github", "GitHub", RepoPicker::Github)),
+                )
+                .child(body),
+        )
+        .into_any_element()
+}
+
 fn repo_detail_row(
     r: &ProjectRepoProps,
     project_id: &str,
@@ -1651,21 +1871,46 @@ fn repo_detail_row(
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
-    let ok = pal.signal(Tone::Ok);
-    let wait = pal.signal(Tone::Wait);
+    let mode_sig = pal.signal(Tone::Ok);
     let is_cloud_only = !r.has_local_checkout && r.home_label == "Team";
-    let mode_sig = if !r.cloud_agents.is_empty() || is_cloud_only {
-        wait
-    } else {
-        ok
-    };
     let is_team_repo = r.team_id.is_some();
-    let has_actions = r.cloud_keys_url.is_some()
-        || (enabled
-            && (!other_projects.is_empty()
-                || r.can_unlink
-                || (!is_team_repo && !available_teams.is_empty())
-                || (is_team_repo && r.has_local_checkout)));
+    let mut actions = Vec::new();
+    if let Some(url) = &r.cloud_keys_url {
+        actions.push(("Cloud Keys ↗".into(), Action::OpenUrl(url.clone())));
+    }
+    if enabled {
+        if !is_cloud_only {
+            for (id, name) in other_projects {
+                actions.push((
+                    format!("Move to {name}"),
+                    Action::MoveRepoProject {
+                        repo: r.id.clone(),
+                        from_project: project_id.to_owned(),
+                        to_project: id.clone(),
+                    },
+                ));
+            }
+        }
+        if !is_team_repo {
+            for (id, name) in available_teams {
+                actions.push((
+                    format!("Share with {name}"),
+                    Action::JoinRepoTeam {
+                        repo: r.id.clone(),
+                        team: id.clone(),
+                    },
+                ));
+            }
+        } else if r.has_local_checkout {
+            actions.push((
+                "Keep local only".into(),
+                Action::LeaveRepoTeam(r.id.clone()),
+            ));
+        }
+        if r.can_unlink {
+            actions.push(("Unlink".into(), Action::UnlinkRepoProject(r.id.clone())));
+        }
+    }
     v_flex()
         .id(SharedString::from(format!("proj-repo-detail-{}", r.id)))
         .w_full()
@@ -1722,36 +1967,33 @@ fn repo_detail_row(
                                         .text_color(c(mode_sig.text))
                                         .text_size(px(11.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(r.mode_tag.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(brand::RADIUS_CONTROL)
-                                        .bg(c(pal.surface_2))
-                                        .text_color(c(pal.ink_2))
-                                        .text_size(px(11.))
                                         .child(r.home_label.clone()),
                                 ),
                         )
                         .when_some(r.remote.clone(), |el, rem| {
-                            el.child(parts::mono(rem, pal).truncate())
+                            el.child(parts::quiet(rem, pal).truncate())
                         }),
-                ),
+                )
+                .when(!actions.is_empty(), |row| {
+                    let id = format!("repo-actions-{}", r.id);
+                    let trigger = Button::new(SharedString::from(id))
+                        .ghost().small().label("•••")
+                        .accessibility_label(SharedString::from(format!("Actions for {}", r.name)));
+                    row.child(parts::action_menu(trigger, actions, on_action))
+                }),
         )
         // Local checkouts / worktrees rolled up cleanly under this canonical repository
         .when(!r.checkouts.is_empty(), |el| {
             el.child(
                 v_flex()
-                    .pl(px(44.))
+                    .border_t_1().border_color(c(pal.line)).pt_2()
                     .gap(px(4.))
                     .children(r.checkouts.iter().enumerate().map(|(idx, path)| {
                         h_flex()
                             .gap_2()
                             .items_center()
                             .child(UiIcon::muted("folder", 12.))
-                            .child(parts::mono(path.clone(), pal).flex_1().min_w_0().truncate())
+                            .child(parts::mono(path.clone(), pal).text_color(c(pal.ink_2)).flex_1().min_w_0().truncate())
                             .child(parts::ghost(
                                 SharedString::from(format!("reveal-checkout-{}-{idx}", r.id)),
                                 "Reveal",
@@ -1780,67 +2022,6 @@ fn repo_detail_row(
                         format!("Cloud hooks active: {}", r.cloud_agents.join(", ")),
                         pal,
                     )),
-            )
-        })
-        .when(has_actions, |el| {
-            el.child(
-                h_flex()
-                    .pl(px(44.))
-                    .pt_1()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .when_some(r.cloud_keys_url.clone(), |row, url| {
-                        row.child(parts::plain(
-                            SharedString::from(format!("repo-cloud-keys-{}", r.id)),
-                            "Cloud Keys ↗",
-                            Action::OpenUrl(url),
-                            on_action,
-                        ))
-                    })
-                    .when(enabled && !is_cloud_only && !other_projects.is_empty(), |row| {
-                        row.children(other_projects.iter().take(3).map(|(pid, pname)| {
-                            parts::ghost(
-                                SharedString::from(format!("move-repo-{}-to-{pid}", r.id)),
-                                format!("Move to {pname}"),
-                                Action::MoveRepoProject {
-                                    repo: r.id.clone(),
-                                    from_project: project_id.to_owned(),
-                                    to_project: pid.clone(),
-                                },
-                                on_action,
-                            )
-                        }))
-                    })
-                    .when(enabled && !is_team_repo && !available_teams.is_empty(), |row| {
-                        row.children(available_teams.iter().map(|(tid, tname)| {
-                            parts::ghost(
-                                SharedString::from(format!("join-repo-{}-to-{tid}", r.id)),
-                                format!("Share with {tname}"),
-                                Action::JoinRepoTeam {
-                                    repo: r.id.clone(),
-                                    team: tid.clone(),
-                                },
-                                on_action,
-                            )
-                        }))
-                    })
-                    .when(enabled && is_team_repo && r.has_local_checkout, |row| {
-                        row.child(parts::ghost(
-                            SharedString::from(format!("leave-repo-{}", r.id)),
-                            "Keep local only",
-                            Action::LeaveRepoTeam(r.id.clone()),
-                            on_action,
-                        ))
-                    })
-                    .when(enabled && r.can_unlink, |row| {
-                        row.child(parts::ghost(
-                            SharedString::from(format!("unlink-repo-{}", r.id)),
-                            "Unlink",
-                            Action::UnlinkRepoProject(r.id.clone()),
-                            on_action,
-                        ))
-                    }),
             )
         })
         .when_some(r.moving.clone(), |el, line| {
@@ -2118,10 +2299,13 @@ fn opened(
                             .child(
                                 v_flex()
                                     .gap(px(2.))
-                                    .child(parts::title("Linked repositories", pal))
+                                    .child(h_flex().items_center().gap_2()
+                                        .child(parts::title("Linked repositories", pal))
+                                        .child(parts::quiet(p.repo_details.len().to_string(),pal)
+                                            .px_2().rounded(brand::RADIUS_CONTROL).bg(c(pal.surface_2))))
                                     .child(parts::quiet(
                                         format!(
-                                            "Agents working in any repository below read and write shared plans in {}.",
+                                            "Agents in these repositories share plans with {}.",
                                             p.name
                                         ),
                                         pal,
@@ -2129,8 +2313,8 @@ fn opened(
                             )
                             .child(parts::primary(
                                 "repos-tab-link",
-                                "+ Add from disk…",
-                                Action::OpenAddRepoForProject(p.id.clone()),
+                                "+ Add repository",
+                                Action::SetRepoPicker(Some(RepoPicker::Local)),
                                 on_action,
                             )),
                     )
@@ -2139,18 +2323,6 @@ fn opened(
                             format!("Also reads (read-only) · {}", p.shortcuts.join(", ")), pal,
                         ))
                     })
-                    .when(p.team_id.is_some(), |el| {
-                        let input = slots.try_take("github-address").unwrap_or_else(|| parts::quiet("owner/repository or GitHub URL", pal).into_any_element());
-                        el.child(h_flex().items_center().gap_2()
-                            .child(div().flex_1().min_w_0().child(input))
-                            .child(parts::plain("link-github", o.github_from.as_ref().map_or_else(|| "Link GitHub repository".to_owned(), |name| format!("Move from {name}")),
-                                Action::LinkGithub, on_action).disabled(o.github_busy || o.github_address.trim().is_empty())))
-                            .when_some(o.github_from.clone(), |el, name| el.child(parts::quiet(
-                                format!("Already linked to {name}. Moving it changes which files its agents can access."), pal)))
-                            .when_some(o.github_error.clone(), |el, error| el.child(parts::banner("github-link-error", &error, Tone::Stop, pal)))
-                    })
-                    .when(p.team_id.is_none(), |el| el.child(parts::quiet(
-                        "Add a local clone from disk, or share this project to link a GitHub URL.", pal)))
                     .when_some(o.repo_manage_error.clone(), |el, err| {
                         el.child(parts::banner("repo-manage-error", &err, Tone::Stop, pal))
                     })
@@ -2175,87 +2347,12 @@ fn opened(
                             }))
                             .into_any_element()
                     })
-                    .when(!o.linkable_repos.is_empty(), |el| {
-                        el.child(
-                            v_flex()
-                                .pt_2()
-                                .gap_2()
-                                .child(parts::heading("Available on this computer", pal))
-                                .child(parts::quiet(
-                                    format!(
-                                        "Link an existing repository directly into {} in one click.",
-                                        p.name
-                                    ),
-                                    pal,
-                                ))
-                                .child(v_flex().gap_2().children(
-                                    o.linkable_repos.iter().enumerate().map(|(idx, lr)| {
-                                        let badge = match &lr.current_project_name {
-                                            Some(name) => format!("In {name}"),
-                                            None => "Not in a project".into(),
-                                        };
-                                        h_flex()
-                                            .id(("linkable-repo", idx))
-                                            .p(px(12.))
-                                            .gap_3()
-                                            .items_center()
-                                            .rounded(brand::RADIUS_PANEL)
-                                            .bg(c(pal.surface))
-                                            .child(UiIcon::muted(
-                                                if lr.is_git { "repo" } else { "folder" },
-                                                15.,
-                                            ))
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .gap(px(2.))
-                                                    .child(
-                                                        h_flex()
-                                                            .gap_2()
-                                                            .items_center()
-                                                            .child(
-                                                                div()
-                                                                    .font_weight(FontWeight::MEDIUM)
-                                                                    .text_color(c(pal.ink))
-                                                                    .child(lr.name.clone()),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .px(px(6.))
-                                                                    .py(px(1.))
-                                                                    .rounded(brand::RADIUS_CONTROL)
-                                                                    .bg(c(pal.surface_2))
-                                                                    .text_size(px(11.))
-                                                                    .text_color(c(pal.ink_2))
-                                                                    .child(badge),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        parts::mono(lr.folder.clone(), pal)
-                                                            .truncate(),
-                                                    ),
-                                            )
-                                            .child(
-                                                parts::plain(
-                                                    SharedString::from(format!(
-                                                        "quick-link-repo-{}",
-                                                        lr.id
-                                                    )),
-                                                    format!("+ Link to {}", p.name),
-                                                    Action::LinkExistingRepo {
-                                                        repo: lr.id.clone(),
-                                                        from_project: lr.current_project_id.clone(),
-                                                        to_project: p.id.clone(),
-                                                    },
-                                                    on_action,
-                                                )
-                                                .disabled(!p.enabled),
-                                            )
-                                    }),
-                                )),
-                        )
-                    })
+                    .child(h_flex().child(parts::ghost(
+                        "project-options",
+                        if o.project_options {"▾ Project options"} else {"▸ Project options"},
+                        Action::ToggleProjectOptions, on_action,
+                    )))
+                    .when(o.project_options || o.confirm_delete || p.follow_said.is_some(), |el| el
                     .child(
                         v_flex()
                             .pt_2()
@@ -2418,7 +2515,7 @@ fn opened(
                                         ),
                                 )
                             })
-                    }),
+                    }))
             )
             .into_any_element(),
     };

@@ -1,8 +1,7 @@
-//! Sessions (Live): four groups, Needs you, Your turn, Working and Quiet. What asks for an
-//! answer is a card with its answers; the rest are compact rows. Pills filter the groups, and a
-//! wide window shows the selected session beside the list.
+//! Live sessions share a single row layout. The inspector owns the selected item's
+//! details and actions. Narrow windows show decisions below the list.
 
-use desktop_model::now::Filter;
+use desktop_model::now::{Filter, Group};
 use desktop_model::props::{Action, LiveEmptyAction, NowProps, RowProps};
 use desktop_model::sessions::{
     AnswerProps, AsideListProps, BadgeProps, CardProps, LineProps, PillProps, SelectedProps,
@@ -12,8 +11,9 @@ use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement as _, Role, ScrollHandle, SharedString,
-    Styled as _, TestSupportExt as _, Window, div, prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, App, FontWeight, IntoElement, ParentElement as _,
+    Role, ScrollHandle, SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::*,
+    px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -31,7 +31,6 @@ pub const WIDE: f32 = 1120.;
 pub fn sessions_header(
     live: bool,
     counts: (u32, u32),
-    summary: &str,
     control: Option<AnyElement>,
     pal: &Palette,
     on_action: &UiCallback<Action>,
@@ -46,42 +45,13 @@ pub fn sessions_header(
         parts::segment(id, text, selected, pal)
             .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
     };
-    h_flex()
-        .px_6()
-        .pt_5()
-        .pb_3()
-        .gap_3()
+    let heading = h_flex()
         .items_center()
-        .flex_wrap()
+        .justify_between()
         .child(
             parts::title("Sessions", pal)
-                .text_size(px(28.))
-                .line_height(px(34.))
-                .flex_none(),
-        )
-        .child(
-            parts::quiet(summary.to_owned(), pal)
-                .min_w_0()
-                .flex_1()
-                .truncate(),
-        )
-        .children(control)
-        .child(
-            parts::segments(pal)
-                .child(tab(
-                    "sessions-tab-live",
-                    "Live",
-                    counts.0,
-                    live,
-                    Action::ShowNow,
-                ))
-                .child(tab(
-                    "sessions-tab-history",
-                    "History",
-                    counts.1,
-                    !live,
-                    Action::ShowHistory,
-                )),
+                .text_size(px(26.))
+                .line_height(px(34.)),
         )
         .when(live, |el| {
             el.child(
@@ -95,7 +65,38 @@ pub fn sessions_header(
                 .px_3()
                 .rounded(brand::RADIUS_ROW),
             )
-        })
+        });
+    v_flex()
+        .flex_none()
+        .px_6()
+        .pt_5()
+        .pb_3()
+        .gap_3()
+        .border_b_1()
+        .border_color(c(pal.line))
+        .child(heading)
+        .child(
+            h_flex()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(tab(
+                    "sessions-tab-live",
+                    "Live",
+                    counts.0,
+                    live,
+                    Action::ShowNow,
+                ))
+                .child(tab(
+                    "sessions-tab-history",
+                    "History",
+                    counts.1,
+                    !live,
+                    Action::ShowHistory,
+                ))
+                .child(div().flex_1())
+                .children(control),
+        )
         .into_any_element()
 }
 
@@ -504,7 +505,7 @@ fn meta_line(who: Option<&str>, meta: &str, pal: &Palette) -> AnyElement {
         .min_w_0()
         .gap(px(5.))
         .text_size(brand::TEXT_12)
-        .text_color(c(pal.ink_3))
+        .text_color(c(pal.ink_2))
         .when_some(who, |el, w| {
             el.child(
                 div()
@@ -643,66 +644,193 @@ fn open_or_select(session: &str, wide: bool) -> Action {
     }
 }
 
-/// A card: a session or a project file that asks for an answer.
-fn card(k: &CardProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
-    let cb = on_action.clone();
-    let click = match k.session.as_deref() {
-        Some(s) => open_or_select(s, wide),
-        None => Action::SelectCard(k.id.clone()),
+/// Both kinds of list item have the same geometry, selection and click target.
+enum LiveRow<'a> {
+    Decision(&'a CardProps),
+    Session(&'a LineProps),
+}
+
+struct RowContent<'a> {
+    id: String,
+    title: &'a str,
+    meta: &'a str,
+    who: Option<&'a str>,
+    agent: Option<&'a str>,
+    icon: Option<&'a str>,
+    badge: Option<&'a BadgeProps>,
+    selected: bool,
+    fallback: bool,
+    spoken: &'a str,
+    age: Option<&'a str>,
+    detail: Option<(&'a str, Tone)>,
+    click: Action,
+    restore: Option<&'a AnswerProps>,
+    warning: Option<(&'a desktop_model::saved::LoopWarningProps, &'a str)>,
+}
+
+fn live_row(
+    row: LiveRow<'_>,
+    wide: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let r = match row {
+        LiveRow::Decision(k) => {
+            let restore = k
+                .aside
+                .as_ref()
+                .filter(|a| matches!(a.action, Action::BringBack { .. }));
+            let click = match &k.session {
+                Some(id) if restore.is_some() => Action::OpenWork(id.clone()),
+                Some(id) => Action::SelectSession(id.clone()),
+                None => Action::SelectCard(k.id.clone()),
+            };
+            RowContent {
+                id: format!("card-{}", k.id),
+                title: &k.title,
+                meta: &k.meta,
+                who: k.who.as_deref(),
+                agent: k.agent_word.as_deref(),
+                icon: k.icon.as_deref(),
+                badge: k.badge.as_ref(),
+                selected: k.selected,
+                fallback: false,
+                spoken: &k.spoken,
+                age: k.age.as_deref(),
+                detail: (k.status != "Your turn").then_some((k.status.as_str(), k.tone)),
+                click,
+                restore,
+                warning: k.loop_warning.as_ref().map(|w| (w, k.id.as_str())),
+            }
+        }
+        LiveRow::Session(l) => {
+            let detail = (!matches!(l.status.as_str(), "Working" | "Quiet")
+                && !l.status.starts_with("Quiet since "))
+            .then_some((
+                l.status.strip_prefix("Working · ").unwrap_or(&l.status),
+                l.tone,
+            ));
+            RowContent {
+                id: format!("line-{}", l.session),
+                title: &l.title,
+                meta: &l.meta,
+                who: l.who.as_deref(),
+                agent: Some(l.agent_word.as_str()),
+                icon: None,
+                badge: l.badge.as_ref(),
+                selected: l.selected,
+                fallback: l.is_fallback_title,
+                spoken: &l.spoken,
+                age: Some(l.short_time.as_str()),
+                detail,
+                click: open_or_select(&l.session, wide),
+                restore: None,
+                warning: l.loop_warning.as_ref().map(|w| (w, l.session.as_str())),
+            }
+        }
     };
+    let RowContent {
+        id,
+        title,
+        meta,
+        who,
+        agent,
+        icon,
+        badge,
+        selected,
+        fallback,
+        spoken,
+        age,
+        detail,
+        click,
+        restore,
+        warning,
+    } = r;
+    let cb = on_action.clone();
     v_flex()
-        .id(SharedString::from(format!("card-{}", k.id)))
-        .test_support()
-        .role(Role::Group)
-        .aria_label(SharedString::from(k.spoken.clone()))
         .w_full()
-        .p(px(14.))
-        .gap(px(10.))
-        .rounded(brand::RADIUS_CARD)
-        .border_1()
-        .border_color(c(if k.selected {
-            pal.line_strong
-        } else {
-            pal.line
-        }))
-        .bg(brand::card_glow(pal, k.tone))
-        .cursor_pointer()
-        .on_click(move |_, window, cx| cb.emit(click.clone(), window, cx))
         .child(
             h_flex()
+                .id(SharedString::from(id))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(SharedString::from(spoken.to_owned()))
+                .w_full()
+                .px(px(12.))
+                .py(px(9.))
                 .gap(px(11.))
-                .items_start()
-                .child(tile(
-                    k.agent_word.as_deref(),
-                    k.icon.as_deref(),
-                    k.badge.as_ref(),
-                    30.,
-                    pal,
-                ))
+                .items_center()
+                .when(selected, |el| {
+                    el.rounded(px(8.))
+                        .bg(c(pal.wait_wash))
+                        .border_l_2()
+                        .border_color(c(pal.wait))
+                })
+                .when(!selected, |el| {
+                    el.border_b_1()
+                        .border_color(c(pal.line))
+                        .hover(|st| st.bg(c(pal.surface)))
+                })
+                .cursor_pointer()
+                .on_click(move |_, window, cx| cb.emit(click.clone(), window, cx))
+                .child(tile(agent, icon, badge, 26., pal))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(2.))
+                        .gap(px(1.))
                         .child(
                             div()
                                 .text_size(brand::TEXT_13)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(pal.ink))
+                                .font_weight(if fallback {
+                                    FontWeight::NORMAL
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(c(if fallback { pal.ink_2 } else { pal.ink }))
                                 .truncate()
-                                .child(k.title.clone()),
+                                .child(title.to_owned()),
                         )
-                        .child(meta_line(k.who.as_deref(), &k.meta, pal)),
+                        .child(meta_line(who, meta, pal)),
                 )
-                .child(status(&k.status, k.tone, pal)),
+                .when_some(detail, |el, (text, tone)| el.child(status(text, tone, pal)))
+                .when_some(age, |el, age| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .min_w(px(44.))
+                            .text_right()
+                            .text_size(px(11.))
+                            .text_color(c(pal.ink_2))
+                            .child(age.to_owned()),
+                    )
+                })
+                .when_some(restore, |el, a| {
+                    el.child(aside_button(a, false, pal, on_action))
+                }),
         )
+        .when_some(warning, |el, (w, id)| {
+            el.child(loop_warning(w, id, pal, on_action))
+        })
+        .into_any_element()
+}
+
+/// Context for a decision, kept out of the scrolling list.
+fn decision(
+    k: &CardProps,
+    in_session: bool,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    v_flex()
+        .gap_2()
+        .pt_2()
+        .when(!in_session, |el| {
+            el.child(parts::title(k.title.clone(), pal))
+        })
+        .child(status(&k.status, k.tone, pal))
         .when(!k.text.is_empty(), |el| {
-            el.child(
-                div()
-                    .text_size(brand::TEXT_13)
-                    .text_color(c(pal.ink_2))
-                    .child(k.text.clone()),
-            )
+            el.child(parts::body(k.text.clone(), pal))
         })
         .when_some(k.reset.clone(), |el, line| {
             el.child(
@@ -731,139 +859,75 @@ fn card(k: &CardProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>
                     ),
             )
         })
-        .when(!k.answers.is_empty() || k.aside.is_some(), |el| {
-            el.child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(k.answers.iter().map(|a| answer(a, k.keys, pal, on_action)))
-                    .child(div().flex_1())
-                    .children(
-                        k.aside
-                            .iter()
-                            .map(|a| aside_button(a, k.keys, pal, on_action)),
-                    ),
-            )
-        })
-        .when_some(k.note.as_ref(), |el, note| {
-            el.child(
-                div()
-                    .id(SharedString::from(format!("card-note-{}", k.id)))
-                    .test_support()
-                    .text_size(brand::TEXT_12)
-                    .text_color(c(pal.ink_2))
-                    .child(note.clone()),
-            )
-        })
-        .when_some(k.loop_warning.as_ref(), |el, w| {
-            el.child(loop_warning(w, &k.id, pal, on_action))
-        })
-        .into_any_element()
-}
-
-/// A compact row: a session that asks for nothing now.
-fn line(l: &LineProps, wide: bool, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
-    let cb = on_action.clone();
-    let action = open_or_select(&l.session, wide);
-    v_flex()
-        .w_full()
         .child(
             h_flex()
-                .id(SharedString::from(format!("line-{}", l.session)))
-                .test_support()
-                .role(Role::Button)
-                .aria_label(SharedString::from(l.spoken.clone()))
-                .w_full()
-                .px(px(12.))
-                .py(px(9.))
-                .gap(px(11.))
+                .flex_wrap()
+                .gap_2()
                 .items_center()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(c(if l.selected {
-                    pal.line_strong
-                } else {
-                    pal.line
-                }))
-                .bg(c(pal.card))
-                .cursor_pointer()
-                .hover(|st| st.border_color(c(pal.line_strong)))
-                .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
-                .child(tile(Some(&l.agent_word), None, l.badge.as_ref(), 26., pal))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .text_size(brand::TEXT_13)
-                                .font_weight(if l.is_fallback_title {
-                                    FontWeight::NORMAL
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(c(if l.is_fallback_title {
-                                    pal.ink_2
-                                } else {
-                                    pal.ink
-                                }))
-                                .truncate()
-                                .child(l.title.clone()),
-                        )
-                        .child(meta_line(l.who.as_deref(), &l.meta, pal)),
+                .children(
+                    k.answers
+                        .iter()
+                        .filter(|a| {
+                            !in_session
+                                || !matches!(
+                                    a.action,
+                                    Action::OpenWork(_) | Action::AskReview { .. }
+                                )
+                        })
+                        .map(|a| answer(a, k.keys, pal, on_action)),
                 )
-                .child(status(&l.status, l.tone, pal))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(44.))
-                        .text_right()
-                        .text_size(px(11.))
-                        .text_color(c(pal.ink_3))
-                        .child(l.short_time.clone()),
-                ),
+                .when_some(k.aside.as_ref(), |el, a| {
+                    el.child(aside_button(a, k.keys, pal, on_action))
+                }),
         )
-        .when_some(l.loop_warning.as_ref(), |el, w| {
-            el.child(
-                div()
-                    .pt_1()
-                    .child(loop_warning(w, &l.session, pal, on_action)),
-            )
+        .when_some(k.note.as_ref().filter(|_| !in_session), |el, note| {
+            el.child(parts::quiet(note.clone(), pal))
         })
         .into_any_element()
 }
 
-/// What a group's heading says under its name.
-fn group_note(title: &str) -> Option<&'static str> {
+fn group_label(title: &str) -> &str {
     match title {
-        "Your turn" => Some("The agent ended its turn and waits for you."),
-        "Their turn" => Some("Stopped or waiting for its own person."),
-        _ => None,
+        "Your turn" => "Ready for your reply",
+        "Needs you" => "Needs attention",
+        "All" => "All statuses",
+        _ => title,
     }
 }
 
-/// A group's heading: its title, its count and its note.
 fn group_heading(g: &SessionGroupProps, pal: &Palette) -> AnyElement {
+    let tone = match g.group {
+        Group::Working => Tone::Ok,
+        Group::YourTurn => Tone::Wait,
+        Group::NeedsYou => Tone::Stop,
+        _ => Tone::Off,
+    };
     h_flex()
         .gap_2()
         .items_center()
+        .pb_2()
+        .id(SharedString::from(format!("group-{}", g.title)))
+        .test_support()
+        .role(Role::Group)
+        .aria_label(SharedString::from(format!(
+            "{}, {}",
+            group_label(&g.title),
+            g.count
+        )))
+        .child(
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(c(pal.signal(tone).mark)),
+        )
         .child(
             div()
                 .text_size(brand::TEXT_13)
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(pal.ink))
-                .child(g.title.clone()),
+                .text_color(c(pal.signal(tone).text))
+                .child(group_label(&g.title).to_owned()),
         )
-        .child(
-            div()
-                .text_size(brand::TEXT_12)
-                .text_color(c(pal.ink_3))
-                .child(g.count.to_string()),
-        )
-        .when_some(group_note(&g.title), |el, n| {
-            el.child(div().text_size(px(11.)).text_color(c(pal.ink_3)).child(n))
-        })
+        .child(parts::quiet(g.count.to_string(), pal))
         .into_any_element()
 }
 
@@ -879,12 +943,10 @@ fn list_items(
     let dim = props.look.stale_since.is_some();
     let mut items = Vec::new();
     let mut chosen = None;
-    // The spacing of a column of groups (gap 3) whose items are 8 apart under a heading.
     let item = |el: AnyElement| {
         v_flex()
             .w_full()
             .px_6()
-            .pt(px(8.))
             .when(dim, |d| d.opacity(0.6))
             .child(el)
             .into_any_element()
@@ -904,13 +966,13 @@ fn list_items(
             if k.selected {
                 chosen = Some((items.len(), k.id.clone()));
             }
-            items.push(item(card(k, wide, pal, on_action)));
+            items.push(item(live_row(LiveRow::Decision(k), wide, pal, on_action)));
         }
         for l in &g.lines {
             if l.selected {
                 chosen = Some((items.len(), l.session.clone()));
             }
-            items.push(item(line(l, wide, pal, on_action)));
+            items.push(item(live_row(LiveRow::Session(l), wide, pal, on_action)));
         }
     }
     items.push(div().h_6().into_any_element());
@@ -938,12 +1000,12 @@ fn push_aside(
                     .w_full()
                     .px_6()
                     .pt(px(8.))
-                    .child(
-                        div()
-                            .w_full()
-                            .opacity(0.8)
-                            .child(card(k, wide, pal, on_action)),
-                    )
+                    .child(div().w_full().opacity(0.8).child(live_row(
+                        LiveRow::Decision(k),
+                        wide,
+                        pal,
+                        on_action,
+                    )))
                     .into_any_element(),
             );
         }
@@ -957,19 +1019,21 @@ struct ListScroll {
     shown: Rc<RefCell<Option<String>>>,
 }
 
-fn pill(p: &PillProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
-    let cb = on_action.clone();
-    let f: Filter = p.filter;
-    parts::count_filter(
-        SharedString::from(format!("pill-{}", p.label)),
-        &p.label,
-        p.count as usize,
-        p.selected,
-        pal,
-    )
-    .role(Role::Tab)
-    .on_click(move |_, window, cx| cb.emit(Action::SetSessionsFilter(f), window, cx))
-    .into_any_element()
+fn filters(pills: &[PillProps], on_action: &UiCallback<Action>) -> AnyElement {
+    let label = pills
+        .iter()
+        .find(|p| p.selected)
+        .map_or("All statuses", |p| group_label(&p.label));
+    let items = pills
+        .iter()
+        .map(|p| {
+            (
+                format!("{}   {}", group_label(&p.label), p.count),
+                Action::SetSessionsFilter(p.filter),
+            )
+        })
+        .collect();
+    parts::menu("session-filter".into(), label, items, true, on_action)
 }
 
 fn pane_heading(text: &str, pal: &Palette) -> AnyElement {
@@ -985,7 +1049,12 @@ fn pane_heading(text: &str, pal: &Palette) -> AnyElement {
 
 /// The selected session beside the list: its plan, its files, what is saved, and the providers
 /// to hand it over to.
-fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+fn selected(
+    sel: &SelectedProps,
+    current: Option<(&CardProps, Group)>,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
     let open_cb = on_action.clone();
     let open_id = sel.session.clone();
     v_flex()
@@ -993,7 +1062,7 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
         .test_support()
         .role(Role::Region)
         .aria_label(SharedString::from(format!("Selected: {}", sel.title)))
-        .w(px(320.))
+        .w(px(384.))
         .flex_none()
         .h_full()
         .overflow_y_scroll()
@@ -1005,16 +1074,9 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
         .bg(c(pal.surface))
         .child(
             div()
-                .text_size(px(10.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(pal.ink_3))
-                .child("SELECTED"),
-        )
-        .child(
-            div()
                 .id("selected-open")
                 .pt_1()
-                .text_size(brand::TEXT_15)
+                .text_size(px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(pal.ink))
                 .cursor_pointer()
@@ -1024,7 +1086,60 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
                 })
                 .child(sel.title.clone()),
         )
-        .child(parts::quiet(sel.meta.clone(), pal).text_color(c(pal.ink_3)))
+        .child(parts::quiet(sel.meta.clone(), pal).text_color(c(pal.ink_2)))
+        .when_some(
+            current.filter(|(_, group)| *group != Group::YourTurn),
+            |el, (k, _)| el.child(decision(k, true, pal, on_action)),
+        )
+        .child(
+            h_flex()
+                .py_3()
+                .gap_2()
+                .items_center()
+                .flex_wrap()
+                .child(
+                    parts::primary(
+                        "inspect-open",
+                        "Open session",
+                        Action::OpenWork(sel.session.clone()),
+                        on_action,
+                    )
+                    .h(px(28.))
+                    .px_3(),
+                )
+                .when(!sel.review.is_empty(), |el| {
+                    let items = sel
+                        .review
+                        .iter()
+                        .map(|a| (format!("{}   {}", a.key, a.label), a.action.clone()))
+                        .collect();
+                    el.child(parts::menu(
+                        "inspect-review".into(),
+                        "Request review",
+                        items,
+                        sel.review.iter().all(|a| a.enabled),
+                        on_action,
+                    ))
+                })
+                .when_some(
+                    current
+                        .filter(|(_, group)| *group == Group::YourTurn)
+                        .and_then(|(k, _)| k.aside.as_ref()),
+                    |el, a| el.child(aside_button(a, true, pal, on_action)),
+                ),
+        )
+        .when_some(sel.review_note.clone(), |el, note| {
+            el.child(
+                div()
+                    .id("pane-review-note")
+                    .test_support()
+                    .pt_2()
+                    .text_size(brand::TEXT_12)
+                    .text_color(c(pal.ink_2))
+                    .child(note),
+            )
+        })
+        .child(div().h(px(1.)).bg(c(pal.line)))
         .child(
             h_flex()
                 .pt_3()
@@ -1095,7 +1210,10 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
                         .child(st.text.clone()),
                 )
         }))
-        .child(pane_heading("Files", pal))
+        .child(pane_heading(
+            &format!("Edited files   {}", sel.files.len()),
+            pal,
+        ))
         .when(sel.files.is_empty(), |el| {
             el.child(parts::quiet("No file edited yet.", pal))
         })
@@ -1152,9 +1270,8 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
                     .child(note),
             )
         })
-        .child(pane_heading("What is saved", pal))
-        .when(sel.saved.is_empty(), |el| {
-            el.child(parts::quiet("Nothing saved yet.", pal))
+        .when(!sel.saved.is_empty(), |el| {
+            el.child(pane_heading("What is saved", pal))
         })
         .children(sel.saved.iter().map(|(label, value)| {
             v_flex()
@@ -1172,7 +1289,7 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
                         .child(value.clone()),
                 )
         }))
-        .child(pane_heading("Hand over to", pal))
+        .child(pane_heading("Hand over to another agent", pal))
         .child(
             h_flex().flex_wrap().gap_2().children(
                 sel.hand_over
@@ -1187,25 +1304,6 @@ fn selected(sel: &SelectedProps, pal: &Palette, on_action: &UiCallback<Action>) 
                 .text_color(c(pal.ink_3))
                 .child(sel.hand_over_note.clone()),
         )
-        .when(!sel.review.is_empty(), |el| {
-            el.child(pane_heading("Review", pal)).child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(sel.review.iter().map(|a| answer(a, true, pal, on_action))),
-            )
-        })
-        .when_some(sel.review_note.clone(), |el, note| {
-            el.child(
-                div()
-                    .id("pane-review-note")
-                    .test_support()
-                    .pt_2()
-                    .text_size(brand::TEXT_12)
-                    .text_color(c(pal.ink_2))
-                    .child(note),
-            )
-        })
         .into_any_element()
 }
 
@@ -1363,40 +1461,47 @@ pub fn render_now(
         *shown.borrow_mut() = chosen_id;
     }
     let show_filters = props.pills.first().is_some_and(|p| p.count > 0) || props.aside.is_some();
+    let current = props
+        .groups
+        .iter()
+        .find_map(|g| g.cards.iter().find(|k| k.selected).map(|k| (k, g.group)));
+    let inspector = wide && !props.inspector_collapsed;
+    let cb = on_action.clone();
+    let controls = show_filters.then(|| {
+        h_flex()
+            .gap_2()
+            .items_center()
+            .when_some(props.person.as_ref(), |el, person| {
+                el.child(parts::quiet(person.clone(), pal))
+                    .child(parts::ghost(
+                        "show-everyone",
+                        "Show everyone",
+                        Action::FilterPerson(None),
+                        &on_action,
+                    ))
+            })
+            .child(filters(&props.pills, &on_action))
+            .when(wide, |el| {
+                el.child(
+                    parts::segment("sessions-inspector", "Inspector", inspector, pal)
+                        .icon(gpui_kit::component::IconName::PanelRight)
+                        .h(px(28.))
+                        .border_1()
+                        .border_color(c(pal.line))
+                        .when(inspector, |b| {
+                            b.bg(c(pal.wait_wash)).text_color(c(pal.wait_text))
+                        })
+                        .on_click(move |_, window, cx| {
+                            cb.emit(Action::ToggleInspector, window, cx)
+                        }),
+                )
+            })
+            .into_any_element()
+    });
     let main = v_flex()
         .flex_1()
         .min_w_0()
         .h_full()
-        .child(sessions_header(
-            true,
-            (props.live_count, props.history_count),
-            if props.empty.is_none() || props.person.is_some() {
-                &props.summary
-            } else {
-                ""
-            },
-            (props.person.is_some() && show_filters).then(|| {
-                parts::ghost(
-                    "show-everyone",
-                    "Show everyone",
-                    Action::FilterPerson(None),
-                    &on_action,
-                )
-                .into_any_element()
-            }),
-            pal,
-            &on_action,
-        ))
-        .when(show_filters, |el| {
-            el.child(
-                h_flex()
-                    .px_6()
-                    .pb_3()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .children(props.pills.iter().map(|p| pill(p, pal, &on_action))),
-            )
-        })
         .when_some(props.files_need.clone(), |el, text| {
             el.child(
                 h_flex()
@@ -1437,20 +1542,86 @@ pub fn render_now(
                 .track_scroll(&handle)
                 .children(items),
         )
+        .when_some(
+            props
+                .selected
+                .as_ref()
+                .filter(|_| wide && props.inspector_collapsed)
+                .and_then(|s| s.review_note.as_ref()),
+            |el, note| el.child(parts::banner("review-error", note, Tone::Stop, pal)),
+        )
+        .when_some(current.filter(|_| !wide), |el, (k, _)| {
+            el.child(
+                div()
+                    .id("session-decision")
+                    .max_h(px(230.))
+                    .overflow_y_scroll()
+                    .px_6()
+                    .pb_3()
+                    .border_t_1()
+                    .border_color(c(pal.line))
+                    .bg(c(pal.surface))
+                    .child(decision(k, false, pal, &on_action)),
+            )
+        })
         .when_some(props.undo.as_ref(), |el, u| {
             el.child(undo_line(u, pal, &on_action))
         });
-    h_flex()
-        .size_full()
-        .bg(c(pal.ground))
+    let body = h_flex()
+        .flex_1()
+        .min_h_0()
         .child(main)
-        .when(wide, |el| {
-            el.children(
+        .when(inspector, |el| {
+            let pane = if let Some((k, _)) = current.filter(|(k, _)| k.session.is_none()) {
+                Some(
+                    v_flex()
+                        .id("decision-pane")
+                        .test_support()
+                        .w(px(384.))
+                        .flex_none()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .px_5()
+                        .py_5()
+                        .border_l_1()
+                        .border_color(c(pal.line))
+                        .bg(c(pal.surface))
+                        .child(decision(k, false, pal, &on_action))
+                        .into_any_element(),
+                )
+            } else {
                 props
                     .selected
                     .as_ref()
-                    .map(|sel| selected(sel, pal, &on_action)),
-            )
-        })
+                    .map(|sel| selected(sel, current, pal, &on_action))
+            };
+            el.children(pane.map(|pane| {
+                if props.reduce_motion {
+                    pane
+                } else {
+                    div()
+                        .h_full()
+                        .flex_none()
+                        .child(pane)
+                        .with_animation(
+                            "inspector-enter",
+                            Animation::new(std::time::Duration::from_millis(130)),
+                            |el, t| el.opacity(t),
+                        )
+                        .into_any_element()
+                }
+            }))
+        });
+    v_flex()
+        .size_full()
+        .bg(c(pal.ground))
+        .child(sessions_header(
+            true,
+            (props.live_count, props.history_count),
+            controls,
+            pal,
+            &on_action,
+        ))
+        .child(body)
         .into_any_element()
 }
