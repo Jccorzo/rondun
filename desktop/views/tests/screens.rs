@@ -1689,11 +1689,42 @@ fn settings_advanced() {
 }
 
 fn files_repos_tab() {
-    check(
+    use desktop_model::app::Msg;
+    use desktop_model::files::{ProjectTab, RepoPicker};
+
+    let project = || {
+        let mut scene = scenes::projects_multi();
+        scene.send(Msg::OpenProject {
+            project: api::ProjectId::new(scenes::PROJECT),
+            now: scene.now,
+        });
+        scene.send(Msg::SetProjectTab(ProjectTab::Repositories));
+        scene
+    };
+    check_without(
         "files-repos-tab",
-        scenes::files_repos_tab(),
-        &["Link GitHub repository", "Synced on this machine"],
+        project(),
+        &["+ Add repository", "▸ Project options"],
+        &[
+            "Link GitHub repository",
+            "Add from disk…",
+            "Keep local only",
+        ],
     );
+    let mut local = project();
+    local.send(Msg::SetRepoPicker(Some(RepoPicker::Local)));
+    check_without(
+        "files-repos-local",
+        local,
+        &["Add repository", "Add from disk…", "Link"],
+        &["Link GitHub repository"],
+    );
+    let mut github = scenes::files_repos_tab();
+    github.send(Msg::SetRepoPicker(Some(RepoPicker::Github)));
+    check("files-repos-github", github, &["Link GitHub repository"]);
+    let mut options = scenes::files_repos_tab();
+    options.send(Msg::ToggleProjectOptions);
+    check("files-repos-options", options, &["Synced on this machine"]);
 }
 
 fn plans_empty() {

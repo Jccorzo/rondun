@@ -1416,6 +1416,13 @@ fn github_link_shows_remote_repositories_and_ignores_an_older_list() {
         now: T0,
     });
     let list = ask_for(&out, "/teams/t1/projects");
+    use crate::files::RepoPicker;
+    m.update(Msg::SetRepoPicker(Some(RepoPicker::Local)));
+    m.update(Msg::SetRepoQuery("shop".into()));
+    m.update(Msg::DismissOverlay);
+    assert!(m.files.repo_picker.is_none());
+    assert!(m.files.repo_query.is_empty());
+    m.update(Msg::SetRepoPicker(Some(RepoPicker::Github)));
     m.update(Msg::SetGithubAddress(
         "https://example.org/acme/shop".into(),
     ));
@@ -1441,6 +1448,8 @@ fn github_link_shows_remote_repositories_and_ignores_an_older_list() {
         file: api::ProjectFileId::new("f-0"),
         now: T0,
     });
+    assert_eq!(m.files.repo_picker, Some(RepoPicker::Github));
+    assert!(switched.files.repo_picker.is_none());
     assert!(switched.files.github.current.is_none());
     assert!(switched.files.github.address.is_empty());
     let out = m.update(Msg::LinkGithub);
@@ -1450,6 +1459,7 @@ fn github_link_shows_remote_repositories_and_ignores_an_older_list() {
     answer(&mut m, &confirmed, reply);
     answer(&mut m, &list, projects(&[]));
     let open = files_props(&m).open.unwrap();
+    assert!(open.repo_picker.is_none());
     assert!(open.github_address.is_empty());
     assert_eq!(open.project.repo_details[0].name, "acme/shop");
 }

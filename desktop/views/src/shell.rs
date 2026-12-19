@@ -3449,6 +3449,7 @@ pub fn render_shell(
         .child(body)
         .child(status_bar(props, pal, &on_action))
         .when_some(slots.try_take("fullscreen-file"), |el, fs| el.child(fs))
+        .when_some(slots.try_take("repo-picker"), |el, picker| el.child(picker))
         .when(props.show_tabs && props.team_menu_open, |el| {
             el.child(team_popover(props, pal, &on_action))
         })

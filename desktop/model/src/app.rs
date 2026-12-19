@@ -710,6 +710,9 @@ pub enum Msg {
     /// Project file tree & search & file creation.
     SetFilesViewMode(FilesViewMode),
     ToggleDir(String),
+    SetRepoPicker(Option<crate::files::RepoPicker>),
+    SetRepoQuery(String),
+    ToggleProjectOptions,
     SetGithubAddress(String),
     LinkGithub,
     SetFileSearch(String),
@@ -3420,10 +3423,15 @@ impl AppModel {
             Msg::ToggleOnboardingCli => self.ob_show_cli = !self.ob_show_cli,
             Msg::SetProjectTab(tab) => {
                 self.files.tab = tab;
+                self.files.close_repo_picker();
                 if tab == crate::files::ProjectTab::Repositories {
                     self.read_team_links(&mut out);
                 }
             }
+            Msg::SetRepoPicker(None) => self.files.close_repo_picker(),
+            Msg::SetRepoPicker(Some(tab)) => self.files.repo_picker = Some(tab),
+            Msg::SetRepoQuery(query) => self.files.repo_query = query,
+            Msg::ToggleProjectOptions => self.files.project_options = !self.files.project_options,
             Msg::SetGithubAddress(value) => {
                 if self.files.github.write.is_none() {
                     self.files.github.address = value;
@@ -3744,6 +3752,8 @@ impl AppModel {
                     self.create_team.open = false;
                 } else if self.add_repo.open {
                     self.add_repo.open = false;
+                } else if self.files.repo_picker.is_some() {
+                    self.files.close_repo_picker();
                 } else if self.confirm_delete_project.is_some() {
                     self.confirm_delete_project = None;
                 } else if let Some(h) = self.files.history.as_mut()
@@ -3795,6 +3805,7 @@ impl AppModel {
             } => {
                 if self.connection.may_write() {
                     self.repo_manage_error = None;
+                    self.files.close_repo_picker();
                     let body = RepositoryProjectSet {
                         project: to_project,
                         name: None,
@@ -4080,6 +4091,7 @@ impl AppModel {
                 self.scan_repositories(&mut out, now);
             }
             Msg::OpenAddRepoForProject { project, now } => {
+                self.files.close_repo_picker();
                 self.team_menu_open = false;
                 let team = self.files.project(&project).and_then(|v| v.team.clone());
                 self.add_repo.open = true;
@@ -5100,6 +5112,9 @@ impl AppModel {
                     match parse::<One<api::project::RepositoryProject>>(result) {
                         Ok(answer) if answer.view.project.id == project => {
                             self.files.github.address.clear();
+                            if self.files.repo_picker == Some(crate::files::RepoPicker::Github) {
+                                self.files.close_repo_picker();
+                            }
                             self.files.github.remote = Some(answer.view.project);
                         }
                         Ok(answer) => {

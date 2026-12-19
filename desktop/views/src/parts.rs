@@ -23,7 +23,6 @@ pub(crate) fn menu(
     enabled: bool,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
-    let cb = on_action.clone();
     let trigger = Button::new(SharedString::from(id))
         .outline()
         .small()
@@ -35,6 +34,15 @@ pub(crate) fn menu(
     if !enabled {
         return trigger.disabled(true).into_any_element();
     }
+    action_menu(trigger, items, on_action)
+}
+
+pub(crate) fn action_menu(
+    trigger: Button,
+    items: Vec<(String, Action)>,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let cb = on_action.clone();
     trigger
         .dropdown_menu(move |menu, _, _| {
             items

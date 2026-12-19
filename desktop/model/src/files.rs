@@ -240,6 +240,12 @@ pub enum ProjectTab {
     Repositories,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, HotValue)]
+pub enum RepoPicker {
+    Local,
+    Github,
+}
+
 /// How an opened project's file list is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
 pub enum FilesViewMode {
@@ -306,6 +312,10 @@ pub struct Files {
     pub open: Option<ProjectId>,
     /// Active Option C sub-tab inside the opened project.
     pub tab: ProjectTab,
+    pub repo_picker: Option<RepoPicker>,
+    pub repo_query: String,
+    pub project_options: bool,
+
     pub history: Option<FileHistory>,
     pub acts: BTreeMap<(ProjectId, Button), Act<ProjectAsk>>,
     /// The core said a project changed after the projects read now out was sent: its answer
@@ -488,9 +498,16 @@ pub fn folder_choices(v: &LocalProjectView) -> Vec<(FolderChoice, String)> {
 }
 
 impl Files {
+    pub(crate) fn close_repo_picker(&mut self) {
+        self.repo_picker = None;
+        self.repo_query.clear();
+    }
+
     pub(crate) fn select_project(&mut self, project: Option<ProjectId>) {
         if self.open != project {
             self.github = GithubLink::default();
+            self.close_repo_picker();
+            self.project_options = false;
             self.open = project;
         }
     }
@@ -1134,6 +1151,9 @@ impl Files {
                 when((*t).into(), now, offset)
             });
         Some(OpenProjectProps {
+            repo_picker: self.repo_picker,
+            repo_query: self.repo_query.clone(),
+            project_options: self.project_options,
             github_address: self.github.address.clone(),
             github_busy: !enabled || self.github.write.is_some(),
             github_from: self.github.current.as_ref().map(|p| p.name.clone()),
@@ -1693,6 +1713,10 @@ pub struct OpenProjectProps {
     pub project: ProjectRowProps,
     /// Active Option C sub-tab: Docs & Plans, Sessions, or Repositories.
     pub tab: ProjectTab,
+    pub repo_picker: Option<RepoPicker>,
+    pub repo_query: String,
+    pub project_options: bool,
+
     /// Live and recent sessions running inside any repo linked to this project.
     pub sessions: Vec<crate::props::RowProps>,
     /// Other projects in the same workspace home that a repository here can be moved to.
