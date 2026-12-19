@@ -83,12 +83,9 @@ pub fn ensure_git_hidden(folders: &Folders, checkout: &Path) -> bool {
     if !checkout.is_dir() {
         return false;
     }
-    let canon_checkout = checkout
-        .canonicalize()
-        .unwrap_or_else(|_| checkout.to_path_buf());
-    let projects_root = folders
-        .projects()
-        .canonicalize()
+    let canon_checkout =
+        platform::canonical_path(checkout).unwrap_or_else(|_| checkout.to_path_buf());
+    let projects_root = platform::canonical_path(folders.projects())
         .unwrap_or_else(|_| folders.projects().to_path_buf());
     if canon_checkout.starts_with(&projects_root) {
         return false;

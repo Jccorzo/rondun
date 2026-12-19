@@ -27,7 +27,7 @@ impl World {
             std::env::temp_dir().join(format!("rondun-continue-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = platform::canonical_path(&root).unwrap();
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let w = World {
@@ -610,7 +610,7 @@ async fn start_sh_is_written_whole_and_runs_the_wrapped_command() {
         return;
     }
     let w = World::new("script");
-    let work = w.work.canonicalize().unwrap();
+    let work = platform::canonical_path(&w.work).unwrap();
     let tmp = w.root.join("scratch");
     fs::create_dir_all(work.join(checkpoint::handover::DIR)).unwrap();
     fs::create_dir_all(&tmp).unwrap();

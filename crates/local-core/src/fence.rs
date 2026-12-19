@@ -111,7 +111,7 @@ impl Endpoint {
             })
             .map_err(store_error)?;
         let folder = Path::new(&launch.folder);
-        if folder.canonicalize().map_err(unavailable)? != folder {
+        if platform::canonical_path(folder).map_err(unavailable)? != folder {
             return Err(refuse(Code::NotAllowed));
         }
         // Use prompts already recorded by the core. Never read a transcript at
@@ -360,7 +360,7 @@ mod tests {
         let root = std::env::temp_dir().join(store::new_id());
         let work = root.join("work");
         fs::create_dir_all(&work).unwrap();
-        let work = work.canonicalize().unwrap();
+        let work = platform::canonical_path(&work).unwrap();
         let git = |args: &[&str]| {
             assert!(
                 Command::new("git")

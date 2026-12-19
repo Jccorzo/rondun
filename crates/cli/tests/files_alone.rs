@@ -182,7 +182,9 @@ fn done(n: u32, at: &str) -> [serde_json::Value; 2] {
 fn start_session(place: &Place) -> store::SessionRow {
     let root_key = format!(
         "path:{}",
-        place.root.join("shop").canonicalize().unwrap().display()
+        platform::canonical_path(&place.root.join("shop"))
+            .unwrap()
+            .display()
     );
     let mut store = place.store();
     let event = store::Event {
@@ -218,7 +220,9 @@ fn one_machine_with_no_server_keeps_files_plans_and_history() {
     // remote has.
     let root_key = format!(
         "path:{}",
-        place.root.join("shop").canonicalize().unwrap().display()
+        platform::canonical_path(&place.root.join("shop"))
+            .unwrap()
+            .display()
     );
     let mut store = place.store();
     let event = store::Event {
@@ -416,7 +420,9 @@ fn a_decision_run_by_an_agent_is_refused() {
     let place = Place::new();
     let root_key = format!(
         "path:{}",
-        place.root.join("shop").canonicalize().unwrap().display()
+        platform::canonical_path(&place.root.join("shop"))
+            .unwrap()
+            .display()
     );
     let mut store = place.store();
     let event = store::Event {
