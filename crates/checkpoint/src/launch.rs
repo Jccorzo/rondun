@@ -470,6 +470,11 @@ mod launch_regressions {
             assert!(!script.contains("/usr/bin/env -i"));
             assert!(script.contains("export RONDUN_TAKEOVER=takeover-1"));
             assert!(script.contains(&format!("exec {}", program(agent))));
+            // The rest runs the script, which is `sh`: Windows starts the program itself
+            // (`rondun continue`), so the script isn't run there.
+            if platform::Os::current() == platform::Os::Windows {
+                continue;
+            }
             // Stand-in verifies quoting & env preservation.
             let fake = dir.join("fake");
             std::fs::write(

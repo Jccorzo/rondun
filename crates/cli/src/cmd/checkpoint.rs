@@ -501,10 +501,26 @@ fn continue_work(
     if let Some(note) = l.note {
         println!("{note}");
     }
-    let result = std::process::Command::new("/bin/sh")
-        .arg(l.script)
-        .current_dir(folder)
-        .status();
+    let result = if platform::Os::current() == platform::Os::Windows {
+        // No `sh` to run the script: the tool's program is started the way the script would,
+        // with its arguments and environment, in the folder.
+        match tool.and_then(continue_work::find_executable) {
+            Some(exe) => std::process::Command::new(exe)
+                .args(&l.args)
+                .envs(l.env.iter().map(|(k, v)| (k, v)))
+                .current_dir(folder)
+                .status(),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{} was not found on this computer", l.program),
+            )),
+        }
+    } else {
+        std::process::Command::new("/bin/sh")
+            .arg(l.script)
+            .current_dir(folder)
+            .status()
+    };
     if let Some(id) = work.launch {
         local.with(|s, t| {
             let _ = s.move_launch(id.as_str(), rules::launch::LaunchMove::End, t);
