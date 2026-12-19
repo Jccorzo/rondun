@@ -196,6 +196,8 @@ mod tests {
         let vars = crate::Vars {
             rondun_home: Some(dir.path().to_owned()),
             home: Some(dir.path().to_owned()),
+            // Windows names the core's pipe after the user.
+            user_id: Some("S-1-5-21-1-2-3-1001".into()),
             ..crate::Vars::default()
         };
         let folders = Folders::resolve(crate::Os::current(), &vars).unwrap();

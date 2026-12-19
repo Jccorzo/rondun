@@ -107,7 +107,11 @@ pub(crate) fn take(db: &Path, version: i64) -> Result<PathBuf> {
         // One file that stands alone, whatever the store's journal.
         let _: String = copy.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
     }
-    std::fs::File::open(&part)?.sync_all()?;
+    // Windows flushes only a file opened for writing: a read-only handle is refused.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&part)?
+        .sync_all()?;
     let path = dir.join(format!("{PREFIX}{next:06}-v{version}.db"));
     std::fs::rename(&part, &path)?;
     for (old, _) in list(db)?.into_iter().skip(KEEP) {
