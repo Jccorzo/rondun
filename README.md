@@ -1,7 +1,21 @@
 # rondun
 
-rondun shows which coding agent works on what, warns before two agents edit the same files,
-and lets one agent continue another's work, in another tool or on another machine.
+rondun is a workspace for coding agents: Antigravity, Claude Code, Codex and Grok Build. It
+shows every agent session from every tool in one list, keeps plans and project files outside
+git with a version for every save, saves a stopped session's work so another tool can continue
+it, and warns before two agents edit the same file.
+
+- **It does not run your agents.** They run where they run now, in their own tools and
+  accounts.
+- **No account needed.** The command and the desktop app work alone on one machine. Your
+  sessions, plans and files leave the machine only once you sign in to a team server. Without
+  signing in, the desktop app still checks for updates, and weekly counts are sent only if you
+  join the pilot (`rondun pilot`).
+- **Licences.** The command, the background process and the desktop app in this repository
+  are open source under Apache 2.0, and free. The team server, which shares sessions, plans
+  and files between your machines and your teammates, is closed source and hosted by us.
+- **Price.** The hosted team server is the paid part: one price per team, paid by the team's
+  owners, not per seat. It is free during the beta; the price isn't decided.
 
 This repository holds the command (`rondun`), the background process, the desktop app and
 the shared contract (`crates/rules`, `crates/api`). It is in beta.
