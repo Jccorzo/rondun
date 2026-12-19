@@ -222,8 +222,7 @@ pub(crate) async fn pass_with_list(
     let (at, project) = (p.at.take(), p.project.clone());
     match result {
         Ok(()) => {
-            // A pass that runs through ends an error's stop; a full storage stays stopped until
-            // a send is stored.
+            // A completed pass clears ordinary errors. Only send handles quota stops.
             if let Ok(row) = store.project(&project)
                 && row.stopped.is_some()
                 && !quota_stopped(&row)
@@ -1086,9 +1085,18 @@ impl Pass<'_> {
         if due(&BUCKET_TRIES, &p.id, Millis::HOUR) {
             self.store.rearm_bucket_refused(&p.id)?;
         }
-        let mut todo: Vec<FileRow> = self
-            .store
-            .files(&p.id)?
+        let files = self.store.files(&p.id)?;
+        // A refused write can disappear before the next try. Once everything is synced,
+        // there is no upload left to lift the stop. Check before filtering sandbox files.
+        if quota_stopped(p)
+            && files
+                .iter()
+                .all(|f| f.sync == FileSync::Synced && f.write_id.is_none())
+        {
+            self.store.end_quota_stop(&p.id)?;
+            return Ok(());
+        }
+        let mut todo: Vec<FileRow> = files
             .into_iter()
             .filter(|f| {
                 f.sync == FileSync::Pending
@@ -1256,8 +1264,7 @@ impl Pass<'_> {
                 )?;
                 self.report.sent += 1;
                 // A delete is taken even by a full project, so it says nothing about room for
-                // writes: a `quota_full` stop ends only with a write stored, and then the writes
-                // it refused are sent again.
+                // writes. A stored write lets the other refused writes try again.
                 if quota_stopped(p) {
                     if write.sha256.is_some() {
                         self.store.end_quota_stop(&p.id)?;

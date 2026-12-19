@@ -1397,6 +1397,23 @@ async fn a_plan_pulled_or_scanned_is_known_by_the_item_it_names() {
     assert_eq!(m.store.plans_to_read(&m.project.clone()).unwrap(), vec![]);
 }
 
+#[tokio::test]
+async fn a_full_project_with_every_file_synced_drops_its_old_stop() {
+    let fake = FakeServer::start().await;
+    let (ana, team, project) = team(&fake).await;
+    let mut m = Machine::of(&fake, &ana, &team, &project).await;
+    m.put("notes.md", b"a note");
+    assert_eq!(m.pass().await.sent, 1);
+
+    // The refused write is gone. No new upload will arrive to lift the stop.
+    let why = rules::Refusal::with_message(rules::Code::QuotaFull, "old limit");
+    m.store.set_stopped(&m.project, Some(&why)).unwrap();
+    let r = m.pass().await;
+    assert_eq!((r.sent, r.stopped), (0, None));
+    assert_eq!(m.store.project(&m.project).unwrap().stopped, None);
+    assert_eq!(m.row("notes.md").sync, FileSync::Synced);
+}
+
 /// A project stopped `quota_full` still sends its deletes, at once and before any write: a
 /// delete needs no room, and the server takes it. Its writes wait for the hourly try, and an
 /// accepted delete doesn't end the stop.
