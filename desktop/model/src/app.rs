@@ -766,6 +766,7 @@ pub enum Msg {
     },
     /// Sidebar workspace / team switcher & native team creation.
     ToggleTeamMenu,
+    ToggleInspector,
     ToggleAgentsNow,
     SetHistorySearch(String),
     CloseTeamMenu,
@@ -1039,6 +1040,7 @@ pub struct AppModel {
     pub aside_sent: BTreeMap<u64, crate::cards::AsideSent>,
     /// The cards put aside are shown at the end of the list.
     pub show_aside: bool,
+    pub inspector_collapsed: bool,
     /// The one undo of the Sessions screen.
     pub undo: crate::undo::Undo,
     /// Answers about a team's copy sent and not answered yet.
@@ -1162,6 +1164,7 @@ impl AppModel {
             asides: (0, Vec::new()),
             aside_sent: BTreeMap::new(),
             show_aside: false,
+            inspector_collapsed: false,
             undo: crate::undo::Undo::Nothing,
             team_copy_busy: BTreeSet::new(),
             team_copy_said: BTreeMap::new(),
@@ -3719,6 +3722,7 @@ impl AppModel {
             Msg::TypeLaunchModel { tool, text } => self.type_launch_model(tool, text),
             Msg::SetLaunchEffort { tool, effort } => self.set_launch_effort(tool, effort),
             Msg::SetHistorySearch(q) => self.history_search = q,
+            Msg::ToggleInspector => self.inspector_collapsed = !self.inspector_collapsed,
             Msg::ToggleAgentsNow => self.agents_now_collapsed = !self.agents_now_collapsed,
             Msg::ToggleTeamMenu => {
                 self.team_menu_open = !self.team_menu_open;

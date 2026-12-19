@@ -416,18 +416,60 @@ fn now_cards() {
             "no {kind}: {statuses:?}"
         );
     }
-    check(
-        "now-cards",
-        scene,
-        &[
-            "Open the plan",
-            "Keep mine",
-            "Keep theirs",
-            "Keep both",
-            "Show both in the folder",
-            "Share with Acme",
-        ],
-    );
+    let props = scene.model.now_props(scene.now);
+    let mut scene = scene;
+    for (name, kind, labels) in [
+        ("now-plan", "Plan to approve", &["Open the plan"][..]),
+        (
+            "now-cards",
+            "Two versions",
+            &[
+                "Keep mine",
+                "Keep theirs",
+                "Keep both",
+                "Show both in the folder",
+            ][..],
+        ),
+        (
+            "now-share",
+            "Share with the team?",
+            &["Share with Acme"][..],
+        ),
+    ] {
+        let k = props
+            .groups
+            .iter()
+            .flat_map(|g| &g.cards)
+            .find(|k| k.status == kind)
+            .unwrap();
+        let action = k
+            .session
+            .clone()
+            .map_or_else(|| Action::SelectCard(k.id.clone()), Action::SelectSession);
+        scene.send(action.msg(scene.now, || unreachable!()).unwrap());
+        let mut cx = context();
+        let window = open(&mut cx, &scene);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            shoot(&mut cx, window, name, mode);
+        }
+        cx.update_window(window, |_, window, _| {
+            for label in labels {
+                assert!(
+                    window.try_find_by_label(label).is_some(),
+                    "{name}: missing {label}"
+                );
+            }
+            for card in props.groups.iter().flat_map(|g| &g.cards) {
+                let row = window.try_find(format!("card-{}", card.id)).unwrap();
+                assert!(
+                    row.bounds().size.height <= px(68.),
+                    "oversized row for {}",
+                    card.title
+                );
+            }
+        })
+        .unwrap();
+    }
 }
 
 /// The copy was made on another computer: the answers say what they do to the copy.
@@ -479,8 +521,7 @@ fn now_wide_mine() {
     check("now-wide-mine", scenes::now_wide_mine(), &[]);
 }
 
-/// The session that waits for its next message offers a review by another provider, on its
-/// card and in its pane, with the same key.
+/// The inspector uses the same shortcuts as the narrow session card.
 fn now_ask_review() {
     let scene = scenes::now_ask_review();
     let p = scene.model.now_props(scene.now);
@@ -509,17 +550,47 @@ fn now_ask_review() {
         shoot(&mut cx, window, "now-ask-review", mode);
     }
     cx.update_window(window, |_, window, _| {
-        // One on the card, one in the pane.
-        assert_eq!(
-            window.find_all_by_label("Ask Antigravity to review").len(),
-            2
-        );
-        assert!(window.try_find("answer-pane-review-antigravity").is_some());
+        assert!(window.try_find("selected-pane").is_some());
+        assert_eq!(window.find_all_by_label("Request review").len(), 1);
+        assert_eq!(window.find_all_by_label("Clear").len(), 1);
     })
     .unwrap();
 }
 
-/// The review could not start: one plain line says why, on the card and in the pane.
+fn now_inspector_toggle() {
+    let mut scene = scenes::now_ask_review();
+    let toggle = |s: &mut Scene| {
+        s.send(
+            Action::ToggleInspector
+                .msg(s.now, || unreachable!())
+                .unwrap(),
+        )
+    };
+    let before = scene.model.now_props(scene.now);
+    assert!(!before.inspector_collapsed);
+    toggle(&mut scene);
+    let after = scene.model.now_props(scene.now);
+    assert!(after.inspector_collapsed);
+    assert_eq!(before.selected, after.selected);
+    assert_eq!(before.groups, after.groups);
+    let mut cx = context();
+    let window = open(&mut cx, &scene);
+    shoot(&mut cx, window, "now-inspector-closed", ThemeMode::Dark);
+    cx.update_window(window, |_, window, _| {
+        assert!(window.try_find("selected-pane").is_none());
+        assert!(
+            window
+                .try_find(format!("card-{}", scenes::WAITING))
+                .is_some()
+        );
+        assert_eq!(window.find_all_by_label("Inspector").len(), 1);
+    })
+    .unwrap();
+    toggle(&mut scene);
+    assert_eq!(before, scene.model.now_props(scene.now));
+}
+
+/// A failed request has one explanation in the inspector.
 fn now_ask_review_refused() {
     let said = "Antigravity was not found on this computer.";
     let scene = scenes::now_ask_review_refused();
@@ -535,7 +606,7 @@ fn now_ask_review_refused() {
         assert!(
             window
                 .try_find(format!("card-note-{}", scenes::WAITING))
-                .is_some()
+                .is_none()
         );
     })
     .unwrap();
@@ -2047,6 +2118,7 @@ const TESTS: &[(&str, fn())] = &[
     ("now_cards", now_cards),
     ("now_wide", now_wide),
     ("now_wide_mine", now_wide_mine),
+    ("now_inspector_toggle", now_inspector_toggle),
     ("now_ask_review", now_ask_review),
     ("now_ask_review_refused", now_ask_review_refused),
     ("now_aside", now_aside),

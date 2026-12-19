@@ -6,6 +6,7 @@ use desktop_model::launch::{LaunchOptionsProps, LaunchPickProps};
 use desktop_model::props::{Action, EmptyProps, LookProps};
 use desktop_model::style::Tone;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, FontWeight, IntoElement, ParentElement as _, Role,
@@ -14,6 +15,41 @@ use gpui_kit::{
 
 use crate::brand::{self, Palette, color as c};
 use crate::hot_bridge::UiCallback;
+
+pub(crate) fn menu(
+    id: String,
+    label: &str,
+    items: Vec<(String, Action)>,
+    enabled: bool,
+    on_action: &UiCallback<Action>,
+) -> AnyElement {
+    let cb = on_action.clone();
+    let trigger = Button::new(SharedString::from(id))
+        .outline()
+        .small()
+        .h(px(28.))
+        .px_3()
+        .rounded(brand::RADIUS_CONTROL)
+        .label(label.to_owned())
+        .dropdown_caret(true);
+    if !enabled {
+        return trigger.disabled(true).into_any_element();
+    }
+    trigger
+        .dropdown_menu(move |menu, _, _| {
+            items
+                .iter()
+                .fold(menu.scrollable(true), |menu, (label, action)| {
+                    let cb = cb.clone();
+                    let action = action.clone();
+                    menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx)),
+                    )
+                })
+        })
+        .into_any_element()
+}
 
 /// A recessed track with one raised choice. Keep the button's focus and keyboard behavior.
 pub fn segments(pal: &Palette) -> Div {

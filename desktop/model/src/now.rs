@@ -205,6 +205,23 @@ impl Row {
     }
 }
 
+/// Strip prompt scaffolding only from captured titles, leaving user-named items intact.
+fn prompt_title(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    let request = if raw.starts_with("# Files mentioned by the user:") {
+        raw.split_once("## My request:")?.1
+    } else {
+        raw.strip_prefix("## My request:").unwrap_or(raw)
+    };
+    let line = request.trim().lines().next()?.trim();
+    let title = line
+        .strip_prefix("**")
+        .and_then(|s| s.strip_suffix("**"))
+        .unwrap_or(line)
+        .trim();
+    (!title.is_empty()).then_some(title)
+}
+
 /// Fallback prefix when a session has neither an item nor a captured prompt title yet.
 pub const NO_TITLE: &str = "New session";
 
@@ -255,7 +272,7 @@ pub fn rows_for<'a>(
             let tool = agent_name(&s.agent);
             let (title, is_fallback_title) = if let Some(i) = item {
                 (i.title.clone(), false)
-            } else if let Some(t) = s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            } else if let Some(t) = s.title.as_deref().and_then(prompt_title) {
                 (t.to_owned(), false)
             } else {
                 (format!("New {tool} session"), true)
@@ -353,6 +370,18 @@ pub fn history_rows(mut rows: Vec<Row>) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captured_titles_skip_attachment_headers() {
+        assert_eq!(
+            prompt_title(
+                "# Files mentioned by the user:\nfile.rs\n## My request:\n**Fix search**\nmore"
+            ),
+            Some("Fix search")
+        );
+        assert_eq!(prompt_title("# Files mentioned by the user:"), None);
+        assert_eq!(prompt_title("Keep **this**"), Some("Keep **this**"));
+    }
 
     fn board() -> Board {
         serde_json::from_value(testkit::example("board")).unwrap()

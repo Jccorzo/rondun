@@ -247,6 +247,7 @@ pub enum Action {
     },
     /// Workspace / team switcher & native create team.
     ToggleTeamMenu,
+    ToggleInspector,
     ToggleAgentsNow,
     CloseTeamMenu,
     DismissOverlay,
@@ -603,6 +604,7 @@ impl Action {
                     None => None,
                 },
             },
+            Action::ToggleInspector => Msg::ToggleInspector,
             Action::ToggleAgentsNow => Msg::ToggleAgentsNow,
             Action::ToggleTeamMenu => Msg::ToggleTeamMenu,
             Action::CloseTeamMenu => Msg::CloseTeamMenu,
@@ -1219,6 +1221,8 @@ pub struct LiveEmpty {
 /// the selected session.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct NowProps {
+    pub inspector_collapsed: bool,
+    pub reduce_motion: bool,
     /// "6 need you · 1 your turn · 2 working".
     pub summary: String,
     /// The person the list is filtered to ("You" or a teammate's name), with [Show everyone].
@@ -2346,6 +2350,8 @@ impl AppModel {
             })
         };
         NowProps {
+            inspector_collapsed: self.inspector_collapsed,
+            reduce_motion: self.reduce_motion,
             aside: screen.aside,
             undo: screen.undo,
             summary: screen.summary,
