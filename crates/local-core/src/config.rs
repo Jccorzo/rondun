@@ -148,6 +148,8 @@ mod tests {
         let vars = platform::Vars {
             rondun_home: Some(dir.clone()),
             home: Some(dir.clone()),
+            // Windows names the core's pipe after the user.
+            user_id: Some("S-1-5-21-1-2-3-1001".into()),
             ..platform::Vars::default()
         };
         let folders = Folders::resolve(platform::Os::current(), &vars).unwrap();
@@ -176,6 +178,8 @@ mod tests {
         let vars = platform::Vars {
             rondun_home: Some(dir.clone()),
             home: Some(dir.clone()),
+            // Windows names the core's pipe after the user.
+            user_id: Some("S-1-5-21-1-2-3-1001".into()),
             ..platform::Vars::default()
         };
         let folders = Folders::resolve(platform::Os::current(), &vars).unwrap();

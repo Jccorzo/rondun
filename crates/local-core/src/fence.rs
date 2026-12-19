@@ -441,6 +441,7 @@ mod tests {
         let result = endpoint.respond(request("/v0/local/fence/checkpoint"));
         assert_eq!(result.status, 200, "{:?}", result.body);
         assert!(endpoint.shelf.newest(&session, system_now()).is_some());
-        fs::remove_dir_all(root).unwrap();
+        // Git's object files are read-only, which some Windows won't delete as they are.
+        platform::remove_tree(root).unwrap();
     }
 }

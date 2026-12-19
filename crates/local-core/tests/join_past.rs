@@ -155,7 +155,8 @@ async fn join_with_a_past_session(to_workspace: bool) -> (FakeServer, SessionId,
         .upload_record(&session.id, seq)
         .and_then(|r| r.upload())
         .unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
+    // Git's object files are read-only, which some Windows won't delete as they are.
+    platform::remove_tree(&root).unwrap();
     (fake, SessionId::new(&session.id), upload)
 }
 
