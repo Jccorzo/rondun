@@ -38,7 +38,7 @@ mod time;
 pub use bundle::{AppBundle, Finished, bundle_version, relaunch_after_exit};
 pub use files::{
     CoreLock, CoreStop, FileLock, canonical_path, device_of, edit_file, is_busy, is_executable,
-    is_private, long_path, make_link, make_private_dir, make_runnable, move_file,
+    is_private, long_path, make_link, make_private_dir, make_runnable, move_file, remove_tree,
     rename_letter_case, replace_file, replace_file_with, replace_private_file, set_executable,
     stop_core,
 };

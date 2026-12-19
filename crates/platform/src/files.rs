@@ -401,6 +401,44 @@ fn long_path_text(os: Os, text: &str) -> Option<String> {
     absolute.then(|| format!(r"\\?\{text}"))
 }
 
+/// Deletes a folder and everything in it, as [`fs::remove_dir_all`] does, also when files in it
+/// are read-only. Git marks its object files read-only, and Windows deletes such a file only
+/// with a flag that Windows 10 before 1809, a FAT disk or Wine don't take: there the read-only
+/// marks are cleared and the delete tried once more. Links inside are deleted, never followed.
+pub fn remove_tree(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref();
+    match fs::remove_dir_all(path) {
+        Err(e) if cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied => {
+            clear_read_only(path)?;
+            fs::remove_dir_all(path)
+        }
+        other => other,
+    }
+}
+
+fn clear_read_only(path: &Path) -> io::Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(path)? {
+            clear_read_only(&entry?.path())?;
+        }
+    }
+    let mut p = meta.permissions();
+    if p.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        fs::set_permissions(path, p)?;
+    }
+    Ok(())
+}
+
 /// The real path of an existing file or folder: links followed, `.` and `..` gone, as
 /// [`fs::canonicalize`] gives it, but on Windows without the `\\?\` in front when the path can
 /// do without it (a drive or share path of at most 240 characters with no name Windows reserves).
@@ -684,6 +722,22 @@ mod tests {
         );
         assert_eq!(short_path_text(Os::Linux, r"\\?\C:\x"), None);
         assert_eq!(short_path_text(Os::MacOs, r"\\?\C:\x"), None);
+    }
+
+    #[test]
+    fn a_tree_with_read_only_files_is_deleted() {
+        let dir = TestDir::new("remove-tree");
+        let tree = dir.path().join("objects").join("ab");
+        fs::create_dir_all(&tree).unwrap();
+        let file = tree.join("cdef");
+        fs::write(&file, b"object").unwrap();
+        let mut p = fs::metadata(&file).unwrap().permissions();
+        p.set_readonly(true);
+        fs::set_permissions(&file, p).unwrap();
+        remove_tree(&dir.path().join("objects")).unwrap();
+        assert!(!dir.path().join("objects").exists());
+        let e = remove_tree(&dir.path().join("objects")).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
