@@ -291,11 +291,27 @@ pub fn capture(
     ] {
         commit_env.extra.push((k.into(), v.into()));
     }
-    let mut args = vec!["commit-tree", tree.as_str(), "-m", "rondun checkpoint"];
+    // The message lists how each changed file's saved bytes come from its blob, so a restore
+    // writes them back as they were (`crate::endings`). On standard input: the list can be
+    // longer than a command line.
+    let kept: Vec<&str> = facts
+        .changed
+        .iter()
+        .filter(|c| c.status != "D")
+        .map(|c| c.path.as_str())
+        .collect();
+    let message = format!(
+        "rondun checkpoint\n\n{}",
+        crate::endings::lines(&repo, &env, &kept)?
+    );
+    let mut args = vec!["commit-tree", tree.as_str(), "-F", "-"];
     if let Some(b) = &base {
         args.extend(["-p", b.as_str()]);
     }
-    let commit = repo.text(&commit_env, &args)?;
+    let commit =
+        String::from_utf8_lossy(&repo.git_input(&commit_env, &args, message.as_bytes())?)
+            .trim()
+            .to_owned();
 
     // A scratch bare repository holds the one ref the bundle needs, so the person's refs don't
     // change.

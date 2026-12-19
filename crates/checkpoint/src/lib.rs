@@ -17,6 +17,7 @@
 
 pub mod capture;
 pub mod crypt;
+mod endings;
 pub mod facts;
 pub mod git;
 pub mod handover;
