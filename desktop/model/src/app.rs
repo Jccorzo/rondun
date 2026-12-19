@@ -99,8 +99,6 @@ pub enum SettingsTab {
     General,
     Account,
     Repositories,
-    Policies,
-    CloudKeys,
 }
 
 /// The appearance preference in Settings → General.
@@ -215,7 +213,7 @@ pub enum Target {
         remaining_repos: Vec<(RepositoryId, Option<ProjectId>)>,
         share_team: Option<TeamId>,
     },
-    /// Read-only live repository settings for Settings → Policies.
+    /// Read-only live repository settings for the expanded repository.
     RepoSettings(RepositoryId),
     /// Move, unlink, join, or leave a repository from the Project → Repositories tab.
     RepoManage,
@@ -885,7 +883,7 @@ pub enum Msg {
         action: rules::project_presence::PresenceAction,
         now: Millis,
     },
-    /// "Fetch files by itself up to", in bytes.
+    /// "Auto-download project files up to", in bytes.
     SetFetchUpTo {
         bytes: i64,
         now: Millis,
@@ -912,7 +910,7 @@ pub enum Msg {
         tab: SettingsTab,
         now: Millis,
     },
-    SelectSettingsRepo {
+    ToggleRepoAdvanced {
         repo: RepositoryId,
         now: Millis,
     },
@@ -2047,27 +2045,26 @@ impl AppModel {
     }
 
     fn read_repo_settings(&mut self, out: &mut Vec<Out>, repo: &RepositoryId, now: Millis) {
-        let team = self
+        let Some(local) = self
             .repositories
             .data()
-            .and_then(|r| {
-                r.repositories
-                    .iter()
-                    .find(|l| &l.repository.id == repo)
-                    .and_then(|l| l.team.as_ref())
-            })
-            .map(|t| t.as_str().to_owned());
-        let Some(team) = team else {
+            .and_then(|r| r.repositories.iter().find(|l| &l.repository.id == repo))
+        else {
             return;
         };
-        if team == LOCAL_TEAM {
+        let Some(team) = local.team.as_ref() else {
+            return;
+        };
+        if team.as_str() == LOCAL_TEAM {
             return;
         }
+        let team = team.as_str().to_owned();
+        let remote = crate::props::web_id_of(local).clone();
         let g = self.ask(
             out,
             Target::RepoSettings(repo.clone()),
             "settings",
-            &[team.as_str(), repo.as_str()],
+            &[team.as_str(), remote.as_str()],
             None,
         );
         let load = self.repo_settings.remove(repo).unwrap_or_default();
@@ -2637,8 +2634,8 @@ impl AppModel {
                 if section == Section::Settings {
                     self.read_files_settings(&mut out, now);
                 }
-                if section == Section::Settings && self.settings_tab == SettingsTab::Policies {
-                    self.ensure_settings_repo(&mut out, now);
+                if section == Section::Settings {
+                    self.settings_repo = None;
                 }
                 if section == Section::Files {
                     self.read_transfers(&mut out, now);
@@ -4039,6 +4036,7 @@ impl AppModel {
             Msg::OpenSettingsRepositories { now } => {
                 self.screen = Screen::Section(Section::Settings);
                 self.settings_tab = SettingsTab::Repositories;
+                self.settings_repo = None;
                 self.read_repositories(&mut out, now);
                 self.read_projects(&mut out, now);
             }
@@ -4176,18 +4174,24 @@ impl AppModel {
                     );
                 }
             }
-            Msg::SetSettingsTab { tab, now } => {
+            Msg::SetSettingsTab { tab, .. } => {
+                if self.settings_tab != tab {
+                    self.settings_repo = None;
+                }
                 self.settings_tab = tab;
                 if tab == SettingsTab::Account {
                     self.read_account(&mut out);
                 }
-                if tab == SettingsTab::Policies {
-                    self.ensure_settings_repo(&mut out, now);
-                }
             }
-            Msg::SelectSettingsRepo { repo, now } => {
-                self.settings_repo = Some(repo.clone());
-                self.read_repo_settings(&mut out, &repo, now);
+            Msg::ToggleRepoAdvanced { repo, now } => {
+                if self.settings_repo.as_ref() == Some(&repo) {
+                    self.settings_repo = None;
+                } else {
+                    self.settings_repo = Some(repo.clone());
+                    if !self.repo_settings.get(&repo).is_some_and(Load::is_waiting) {
+                        self.read_repo_settings(&mut out, &repo, now);
+                    }
+                }
             }
             Msg::SetTheme(choice) => {
                 self.theme_choice = choice;
@@ -4195,24 +4199,6 @@ impl AppModel {
             }
         }
         out
-    }
-
-    fn ensure_settings_repo(&mut self, out: &mut Vec<Out>, now: Millis) {
-        let selected = self.settings_repo.clone().or_else(|| {
-            self.repositories.data().and_then(|r| {
-                r.repositories
-                    .iter()
-                    .find(|l| l.team.is_some())
-                    .or_else(|| r.repositories.first())
-                    .map(|l| l.repository.id.clone())
-            })
-        });
-        if let Some(repo) = selected {
-            self.settings_repo = Some(repo.clone());
-            if !self.repo_settings.get(&repo).is_some_and(Load::is_waiting) {
-                self.read_repo_settings(out, &repo, now);
-            }
-        }
     }
 
     /// A project's button was pressed: send it unless that button is busy or writes are off.

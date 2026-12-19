@@ -299,7 +299,7 @@ pub enum Action {
     PickFolder,
     /// Get, Free or Cancel of a big file: project id, file id, and the action's word.
     PresenceAct(String, String, String),
-    /// "Fetch files by itself up to", in bytes.
+    /// "Auto-download project files up to", in bytes.
     SetFetchUpTo(i64),
     /// Add a file from this machine to the open project, with the file picker.
     PickProjectFile,
@@ -313,7 +313,7 @@ pub enum Action {
     SubmitAddRepo,
     /// Settings tabs & theme.
     SetSettingsTab(SettingsTab),
-    SelectSettingsRepo(String),
+    ToggleRepoAdvanced(String),
     SetTheme(ThemeChoice),
     /// The People screen of a team (its id): from the sidebar or the team menu.
     OpenPeople(String),
@@ -695,7 +695,7 @@ impl Action {
             Action::ToggleAddRepoCli => Msg::ToggleAddRepoCli,
             Action::SubmitAddRepo => Msg::SubmitAddRepo { now },
             Action::SetSettingsTab(tab) => Msg::SetSettingsTab { tab, now },
-            Action::SelectSettingsRepo(r) => Msg::SelectSettingsRepo {
+            Action::ToggleRepoAdvanced(r) => Msg::ToggleRepoAdvanced {
                 repo: api::RepositoryId::new(r),
                 now,
             },
@@ -1073,7 +1073,7 @@ pub struct RowProps {
 
 /// The id the web knows a repository of this machine by: the team's when the core gives it,
 /// which can differ from this machine's.
-fn web_id_of(l: &api::local::LocalRepository) -> &api::RepositoryId {
+pub(crate) fn web_id_of(l: &api::local::LocalRepository) -> &api::RepositoryId {
     l.team_repository.as_ref().unwrap_or(&l.repository.id)
 }
 
@@ -1291,7 +1291,7 @@ pub struct ToolsProps {
     pub account: AccountProps,
 }
 
-/// One repository entry in Settings (Repositories, Policies, and Cloud Keys).
+/// One repository entry in Settings → Repositories.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct SettingsRepoItemProps {
     pub id: String,
@@ -1305,7 +1305,6 @@ pub struct SettingsRepoItemProps {
     pub can_unlink: bool,
     pub team_name: Option<String>,
     pub is_local_only: bool,
-    pub selected: bool,
     pub cloud_agents: Vec<String>,
     pub cloud_keys_url: Option<String>,
     /// "Moving to Acme" while a move of it waits for the server.
@@ -1317,13 +1316,10 @@ pub struct SettingsRepoItemProps {
     pub refused: Option<String>,
 }
 
-/// Read-only live policy details for the selected repository in Settings → Policies.
+/// Read-only live policy details for the selected repository in Settings → Repositories.
 #[derive(Clone, Debug, PartialEq, Eq, HotValue)]
 pub struct SettingsRepoDetailProps {
     pub id: String,
-    pub name: String,
-    pub folder: String,
-    pub is_local_only: bool,
     pub loading: bool,
     pub failed: Option<String>,
     pub checkpoint_storage: String,
@@ -1331,10 +1327,9 @@ pub struct SettingsRepoDetailProps {
     pub overlap_rule: String,
     pub active_lease: String,
     pub idle_lease: String,
-    pub web_url: Option<String>,
 }
 
-/// Settings screen props (General, Account & Teams, Repositories, Policies, Cloud Keys).
+/// Settings screen props (General, Account & Teams, Repositories).
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct SettingsProps {
     pub tab: SettingsTab,
@@ -1365,7 +1360,7 @@ pub struct SettingsProps {
     pub notifications: String,
     /// The person won't get notifications: the line shows as a warning.
     pub notifications_off: bool,
-    /// "Fetch files by itself up to", once the core said it.
+    /// "Auto-download project files up to", once the core said it.
     pub fetch_up_to: Option<crate::media::FetchSettingProps>,
 }
 
@@ -2565,10 +2560,7 @@ impl AppModel {
             .data()
             .map(|r| r.repositories.as_slice())
             .unwrap_or(&[]);
-        let selected_id = self
-            .settings_repo
-            .as_ref()
-            .or_else(|| repo_list.first().map(|r| &r.repository.id));
+        let selected_id = self.settings_repo.as_ref();
         let mut proj_by_repo: BTreeMap<&api::RepositoryId, (&api::ProjectId, &str, bool)> =
             BTreeMap::new();
         for v in self.files.views() {
@@ -2625,7 +2617,6 @@ impl AppModel {
                     can_unlink,
                     team_name,
                     is_local_only: l.team.is_none(),
-                    selected: selected_id == Some(&l.repository.id),
                     cloud_agents: l.cloud_agents.clone(),
                     cloud_keys_url,
                     refused: l
@@ -2643,20 +2634,9 @@ impl AppModel {
                 let is_local_only = l.team.is_none();
                 let load = self.repo_settings.get(&l.repository.id);
                 let data = load.and_then(Load::data);
-                let repo_web_url = match (&web_url, &l.team) {
-                    (Some(base), Some(team)) => Some(format!(
-                        "{base}/t/{}/r/{}/settings",
-                        team.as_str(),
-                        web_id_of(l).as_str()
-                    )),
-                    _ => web_url.clone(),
-                };
                 if is_local_only {
                     SettingsRepoDetailProps {
                         id: l.repository.id.as_str().to_owned(),
-                        name: l.repository.name.clone(),
-                        folder: l.folder.clone(),
-                        is_local_only: true,
                         loading: false,
                         failed: None,
                         checkpoint_storage: "Code only (local on this computer)".into(),
@@ -2664,7 +2644,6 @@ impl AppModel {
                         overlap_rule: "Warn when two sessions touch the same files".into(),
                         active_lease: "15 min".into(),
                         idle_lease: "2 hours".into(),
-                        web_url: repo_web_url,
                     }
                 } else if let Some(s) = data {
                     let storage = s.checkpoints.known().map_or_else(
@@ -2677,9 +2656,6 @@ impl AppModel {
                         .map_or_else(|| s.overlap.as_str().to_owned(), |o| o.label().to_owned());
                     SettingsRepoDetailProps {
                         id: l.repository.id.as_str().to_owned(),
-                        name: l.repository.name.clone(),
-                        folder: l.folder.clone(),
-                        is_local_only: false,
                         loading: false,
                         failed: None,
                         checkpoint_storage: storage,
@@ -2687,14 +2663,10 @@ impl AppModel {
                         overlap_rule: overlap,
                         active_lease: duration_label(s.lease_ms),
                         idle_lease: duration_label(s.idle_lease_ms),
-                        web_url: repo_web_url,
                     }
                 } else {
                     SettingsRepoDetailProps {
                         id: l.repository.id.as_str().to_owned(),
-                        name: l.repository.name.clone(),
-                        folder: l.folder.clone(),
-                        is_local_only: false,
                         loading: load.is_some_and(Load::is_waiting),
                         failed: load.and_then(Load::failure).map(|f| f.message.clone()),
                         checkpoint_storage: "—".into(),
@@ -2702,7 +2674,6 @@ impl AppModel {
                         overlap_rule: "—".into(),
                         active_lease: "—".into(),
                         idle_lease: "—".into(),
-                        web_url: repo_web_url,
                     }
                 }
             });

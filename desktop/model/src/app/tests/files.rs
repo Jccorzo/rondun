@@ -990,6 +990,19 @@ fn the_link_to_a_repositorys_cloud_keys_uses_the_teams_id() {
         s.repos[0].cloud_keys_url.as_deref(),
         Some("https://sync.example.com/t/t1/r/team-r1/settings")
     );
+    assert!(s.selected_repo.is_none());
+    let repo = api::RepositoryId::new(s.repos[0].id.clone());
+    let out = m.update(Msg::ToggleRepoAdvanced {
+        repo: repo.clone(),
+        now: T0,
+    });
+    ask_for(&out, "/teams/t1/repositories/team-r1/settings");
+    assert!(m.settings_props(T0).selected_repo.unwrap().loading);
+    assert!(
+        m.update(Msg::ToggleRepoAdvanced { repo, now: T0 })
+            .is_empty()
+    );
+    assert!(m.settings_props(T0).selected_repo.is_none());
 }
 
 /// A share or a join the team refused says why, in one line, where it was offered: the offer

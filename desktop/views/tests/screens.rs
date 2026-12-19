@@ -175,6 +175,63 @@ fn tools_update_failed() {
     );
 }
 
+fn settings_controls() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let scene = scenes::settings_fetch();
+    let (shell, screen) = scene.props();
+
+    let mut cx = context();
+    let seen: Rc<RefCell<Vec<Action>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen_cb = seen.clone();
+    let on_action = UiCallback::new(move |action: Action, _window, _cx| {
+        seen_cb.borrow_mut().push(action);
+    });
+
+    let window: AnyWindowHandle = cx
+        .open_window(
+            size(px(brand::WINDOW_W), px(brand::WINDOW_H)),
+            move |window, cx| {
+                let view = cx.new(|_| Root::new(shell, screen, on_action));
+                cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            },
+        )
+        .expect("the window opens headless")
+        .into();
+
+    for _ in 0..4 {
+        cx.advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+
+    cx.update_window(window, |_, w, cx| {
+        w.click("start-at-login", cx);
+        w.click("continue-with", cx);
+    })
+    .unwrap();
+    shoot(&mut cx, window, "settings-providers", ThemeMode::Dark);
+    cx.update_window(window, |_, w, cx| {
+        let menu = w.try_find("popup-menu").expect("provider menu").bounds();
+        let codex = w.try_find_by_label("Codex").expect("Codex option").bounds();
+        w.click_at("popup-menu", codex.center() - menu.origin, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        seen.borrow()
+            .iter()
+            .any(|a| matches!(a, Action::SetStartAtLogin(true)))
+    );
+    assert!(
+        seen.borrow()
+            .iter()
+            .any(|a| matches!(a,Action::SetContinueWith(provider) if provider=="codex"))
+    );
+}
+
 fn settings_notifications_off() {
     let scene = scenes::settings_notifications_off();
     let p = settings(&scene);
@@ -1180,7 +1237,7 @@ fn files_big_old_core() {
     );
 }
 
-/// "Fetch files by itself up to" on Settings, with the core's value chosen.
+/// "Auto-download project files up to" on Settings, with the core's value chosen.
 fn settings_fetch() {
     let scene = scenes::settings_fetch();
     let f = settings(&scene).fetch_up_to.expect("the setting");
@@ -1189,8 +1246,8 @@ fn settings_fetch() {
         "settings-fetch",
         scene,
         &[
-            "Fetch files by itself up to 25 MiB",
-            "Fetch files by itself up to 5.0 GiB",
+            "Auto-download project files up to 25 MiB",
+            "Auto-download project files up to 5.0 GiB",
         ],
     );
 }
@@ -1377,7 +1434,7 @@ fn narrow_tabs() {
         (
             "settings-narrow",
             scenes::settings_fetch(),
-            &["Cloud Keys", "Dark"][..],
+            &["Repositories", "Dark"][..],
         ),
         (
             "inspector-narrow",
@@ -1441,29 +1498,56 @@ fn project_and_settings_tabs() {
     let mut raw = scenes::files_fullscreen();
     raw.send(Msg::SetContentFormat(ContentFormat::Raw));
     check("files-raw", raw, &["Exit full screen"]);
-    for (name, tab) in [
-        ("settings-account", SettingsTab::Account),
-        ("settings-policies", SettingsTab::Policies),
-        ("settings-keys", SettingsTab::CloudKeys),
-    ] {
-        let mut scene = scenes::settings_repositories();
-        scene.send(Msg::SetSettingsTab {
-            tab,
-            now: scene.now,
-        });
-        assert_eq!(settings(&scene).tab, tab);
-        check(
-            name,
-            scene,
-            &[
-                "General",
-                "Account & Teams",
-                "Repositories",
-                "Policies",
-                "Cloud Keys",
-            ],
-        );
-    }
+    let mut scene = scenes::settings_repositories();
+    scene.send(Msg::SetSettingsTab {
+        tab: SettingsTab::Account,
+        now: scene.now,
+    });
+    check_without(
+        "settings-account",
+        scene,
+        &["General", "Account & Teams", "Repositories"],
+        &["Policies", "Cloud Keys"],
+    );
+}
+
+fn settings_advanced() {
+    use desktop_model::app::Msg;
+    let mut scene = scenes::settings_repositories();
+    let props = settings(&scene);
+    assert!(props.selected_repo.is_none());
+    let now = scene.now;
+    let toggle = |index: usize| Msg::ToggleRepoAdvanced {
+        repo: api::RepositoryId::new(props.repos[index].id.clone()),
+        now,
+    };
+    let team = toggle(0);
+    let local = toggle(1);
+    let close = toggle(1);
+    scene.send(team);
+    let policy = settings(&scene).selected_repo.expect("team rules");
+    assert_eq!(policy.failed, None);
+    assert_eq!(policy.id, props.repos[0].id);
+    assert_ne!(policy.checkpoint_retention, "—");
+    check(
+        "settings-advanced",
+        scene,
+        &["Edit rules ↗", "Manage keys ↗"],
+    );
+    let mut scene = scenes::settings_repositories();
+    scene.send(toggle(0));
+    scene.send(local);
+    let defaults = settings(&scene).selected_repo.expect("local defaults");
+    assert_eq!(defaults.id, props.repos[1].id);
+    assert_eq!(defaults.checkpoint_retention, "14 days");
+    scene.send(close);
+    assert!(settings(&scene).selected_repo.is_none());
+    check_without(
+        "settings-collapsed",
+        scene,
+        &["Advanced settings for hushrun"],
+        &["Edit rules ↗", "Manage keys ↗", "Policies", "Cloud Keys"],
+    );
 }
 
 fn files_repos_tab() {
@@ -1665,7 +1749,7 @@ fn project_card_opens_on_whole_card_click() {
     );
 }
 
-/// Five teams: each is offered, and the refused join says why under the buttons.
+/// A refused join stays visible below the team picker.
 fn settings_share_refused() {
     let scene = scenes::settings_share_refused();
     let p = scene.model.settings_props(scene.now);
@@ -2023,6 +2107,8 @@ const TESTS: &[(&str, fn())] = &[
     ("files_big_free_refused", files_big_free_refused),
     ("files_big_old_core", files_big_old_core),
     ("settings_fetch", settings_fetch),
+    ("settings_controls", settings_controls),
+    ("settings_advanced", settings_advanced),
     ("files_versions", files_versions),
     ("files_fullscreen", files_fullscreen),
     (

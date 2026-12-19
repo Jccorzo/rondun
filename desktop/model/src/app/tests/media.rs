@@ -1,5 +1,5 @@
 //! Big files on Files: each state of a file's row, Get, Free and Cancel and their refusals, the
-//! machine's transfers on the clock, adding a file, the setting "Fetch files by itself up to",
+//! machine's transfers on the clock, adding a file, the setting "Auto-download project files up to",
 //! and a list from an older core that sends no `stored`.
 
 use super::*;
@@ -378,7 +378,7 @@ fn fetch_by_itself_offers_the_choices_within_the_cores_bounds_and_sends_the_vers
     s["fetch_up_to"] = (50 * 1_048_576_i64).into();
     answer(&mut m, &a, s);
     let p = m.settings_props(T0).fetch_up_to.expect("the setting");
-    assert_eq!(p.title, "Fetch files by itself up to");
+    assert_eq!(p.title, "Auto-download project files up to");
     let choices: Vec<(&str, bool)> = p
         .choices
         .iter()

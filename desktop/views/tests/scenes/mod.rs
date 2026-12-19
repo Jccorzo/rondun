@@ -208,6 +208,16 @@ impl FakeFiles {
         {
             return Some((200, json!({"server_time": now, "repositories": repos})));
         }
+        if method == api::Method::Get
+            && let Some(repos) = &self.repositories
+            && let Some(rest) = path.strip_prefix("/v0/teams/")
+            && let [_, "repositories", id, "settings"] = rest.split('/').collect::<Vec<_>>()[..]
+            && let Some(r) = repos.iter().find(|r| r["repository"]["id"] == id)
+        {
+            let mut policy = testkit::example("settings");
+            policy["view"]["repository"] = r["repository"].clone();
+            return Some((200, policy));
+        }
         // A repository of the list that the fake core has no board for: an empty board.
         if method == api::Method::Get
             && let Some(repos) = &self.repositories
@@ -1452,9 +1462,13 @@ pub fn files_big_old_core() -> Scene {
     files_with(vec![project("ok")], files, true)
 }
 
-/// Settings, with "Fetch files by itself up to".
+/// Settings, with "Auto-download project files up to".
 pub fn settings_fetch() -> Scene {
     let mut s = now();
+    s.send(Msg::StartAtLoginRead {
+        on: Ok(false),
+        write_error: None,
+    });
     let now = s.now;
     s.send(Msg::Show {
         section: Section::Settings,

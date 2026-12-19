@@ -1,6 +1,6 @@
 //! Big project files on this machine: what a file is (its kind and facts), whether its bytes are
 //! here, Get, Free and Cancel, the machine's transfers, adding a file from anywhere on this
-//! machine, and the setting "Fetch files by itself up to".
+//! machine, and the setting "Auto-download project files up to".
 //!
 //! The core decides all of it (`rules::project_presence`, `rules::project_media`) and sends it
 //! on each file (`LocalFileView::stored`). This keeps what it sent and the state of the buttons,
@@ -22,7 +22,7 @@ use crate::files::{Act, ActMove};
 use crate::load::{Failure, Load};
 use crate::style::Tone;
 
-/// The choices of "Fetch files by itself up to", in bytes; only those within the bounds the
+/// The choices of "Auto-download project files up to", in bytes; only those within the bounds the
 /// core gives are offered, and the value now is always one of them.
 pub const FETCH_CHOICES: [i64; 5] = [
     1_048_576,
@@ -33,7 +33,7 @@ pub const FETCH_CHOICES: [i64; 5] = [
 ];
 
 /// The setting's title on Settings.
-pub const FETCH_UP_TO_TITLE: &str = "Fetch files by itself up to";
+pub const FETCH_UP_TO_TITLE: &str = "Auto-download project files up to";
 
 /// What Files keeps about big files.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -257,7 +257,7 @@ impl Media {
         Some(FetchSettingProps {
             title: FETCH_UP_TO_TITLE.to_owned(),
             note: format!(
-                "Bigger files are listed as \u{201c}{}\u{201d} until you press Get.",
+                "Larger files appear as \u{201c}{}\u{201d} until you select Get.",
                 Presence::NotHere.label()
             ),
             choices: values
@@ -364,7 +364,7 @@ pub struct TransferProps {
     pub fraction: f32,
 }
 
-/// "Fetch files by itself up to" on Settings.
+/// "Auto-download project files up to" on Settings.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct FetchSettingProps {
     pub title: String,

@@ -1,6 +1,6 @@
 //! Big project files in the app: Get, Free and Cancel sent to the core and their answers put in
 //! the list; the machine's transfers read while any runs; a file added from this machine (by
-//! the picker or dropped on the list); and "Fetch files by itself up to" on Settings. The
+//! the picker or dropped on the list); and "Auto-download project files up to" on Settings. The
 //! state and its props are `crate::media`.
 
 use api::project::LocalFileView;
@@ -104,7 +104,7 @@ impl AppModel {
         self.files.media.settings = std::mem::take(&mut self.files.media.settings).request(g, now);
     }
 
-    /// "Fetch files by itself up to": sent against the version on screen.
+    /// "Auto-download project files up to": sent against the version on screen.
     pub(super) fn set_fetch_up_to(&mut self, out: &mut Vec<Out>, bytes: i64) {
         let media = &self.files.media;
         let Some(seen) = media.settings.data().map(|s| s.version) else {
