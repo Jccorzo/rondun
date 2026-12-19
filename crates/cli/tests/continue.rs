@@ -719,8 +719,13 @@ async fn start_sh_is_written_whole_and_runs_the_wrapped_command() {
 }
 
 fn short_home() -> PathBuf {
-    let path = Path::new("/tmp")
-        .canonicalize()
+    // Short, for the Unix socket path limit; `/tmp` is not a folder on Windows.
+    let tmp = if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    };
+    let path = platform::canonical_path(&tmp)
         .unwrap()
         .join(format!("rf-{}", &store::new_id()[..12]));
     std::fs::create_dir(&path).unwrap();
@@ -831,11 +836,23 @@ fn a_missing_tool_refuses_continue_and_keeps_handover_files() {
         assert!(!w.work.join(".rondun/handoff").exists(), "{args:?}");
     }
 
-    // A PATH without `codex` refuses cleanly while leaving handover files on disk.
+    // A PATH without `codex` refuses cleanly while leaving handover files on disk. On Windows
+    // the PATH keeps only git's folders: git isn't in a fixed place there.
+    let path = if cfg!(windows) {
+        let dirs = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|d| d.join("git.exe").is_file())
+            .collect::<Vec<_>>();
+        std::env::join_paths(dirs)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        "/usr/bin:/bin".to_owned()
+    };
     let out = w.rondun(
         &w.work,
         &["continue", &item, "--with", "codex"],
-        &[("PATH", "/usr/bin:/bin")],
+        &[("PATH", &path)],
     );
     assert!(!out.status.success(), "{}", text(&out));
     let output = text(&out);

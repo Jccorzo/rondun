@@ -29,8 +29,14 @@ struct Place {
 
 impl Place {
     fn new() -> Place {
-        let root =
-            std::env::temp_dir().join(format!("as-files-alone-{}-{}", std::process::id(), now().0));
+        // A counter too: tests that start in the same millisecond must not share a folder.
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "as-files-alone-{}-{}-{n}",
+            std::process::id(),
+            now().0
+        ));
         let place = Place { root };
         let shop = place.root.join("shop");
         std::fs::create_dir_all(&shop).unwrap();

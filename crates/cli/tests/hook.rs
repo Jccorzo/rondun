@@ -74,9 +74,12 @@ impl World {
     fn moved(&self, s: &Sample, session: &str) -> (Value, Vec<(String, String)>) {
         let root = self.repo.to_string_lossy().into_owned();
         let old_session = s.expect["session"].as_str().unwrap_or_default().to_string();
+        // Inside JSON text the root is written escaped: a Windows path has backslashes.
+        let root_in_json = serde_json::to_string(&root).unwrap();
+        let root_in_json = &root_in_json[1..root_in_json.len() - 1];
         let text = String::from_utf8(s.input.clone())
             .unwrap()
-            .replace("/Users/someone/work/shop", &root)
+            .replace("/Users/someone/work/shop", root_in_json)
             .replace(&old_session, session);
         let env = s
             .env

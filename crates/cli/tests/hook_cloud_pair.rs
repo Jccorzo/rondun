@@ -195,9 +195,12 @@ impl World {
     fn send_to(&self, url: &str, name: &str) -> String {
         let s = sample(name);
         let root = self.repo().to_string_lossy().into_owned();
-        let input = String::from_utf8(s.input.clone())
-            .unwrap()
-            .replace("/Users/someone/work/shop", &root);
+        // Inside JSON text the root is written escaped: a Windows path has backslashes.
+        let root_in_json = serde_json::to_string(&root).unwrap();
+        let input = String::from_utf8(s.input.clone()).unwrap().replace(
+            "/Users/someone/work/shop",
+            &root_in_json[1..root_in_json.len() - 1],
+        );
         let mut child = Command::new(BIN)
             .args(["hook", &s.event_arg, "--agent", &s.agent_flag])
             .current_dir(self.repo())
