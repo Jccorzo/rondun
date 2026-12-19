@@ -1549,6 +1549,7 @@ pub struct PlanStepProps {
 /// The Plan tab of Session Detail.
 #[derive(Clone, Debug, PartialEq, Default, HotValue)]
 pub struct SessionPlanProps {
+    pub provider_history: Option<String>,
     pub loading: bool,
     pub file_path: Option<String>,
     pub full_path: Option<String>,
@@ -3033,7 +3034,7 @@ impl AppModel {
             .filter(|r| !r.is_fallback_title)
             .map(|r| r.title.clone());
         let plan = self.files.plan_of(session).map(|(full, path)| (path, full));
-        let plan_detail = match work.plan.data() {
+        let mut plan_detail = match work.plan.data() {
             Some(p) => {
                 let steps: Vec<PlanStepProps> = p
                     .steps
@@ -3073,6 +3074,7 @@ impl AppModel {
                     })
                     .or_else(|| plan.as_ref().map(|(_, full)| full.clone()));
                 SessionPlanProps {
+                    provider_history: None,
                     loading: false,
                     file_path: p
                         .file_path
@@ -3101,6 +3103,20 @@ impl AppModel {
                 ..SessionPlanProps::default()
             },
         };
+        plan_detail.provider_history = self.plans.data().and_then(|list| {
+            list.plans
+                .iter()
+                .find(
+                    |entry| match (&plan_detail.project_id, &plan_detail.file_path) {
+                        (Some(project), Some(path)) => {
+                            entry.project.id.as_str() == project && &entry.path == path
+                        }
+                        _ => entry.session.as_ref() == Some(session),
+                    },
+                )
+                .filter(|entry| entry.agents.len() > 1)
+                .map(crate::plans::by_line)
+        });
         let workspace_detail = match work.workspace.data() {
             Some(ws) => SessionWorkspaceProps {
                 loading: false,

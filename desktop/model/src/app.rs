@@ -2964,6 +2964,9 @@ impl AppModel {
                         | Continue::Launched { .. }
                         | Continue::Failed { .. } => {
                             self.move_continue(ContinueMove::Close);
+                            if let Screen::Work(w) = &mut self.screen {
+                                w.tab = WorkTab::Plan;
+                            }
                         }
                         Continue::Waiting { takeover, .. } => {
                             if let Some(repo) = self.repo_of(&w.session) {

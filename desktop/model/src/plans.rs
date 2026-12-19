@@ -139,7 +139,7 @@ fn progress(s: &PlanSummary) -> Option<PlanProgressProps> {
 }
 
 /// "Claude Code", "Claude Code, then Antigravity"; "Written by hand" when no session wrote it.
-fn by_line(p: &LocalPlanView) -> String {
+pub(crate) fn by_line(p: &LocalPlanView) -> String {
     let names: Vec<String> = p.agents.iter().map(label).collect();
     if names.is_empty() {
         "Written by hand".to_owned()

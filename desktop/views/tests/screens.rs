@@ -823,7 +823,7 @@ fn work_stop_hero() {
     check(
         "work-stop-hero",
         scenes::work_stop_hero(),
-        &["Claude Code hit its usage limit", "Continue in Antigravity"],
+        &["Claude Code hit its usage limit", "Continue"],
     );
 }
 
@@ -831,7 +831,7 @@ fn work_launching() {
     check(
         "work-launching",
         scenes::work_launching(),
-        &["Continue", "Open Antigravity in Terminal"],
+        &["Hand over session", "Open Antigravity in Terminal"],
     );
 }
 
@@ -839,7 +839,7 @@ fn work_fence_refused() {
     check(
         "work-fence-refused",
         scenes::work_fence_refused(),
-        &["Continue", "Try again in Antigravity"],
+        &["Hand over session", "Try again in Antigravity"],
     );
 }
 
@@ -933,12 +933,12 @@ fn continue_waiting() {
     check(
         "continue-waiting",
         scenes::continue_waiting(),
-        &["Continue"],
+        &["Hand over session"],
     );
 }
 
 fn continued() {
-    check("continued", scenes::continued(), &["Continue"]);
+    check("continued", scenes::continued(), &["Hand over session"]);
 }
 
 fn history() {
@@ -1452,6 +1452,47 @@ fn files_double_click_opens_fullscreen() {
         before.size.width,
         after.size.width
     );
+}
+
+fn handover_with_plan() {
+    let mut scene = scenes::work_with_plan();
+    scene.wide = true;
+    scene.send(desktop_model::app::Msg::OpenContinue);
+    let (_, screen) = scene.props();
+    let desktop_model::props::ScreenProps::Work(w) = screen else {
+        panic!("the work is open")
+    };
+    assert_eq!(w.plan_detail.done, 3);
+    assert_eq!(w.cont.picked_word, "antigravity");
+    let mut cx = context();
+    for (name, size) in [
+        ("handover-with-plan", scene.size()),
+        ("handover-compact", (800., 660.)),
+    ] {
+        let window = open_at(&mut cx, &scene, size);
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            shoot(&mut cx, window, name, mode);
+            cx.update_window(window, |_, window, _| {
+                let panel = window
+                    .try_find_by_label("Hand over session")
+                    .unwrap()
+                    .bounds();
+                let plan = window.try_find_by_label("Session plan").unwrap().bounds();
+                assert!(window.try_find_by_label("Continue").is_some());
+                assert!(
+                    window
+                        .try_find_by_label("Continue in Antigravity")
+                        .is_none()
+                );
+                if size.0 > 1000. {
+                    assert!(panel.right() <= plan.left());
+                } else {
+                    assert!(plan.bottom() <= panel.top());
+                }
+            })
+            .unwrap();
+        }
+    }
 }
 
 fn work_with_plan() {
@@ -2186,6 +2227,7 @@ const TESTS: &[(&str, fn())] = &[
         files_double_click_opens_fullscreen,
     ),
     ("work_with_plan", work_with_plan),
+    ("handover_with_plan", handover_with_plan),
     ("work_project_files", work_project_files),
     ("add_repo_modal", add_repo_modal),
     ("welcome_try_it", welcome_try_it),

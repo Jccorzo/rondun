@@ -1,5 +1,4 @@
-//! Session Detail: compact header + timeline lane + reading tabs (`Plan` | `Project files`)
-//! paired with a promoted `Continue →` action button in the top bar.
+//! Session activity and handover share a column beside the saved plan.
 
 use desktop_model::props::{
     Action, ContinuePhase, ContinueProps, SessionPlanProps, SessionWorkspaceProps, WorkProps,
@@ -20,22 +19,23 @@ use crate::widgets::{Lane, PlanBar, ProviderAvatar, ProviderIcon, StateChip, UiI
 
 fn plan_tab(
     plan: &SessionPlanProps,
-    facts: &[(String, String)],
+    compact: bool,
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
+    let steps = plan
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| !compact || step.status == "in_progress");
     let body: AnyElement = if plan.loading {
         parts::loading_rows(3, pal)
     } else if plan.steps.is_empty() && plan.file_path.is_none() {
-        v_flex()
-            .py_6()
+        h_flex()
             .items_center()
+            .justify_between()
             .gap_2()
-            .child(parts::body("No saved plan for this session yet.", pal))
-            .child(parts::quiet(
-                "When the provider writes or approves a plan, each step and its progress tracks here.",
-                pal,
-            ))
+            .child(parts::quiet("No saved plan", pal))
             .child(div().pt_1().child(parts::primary(
                 "work-start-plan",
                 "+ Start a plan",
@@ -55,14 +55,15 @@ fn plan_tab(
                     .items_center()
                     .rounded(brand::RADIUS_PANEL)
                     .bg(c(pal.surface))
-                    .child(PlanBar::new(plan.done, plan.total, 72., false))
+                    .flex_wrap()
+                    .child(PlanBar::new(plan.done, plan.total, 54., false))
                     .child(
                         div()
                             .text_size(brand::TEXT_12)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(c(pal.ink))
                             .child(if plan.total > 0 {
-                                format!("{}/{} done · {} left", plan.done, plan.total, plan.left)
+                                format!("{} of {} done", plan.done, plan.total)
                             } else {
                                 "Saved plan".into()
                             }),
@@ -81,9 +82,6 @@ fn plan_tab(
                         )
                     })
                     .child(div().flex_1())
-                    .when_some(plan.file_path.clone(), |el, path| {
-                        el.child(parts::mono(path, pal).truncate())
-                    })
                     .when_some(plan.full_path.clone(), |el, full| {
                         el.child(parts::plain(
                             "open-plan",
@@ -93,14 +91,19 @@ fn plan_tab(
                         ))
                     }),
             )
-            // Structured steps checklist (zero noisy "Left" pills)
+            .when_some(plan.file_path.clone().filter(|_| !compact), |el, path| {
+                el.child(parts::mono(path, pal).truncate())
+            })
+            .when_some(plan.provider_history.clone(), |el, names| {
+                el.child(parts::quiet(format!("Providers · {names}"), pal))
+            })
             .when(!plan.steps.is_empty(), |el| {
                 el.child(
                     v_flex()
                         .rounded(brand::RADIUS_PANEL)
                         .bg(c(pal.surface))
                         .overflow_hidden()
-                        .children(plan.steps.iter().enumerate().map(|(i, s)| {
+                        .children(steps.map(|(i, s)| {
                             let is_done = s.status == "done";
                             let is_doing = s.status == "in_progress";
                             let is_dropped = s.status == "dropped";
@@ -113,7 +116,7 @@ fn plan_tab(
                                 .gap_3()
                                 .items_center()
                                 .when(i > 0, |r| r.border_t_1().border_color(c(pal.line)))
-                                .when(is_doing, |r| r.bg(c(pal.surface_2)))
+                                .when(is_doing, |r| r.bg(c(wait.wash)))
                                 .child(if is_done {
                                     div()
                                         .size(px(16.))
@@ -168,7 +171,7 @@ fn plan_tab(
                                             .text_color(c(wait.text))
                                             .text_size(px(11.))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child("Doing"),
+                                            .child("Current"),
                                     )
                                 })
                         })),
@@ -178,8 +181,32 @@ fn plan_tab(
     };
 
     v_flex()
-        .gap_4()
+        .id("session-plan")
+        .test_support()
+        .role(Role::Region)
+        .aria_label("Session plan")
+        .min_w_0()
+        .gap_2()
+        .child(parts::title("Plan", pal))
         .child(body)
+        .into_any_element()
+}
+
+fn activity(props: &WorkProps, pal: &Palette) -> AnyElement {
+    let facts = &props.facts;
+    v_flex()
+        .gap_3()
+        .child(parts::title("Session activity", pal))
+        .when_some(props.row.as_ref(), |el, r| {
+            el.child(Lane::new("work-lane", r.lane.clone(), true, 0.))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(parts::quiet("2 hours ago", pal))
+                        .child(parts::quiet("Now", pal)),
+                )
+        })
+        .child(recent_files(&props.workspace_detail, pal))
         .when(!facts.is_empty(), |el| {
             el.child(
                 v_flex()
@@ -188,25 +215,30 @@ fn plan_tab(
                     .border_color(c(pal.line))
                     .gap_1()
                     .child(parts::heading("Session details", pal))
-                    .children(facts.iter().map(|(label, value)| {
-                        h_flex()
-                            .gap_3()
-                            .items_start()
-                            .child(
-                                div()
-                                    .w(px(96.))
-                                    .flex_none()
-                                    .text_size(brand::TEXT_12)
-                                    .text_color(c(pal.ink_3))
-                                    .child(label.clone()),
-                            )
-                            .child(
-                                parts::body(value.clone(), pal)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate(),
-                            )
-                    })),
+                    .children(
+                        facts
+                            .iter()
+                            .filter(|(key, _)| key != "Provider" && key != "Project")
+                            .map(|(label, value)| {
+                                h_flex()
+                                    .gap_3()
+                                    .items_start()
+                                    .child(
+                                        div()
+                                            .w(px(96.))
+                                            .flex_none()
+                                            .text_size(brand::TEXT_12)
+                                            .text_color(c(pal.ink_3))
+                                            .child(label.clone()),
+                                    )
+                                    .child(
+                                        parts::body(value.clone(), pal)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate(),
+                                    )
+                            }),
+                    ),
             )
         })
         .into_any_element()
@@ -283,6 +315,16 @@ fn workspace_tab(
                     })),
             )
         })
+        .child(file_activity(ws, usize::MAX, pal))
+        .into_any_element()
+}
+
+fn recent_files(ws: &SessionWorkspaceProps, pal: &Palette) -> AnyElement {
+    file_activity(ws, 3, pal)
+}
+
+fn file_activity(ws: &SessionWorkspaceProps, limit: usize, pal: &Palette) -> AnyElement {
+    v_flex()
         .when(!ws.activity.is_empty(), |el| {
             el.child(
                 v_flex()
@@ -292,7 +334,7 @@ fn workspace_tab(
                         v_flex()
                             .rounded(brand::RADIUS_PANEL)
                             .bg(c(pal.surface))
-                            .children(ws.activity.iter().enumerate().map(|(i, a)| {
+                            .children(ws.activity.iter().take(limit).enumerate().map(|(i, a)| {
                                 let verb = if a.access == "write" { "Wrote" } else { "Read" };
                                 h_flex()
                                     .id(("ws-touch", i))
@@ -328,85 +370,12 @@ fn workspace_tab(
         .into_any_element()
 }
 
-fn stop_hero_card(props: &WorkProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+fn stop_hero_card(props: &WorkProps, pal: &Palette) -> AnyElement {
     let stop = pal.signal(Tone::Stop);
     let headline = props
         .stop_headline
         .clone()
         .unwrap_or_else(|| "This session stopped".into());
-    let choose_cb = on_action.clone();
-    let cta: AnyElement = if let Some((word, name)) = props.suggested_tool.clone() {
-        let cb = on_action.clone();
-        let sid = props.session_id.clone();
-        let icon_word = word.clone();
-        let label = format!("Continue in {name}");
-        h_flex()
-            .gap_2()
-            .items_center()
-            .flex_none()
-            .child(
-                h_flex()
-                    .id("hero-quick-continue")
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(label.clone()))
-                    .h(px(36.))
-                    .px(px(14.))
-                    .gap(px(8.))
-                    .items_center()
-                    .rounded(brand::RADIUS_ROW)
-                    .bg(c(pal.ink))
-                    .text_color(c(pal.on_ink))
-                    .text_size(brand::TEXT_13)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .cursor_pointer()
-                    .hover(|st| st.opacity(0.9))
-                    .on_click(move |_, window, cx| {
-                        cb.emit(
-                            Action::QuickContinue {
-                                session: sid.clone(),
-                                tool: Some(word.clone()),
-                            },
-                            window,
-                            cx,
-                        )
-                    })
-                    .child(ProviderIcon::on_ink(icon_word, 15.))
-                    .child(label)
-                    .child("→"),
-            )
-            .child(
-                Button::new("hero-choose-provider")
-                    .ghost()
-                    .small()
-                    .label("Choose provider")
-                    .on_click(move |_, window, cx| {
-                        choose_cb.emit(Action::OpenContinue, window, cx)
-                    }),
-            )
-            .into_any_element()
-    } else {
-        let cb = on_action.clone();
-        h_flex()
-            .id("hero-open-handover")
-            .test_support()
-            .role(Role::Button)
-            .aria_label("Continue in another provider")
-            .h(px(36.))
-            .px(px(14.))
-            .gap(px(6.))
-            .items_center()
-            .rounded(brand::RADIUS_ROW)
-            .bg(c(pal.ink))
-            .text_color(c(pal.on_ink))
-            .text_size(brand::TEXT_13)
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .hover(|st| st.opacity(0.9))
-            .on_click(move |_, window, cx| cb.emit(Action::OpenContinue, window, cx))
-            .child("Continue in another provider →")
-            .into_any_element()
-    };
     h_flex()
         .id("work-stop-hero")
         .test_support()
@@ -442,7 +411,6 @@ fn stop_hero_card(props: &WorkProps, pal: &Palette, on_action: &UiCallback<Actio
                         ),
                 ),
         )
-        .child(cta)
         .into_any_element()
 }
 
@@ -463,7 +431,7 @@ fn provider_card(
     } else if !t.reason.is_empty() {
         (t.reason.clone(), pal.ink_3)
     } else {
-        ("Connected · ready".to_owned(), pal.ink_2)
+        ("Connected".to_owned(), pal.ink_2)
     };
     h_flex()
         .id(("tool-choice", i))
@@ -472,8 +440,8 @@ fn provider_card(
         .aria_label(SharedString::from(t.name.clone()))
         .flex_1()
         .min_w_0()
-        .p_3()
-        .gap_3()
+        .p_2()
+        .gap_1()
         .items_center()
         .rounded(brand::RADIUS_PANEL)
         .border_1()
@@ -490,14 +458,14 @@ fn provider_card(
         })
         .child(
             div()
-                .size(px(32.))
+                .size(px(23.))
                 .flex_none()
                 .rounded(brand::RADIUS_ROW)
                 .bg(brand::avatar_well(pal.dark))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(ProviderIcon::muted(t.word.clone(), 18., !t.enabled)),
+                .child(ProviderIcon::muted(t.word.clone(), 15., !t.enabled)),
         )
         .child(
             v_flex()
@@ -555,7 +523,7 @@ fn continue_panel(
         .id("continue")
         .test_support()
         .role(Role::Region)
-        .aria_label("Continue")
+        .aria_label("Hand over session")
         .gap_4()
         .p_4()
         .rounded(brand::RADIUS_PANEL)
@@ -567,7 +535,7 @@ fn continue_panel(
                 .child(
                     v_flex()
                         .gap_1()
-                        .child(parts::title("Continue in another provider", pal))
+                        .child(parts::title("Continue", pal))
                         .child(parts::quiet(
                             "Pick up right where it left off with your files, plan, and latest checkpoint.",
                             pal,
@@ -579,7 +547,7 @@ fn continue_panel(
                             .id("open-continue")
                             .test_support()
                             .role(Role::Button)
-                            .aria_label("Continue in another provider")
+                            .aria_label("Continue")
                             .h(px(36.))
                             .px(px(16.))
                             .gap(px(8.))
@@ -594,13 +562,13 @@ fn continue_panel(
                             .on_click(move |_, window, cx| {
                                 cb.emit(Action::OpenContinue, window, cx)
                             })
-                            .child("Choose provider & continue →"),
+                            .child("Continue"),
                     ),
                 )
                 .into_any_element()
         } else {
             panel
-                .child(parts::title("Continue in another provider", pal))
+                .child(parts::title("Continue", pal))
                 .child(parts::quiet(
                     if read_only {
                         "rondun on this computer is not answering, so nothing can move now."
@@ -647,30 +615,14 @@ fn continue_panel(
             }));
 
     let moves = v_flex()
+        .gap_2()
         .pt_3()
         .border_t_1()
         .border_color(c(pal.line))
-        .child(
-            h_flex()
-                .gap_6()
-                .items_start()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .child(parts::heading("The new provider gets", pal))
-                        .child(parts::list(&p.gets, "+", pal)),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .child(parts::heading("It does not get", pal))
-                        .child(parts::list(&p.not_gets, "–", pal)),
-                ),
-        );
+        .child(parts::heading("Included in the handover", pal))
+        .child(parts::list(&p.gets, "+", pal))
+        .child(parts::heading("Stays with the previous provider", pal))
+        .child(parts::list(&p.not_gets, "–", pal));
 
     let tone = match p.phase {
         ContinuePhase::Continued => Some(Tone::Ok),
@@ -696,11 +648,12 @@ fn continue_panel(
     } else if p.phase == ContinuePhase::Failed {
         format!("Try again in {}", p.picked_name)
     } else {
-        format!("Continue in {}", p.picked_name)
+        "Continue".to_owned()
     };
     let can_start = any_picked && !read_only && p.allowed;
 
     let buttons = h_flex()
+        .flex_wrap()
         .gap_3()
         .items_center()
         .when(can_pick, |el| {
@@ -731,8 +684,7 @@ fn continue_panel(
                     .when(can_start && !icon_word.is_empty(), |b| {
                         b.child(ProviderIcon::on_ink(icon_word, 15.))
                     })
-                    .child(label)
-                    .when(can_start, |b| b.child("→")),
+                    .child(label),
             )
         })
         .when(
@@ -850,17 +802,13 @@ fn continue_panel(
         .map(|tone| parts::banner("continue-message", &p.message, tone, pal));
 
     panel
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(parts::title("Continue in another provider", pal))
-                .child(parts::quiet(
-                    "Instant handoff · plan & checkpoint preserved",
-                    pal,
-                )),
-        )
+        .child(parts::title("Hand over session", pal))
+        .when(can_pick, |el| {
+            el.child(parts::quiet(
+                "Choose a provider. The conversation stays with the previous provider.",
+                pal,
+            ))
+        })
         .children(message)
         .when(can_pick, |el| el.child(pair_rows))
         .when_some(p.options.as_ref().filter(|_| can_pick), |el, o| {
@@ -882,7 +830,7 @@ pub fn render_work(
     pal: &Palette,
     slots: &mut UiSlots,
     on_action: UiCallback<Action>,
-    _window: &mut Window,
+    window: &mut Window,
     _cx: &mut App,
 ) -> AnyElement {
     let head: AnyElement = match &props.row {
@@ -908,21 +856,12 @@ pub fn render_work(
                     )
                     .child(StateChip::new(r.style.clone(), r.lane.pulse)),
             )
-            .child(Lane::new("work-lane", r.lane.clone(), true, 0.))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .text_size(brand::TEXT_12)
-                    .text_color(c(pal.ink_3))
-                    .child("2 hours ago")
-                    .child("now"),
-            )
             .when_some(r.loop_warning.as_ref(), |el, w| {
                 el.child(crate::now::loop_warning(w, &r.id, pal, &on_action))
             })
             .when(
                 props.is_stopped && props.can_continue && props.tab != WorkTab::Handover,
-                |el| el.child(stop_hero_card(props, pal, &on_action)),
+                |el| el.child(stop_hero_card(props, pal)),
             )
             .into_any_element(),
         None => parts::quiet("This session is no longer on the board.", pal).into_any_element(),
@@ -942,52 +881,22 @@ pub fn render_work(
     } else {
         "Plan".into()
     };
-    let files_count = props.workspace_detail.workspaces.len();
-    let files_label = if files_count > 0 {
-        format!("Project files ({files_count})")
-    } else {
-        "Project files".into()
-    };
+    let files_label = "Project files".to_owned();
+    let direct = props.row.as_ref().is_some_and(|r| r.direct_continue)
+        && props.cont.phase == ContinuePhase::Closed;
 
-    let continue_btn: Option<AnyElement> = if props.tab == WorkTab::Handover {
-        let dot = if props.is_stopped {
-            Some(pal.signal(Tone::Stop).mark)
-        } else if props.handover_active {
-            Some(pal.signal(Tone::Wait).mark)
-        } else {
-            None
-        };
-        let cb = on_action.clone();
-        Some(
-            h_flex()
-                .id("work-tab-handover")
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Continue session")
-                .h(px(30.))
-                .px(px(12.))
-                .gap(px(6.))
-                .items_center()
-                .rounded(brand::RADIUS_ROW)
-                .border_1()
-                .border_color(c(pal.ink))
-                .bg(c(pal.surface_2))
-                .text_color(c(pal.ink))
-                .text_size(brand::TEXT_12)
-                .font_weight(FontWeight::SEMIBOLD)
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    cb.emit(Action::SetWorkTab(WorkTab::Handover), window, cx)
-                })
-                .when_some(dot, |el, dot| {
-                    el.child(div().size(px(6.)).rounded_full().bg(c(dot)))
-                })
-                .child("Continue")
-                .into_any_element(),
-        )
-    } else if props.can_continue {
+    let handover = props.tab == WorkTab::Handover;
+    let continue_btn: Option<AnyElement> = if !handover && props.can_continue {
         let cb = on_action.clone();
         let suggested_word = props.suggested_tool.as_ref().map(|(w, _)| w.clone());
+        let action = if direct {
+            Action::QuickContinue {
+                session: props.session_id.clone(),
+                tool: suggested_word.clone(),
+            }
+        } else {
+            Action::SetWorkTab(WorkTab::Handover)
+        };
         let label = if props.handover_active {
             "Continuing…"
         } else {
@@ -998,7 +907,7 @@ pub fn render_work(
                 .id("work-tab-handover")
                 .test_support()
                 .role(Role::Button)
-                .aria_label("Continue session")
+                .aria_label("Continue")
                 .h(px(30.))
                 .px(px(12.))
                 .gap(px(7.))
@@ -1010,9 +919,7 @@ pub fn render_work(
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
                 .hover(|st| st.opacity(0.9))
-                .on_click(move |_, window, cx| {
-                    cb.emit(Action::SetWorkTab(WorkTab::Handover), window, cx)
-                })
+                .on_click(move |_, window, cx| cb.emit(action.clone(), window, cx))
                 .when(props.handover_active, |el| {
                     el.child(
                         div()
@@ -1021,23 +928,48 @@ pub fn render_work(
                             .bg(c(pal.signal(Tone::Wait).mark)),
                     )
                 })
-                .when(!props.handover_active, |el| {
+                .when(direct, |el| {
                     el.when_some(suggested_word, |el, word| {
                         el.child(ProviderIcon::on_ink(word, 14.))
                     })
                 })
                 .child(label)
-                .when(!props.handover_active, |el| el.child("→"))
                 .into_any_element(),
         )
     } else {
         None
     };
 
-    let tab_body: AnyElement = match props.tab {
-        WorkTab::Plan => plan_tab(&props.plan_detail, &props.facts, pal, &on_action),
-        WorkTab::Files => workspace_tab(&props.workspace_detail, pal, &on_action),
-        WorkTab::Handover => continue_panel(&props.cont, props.read_only, pal, slots, &on_action),
+    let compact = f32::from(window.viewport_size().width) < 960.;
+    let tab_body = if props.tab == WorkTab::Files {
+        workspace_tab(&props.workspace_detail, pal, &on_action)
+    } else {
+        let left = if handover {
+            continue_panel(&props.cont, props.read_only, pal, slots, &on_action)
+        } else {
+            activity(props, pal)
+        };
+        let plan = plan_tab(&props.plan_detail, compact && handover, pal, &on_action);
+        if compact {
+            v_flex().gap_4().child(plan).child(left).into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .gap_4()
+                .items_start()
+                .child(v_flex().flex_1().min_w_0().child(left))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_4()
+                        .child(plan)
+                        .when(handover, |el| {
+                            el.child(recent_files(&props.workspace_detail, pal))
+                        }),
+                )
+                .into_any_element()
+        }
     };
 
     v_flex()
@@ -1045,6 +977,7 @@ pub fn render_work(
         .size_full()
         .child(
             h_flex()
+                .flex_wrap()
                 .px_5()
                 .py_3()
                 .gap_3()
@@ -1063,11 +996,23 @@ pub fn render_work(
                         .child(tab_btn("work-tab-plan", plan_label, WorkTab::Plan))
                         .child(tab_btn("work-tab-files", files_label, WorkTab::Files)),
                 )
+                .when(!handover && props.can_continue && direct, |el| {
+                    el.child(parts::ghost(
+                        "choose-provider",
+                        "Choose provider",
+                        Action::OpenContinue,
+                        &on_action,
+                    ))
+                })
                 .children(continue_btn),
         )
         .child(
             div()
-                .id("work-scroll")
+                .id(if handover {
+                    "handover-scroll"
+                } else {
+                    "work-scroll"
+                })
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

@@ -855,6 +855,9 @@ fn continue_offers_codex_and_grok_build() {
         compatible: true,
         now: T0,
     });
+    let mut settings = settings_with_phase("none");
+    settings["continue_with"] = "cursor".into();
+    answer(&mut m, &ask_for(&out, "/local/settings"), settings);
     answer(
         &mut m,
         &ask_for(&out, "/local/tools"),
@@ -889,6 +892,8 @@ fn continue_offers_codex_and_grok_build() {
         panic!("{:?}", m.screen)
     };
     let props = m.work_props(w, T0);
+    assert_eq!(props.cont.picked_word, "cursor");
+    assert!(props.row.as_ref().unwrap().direct_continue);
     for word in ["codex", "cursor"] {
         let t = props.cont.tools.iter().find(|t| t.word == word).unwrap();
         assert!(t.enabled, "{word}: {}", t.reason);
@@ -923,7 +928,7 @@ fn cancel_continue_closes_picking_and_back_remembers_history() {
     m.update(Msg::CancelContinue { now: T0 });
     assert!(matches!(
         &m.screen,
-        Screen::Work(w) if w.cont == Continue::Closed
+        Screen::Work(w) if w.cont == Continue::Closed && w.tab == WorkTab::Plan
     ));
     m.update(Msg::Back);
     assert_eq!(m.screen, Screen::Section(Section::History));
