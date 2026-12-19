@@ -875,9 +875,77 @@ pub(crate) mod socket {
     }
 }
 
-/// Not read on Windows yet: no ancestry, so a commit made there gets no session trailer.
-pub(crate) fn process_info(_pid: u32) -> Option<crate::process::ProcessInfo> {
-    None
+/// A process's parent and program name from a ToolHelp snapshot, and its creation time
+/// (`GetProcessTimes`, 100 ns units since 1601) as its start. `None` when it is gone, or when
+/// this user may not query it (a process of another user, or an elevated one).
+///
+/// Windows doesn't give an orphan a new parent: its parent id may name a later process that
+/// reused the id. [`crate::process::ancestors`] stops at a parent that started after its child.
+pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
+    use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the snapshot and the process handle are closed on every path; the entry's size
+    // is set before the first call, as ToolHelp requires.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = None;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            if entry.th32ProcessID == pid {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                found = Some((
+                    entry.th32ParentProcessID,
+                    String::from_utf16_lossy(&entry.szExeFile[..len]),
+                ));
+                break;
+            }
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        let (parent, exe) = found?;
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut created: FILETIME = std::mem::zeroed();
+        let mut unused: [FILETIME; 3] = std::mem::zeroed();
+        let [exited, kernel, user] = &mut unused;
+        let ok = GetProcessTimes(process, &mut created, exited, kernel, user);
+        CloseHandle(process);
+        if ok == 0 {
+            return None;
+        }
+        // `claude.exe` is `claude`, as macOS and Linux name it.
+        let name = match exe.len().checked_sub(4) {
+            Some(cut) if exe.is_char_boundary(cut) && exe[cut..].eq_ignore_ascii_case(".exe") => {
+                exe[..cut].to_owned()
+            }
+            _ => exe,
+        };
+        Some(crate::process::ProcessInfo {
+            pid,
+            parent,
+            started: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+            name,
+        })
+    }
 }
 
 /// Only macOS swaps two names in one call.
