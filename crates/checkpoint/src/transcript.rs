@@ -211,7 +211,9 @@ fn plain(input: &Value) -> String {
 
 /// Text in a tool's private folder or an instruction or memory file stays out.
 fn is_private(input: &Value) -> bool {
-    let text = input.to_string();
+    // A Windows path has backslashes, written `\\` in JSON text, and often both kinds
+    // (`C:\Users\ana\.codex/sessions`): every separator is read as `/`.
+    let text = input.to_string().replace("\\\\", "/");
     const PRIVATE: &[&str] = &[
         "/.claude/",
         "/.claude.json",
@@ -220,7 +222,6 @@ fn is_private(input: &Value) -> bool {
         "/.grok/",
         "/.cursor/",
         "/.agents/",
-        "\\\\.claude\\\\",
         "CLAUDE.md",
         "AGENTS.md",
         "GEMINI.md",
@@ -877,6 +878,22 @@ mod tests {
             t.user_messages(),
             ["Fix the login bug.", "Keep the old API."]
         );
+    }
+
+    #[test]
+    fn a_windows_path_into_a_tools_folder_is_private() {
+        for path in [
+            r"C:\Users\ana\.claude\plans\stats.md",
+            r"~\.claude/plans\stats.md",
+            r"C:\Users\ana\.codex\sessions\x.jsonl",
+            r"C:\Users\ana\.grok/hooks\rondun.json",
+            r"C:\Users\ana\.claude.json",
+        ] {
+            assert!(is_private(&json!({ "file_path": path })), "{path}");
+        }
+        assert!(!is_private(
+            &json!({ "file_path": r"C:\Users\ana\work\src\main.rs" })
+        ));
     }
 
     #[test]
