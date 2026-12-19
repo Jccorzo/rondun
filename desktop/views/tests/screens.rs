@@ -871,7 +871,21 @@ fn continued() {
 }
 
 fn history() {
-    check("history", scenes::history(), &[]);
+    let scene = scenes::history();
+    let history = scene.model.history_props(scene.now);
+    let label = history.days[0].rows[0].spoken.clone();
+    check_without(
+        "history",
+        scene,
+        &[&label],
+        &["Weekly activity", "+ New plan"],
+    );
+}
+
+fn history_no_match() {
+    let mut scene = scenes::history();
+    scene.send(desktop_model::app::Msg::SetHistorySearch("missing".into()));
+    check("history-no-match", scene, &["No matching sessions"]);
 }
 
 fn plans() {
@@ -944,22 +958,6 @@ fn now_loop_warning() {
         .expect("a row with a loop warning");
     assert!(line.ends_with("may be going in circles: the same test failed 3 times."));
     check("now-loop-warning", scene, &[line.as_str()]);
-}
-
-fn saved_week() {
-    check(
-        "saved-week",
-        scenes::saved_week(),
-        &["This week: 4 stops caught."],
-    );
-}
-
-fn saved_empty() {
-    check(
-        "saved-empty",
-        scenes::saved_empty(),
-        &["This week: No stops this week."],
-    );
 }
 
 fn files_empty() {
@@ -2080,8 +2078,7 @@ const TESTS: &[(&str, fn())] = &[
     ("plans", plans),
     ("plans_by_provider", plans_by_provider),
     ("now_loop_warning", now_loop_warning),
-    ("saved_week", saved_week),
-    ("saved_empty", saved_empty),
+    ("history_no_match", history_no_match),
     ("files_empty", files_empty),
     ("files_project_empty", files_project_empty),
     ("files_up_to_date", files_up_to_date),

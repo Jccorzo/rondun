@@ -71,6 +71,7 @@ pub fn render_window(
 
 #[derive(Default)]
 struct LastSynced {
+    history_search: String,
     file_search: String,
     github_address: String,
     add_repo_folder: String,
@@ -88,6 +89,7 @@ struct LastSynced {
 }
 
 struct Inputs {
+    history_search: Entity<InputState>,
     file_search: Entity<InputState>,
     github_address: Entity<InputState>,
     add_repo_folder: Entity<InputState>,
@@ -162,6 +164,7 @@ impl Root {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
         let github_address = make("owner/repository or GitHub URL", window, cx);
+        let history_search = make("Search sessions…", window, cx);
         let file_search = make("Filter files…", window, cx);
         let add_repo_folder = make("/Users/you/Code/my-repo or any folder", window, cx);
         let add_repo_project = make("New project name (e.g. shop)", window, cx);
@@ -226,6 +229,15 @@ impl Root {
             &github_address,
             Action::SetGithubAddress,
             Some(Action::LinkGithub),
+            self.on_action.clone(),
+            window,
+            cx,
+        );
+        bind(
+            &mut subs,
+            &history_search,
+            Action::SetHistorySearch,
+            None,
             self.on_action.clone(),
             window,
             cx,
@@ -371,6 +383,7 @@ impl Root {
         }
 
         self.inputs = Some(Inputs {
+            history_search,
             file_search,
             github_address,
             add_repo_folder,
@@ -419,6 +432,17 @@ impl Root {
             &inputs.github_address,
             &mut inputs.last_synced.github_address,
             github_want,
+            window,
+            cx,
+        );
+        let history_want = match &self.screen {
+            ScreenProps::History(h) => h.search.as_str(),
+            _ => "",
+        };
+        sync(
+            &inputs.history_search,
+            &mut inputs.last_synced.history_search,
+            history_want,
             window,
             cx,
         );
@@ -635,6 +659,14 @@ impl Render for Root {
                         .into_any_element(),
                 )
                 .with(
+                    "history-search",
+                    Input::new(&inputs.history_search)
+                        .h(gpui_kit::px(30.))
+                        .cleanable(true)
+                        .w_full()
+                        .into_any_element(),
+                )
+                .with(
                     "file-search",
                     Input::new(&inputs.file_search)
                         .small()
@@ -744,6 +776,7 @@ impl Render for Root {
         let on_projects = matches!(self.screen, ScreenProps::Files(_));
         let text_fields: Vec<FocusHandle> = self.inputs.as_ref().map_or(Vec::new(), |i| {
             let mut fields = vec![
+                i.history_search.read(cx).focus_handle(cx),
                 i.file_search.read(cx).focus_handle(cx),
                 i.github_address.read(cx).focus_handle(cx),
                 i.add_repo_folder.read(cx).focus_handle(cx),

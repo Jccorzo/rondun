@@ -2420,51 +2420,6 @@ pub fn now_loop_warning() -> Scene {
     s
 }
 
-fn week(name: &str) -> api::views::LedgerWeek {
-    api::views::LedgerWeek {
-        week: name.into(),
-        ..Default::default()
-    }
-}
-
-/// History with this week's counts and the 4 weeks before.
-pub fn saved_week() -> Scene {
-    let mut s = history();
-    let mut this = week("2026-W51");
-    this.stops_by_kind.limit = 3;
-    this.stops_by_kind.lease = 1;
-    this.median_minutes_to_work = Some(4);
-    this.continues_by_tool.codex = 2;
-    this.continues_by_tool.claude_code = 1;
-    this.kept_uncommitted = 7;
-    this.warnings = 2;
-    this.loops_paused = 1;
-    let mut last = week("2026-W50");
-    last.stops_by_kind.billing = 1;
-    s.core.set_weeks(vec![
-        this,
-        last,
-        week("2026-W49"),
-        week("2026-W48"),
-        week("2026-W47"),
-    ]);
-    s.feed(api::feed::FeedKind::Session, STOPPED);
-    s
-}
-
-/// History in a week with no stops: zero is said.
-pub fn saved_empty() -> Scene {
-    let mut s = history();
-    s.core.set_weeks(
-        ["2026-W51", "2026-W50", "2026-W49", "2026-W48", "2026-W47"]
-            .into_iter()
-            .map(week)
-            .collect(),
-    );
-    s.feed(api::feed::FeedKind::Session, STOPPED);
-    s
-}
-
 // ---- Repositories that move to the cloud and to a team ----
 
 /// Acme in [`ana_signed_in`].

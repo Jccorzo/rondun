@@ -1,7 +1,6 @@
-//! "Saved": the weekly counts, and the live loop warning on a session. Numbers and words come
-//! from the core (`GET /v0/local/ledger`) and from `rules`; this only puts them in sentences.
+//! Loop warnings and feedback after a takeover.
 
-use api::views::{LedgerWeek, LoopView};
+use api::views::LoopView;
 use hot_ui::HotValue;
 use rules::ledger::{LoopSignal, LoopState, SAME_COMMAND, SAME_TEST_FAILS, SAME_TOOL_CALLS};
 
@@ -89,137 +88,9 @@ pub fn loop_warning(
     })
 }
 
-/// One week of the Saved view.
-#[derive(Clone, Debug, PartialEq, HotValue)]
-pub struct WeekProps {
-    /// "This week", "Last week", "2 weeks ago".
-    pub title: String,
-    /// The ISO week, such as `2026-W51`.
-    pub week: String,
-    /// "No stops this week." when there were none: zero is said, not hidden.
-    pub headline: String,
-    /// The counts, in a fixed order.
-    pub lines: Vec<SavedLine>,
-}
-
-/// One count of a week.
-#[derive(Clone, Debug, PartialEq, HotValue)]
-pub struct SavedLine {
-    pub label: String,
-    pub value: String,
-}
-
-/// The weekly view: this week and the 4 before.
-#[derive(Clone, Debug, PartialEq, HotValue)]
-pub struct SavedProps {
-    pub weeks: Vec<WeekProps>,
-    /// Shown instead of the weeks while nothing came from the core.
-    pub empty: Option<String>,
-}
-
-fn title(i: usize) -> String {
-    match i {
-        0 => "This week".into(),
-        1 => "Last week".into(),
-        n => format!("{n} weeks ago"),
-    }
-}
-
-pub fn week_props(i: usize, w: &LedgerWeek) -> WeekProps {
-    let k = &w.stops_by_kind;
-    let stops = k.limit + k.billing + k.error + k.lease;
-    let c = &w.continues_by_tool;
-    let continues: Vec<String> = [
-        ("Claude Code", c.claude_code),
-        ("Codex", c.codex),
-        ("Antigravity", c.antigravity),
-        ("Grok Build", c.grok),
-    ]
-    .iter()
-    .filter(|(_, n)| *n > 0)
-    .map(|(t, n)| format!("{t} {n}"))
-    .collect();
-    let headline = match (stops, i) {
-        (0, 0) => "No stops this week.".to_owned(),
-        (0, _) => "No stops.".to_owned(),
-        (1, _) => "1 stop caught.".to_owned(),
-        (n, _) => format!("{n} stops caught."),
-    };
-    let kinds = format!(
-        "{} usage limit, {} billing, {} error, {} no news",
-        k.limit, k.billing, k.error, k.lease
-    );
-    WeekProps {
-        title: title(i),
-        week: w.week.clone(),
-        headline,
-        lines: [
-            ("Stops caught", kinds),
-            (
-                "Median minutes to working again",
-                w.median_minutes_to_work
-                    .map_or("none yet".to_owned(), |m| format!("{m} min")),
-            ),
-            (
-                "Continues",
-                if continues.is_empty() {
-                    "0".into()
-                } else {
-                    continues.join(", ")
-                },
-            ),
-            ("Uncommitted turns kept", w.kept_uncommitted.to_string()),
-            ("Warnings shown", w.warnings.to_string()),
-            ("Loops paused", w.loops_paused.to_string()),
-        ]
-        .into_iter()
-        .map(|(label, value)| SavedLine {
-            label: label.into(),
-            value,
-        })
-        .collect(),
-    }
-}
-
-pub fn saved_props(weeks: Option<&[LedgerWeek]>) -> SavedProps {
-    match weeks {
-        Some(weeks) if !weeks.is_empty() => SavedProps {
-            weeks: weeks
-                .iter()
-                .enumerate()
-                .map(|(i, w)| week_props(i, w))
-                .collect(),
-            empty: None,
-        },
-        Some(_) => SavedProps {
-            weeks: Vec::new(),
-            empty: Some("No stops this week.".into()),
-        },
-        None => SavedProps {
-            weeks: Vec::new(),
-            empty: Some("The weekly counts aren't read yet.".into()),
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn zero_is_said() {
-        let w = LedgerWeek {
-            week: "2026-W51".into(),
-            ..Default::default()
-        };
-        let p = week_props(0, &w);
-        assert_eq!(p.headline, "No stops this week.");
-        assert!(
-            p.lines
-                .iter()
-                .any(|l| l.label == "Loops paused" && l.value == "0")
-        );
-    }
 
     #[test]
     fn only_a_warned_watch_shows_its_line() {

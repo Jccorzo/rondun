@@ -32,7 +32,7 @@ pub fn sessions_header(
     live: bool,
     counts: (u32, u32),
     summary: &str,
-    person: bool,
+    control: Option<AnyElement>,
     pal: &Palette,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
@@ -65,14 +65,7 @@ pub fn sessions_header(
                 .flex_1()
                 .truncate(),
         )
-        .when(person, |el| {
-            el.child(parts::ghost(
-                "show-everyone",
-                "Show everyone",
-                Action::FilterPerson(None),
-                on_action,
-            ))
-        })
+        .children(control)
         .child(
             parts::segments(pal)
                 .child(tab(
@@ -90,17 +83,19 @@ pub fn sessions_header(
                     Action::ShowHistory,
                 )),
         )
-        .child(
-            parts::plain(
-                "sessions-new-plan",
-                "+ New plan",
-                Action::OpenNewPlan(None, None),
-                on_action,
+        .when(live, |el| {
+            el.child(
+                parts::plain(
+                    "sessions-new-plan",
+                    "+ New plan",
+                    Action::OpenNewPlan(None, None),
+                    on_action,
+                )
+                .h(px(30.))
+                .px_3()
+                .rounded(brand::RADIUS_ROW),
             )
-            .h(px(30.))
-            .px_3()
-            .rounded(brand::RADIUS_ROW),
-        )
+        })
         .into_any_element()
 }
 
@@ -162,9 +157,9 @@ pub fn session_empty(
 /// 3. Compact time + quick `[TargetIcon] Continue` button when attention is needed (or subtle chevron)
 pub fn row(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
     match &r.loop_warning {
-        None => row_line(r, pal, on_action),
+        None => row_line(r, pal, on_action, false),
         Some(w) => v_flex()
-            .child(row_line(r, pal, on_action))
+            .child(row_line(r, pal, on_action, false))
             .child(div().mx_3().child(loop_warning(w, &r.id, pal, on_action)))
             .into_any_element(),
     }
@@ -279,7 +274,12 @@ pub fn loop_warning(
         .into_any_element()
 }
 
-fn row_line(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyElement {
+pub(crate) fn row_line(
+    r: &RowProps,
+    pal: &Palette,
+    on_action: &UiCallback<Action>,
+    history: bool,
+) -> AnyElement {
     let cb = on_action.clone();
     let id = r.id.clone();
     let show_state_tag = matches!(r.style.tone, Tone::Stop | Tone::Warn)
@@ -291,6 +291,7 @@ fn row_line(r: &RowProps, pal: &Palette, on_action: &UiCallback<Action>) -> AnyE
         format!("{} / {}", r.project, r.repo_name)
     };
     let meta = match &r.workspace_line {
+        _ if history && r.title != r.tool => format!("{repo_crumb} · {}", r.tool),
         Some(ws) => format!("{repo_crumb} · {ws}"),
         None => repo_crumb,
     };
@@ -1374,7 +1375,15 @@ pub fn render_now(
             } else {
                 ""
             },
-            props.person.is_some() && show_filters,
+            (props.person.is_some() && show_filters).then(|| {
+                parts::ghost(
+                    "show-everyone",
+                    "Show everyone",
+                    Action::FilterPerson(None),
+                    &on_action,
+                )
+                .into_any_element()
+            }),
             pal,
             &on_action,
         ))

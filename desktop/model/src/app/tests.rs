@@ -2312,7 +2312,7 @@ fn a_board_that_never_answered_doesnt_hide_the_other_boards_rows() {
 
 #[test]
 fn a_rows_short_time_has_hours_and_days_and_an_ended_row_its_date() {
-    let m = connected(&[("working", "live"), ("ended", "done")]);
+    let mut m = connected(&[("working", "live"), ("ended", "done")]);
     let last = m
         .rows()
         .into_iter()
@@ -2333,9 +2333,23 @@ fn a_rows_short_time_has_hours_and_days_and_an_ended_row_its_date() {
     assert_eq!(short(Millis::hours(2) + Millis::minutes(5)), "2h 5m");
     assert_eq!(short(Millis::hours(50)), "2d 2h");
     // The example ended at 11:59 on 2026-12-13.
-    let ended = |now: Millis| m.history_props(now).rows[0].short_time.clone();
-    assert_eq!(ended(T0), "11:59");
-    assert_eq!(ended(T0 + Millis::hours(24)), "2026-12-13 11:59");
+    for (hours, label) in [(0, "Today"), (24, "Yesterday"), (48, "2026-12-13")] {
+        let history = m.history_props(T0 + Millis::hours(hours));
+        assert_eq!(history.days[0].label, label);
+        assert_eq!(history.days[0].rows[0].short_time, "11:59");
+        assert!(!history.days[0].rows[0].can_continue);
+    }
+    let row = &m.history_props(T0).days[0].rows[0];
+    let query = format!("  {} {}  ", row.project, row.tool).to_uppercase();
+    m.update(Msg::SetHistorySearch(query));
+    assert_eq!(m.history_props(T0).days.len(), 1);
+    m.update(Msg::SetHistorySearch("unmatched-session".into()));
+    let filtered = m.history_props(T0);
+    assert!(filtered.days.is_empty());
+    assert_eq!(filtered.history_count, 1);
+    assert!(filtered.empty.is_none());
+    m.update(Msg::SetHistorySearch(String::new()));
+    assert_eq!(m.history_props(T0).days.len(), 1);
 }
 
 #[test]

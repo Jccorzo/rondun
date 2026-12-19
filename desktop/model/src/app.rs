@@ -767,6 +767,7 @@ pub enum Msg {
     /// Sidebar workspace / team switcher & native team creation.
     ToggleTeamMenu,
     ToggleAgentsNow,
+    SetHistorySearch(String),
     CloseTeamMenu,
     DismissOverlay,
     SelectTeam(Option<TeamId>),
@@ -1015,6 +1016,7 @@ pub struct AppModel {
     /// How the Plans screen groups them.
     pub plans_order: crate::plans::PlansOrder,
     pub order: Order,
+    pub history_search: String,
     /// The pill filter of Sessions.
     pub sessions_filter: Filter,
     /// Sessions shows only this person's sessions.
@@ -1147,6 +1149,7 @@ impl AppModel {
             plans: Load::Idle,
             plans_order: crate::plans::PlansOrder::default(),
             order: Order::default(),
+            history_search: String::new(),
             sessions_filter: Filter::default(),
             person_filter: None,
             selected: None,
@@ -3710,6 +3713,7 @@ impl AppModel {
             Msg::SetLaunchModel { tool, model } => self.set_launch_model(tool, model),
             Msg::TypeLaunchModel { tool, text } => self.type_launch_model(tool, text),
             Msg::SetLaunchEffort { tool, effort } => self.set_launch_effort(tool, effort),
+            Msg::SetHistorySearch(q) => self.history_search = q,
             Msg::ToggleAgentsNow => self.agents_now_collapsed = !self.agents_now_collapsed,
             Msg::ToggleTeamMenu => {
                 self.team_menu_open = !self.team_menu_open;

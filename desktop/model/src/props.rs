@@ -33,6 +33,7 @@ use crate::work::{
 pub enum Action {
     ShowNow,
     ShowHistory,
+    SetHistorySearch(String),
     /// Every plan of the workspace, from every provider.
     ShowPlans,
     SetPlansOrder(crate::plans::PlansOrder),
@@ -339,6 +340,7 @@ impl Action {
                 section: Section::Now,
                 now,
             },
+            Action::SetHistorySearch(q) => Msg::SetHistorySearch(q),
             Action::ShowHistory => Msg::Show {
                 section: Section::History,
                 now,
@@ -1239,13 +1241,17 @@ pub struct NowProps {
     pub undo: Option<crate::sessions::UndoLineProps>,
 }
 
-/// Sessions (History): one line per piece of work that ended.
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct HistoryDay {
+    pub label: String,
+    pub rows: Vec<RowProps>,
+}
+
+/// Sessions grouped by the local day they ended.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct HistoryProps {
-    /// The weekly counts, above the ended sessions.
-    pub saved: crate::saved::SavedProps,
-    pub sentence: String,
-    pub rows: Vec<RowProps>,
+    pub search: String,
+    pub days: Vec<HistoryDay>,
     pub empty: Option<EmptyProps>,
     pub live_count: u32,
     pub history_count: u32,
@@ -2444,28 +2450,90 @@ impl AppModel {
     pub fn history_props(&self, now: Millis) -> HistoryProps {
         let all = self.filtered_rows();
         let live_count = now_rows(all.clone(), self.order).len() as u32;
-        let rows = history_rows(all);
+        let mut rows = history_rows(all);
         let history_count = rows.len() as u32;
+        let query = self.history_search.trim().to_lowercase();
+        // Some older sessions captured the attachment heading as their title.
+        let usable = |t: &&str| !t.is_empty() && *t != "# Files mentioned by the user:";
+        for r in &mut rows {
+            if r.is_fallback_title || !usable(&r.title.trim()) {
+                let title = r
+                    .session_view
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(usable)
+                    .or_else(|| {
+                        self.plans
+                            .data()?
+                            .plans
+                            .iter()
+                            .find(|p| p.session.as_ref() == Some(&r.session))
+                            .map(|p| p.title.trim())
+                            .filter(usable)
+                    })
+                    .or_else(|| {
+                        self.sessions_summary
+                            .data()?
+                            .sessions
+                            .iter()
+                            .find(|s| s.session == r.session)?
+                            .plan
+                            .as_ref()?
+                            .current_step
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(usable)
+                    });
+                r.is_fallback_title = title.is_none();
+                r.title = title.unwrap_or(&r.tool).to_owned();
+            }
+        }
+        if !query.is_empty() {
+            rows.retain(|r| {
+                let text =
+                    format!("{} {} {} {}", r.title, r.project, r.repo_name, r.tool).to_lowercase();
+                query.split_whitespace().all(|term| text.contains(term))
+            });
+        }
         let today = crate::clock::day(now, self.offset);
-        let ended_today = rows
-            .iter()
-            .filter(|r| {
-                crate::clock::day(r.ended_at.unwrap_or(r.last_event_at), self.offset) == today
+        let end = |r: &Row| r.ended_at.unwrap_or(r.last_event_at);
+        let day = |r: &Row| crate::clock::day(end(r), self.offset);
+        let days = rows
+            .chunk_by(|a, b| day(a) == day(b))
+            .map(|group| {
+                let first = &group[0];
+                HistoryDay {
+                    label: match today - day(first) {
+                        0 => "Today".into(),
+                        1 => "Yesterday".into(),
+                        _ => crate::clock::iso_date(end(first), self.offset),
+                    },
+                    rows: group
+                        .iter()
+                        .map(|r| {
+                            let mut row = row_props(r, now, self);
+                            row.short_time = crate::clock::hh_mm(end(r), self.offset);
+                            row.can_continue = r.may_take_over()
+                                && self.connection.may_write()
+                                && self.offers_continue();
+                            row.direct_continue = false;
+                            row.plan = None;
+                            row.workspace_line = None;
+                            row
+                        })
+                        .collect(),
+                }
             })
-            .count();
+            .collect();
         HistoryProps {
-            saved: crate::saved::saved_props(self.ledger.data().map(|l| l.weeks.as_slice())),
-            sentence: match ended_today {
-                0 => "Nothing ended today.".into(),
-                1 => "Today: 1 session ended.".into(),
-                n => format!("Today: {n} sessions ended."),
-            },
-            empty: rows.is_empty().then(|| EmptyProps {
+            search: self.history_search.clone(),
+            days,
+            empty: (history_count == 0).then(|| EmptyProps {
                 title: "No session history yet".into(),
                 text: "Completed and handed-over sessions stay here with their save points for 14 days.".into(),
                 button: None,
             }),
-            rows: rows.iter().map(|r| row_props(r, now, self)).collect(),
             live_count,
             history_count,
         }
