@@ -43,6 +43,7 @@ impl World {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("RONDUN_HOME", &self.home)
             .env("HOME", &self.dir)
+            .env("USERPROFILE", &self.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

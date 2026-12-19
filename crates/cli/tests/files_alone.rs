@@ -59,6 +59,7 @@ impl Place {
             .args(args)
             .current_dir(self.root.join("shop"))
             .env("HOME", self.person())
+            .env("USERPROFILE", self.person())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "Test Person")
             .env("GIT_AUTHOR_EMAIL", "person@company.test")
@@ -126,6 +127,7 @@ impl Place {
             .args(args)
             .current_dir(self.root.join("shop"))
             .env("HOME", self.person())
+            .env("USERPROFILE", self.person())
             .env(platform::HOME_VARIABLE, self.home())
             // Never the system's keychain in a test.
             .env(platform::secrets::SECRETS_VARIABLE, "file")

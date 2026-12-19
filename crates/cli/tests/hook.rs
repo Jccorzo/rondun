@@ -49,6 +49,7 @@ impl World {
             )
             .env("RONDUN_HOME", &self.home)
             .env("HOME", &self.dir)
+            .env("USERPROFILE", &self.dir)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

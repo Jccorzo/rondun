@@ -213,6 +213,8 @@ impl World {
             .env("RONDUN_HOME", self.dir.join("home/.rondun"))
             .env("RONDUN_SECRETS", "file")
             .env("HOME", self.dir.join("home"))
+            // Windows reads the home folder from USERPROFILE.
+            .env("USERPROFILE", self.dir.join("home"))
             .env("CLAUDE_CODE_REMOTE", "true")
             .env("CLAUDE_CODE_REMOTE_SESSION_ID", CLOUD_SESSION)
             .env("RONDUN_SERVER", url)

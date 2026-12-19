@@ -86,6 +86,8 @@ impl World {
             .env("RONDUN_HOME", self.dir.join("home/.rondun"))
             .env("RONDUN_SECRETS", "file")
             .env("HOME", self.dir.join("home"))
+            // Windows reads the home folder from USERPROFILE.
+            .env("USERPROFILE", self.dir.join("home"))
             .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .envs(more.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())

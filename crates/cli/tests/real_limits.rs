@@ -29,6 +29,7 @@ impl Home {
             .stdin(Stdio::null())
             .env("PATH", format!("{bin}:/usr/bin:/bin:/usr/sbin:/sbin"))
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("TMPDIR", &self.0)
             .env("SHELL", "/bin/bash")
             .env("LANG", "en_US.UTF-8")
