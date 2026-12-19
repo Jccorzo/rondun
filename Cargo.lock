@@ -1771,6 +1771,7 @@ dependencies = [
  "rules",
  "serde_json",
  "testkit",
+ "tokio",
 ]
 
 [[package]]
