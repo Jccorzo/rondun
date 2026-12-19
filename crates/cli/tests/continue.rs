@@ -722,7 +722,7 @@ async fn start_sh_is_written_whole_and_runs_the_wrapped_command() {
 
 fn short_home() -> PathBuf {
     // Short, for the Unix socket path limit; `/tmp` is not a folder on Windows.
-    let tmp = if cfg!(windows) {
+    let tmp = if platform::Os::current() == platform::Os::Windows {
         std::env::temp_dir()
     } else {
         PathBuf::from("/tmp")
@@ -840,7 +840,7 @@ fn a_missing_tool_refuses_continue_and_keeps_handover_files() {
 
     // A PATH without `codex` refuses cleanly while leaving handover files on disk. On Windows
     // the PATH keeps only git's folders: git isn't in a fixed place there.
-    let path = if cfg!(windows) {
+    let path = if platform::Os::current() == platform::Os::Windows {
         let dirs = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .filter(|d| d.join("git.exe").is_file())
             .collect::<Vec<_>>();
