@@ -35,8 +35,11 @@ const TRAY_MESSAGE: u32 = WM_APP + 1;
 /// Menu ids start here, so 0 stays "nothing chosen".
 const FIRST_ID: usize = 1;
 
+/// What choosing a menu line calls, with the line's index.
+type Pick = Box<dyn Fn(usize) + Send>;
+
 thread_local! {
-    static PICK: RefCell<Option<Box<dyn Fn(usize) + Send>>> = const { RefCell::new(None) };
+    static PICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
     static LINES: RefCell<Vec<MenuLine>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -112,7 +115,7 @@ pub struct StatusItem {
 }
 
 impl StatusItem {
-    pub fn new(on_pick: Box<dyn Fn(usize) + Send>) -> io::Result<StatusItem> {
+    pub fn new(on_pick: Pick) -> io::Result<StatusItem> {
         PICK.with(|p| *p.borrow_mut() = Some(on_pick));
         // SAFETY: registers a window class and makes a message-only window on this thread.
         unsafe {
