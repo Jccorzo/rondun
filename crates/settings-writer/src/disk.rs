@@ -30,7 +30,7 @@ pub struct RealDisk {
 fn real_path(path: &Path) -> PathBuf {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => {
-            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+            platform::canonical_path(path).unwrap_or_else(|_| path.to_path_buf())
         }
         _ => path.to_path_buf(),
     }

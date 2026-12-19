@@ -553,7 +553,7 @@ mod tests {
         .unwrap();
         let expected = format!(
             "Project files (not in git): {}",
-            shown(&checkout.join(".rondun/files/shop"))
+            shown(&checkout.join(".rondun").join("files").join("shop"))
         );
         assert!(line.starts_with(&expected), "got: {line}");
         assert!(checkout.join(".rondun/files/shop").is_dir());

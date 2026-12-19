@@ -120,7 +120,11 @@ impl Socket {
     }
 
     fn file(&self) -> PathBuf {
-        self.temp.0.join("home/.claude/settings.json")
+        self.temp
+            .0
+            .join("home")
+            .join(".claude")
+            .join("settings.json")
     }
 
     /// One request by route name; the status and the body.

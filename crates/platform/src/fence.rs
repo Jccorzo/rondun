@@ -67,7 +67,7 @@ mod unix {
         {
             return Err(ProbeFailed);
         }
-        match fs::canonicalize(path) {
+        match crate::canonical_path(path) {
             Ok(p) => Ok(p),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let parent = resolve(path.parent().ok_or(ProbeFailed)?)?;
@@ -369,7 +369,7 @@ mod tests {
 
     fn run(script: &str) -> std::process::Output {
         let dir = TestDir::new("fn");
-        let root = dir.path().canonicalize().unwrap();
+        let root = crate::canonical_path(dir.path()).unwrap();
         let work = root.join("Documents/active");
         let scratch = root.join("temp");
         let run = root.join("run");

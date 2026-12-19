@@ -151,7 +151,7 @@ impl Scratch {
     /// Makes `dir` (emptied first) a scratch place for `repo`.
     pub fn new(repo: &Repo, dir: &Path) -> std::io::Result<Scratch> {
         if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
+            platform::remove_tree(dir)?;
         }
         std::fs::create_dir_all(dir.join("objects"))?;
         Ok(Scratch {
@@ -197,7 +197,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = platform::remove_tree(&self.dir);
     }
 }
 

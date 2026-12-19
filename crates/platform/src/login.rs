@@ -354,7 +354,9 @@ mod tests {
         let mac = LoginItem::resolve(Os::MacOs, &vars(home)).unwrap();
         assert_eq!(
             mac.describe(),
-            Path::new("/home/ana/Library/LaunchAgents/com.rondun.desktop.plist")
+            home.join("Library")
+                .join("LaunchAgents")
+                .join("com.rondun.desktop.plist")
                 .display()
                 .to_string()
         );
@@ -363,17 +365,19 @@ mod tests {
             linux.place,
             Place::Autostart(home.join(".config/autostart/rondun.desktop"))
         );
+        // A path that is absolute where the test runs: `/cfg` isn't on Windows.
+        let cfg = std::env::temp_dir().join("cfg");
         let xdg = LoginItem::resolve(
             Os::Linux,
             &Vars {
-                xdg_config_home: Some("/cfg".into()),
+                xdg_config_home: Some(cfg.clone()),
                 ..vars(home)
             },
         )
         .unwrap();
         assert_eq!(
             xdg.place,
-            Place::Autostart(Path::new("/cfg/autostart/rondun.desktop").into())
+            Place::Autostart(cfg.join("autostart").join("rondun.desktop"))
         );
         let win = LoginItem::resolve(Os::Windows, &Vars::default()).unwrap();
         assert_eq!(

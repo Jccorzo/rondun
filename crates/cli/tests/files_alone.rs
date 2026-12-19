@@ -29,8 +29,14 @@ struct Place {
 
 impl Place {
     fn new() -> Place {
-        let root =
-            std::env::temp_dir().join(format!("as-files-alone-{}-{}", std::process::id(), now().0));
+        // A counter too: tests that start in the same millisecond must not share a folder.
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "as-files-alone-{}-{}-{n}",
+            std::process::id(),
+            now().0
+        ));
         let place = Place { root };
         let shop = place.root.join("shop");
         std::fs::create_dir_all(&shop).unwrap();
@@ -53,6 +59,7 @@ impl Place {
             .args(args)
             .current_dir(self.root.join("shop"))
             .env("HOME", self.person())
+            .env("USERPROFILE", self.person())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "Test Person")
             .env("GIT_AUTHOR_EMAIL", "person@company.test")
@@ -120,6 +127,7 @@ impl Place {
             .args(args)
             .current_dir(self.root.join("shop"))
             .env("HOME", self.person())
+            .env("USERPROFILE", self.person())
             .env(platform::HOME_VARIABLE, self.home())
             // Never the system's keychain in a test.
             .env(platform::secrets::SECRETS_VARIABLE, "file")
@@ -180,9 +188,14 @@ fn done(n: u32, at: &str) -> [serde_json::Value; 2] {
 
 /// A session of Claude Code started in the place's repository.
 fn start_session(place: &Place) -> store::SessionRow {
+    // `/` between names, as the hooks write a path key on every system.
     let root_key = format!(
         "path:{}",
-        place.root.join("shop").canonicalize().unwrap().display()
+        platform::canonical_path(&place.root.join("shop"))
+            .unwrap()
+            .display()
+            .to_string()
+            .replace('\\', "/")
     );
     let mut store = place.store();
     let event = store::Event {
@@ -216,9 +229,14 @@ fn one_machine_with_no_server_keeps_files_plans_and_history() {
     let folders = place.folders();
     // A session starts in the repository: its key is its folder, as a repository with no
     // remote has.
+    // `/` between names, as the hooks write a path key on every system.
     let root_key = format!(
         "path:{}",
-        place.root.join("shop").canonicalize().unwrap().display()
+        platform::canonical_path(&place.root.join("shop"))
+            .unwrap()
+            .display()
+            .to_string()
+            .replace('\\', "/")
     );
     let mut store = place.store();
     let event = store::Event {
@@ -414,9 +432,14 @@ fn the_plan_file_keeps_its_name_when_the_session_takes_an_item_later() {
 #[test]
 fn a_decision_run_by_an_agent_is_refused() {
     let place = Place::new();
+    // `/` between names, as the hooks write a path key on every system.
     let root_key = format!(
         "path:{}",
-        place.root.join("shop").canonicalize().unwrap().display()
+        platform::canonical_path(&place.root.join("shop"))
+            .unwrap()
+            .display()
+            .to_string()
+            .replace('\\', "/")
     );
     let mut store = place.store();
     let event = store::Event {

@@ -57,7 +57,7 @@ pub fn find_with_store(start: &Path, folders: &platform::Folders) -> Option<Repo
     if let Some(git) = find(start) {
         return Some(git);
     }
-    let canon = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    let canon = platform::canonical_path(start).unwrap_or_else(|_| start.to_path_buf());
     let path_str = canon.to_string_lossy();
     let mut store = store::Store::open(&folders.data().join(store::FILE_NAME)).ok()?;
     let (row, folder) = store
@@ -74,7 +74,7 @@ pub fn find_with_store(start: &Path, folders: &platform::Folders) -> Option<Repo
 /// `.git` of its own): first checks tracked child checkouts recorded in the local store, then
 /// falls back to a unique direct child git repository if exactly one exists.
 pub fn find_in_parent_workspace(parent: &Path, folders: &platform::Folders) -> Option<Repo> {
-    let canon = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let canon = platform::canonical_path(parent).unwrap_or_else(|_| parent.to_path_buf());
     let path_str = canon.to_string_lossy();
     if let Ok(mut store) = store::Store::open(&folders.data().join(store::FILE_NAME))
         && let Ok(Some((row, folder))) =
@@ -113,7 +113,7 @@ fn git_common_dir(dot_git: &Path) -> Option<PathBuf> {
         let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
         let gitdir = dot_git.parent()?.join(gitdir);
         match std::fs::read_to_string(gitdir.join("commondir")) {
-            Ok(common) => gitdir.join(common.trim()).canonicalize().ok()?,
+            Ok(common) => platform::canonical_path(&gitdir.join(common.trim())).ok()?,
             Err(_) => gitdir,
         }
     };
@@ -238,7 +238,7 @@ mod tests {
         assert_eq!(linked.root, dir.join("wt"));
         assert_eq!(
             linked.root_key,
-            find(&dir.join("shop").canonicalize().unwrap())
+            find(&platform::canonical_path(&dir.join("shop")).unwrap())
                 .unwrap()
                 .root_key
         );

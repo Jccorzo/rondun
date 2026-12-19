@@ -266,7 +266,8 @@ impl ProgramUpdate {
     pub fn place(&self, part: &Path, version: &str) -> io::Result<()> {
         let stamp = self.names.dir.join(stamp_name(version)?);
         crate::sys::make_runnable(part)?;
-        fs::File::open(part)?.sync_all()?;
+        // Windows flushes only a file opened for writing: a read-only handle is refused.
+        fs::OpenOptions::new().write(true).open(part)?.sync_all()?;
         rename(part, &self.names.placed())?;
         crate::replace_file(&stamp, version.as_bytes())
     }

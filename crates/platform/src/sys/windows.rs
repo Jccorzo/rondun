@@ -198,11 +198,15 @@ pub(crate) fn detach(cmd: &mut Command) -> io::Result<std::process::Child> {
 }
 
 /// The local zone's offset from UTC at `at` (seconds since the epoch): the moment as UTC, turned
-/// into the current zone's wall clock by the system, which knows its summer time rules.
+/// into the current zone's wall clock by the system, with that year's summer time rules
+/// (`GetTimeZoneInformationForYear` with the current zone). The one-call
+/// `SystemTimeToTzSpecificLocalTimeEx` does the same, but Wine doesn't have it, and a call
+/// there ends the process.
 pub(crate) fn utc_offset_seconds(at: i64) -> io::Result<i32> {
     use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows_sys::Win32::System::Time::{
-        FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+        FileTimeToSystemTime, GetTimeZoneInformationForYear, SystemTimeToFileTime,
+        SystemTimeToTzSpecificLocalTime, TIME_ZONE_INFORMATION,
     };
     // FILETIME counts 100 ns from 1601-01-01.
     let ticks = at
@@ -215,15 +219,28 @@ pub(crate) fn utc_offset_seconds(at: i64) -> io::Result<i32> {
         dwHighDateTime: (t >> 32) as u32,
     };
     let utc_file = file_time(ticks);
-    // SAFETY: every pointer is to a local of the right type; a NULL zone means the current one.
+    // SAFETY: every pointer is to a local of the right type; a NULL dynamic zone means the
+    // current one.
     unsafe {
         let mut utc: SYSTEMTIME = std::mem::zeroed();
         if FileTimeToSystemTime(&utc_file, &mut utc) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut local: SYSTEMTIME = std::mem::zeroed();
-        if SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) == 0 {
-            return Err(io::Error::last_os_error());
+        let local_in = |year: u16| -> io::Result<SYSTEMTIME> {
+            let mut zone: TIME_ZONE_INFORMATION = std::mem::zeroed();
+            if GetTimeZoneInformationForYear(year, std::ptr::null(), &mut zone) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut local: SYSTEMTIME = std::mem::zeroed();
+            if SystemTimeToTzSpecificLocalTime(&zone, &utc, &mut local) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(local)
+        };
+        // The rules are the local year's: near New Year that can be the next or the last one.
+        let mut local = local_in(utc.wYear)?;
+        if local.wYear != utc.wYear {
+            local = local_in(local.wYear)?;
         }
         let mut local_file: FILETIME = std::mem::zeroed();
         if SystemTimeToFileTime(&local, &mut local_file) == 0 {
@@ -511,9 +528,11 @@ pub(crate) mod socket {
 
     impl OnlyThisUser {
         fn new() -> io::Result<OnlyThisUser> {
-            // D:P = a protected access list (no inherited entries); A;;GA;;;<sid> = allow all
-            // to this user.
-            let sddl = wide(format!("D:P(A;;GA;;;{})", user_id()?));
+            // O:<sid> = owned by this user, named so the owner doesn't depend on the token's
+            // default (Administrators in an elevated process, or a group); D:P = a protected
+            // access list (no inherited entries); A;;GA;;;<sid> = allow all to this user.
+            let me = user_id()?;
+            let sddl = wide(format!("O:{me}D:P(A;;GA;;;{me})"));
             let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
             // SAFETY: `sddl` is NUL-terminated; `sd` is freed in Drop.
             let ok = unsafe {
@@ -856,9 +875,77 @@ pub(crate) mod socket {
     }
 }
 
-/// Not read on Windows yet: no ancestry, so a commit made there gets no session trailer.
-pub(crate) fn process_info(_pid: u32) -> Option<crate::process::ProcessInfo> {
-    None
+/// A process's parent and program name from a ToolHelp snapshot, and its creation time
+/// (`GetProcessTimes`, 100 ns units since 1601) as its start. `None` when it is gone, or when
+/// this user may not query it (a process of another user, or an elevated one).
+///
+/// Windows doesn't give an orphan a new parent: its parent id may name a later process that
+/// reused the id. [`crate::process::ancestors`] stops at a parent that started after its child.
+pub(crate) fn process_info(pid: u32) -> Option<crate::process::ProcessInfo> {
+    use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the snapshot and the process handle are closed on every path; the entry's size
+    // is set before the first call, as ToolHelp requires.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = None;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            if entry.th32ProcessID == pid {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                found = Some((
+                    entry.th32ParentProcessID,
+                    String::from_utf16_lossy(&entry.szExeFile[..len]),
+                ));
+                break;
+            }
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        let (parent, exe) = found?;
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut created: FILETIME = std::mem::zeroed();
+        let mut unused: [FILETIME; 3] = std::mem::zeroed();
+        let [exited, kernel, user] = &mut unused;
+        let ok = GetProcessTimes(process, &mut created, exited, kernel, user);
+        CloseHandle(process);
+        if ok == 0 {
+            return None;
+        }
+        // `claude.exe` is `claude`, as macOS and Linux name it.
+        let name = match exe.len().checked_sub(4) {
+            Some(cut) if exe.is_char_boundary(cut) && exe[cut..].eq_ignore_ascii_case(".exe") => {
+                exe[..cut].to_owned()
+            }
+            _ => exe,
+        };
+        Some(crate::process::ProcessInfo {
+            pid,
+            parent,
+            started: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+            name,
+        })
+    }
 }
 
 /// Only macOS swaps two names in one call.

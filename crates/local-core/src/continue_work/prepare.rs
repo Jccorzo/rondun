@@ -262,11 +262,11 @@ pub fn prepare(
                 .unwrap_or(default);
             restore::into_worktree(&work.repo.top, &work.bundle, base, &path, &branch)
                 .map_err(failed)?;
-            (path.canonicalize().map_err(failed)?, None)
+            (platform::canonical_path(&path).map_err(failed)?, None)
         }
     } else {
         let raw = PathBuf::from(&f.folder);
-        let path = raw.canonicalize().unwrap_or(raw);
+        let path = platform::canonical_path(&raw).unwrap_or(raw);
         let scratch = shelf.root().join(format!(".continue-{}", store::new_id()));
         let drift = restore::drift(&path, &scratch, &work.bundle).map_err(failed)?;
         (path, Some(drift))

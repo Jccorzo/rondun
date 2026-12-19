@@ -111,7 +111,7 @@ impl Endpoint {
             })
             .map_err(store_error)?;
         let folder = Path::new(&launch.folder);
-        if folder.canonicalize().map_err(unavailable)? != folder {
+        if platform::canonical_path(folder).map_err(unavailable)? != folder {
             return Err(refuse(Code::NotAllowed));
         }
         // Use prompts already recorded by the core. Never read a transcript at
@@ -360,7 +360,7 @@ mod tests {
         let root = std::env::temp_dir().join(store::new_id());
         let work = root.join("work");
         fs::create_dir_all(&work).unwrap();
-        let work = work.canonicalize().unwrap();
+        let work = platform::canonical_path(&work).unwrap();
         let git = |args: &[&str]| {
             assert!(
                 Command::new("git")
@@ -441,6 +441,7 @@ mod tests {
         let result = endpoint.respond(request("/v0/local/fence/checkpoint"));
         assert_eq!(result.status, 200, "{:?}", result.body);
         assert!(endpoint.shelf.newest(&session, system_now()).is_some());
-        fs::remove_dir_all(root).unwrap();
+        // Git's object files are read-only, which some Windows won't delete as they are.
+        platform::remove_tree(root).unwrap();
     }
 }

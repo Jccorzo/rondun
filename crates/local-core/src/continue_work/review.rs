@@ -52,7 +52,7 @@ fn review_with(
     let saved = fallback_checkpoint(local, &shelf, &row, now)?;
     let f = &saved.facts;
     let raw = PathBuf::from(&f.folder);
-    let folder = raw.canonicalize().unwrap_or(raw);
+    let folder = platform::canonical_path(&raw).unwrap_or(raw);
     let scratch = shelf.root().join(format!(".review-{}", store::new_id()));
     let drift = restore::drift(&folder, &scratch, &saved.bundle())
         .map_err(|e| Refusal::with_message(Code::Unavailable, e.to_string()))?;
@@ -138,7 +138,7 @@ mod tests {
         fs::write(repo.join("login.txt"), "old\n").unwrap();
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-q", "-m", "init"]);
-        let repo = repo.canonicalize().unwrap();
+        let repo = platform::canonical_path(&repo).unwrap();
         fs::write(repo.join("login.txt"), "new\n").unwrap();
         // A handover written earlier stays as it is.
         fs::create_dir_all(repo.join(handover::DIR)).unwrap();

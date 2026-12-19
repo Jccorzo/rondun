@@ -184,6 +184,8 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["junk.json.bad"]);
+        // Windows deletes no file that is open: close the store first.
+        drop(s);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -208,6 +210,7 @@ mod tests {
         };
         assert!(!path.exists());
         assert_eq!(answer.session.unwrap().state, SessionState::Working);
+        drop(holder);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -228,6 +231,7 @@ mod tests {
             s.open_sessions(&r.id, T0).unwrap()[0].state,
             SessionState::Working
         );
+        drop(s);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

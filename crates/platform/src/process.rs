@@ -21,7 +21,7 @@ pub struct ProcessInfo {
     pub name: String,
 }
 
-/// A process by id; `None` when it is gone or can't be read (and always on Windows for now).
+/// A process by id; `None` when it is gone or can't be read.
 pub fn process_info(pid: u32) -> Option<ProcessInfo> {
     crate::sys::process_info(pid)
 }
@@ -30,14 +30,20 @@ pub fn process_info(pid: u32) -> Option<ProcessInfo> {
 /// At most 64, so a loop in what the system reports can't hang the caller.
 pub fn ancestors(pid: u32) -> Vec<ProcessInfo> {
     let mut out = Vec::new();
-    let mut next = process_info(pid).map(|p| p.parent);
-    while let Some(id) = next {
-        if id <= 1 || out.len() >= 64 {
+    let Some(mut child) = process_info(pid) else {
+        return out;
+    };
+    while child.parent > 1 && out.len() < 64 {
+        let Some(p) = process_info(child.parent) else {
+            break;
+        };
+        // A parent can't start after its child: that id was reused by a later process, after
+        // the real parent ended (Windows doesn't give an orphan a new parent).
+        if p.started > child.started {
             break;
         }
-        let Some(p) = process_info(id) else { break };
-        next = Some(p.parent);
-        out.push(p);
+        out.push(p.clone());
+        child = p;
     }
     out
 }
@@ -107,6 +113,59 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<u32> {
         .stderr(Stdio::null());
     let child = crate::sys::detach(cmd)?;
     Ok(child.id())
+}
+
+#[cfg(test)]
+mod every_system {
+    use super::*;
+
+    #[test]
+    fn this_process_is_read_and_a_child_finds_it_above() {
+        let me = process_info(std::process::id()).expect("this process");
+        assert_eq!(me.pid, std::process::id());
+        assert!(!me.name.is_empty());
+        assert!(!me.name.ends_with(".exe"), "{}", me.name);
+        assert_eq!(process_info(me.pid).map(|p| p.started), Some(me.started));
+        // A child of this process (this test program again, running the helper below) finds
+        // this process first among its ancestors.
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "process::every_system::read_my_ancestors",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("AS_PARENT", format!("{} {}", me.pid, me.started))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}");
+        assert!(said.contains("ancestors read"), "{said}");
+    }
+
+    /// Run only as a child of the test above: checks that the parent named in `AS_PARENT`
+    /// (`<pid> <started>`) is this process's first ancestor, and that each ancestor started
+    /// before the one below it.
+    #[test]
+    #[ignore = "a helper process, started by another test"]
+    fn read_my_ancestors() {
+        let Some(parent) = std::env::var_os("AS_PARENT") else {
+            return;
+        };
+        let parent = parent.to_string_lossy().into_owned();
+        let (pid, started) = parent.split_once(' ').unwrap();
+        let me = process_info(std::process::id()).expect("this process");
+        let up = ancestors(me.pid);
+        let first = up.first().expect("the parent");
+        assert_eq!(first.pid.to_string(), pid);
+        assert_eq!(first.started.to_string(), started);
+        assert!(first.started <= me.started);
+        for pair in up.windows(2) {
+            assert_eq!(pair[0].parent, pair[1].pid);
+            assert!(pair[1].started <= pair[0].started);
+        }
+        println!("ancestors read");
+    }
 }
 
 #[cfg(all(test, unix))]

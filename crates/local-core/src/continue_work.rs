@@ -71,13 +71,16 @@ fn search_dirs(home: Option<&Path>) -> Vec<PathBuf> {
 /// Finds `agent`'s CLI binary on `PATH` or in standard user install directories.
 pub fn find_executable(agent: Agent) -> Option<PathBuf> {
     let home = platform::Vars::from_process().ok().and_then(|v| v.home);
-    let program = launch::program(agent);
+    // `claude.exe` on Windows. A tool installed there only as a `.cmd` file (npm's way) isn't
+    // started: cmd.exe would read the prompt's `&`, `%` and `^`, so it isn't found.
+    let program = format!("{}{}", launch::program(agent), std::env::consts::EXE_SUFFIX);
     search_dirs(home.as_deref())
         .into_iter()
-        .map(|d| d.join(program))
+        .map(|d| d.join(&program))
         .find(|p| {
+            // Windows has no run bit (`None`): any `.exe` file counts.
             p.metadata()
-                .is_ok_and(|m| m.is_file() && platform::is_executable(&m) == Some(true))
+                .is_ok_and(|m| m.is_file() && platform::is_executable(&m) != Some(false))
         })
 }
 

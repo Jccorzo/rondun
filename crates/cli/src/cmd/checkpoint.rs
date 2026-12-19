@@ -155,7 +155,15 @@ fn open_store() -> Result<store::Store, Failure> {
 
 fn here_repo() -> Result<Repo, Failure> {
     let cwd = std::env::current_dir().map_err(unexpected)?;
-    Repo::discover(&cwd).map_err(|_| wrong("this folder is not inside a git repository"))
+    Repo::discover(&cwd).map_err(|e| {
+        // No status: git never ran (not installed, or not on PATH), which is not the folder's
+        // fault. Discover's own "not a work tree" has no status either, but names `rev-parse`.
+        if e.status.is_none() && e.args != "rev-parse" {
+            unexpected(format!("git could not be started: {}", e.stderr))
+        } else {
+            wrong("this folder is not inside a git repository")
+        }
+    })
 }
 
 fn show(json: bool) -> Done {
@@ -501,10 +509,26 @@ fn continue_work(
     if let Some(note) = l.note {
         println!("{note}");
     }
-    let result = std::process::Command::new("/bin/sh")
-        .arg(l.script)
-        .current_dir(folder)
-        .status();
+    let result = if platform::Os::current() == platform::Os::Windows {
+        // No `sh` to run the script: the tool's program is started the way the script would,
+        // with its arguments and environment, in the folder.
+        match tool.and_then(continue_work::find_executable) {
+            Some(exe) => std::process::Command::new(exe)
+                .args(&l.args)
+                .envs(l.env.iter().map(|(k, v)| (k, v)))
+                .current_dir(folder)
+                .status(),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{} was not found on this computer", l.program),
+            )),
+        }
+    } else {
+        std::process::Command::new("/bin/sh")
+            .arg(l.script)
+            .current_dir(folder)
+            .status()
+    };
     if let Some(id) = work.launch {
         local.with(|s, t| {
             let _ = s.move_launch(id.as_str(), rules::launch::LaunchMove::End, t);

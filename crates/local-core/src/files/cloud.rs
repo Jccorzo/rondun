@@ -30,6 +30,13 @@ pub fn in_sandbox(folders: &platform::Folders, var: impl Fn(&str) -> Option<Stri
 
 /// The folder inside a checkout that holds a sandbox's project files.
 pub const FILES_DIR: &str = ".rondun/files";
+/// [`FILES_DIR`] inside `top`, joined name by name so a Windows path has one kind of separator.
+pub fn files_dir(top: &Path) -> PathBuf {
+    FILES_DIR
+        .split('/')
+        .fold(top.to_path_buf(), |p, name| p.join(name))
+}
+
 /// The line `info/exclude` gets. The handover writes the same line
 /// (`checkpoint::handover::write`), so either finds the other's.
 pub const EXCLUDE_LINE: &str = "/.rondun/";
@@ -51,7 +58,7 @@ impl FilesPlace {
     /// The folder that holds one folder per project.
     pub fn root(&self) -> PathBuf {
         match self {
-            FilesPlace::Beside { top } => top.join(FILES_DIR),
+            FilesPlace::Beside { top } => files_dir(top),
             FilesPlace::Outside { root } => root.clone(),
         }
     }

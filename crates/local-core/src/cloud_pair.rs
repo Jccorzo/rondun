@@ -552,6 +552,9 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let vars = platform::Vars {
             home: Some(home.clone()),
+            // What Windows' layout reads.
+            local_app_data: Some(home.join("AppData").join("Local")),
+            user_id: Some("S-1-5-21-1-2-3-1001".into()),
             ..platform::Vars::default()
         };
         (

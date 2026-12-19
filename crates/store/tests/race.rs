@@ -225,6 +225,9 @@ fn processes_race_and_some_are_killed_never_two_holders() {
         spooled.done, took
     );
     assert!(claims > 0, "no process ever took an item");
+    // Windows deletes no file that is open: close both connections first.
+    drop(stmt);
+    drop(check);
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
 }

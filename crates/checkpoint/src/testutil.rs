@@ -18,7 +18,7 @@ impl TempDir {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         // Canonical, so paths git prints compare equal (macOS: /var is /private/var).
-        TempDir(path.canonicalize().unwrap())
+        TempDir(platform::canonical_path(&path).unwrap())
     }
 
     pub fn path(&self) -> &Path {
