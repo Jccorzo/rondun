@@ -68,6 +68,49 @@ pub fn is_shell(name: &str) -> bool {
     )
 }
 
+/// The file names a program called `name` can have in one folder of `PATH`, in the order to
+/// try them. macOS and Linux: `name`. Windows: `name.exe` first, then `name.cmd` and `name.bat`
+/// in the order `PATHEXT` lists them (npm installs a tool as a `.cmd` file). Other kinds
+/// `PATHEXT` may list (`.com`, `.js`, `.ps1`) are not started this way.
+pub fn program_file_names(name: &str) -> Vec<String> {
+    let pathext = std::env::var("PATHEXT").ok();
+    program_file_names_for(crate::Os::current(), name, pathext.as_deref())
+}
+
+fn program_file_names_for(os: crate::Os, name: &str, pathext: Option<&str>) -> Vec<String> {
+    if os != crate::Os::Windows {
+        return vec![name.to_owned()];
+    }
+    let mut out = vec![format!("{name}.exe")];
+    let listed = pathext.unwrap_or(".COM;.EXE;.BAT;.CMD");
+    let mut batch: Vec<String> = listed
+        .split(';')
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| e == ".cmd" || e == ".bat")
+        .collect();
+    // Without either in PATHEXT, cmd.exe would not run them by name; Windows' default lists
+    // both, so keep its order then.
+    if batch.is_empty() {
+        batch = vec![".bat".into(), ".cmd".into()];
+    }
+    for ext in batch {
+        let file = format!("{name}{ext}");
+        if !out.contains(&file) {
+            out.push(file);
+        }
+    }
+    out
+}
+
+/// Whether `path` is a Windows batch file (`.cmd` or `.bat`). `std::process::Command` starts one
+/// through `cmd.exe` and escapes its arguments for it; an argument it can't escape (a line break)
+/// makes `spawn` fail with [`io::ErrorKind::InvalidInput`].
+pub fn is_batch_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
+
 /// The process a hook was run for: the nearest ancestor of this process that isn't a shell
 /// (tools start hooks through `sh -c`). `None` when it can't be read.
 pub fn tool_process() -> Option<ProcessInfo> {
@@ -118,6 +161,32 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<u32> {
 #[cfg(test)]
 mod every_system {
     use super::*;
+
+    #[test]
+    fn program_names_follow_pathext_with_exe_first() {
+        use crate::Os;
+        assert_eq!(program_file_names_for(Os::MacOs, "codex", None), ["codex"]);
+        assert_eq!(
+            program_file_names_for(Os::Linux, "codex", Some(".CMD")),
+            ["codex"]
+        );
+        assert_eq!(
+            program_file_names_for(Os::Windows, "codex", None),
+            ["codex.exe", "codex.bat", "codex.cmd"]
+        );
+        assert_eq!(
+            program_file_names_for(Os::Windows, "codex", Some(".CMD;.EXE;.PS1;.BAT")),
+            ["codex.exe", "codex.cmd", "codex.bat"]
+        );
+        assert_eq!(
+            program_file_names_for(Os::Windows, "codex", Some(".COM;.EXE")),
+            ["codex.exe", "codex.bat", "codex.cmd"]
+        );
+        assert!(is_batch_file(std::path::Path::new(r"C:\npm\codex.CMD")));
+        assert!(is_batch_file(std::path::Path::new("x/codex.bat")));
+        assert!(!is_batch_file(std::path::Path::new("x/codex.exe")));
+        assert!(!is_batch_file(std::path::Path::new("x/codex")));
+    }
 
     #[test]
     fn this_process_is_read_and_a_child_finds_it_above() {

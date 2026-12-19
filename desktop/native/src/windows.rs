@@ -35,8 +35,11 @@ const TRAY_MESSAGE: u32 = WM_APP + 1;
 /// Menu ids start here, so 0 stays "nothing chosen".
 const FIRST_ID: usize = 1;
 
+/// What choosing a menu line calls, with the line's index.
+type Pick = Box<dyn Fn(usize) + Send>;
+
 thread_local! {
-    static PICK: RefCell<Option<Box<dyn Fn(usize) + Send>>> = const { RefCell::new(None) };
+    static PICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
     static LINES: RefCell<Vec<MenuLine>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -112,7 +115,7 @@ pub struct StatusItem {
 }
 
 impl StatusItem {
-    pub fn new(on_pick: Box<dyn Fn(usize) + Send>) -> io::Result<StatusItem> {
+    pub fn new(on_pick: Pick) -> io::Result<StatusItem> {
         PICK.with(|p| *p.borrow_mut() = Some(on_pick));
         // SAFETY: registers a window class and makes a message-only window on this thread.
         unsafe {
@@ -188,8 +191,17 @@ impl Drop for StatusItem {
 }
 
 pub fn open_terminal(folder: &str, command: &str) -> io::Result<()> {
+    let dirs =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+    let Some(sh) = crate::git_shell_near(dirs, |p| p.is_file()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Git for Windows' sh.exe was not found beside git on PATH",
+        ));
+    };
+    let sh = sh.to_string_lossy();
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no terminal found");
-    for argv in crate::windows_terminals(folder, command) {
+    for argv in crate::windows_terminals(folder, &sh, command) {
         match Command::new(&argv[0]).args(&argv[1..]).spawn() {
             Ok(_) => return Ok(()),
             Err(e) => last = e,

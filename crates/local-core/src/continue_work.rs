@@ -68,20 +68,19 @@ fn search_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-/// Finds `agent`'s CLI binary on `PATH` or in standard user install directories.
+/// Finds `agent`'s CLI binary on `PATH` or in standard user install directories. On Windows
+/// each folder is tried for `<tool>.exe` first, then `<tool>.cmd` and `<tool>.bat` in
+/// `PATHEXT`'s order ([`platform::program_file_names`]): npm installs tools as `.cmd` files.
 pub fn find_executable(agent: Agent) -> Option<PathBuf> {
     let home = platform::Vars::from_process().ok().and_then(|v| v.home);
-    // `claude.exe` on Windows. A tool installed there only as a `.cmd` file (npm's way) isn't
-    // started: cmd.exe would read the prompt's `&`, `%` and `^`, so it isn't found.
-    let program = format!("{}{}", launch::program(agent), std::env::consts::EXE_SUFFIX);
-    search_dirs(home.as_deref())
-        .into_iter()
-        .map(|d| d.join(&program))
-        .find(|p| {
-            // Windows has no run bit (`None`): any `.exe` file counts.
+    let names = platform::program_file_names(launch::program(agent));
+    search_dirs(home.as_deref()).into_iter().find_map(|d| {
+        names.iter().map(|n| d.join(n)).find(|p| {
+            // Windows has no run bit (`None`): any file with one of the names counts.
             p.metadata()
                 .is_ok_and(|m| m.is_file() && platform::is_executable(&m) != Some(false))
         })
+    })
 }
 
 /// Finds the `rondun` CLI binary for running the `fence try-read` probe.

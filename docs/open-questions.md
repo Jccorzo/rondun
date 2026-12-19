@@ -410,6 +410,10 @@ D3. **Windows named pipe.** `desktop-link` has the `NamedPipe` connector but it 
     descriptor now names this user as owner (`O:<sid>`). Then all six pipe tests pass under
     Wine, overlapped reads and writes included, and the local-core socket tests too. Still to
     run on Windows.
+    *2026-12-19, later:* desktop-link's `fake_core` tests and the app's `core_loop` test ran only
+    over a Unix socket; on Windows they now serve the fake core on the named pipe with
+    platform's own listener. Under Wine both link tests (answers, the live feed, a core that
+    stops and comes back) and the app loop pass, five runs each. Still to run on Windows.
 D4. **Overlap.** The brand's "overlapping" state has no field in the board yet, so the app
     doesn't draw it. It needs the core to report two live claims on one file.
 D5. **Words the brand and the model disagreed on.** No news is drawn grey (the brand's
@@ -420,6 +424,11 @@ D6. **Windows and Linux not compiled here.** `desktop-native`'s Windows and Linu
     written against the `windows` 0.62 and `ksni` 0.3.9 sources, but this machine's pinned
     toolchain (1.100.0) has no Windows or Linux standard library, so they were not compiled.
     CI's `desktop-app-windows` and `desktop-app-linux` are their first build.
+    *2026-12-19 (windows-launch):* all five desktop crates, GPUI included, `cargo check`,
+    `cargo build` and `cargo clippy --all-targets -- -D warnings` for `x86_64-pc-windows-gnu`
+    from Linux; one clippy warning was fixed. GPUI's Windows build needed no SDK tool. The
+    MSVC target, which a release would use, wasn't tried for the app (no Microsoft SDK here).
+    Settled for the gnu target; the app was not started (WD1).
 D7. **Start at login on macOS** needs `SMAppService` from the signed bundle; it stays off (and
     says so) until the bundle exists. Windows uses the `Run` key, Linux an XDG autostart file.
     Settled for now: `platform::login::LoginItem`. macOS writes a LaunchAgent file
@@ -431,6 +440,11 @@ D7. **Start at login on macOS** needs `SMAppService` from the signed bundle; it 
     `X-GNOME-Autostart-enabled=false` reads as off. The entry is the state's one home; the
     model's `StartAtLogin` only shows it and a change in flight. With `RONDUN_HOME` the entry
     moves where no system reads it.
+    *2026-12-19 (windows-launch):* platform's five login tests pass under Wine for
+    `x86_64-pc-windows-gnu`, the one that turns the `Run` value on and off in the registry
+    included (under a test key, as `RONDUN_HOME` puts it). Not tried on Windows, nor whether
+    Windows starts the app from it at sign-in. Uninstalling the MSI leaves the value when it was
+    on.
 D8. **The updater.** The model has its states (only a checked signature reaches "verified"),
     but the download and the ed25519 check are not built: they need the product's domain and a
     signature crate. docs/owner-steps.md lists the key steps.
@@ -476,6 +490,12 @@ D8. **The updater.** The model has its states (only a checked signature reaches 
     app on Windows updates nothing; `rondun update` alone doesn't restart the core (the app
     does at its next start); the app is signed ad hoc, so macOS may ask again for permissions
     tied to its signature after an update.
+    *2026-12-19 (windows-launch):* why the Windows app updates nothing: after the command is
+    replaced the old core must stop, and `platform::stop_core` can't stop it on Windows
+    (`sys::windows::interrupt` answers "isn't built"; a detached process has no console to send
+    Ctrl+C to). It needs a stop request over the core's pipe, or `TerminateProcess` with what
+    that costs. Then `reach_for` can give Windows `Reach::Command`, as Linux has; updating the
+    app itself needs the MSI (a newer MSI over the old one, `MajorUpgrade`). Still open.
 D9. **Local time.** The app reads its UTC offset once at start with `date +%z` (Unix); on
     Windows it shows UTC until `platform` offers the offset. A change of time zone while the app
     runs shows after a restart.
@@ -483,6 +503,9 @@ D9. **Local time.** The app reads its UTC offset once at start with `date +%z` (
     `SystemTimeToTzSpecificLocalTimeEx`), read again each second by the app, so summer time and a
     change of zone show at once. Times from before a summer-time change are shown with today's
     offset; the model would need the offset per moment to fix that.
+    *2026-12-19 (windows-launch):* on Windows the offset now comes from
+    `GetTimeZoneInformationForYear` (Wine lacks `SystemTimeToTzSpecificLocalTimeEx`). Under Wine
+    it read 0 for UTC and 330 with `TZ=Asia/Kolkata`. Not tried on Windows.
 D10. **Linux reduced motion** is not read yet (GNOME's `enable-animations` through the
     settings portal); motion stays on, the default in desktop/experience.md, 6.1.
 D11. **gpui-kit 0.13 already turns on Wayland** for `gpui_platform`; the plan's note to add it
@@ -491,6 +514,12 @@ D12. **The status item's look.** macOS shows a text mark (`◧`) and the count, 
     menu bar's light and dark without an icon file; a template image from the logo can replace
     it. The Windows tray shows the system's application icon until the installer's resources
     carry ours.
+    *2026-12-19 (windows-launch):* a small program built against `desktop-native` for
+    `x86_64-pc-windows-gnu` added the tray icon, changed its tip and removed it under Wine with
+    an X display; without a display `Shell_NotifyIconW` fails and the app falls back to the
+    window. The menu (a click on the icon, `TrackPopupMenu`) wasn't exercised. There is no
+    `.ico` and no resource file yet, so the exe, its window and the tray show the system's
+    icon. `tray()` says `Shown` on Windows even when adding the icon failed.
 D13. **Screens tests need a GPU.** `desktop-views/tests/screens.rs` renders with GPUI's real
     renderer (Metal here). On Linux CI it needs the system packages and a software Vulkan or
     GL driver; if the runner has none, that check will fail there and needs a decision.
@@ -1837,6 +1866,10 @@ BF13. **Open: a put cut short leaves its part file.** `rondun files put` and the
 BD1. **Open: no file picker on Windows.** "Add a file…" opens the system's picker on macOS
     (NSOpenPanel) and Linux (zenity or kdialog). On Windows `desktop_native::pick_file` answers
     nothing, as `pick_folder` does there; a file dropped on the list is added on every system.
+    *2026-12-19 (windows-launch):* out of date since ec16c00: `desktop_native::pick_file` is
+    gone, and the app asks GPUI (`cx.prompt_for_paths`) on every system; GPUI's Windows build
+    opens the common item dialog. It compiles for Windows; it wasn't opened (no window under
+    Wine, WD1). Settled in code, to be tried on Windows.
 BD2. **Open: adding a file whose name is taken.** The app puts a picked or dropped file at the
     top of the open project, by its name, without `seen`; if a file has that path, the core
     refuses and the sentence is shown. Replacing a file from the app, or choosing a folder of
@@ -1868,7 +1901,7 @@ W3. **Settled: the private filter and Windows paths.** A tool call reading
     `C:\Users\ana\.codex\…` or naming `~\.claude/plans\…` passed the conversation's privacy
     filter (`checkpoint::transcript::is_private`), so another tool's files reached the next
     agent. Separators are read as `/` before matching.
-W4. **Open: `continue` starts only a `.exe` on Windows.** Windows has no `sh` for the start
+W4. **Settled (later the same day): `continue` starts only a `.exe` on Windows.** Windows has no `sh` for the start
     script, so `rondun continue --with <tool>` starts `<tool>.exe` itself with the script's
     arguments and environment. A tool installed only as a `.cmd` file (npm's way, as Codex is)
     isn't found and the command says so: cmd.exe would read the prompt's `&`, `%` and `^`. The
@@ -1876,7 +1909,19 @@ W4. **Open: `continue` starts only a `.exe` on Windows.** Windows has no `sh` fo
     a tool with a `#!/bin/sh` file (`continue_runs_the_next_tool_directly_…`,
     `stopped_session_continues_in_place_…`) can't pass on Windows as written; they need a
     stand-in `.exe`.
-W5. **Open: line endings of a restored checkpoint.** Checkpoint git commands drop every `GIT_*`
+    *Fixed:* `platform::program_file_names` gives, per folder of PATH, `<tool>.exe` first, then
+    `.cmd` and `.bat` in `PATHEXT`'s order; `find_executable` uses it. std's `Command` starts a
+    batch file through cmd.exe and escapes each argument for it, and refuses what it can't
+    escape: a line break (`InvalidInput`, "batch file arguments are invalid"). The prompt's line
+    breaks only separate paragraphs, so a batch file gets them as spaces; any other refusal
+    says how to start the tool by hand and where the prompt is. Both tests now use a `.cmd`
+    stand-in on Windows that hands its arguments to the same `sh` script under Git for Windows'
+    `sh`, and a PATH joined by std. Under Wine 9.0 all ten `continue` tests pass, the `.cmd`
+    launch included (the model, the effort and the takeover reach the tool). Not proven: Wine's
+    cmd.exe drops `%`, `^` and `"` that std escapes for it (a probe passed `% d ^ e "q"` and got
+    them lost), so std's escaping of those characters is only proven on Windows; the prompt
+    has none of them today. The desktop app's side is WD3.
+W5. **Settled (later the same day): line endings of a restored checkpoint.** Checkpoint git commands drop every `GIT_*`
     variable, so they read Git for Windows' system config, where `core.autocrlf=true` is the
     installer's default: a file restored on Windows gets CRLF, as a checkout on that machine
     would. The cli test `a_stopped_agent_is_continued_and_its_late_writes_are_refused` compares
@@ -1884,6 +1929,20 @@ W5. **Open: line endings of a restored checkpoint.** Checkpoint git commands dro
     read with the test's HOME). Whether a checkpoint should keep the working tree's bytes
     instead is the owner's call; storing CRLF in the blobs would show every line as changed to
     a teammate on macOS.
+    *Fixed without changing the blobs:* the rule held is that a restored working tree has the
+    bytes that were saved. The checkpoint commit's message lists, for each changed file, whether
+    its saved bytes are its blob (`eol stored <path>`) or its blob with CRLF (`eol crlf <path>`)
+    (`checkpoint::endings`). After `read-tree -u` in `into_worktree` and `into_folder`, each
+    listed file gets those bytes, kept only where this machine's git reads them as the same blob
+    (`git hash-object --stdin-paths`, with its filters). So the same machine gets the exact
+    bytes and `git status` shows nothing new; a teammate whose git would read CRLF as other
+    content keeps git's own checkout (LF on a Mac). Blobs stay as git stores them, and no config
+    or file of the person's repository changes. Test: `restored_files_keep_their_saved_line_endings`
+    (a repository with `core.autocrlf=true`, a new LF file and a CRLF edit; it fails without the
+    fix with the LF file back as CRLF), and the cli test passes under Wine. Not covered: a file
+    with mixed line endings, or one changed by a filter (Git LFS) or an encoding, comes back as
+    the machine's checkout writes it; a change of line endings alone in an already saved file
+    isn't a new checkpoint (`same_code` compares trees).
 W6. **Open: install.ps1 checks only SHA256SUMS.** install.sh checks the release's signed
     `versions.json` with the update key; install.ps1 trusts the SHA256SUMS from the same server
     as the zip. Windows PowerShell 5.1 has no ed25519; the check would need its own code or a
@@ -1906,3 +1965,62 @@ W8. **Not code, Wine only.** These fail under Wine and are expected to pass on W
     tests); the Windows certificate store refuses extra roots (`E_INVALIDARG`, the net tests
     with `SSL_CERT_FILE`); a missing program fails with "invalid handle", not "not found"; and
     `/bin/sh` looks present, so the gate tests try a shell script.
+    Also Wine only: desktop-model's `scan` test runs `cargo metadata`, which isn't in Wine; the
+    app's screens tests list as ignored on Windows (GPUI has no off-screen renderer there, as
+    D13 says for a system without one).
+
+## Windows at launch, the desktop app (windows-launch, 2026-12-19)
+
+WD1. **Open: the app was built for Windows but never started.** `rondun-desktop.exe` builds and
+    links for `x86_64-pc-windows-gnu`. Under Wine 9.0 with an X display it gets past the window
+    system and Direct3D set-up, then GPUI stops: "failed to resolve font 'Consolas' or any of the
+    fallbacks". GPUI's DirectWrite code reads fonts through `IDWriteFontCollection1::GetFontSet`,
+    which Wine 9.0 only stubs, so no font is ever found there, even with fonts installed. A
+    newer Wine wasn't available here. So nothing of the window (screens, the file picker,
+    input, the tray menu) was seen on Windows.
+WD2. **Open: the app needs Windows 10 version 1903 or later.** The exe imports `u_strlen` from
+    `icuuc.dll` (through GPUI's text code), a system DLL since Windows 10 1903. Older Windows
+    won't start it ("icuuc.dll was not found"). Under Wine the tests ran with a one-function
+    stand-in DLL in the Wine folder; nothing of it is in the repository. The site and the MSI
+    should say "Windows 10 (1903) or later"; the MSI could check it (`VersionNT`, build number).
+WD3. **Settled in code: the app's terminal commands on Windows.** The commands the app opens in
+    a terminal are POSIX lines (`sh <start script>`, `~/.rondun/bin/rondun …`), and Windows ran
+    them with `cmd.exe /k`, which can't. The terminal now runs `<git's sh.exe> -c '<line>; exec
+    sh -i'` in Windows Terminal, else in a new console (`cmd /c start`), with the sh.exe found
+    above git.exe on PATH; without it the app says so and shows the command. Under Wine a real
+    start script for Codex, written by `checkpoint::launch::direct` in a folder with a space,
+    started a stand-in through this path, which got the takeover, `--cd <folder>` and the
+    prompt with `'`, `%`, `&`, `"` and line breaks unchanged. MinGit has no sh; the person then
+    needs Git for Windows. Windows Terminal itself wasn't tried (Wine has none).
+WD4. **Open: the MSI was never built.** WiX runs only on Windows: on Linux `wix build` (the .NET
+    tool, 5.0.2) refuses every `Directory/@Name` as "not a relative path" after warning that
+    it supports Windows only, and msitools' `wixl` reads only the WiX 3 schema. The source was
+    checked by hand against the build: the file is `rondun-desktop.exe`, the program's name in
+    the Start menu is rondun, the `UpgradeCode` is the placeholder that docs/owner-steps.md
+    (Windows, 3) says to fix before the first release. The app's component now keeps its key
+    path in HKCU and removes its folders (ICE38, ICE64). No workflow builds the app or the MSI
+    (release.yml builds the command only). The MSI holds the app, not the command:
+    install.ps1 still installs that.
+
+**What a Windows machine must still prove before launch** (Windows 11 and Windows 10, a user
+without administrator rights, Git for Windows with its installer's defaults, so
+`core.autocrlf=true`):
+
+1. CI's `windows` job passes as it is (platform, store, local-core, cli, update, release,
+   checkpoint, settings-writer, desktop-native, desktop and their clippy).
+2. W8's Wine-only failures pass: secrets file access lists, a rename that only changes letter
+   case, symbolic links (or their tests' skip), `tar.exe` for the bundle and the updater, the
+   certificate store with `SSL_CERT_FILE`, "not found" for a missing program.
+3. `irm <release>/install.ps1 | iex` installs, installs again over a running copy, and Windows
+   PowerShell 5.1 runs it (R7, owner-steps 7).
+4. Each tool's hooks fire and reach the core: Claude Code, Codex (`commandWindows`), Grok Build,
+   Antigravity (S6, R5), and the named pipe is refused to another user (D3).
+5. `rondun continue --with codex` where Codex is npm's `codex.cmd`: it starts, the prompt
+   arrives in one piece, and a prompt with `%` and `"` arrives unchanged (W4).
+6. Save on one machine and continue on the same one: the restored files are byte-for-byte; on
+   a Mac teammate's clone they come back with LF (W5).
+7. For "the command and the desktop app" only: the MSI builds, installs without a password and
+   uninstalls cleanly; the app starts on Windows 10 1903+ (WD1, WD2), shows its window and
+   tray icon, the tray menu works, the core starts and the board fills, the file picker opens
+   (BD1), Continue opens a terminal that starts the tool (WD3), start at login works after a
+   sign-out (D7), and the time shown is local (D9).
