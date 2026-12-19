@@ -201,29 +201,44 @@ pub fn linux_terminals(terminal_env: Option<&str>, line: &str) -> Vec<Vec<String
     out
 }
 
-/// The Windows Terminal command, else `cmd.exe` in a new window.
-pub fn windows_terminals(folder: &str, command: &str) -> Vec<Vec<String>> {
+/// The commands to try on Windows: Windows Terminal, else a new console window, each in
+/// `folder`, running `command` with `sh` (`-c`), Git for Windows' shell, then an interactive
+/// `sh` so the window stays open. The app's commands are POSIX lines (`~/.rondun/bin/rondun …`,
+/// `sh <start script>`), and git, which rondun needs, comes with that shell. Each part is one
+/// argument, never a command line built here.
+pub fn windows_terminals(folder: &str, sh: &str, command: &str) -> Vec<Vec<String>> {
+    let line = format!("{command}; exec sh -i");
+    let run = |prefix: &[&str]| {
+        let mut v: Vec<String> = prefix.iter().map(|s| (*s).to_owned()).collect();
+        v.extend([sh.to_owned(), "-c".to_owned(), line.clone()]);
+        v
+    };
     vec![
-        vec![
-            "wt.exe".into(),
-            "-d".into(),
-            folder.into(),
-            "cmd.exe".into(),
-            "/k".into(),
-            command.into(),
-        ],
-        vec![
-            "cmd.exe".into(),
-            "/c".into(),
-            "start".into(),
-            String::new(),
-            "/d".into(),
-            folder.into(),
-            "cmd.exe".into(),
-            "/k".into(),
-            command.into(),
-        ],
+        run(&["wt.exe", "-d", folder]),
+        run(&["cmd.exe", "/c", "start", "", "/d", folder]),
     ]
+}
+
+/// Git for Windows' `sh.exe` for the `git.exe` found in `path_dirs`: `bin\sh.exe` in a folder
+/// above it (`cmd\git.exe` and `mingw64\bin\git.exe` both sit under the install's top).
+/// `exists` is asked about each candidate.
+pub fn git_shell_near(
+    path_dirs: impl IntoIterator<Item = std::path::PathBuf>,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    path_dirs
+        .into_iter()
+        .filter(|d| exists(&d.join("git.exe")))
+        .find_map(|d| {
+            d.ancestors()
+                .flat_map(|a| {
+                    [
+                        a.join("bin").join("sh.exe"),
+                        a.join("usr").join("bin").join("sh.exe"),
+                    ]
+                })
+                .find(|p| exists(p))
+        })
 }
 
 #[cfg(test)]
@@ -321,9 +336,34 @@ mod tests {
     }
 
     #[test]
-    fn windows_prefers_windows_terminal() {
-        let t = windows_terminals(r"C:\code\shop", "rondun continue x");
-        assert_eq!(t[0][0], "wt.exe");
+    fn windows_prefers_windows_terminal_and_runs_the_line_with_gits_sh() {
+        let sh = r"C:\Program Files\Git\bin\sh.exe";
+        let t = windows_terminals(r"C:\code\it's here", sh, "sh 'C:\\a b\\start.sh'");
+        assert_eq!(t[0][..3], ["wt.exe", "-d", r"C:\code\it's here"]);
         assert_eq!(t[1][0], "cmd.exe");
+        for argv in &t {
+            let n = argv.len();
+            assert_eq!(argv[n - 3..n - 1], [sh, "-c"]);
+            assert_eq!(argv[n - 1], "sh 'C:\\a b\\start.sh'; exec sh -i");
+        }
+    }
+
+    #[test]
+    fn gits_sh_is_found_above_git_on_the_path() {
+        use std::path::{Path, PathBuf};
+        // `/` separates on every system, so the same paths work here and on Windows.
+        let files = [
+            "C:/Git/cmd/git.exe",
+            "C:/Git/bin/sh.exe",
+            "C:/Min/cmd/git.exe",
+        ];
+        let exists = |p: &Path| files.iter().any(|f| Path::new(f) == p);
+        let dirs = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            git_shell_near(dirs(&["C:/Windows", "C:/Git/cmd"]), exists),
+            Some(PathBuf::from("C:/Git/bin/sh.exe"))
+        );
+        // A git without a shell (MinGit) gives none.
+        assert_eq!(git_shell_near(dirs(&["C:/Min/cmd"]), exists), None);
     }
 }

@@ -191,8 +191,17 @@ impl Drop for StatusItem {
 }
 
 pub fn open_terminal(folder: &str, command: &str) -> io::Result<()> {
+    let dirs =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+    let Some(sh) = crate::git_shell_near(dirs, |p| p.is_file()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Git for Windows' sh.exe was not found beside git on PATH",
+        ));
+    };
+    let sh = sh.to_string_lossy();
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no terminal found");
-    for argv in crate::windows_terminals(folder, command) {
+    for argv in crate::windows_terminals(folder, &sh, command) {
         match Command::new(&argv[0]).args(&argv[1..]).spawn() {
             Ok(_) => return Ok(()),
             Err(e) => last = e,
