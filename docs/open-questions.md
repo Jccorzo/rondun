@@ -332,6 +332,10 @@ C11. **Uploads to the team (2026-12-13).** Each checkpoint of a team repository 
     except not-member, signed-out and update-required, which wait; the client doesn't compute
     `kept`. A per-person "don't share my conversation" choice is not built. Not tried on
     Windows yet: the locks are `std::fs::File::lock`.
+    *2026-12-19 (windows-launch):* tried under Wine 9.0 only, not on Windows: platform's lock
+    tests (a killed holder frees the lock, a busy lock waits) and store's race test (2000
+    processes, 31 killed, never two holders) pass for `x86_64-pc-windows-gnu`. Still to run on
+    Windows.
     *Added 2026-12-18:* `requests` (code and what the person typed) sits between `code` and
     `conversation` and is the default for a new repository. The messages go in their own
     encrypted file, `conversation-requests.json` (`rules::checkpoint::REQUESTS_FILE`), not in
@@ -400,6 +404,12 @@ D3. **Windows named pipe.** `desktop-link` has the `NamedPipe` connector but it 
     access list lets anyone else in; `is_private` reads access lists on Windows now.
     `desktop-link::Core` uses it on every system. Compiled and clippy-clean for
     `x86_64-pc-windows-msvc` here; its tests run first in CI's `platform-test-windows`.
+    *2026-12-19 (windows-launch):* the first run (Wine 9.0, `x86_64-pc-windows-gnu`) found the
+    core refusing its own pipe: its owner came from the token's default (a group under Wine,
+    Administrators in an elevated process), which the private check refuses. The pipe's
+    descriptor now names this user as owner (`O:<sid>`). Then all six pipe tests pass under
+    Wine, overlapped reads and writes included, and the local-core socket tests too. Still to
+    run on Windows.
 D4. **Overlap.** The brand's "overlapping" state has no field in the board yet, so the app
     doesn't draw it. It needs the core to report two live claims on one file.
 D5. **Words the brand and the model disagreed on.** No news is drawn grey (the brand's
@@ -542,6 +552,13 @@ S6. **Hook lines on Windows are untested.** Antigravity, Codex (`command` and `c
     desktop app gets a PowerShell line that tests the `.exe` exists, runs it with `&` and passes
     its exit code on, else prints the same answer as the adapter's quiet one (`{"permission":
     "allow"}` for `preToolUse`, H3). Probe 7 should run each.
+    *2026-12-19 (windows-launch):* the PowerShell line was run in PowerShell 7.4 on Linux with a
+    command path holding a space and a `'`: with no program it prints `{"permission":"allow"}`
+    and exits 0; with one it passes the arguments and the exit code (2). The bare line could not
+    be tried in cmd: Wine's cmd gets the quotes mangled by Wine's own command line, so it proves
+    nothing. Which shell each tool really uses on Windows is still unknown. Codex's trust check
+    (`codex_config_trusts_hooks`) now reads TOML keys with escapes, so a Windows path
+    (`"C:\\Users\\…"`) can match.
 S7. **Codex approval can't be read.** Whether Codex trusts our hook is kept inside Codex.
     `doctor` says "Needs your approval" until an event from Codex arrives, and events come from
     the store, which `doctor` doesn't read yet: it passes "no event since added" for every tool.
@@ -596,6 +613,7 @@ R4. **How a hook knows it is in a cloud.** `hook.sh` runs only when the install 
 R5. **A committed hook on Windows without Git Bash.** Claude Code runs the cloud hook line in
     PowerShell there, where `sh` may not exist: the hook fails (not blocking) on each event.
     Probe 7 decides the form (05, 4.4). Until then the line stays `sh "…/hook.sh" …`.
+    *2026-12-19:* not tried; nothing here can run Claude Code on Windows.
 R6. **`rondun checkpoint --agent <tool>`** is what the `AGENTS.md` sections for Codex Cloud
     and Remote Agents ask the agent to run. The checkpoint area owns that command; today it has
     only `show` and `delete`.
@@ -623,6 +641,14 @@ R7. **Updating the command on Windows.** `install.ps1` does the rename steps wit
     `update` crate from `<DOWNLOAD_BASE>/download/versions.json`, checked with
     `update::PUBLIC_KEY`; until the domain and the key exist it says so and changes nothing.
     (Since 6619414 the key is release.conf's `UPDATE_KEY`, checked strictly; see D8.)
+    *2026-12-19 (windows-launch):* `pwsh -NoProfile -File scripts/test-install.ps1` passes (9
+    of 9) in PowerShell 7.4.6 on Linux. install.ps1 itself ran end to end there against a local
+    server (filled like release.yml fills it, a zip holding the Linux build named rondun.exe):
+    it installs, installs again over the first copy (the old one is renamed and deleted),
+    refuses a zip whose SHA-256 doesn't match, and refuses a version the server lacks. Not run:
+    Windows PowerShell 5.1, and install.ps1 on Windows. The program update tests found a real
+    fault, now fixed: Windows flushes only a file opened for writing, so
+    `File::open(part).sync_all()` failed with access denied and every update stopped there.
     The database copy is taken by the store, not the updater: when a newer program first opens
     a store at an older schema, it copies it with SQLite's backup API under the migration's
     write lock, before any step runs, into `backups/local-<n>-v<version>.db`; the newest 3
@@ -691,6 +717,12 @@ G1. **The commit trailer that names a session.** The merge gate refuses a pull r
     `platform::tool_process`, store table `tool_processes`). A person's commit, a merge and a
     squash are left alone. Not yet: Windows (no process ancestry read there, so no trailer),
     and `uninstall` doesn't visit every repository, only the one it runs in.
+    *2026-12-19 (windows-launch):* `platform::process_info` now reads Windows processes (parent
+    and name from a ToolHelp snapshot, start from `GetProcessTimes`), and `ancestors` stops at a
+    parent that started after its child, since Windows keeps an orphan's old parent id. The
+    cli's `commit_trailer` test passes under Wine with it. Not tried: the installed
+    `prepare-commit-msg` hook itself on Windows; it is a `#!/bin/sh` script that Git for
+    Windows runs with its own sh, calling `'C:\…\rondun.exe'` in single quotes.
 G2. **`doctor`'s ruleset and admin checks** (plan 01, 7, "Admins can skip it"; B4). The server
     side is `GET /v0/teams/{team}/repositories/{repository}/gate-setup` (route `gate_setup`,
     answer `One<GateSetupView>`, machine token). Its `setup` word (`rules::github::GateSetup`)
@@ -1148,6 +1180,8 @@ container only. Repeat on a host with user namespaces before enabling Linux laun
 
 F4. Windows has no tested fence. Refuse automatic starts until a separate guest passes
 the same checks.
+*2026-12-19:* checked in the code: `continue_work::prepare_fence` refuses with
+`FenceRefusal::Windows` before it starts anything, and the fence probe has no Windows branch.
 
 ## Plans screen and Sessions by person (2026-12-16)
 
@@ -1813,3 +1847,62 @@ BD3. **Decided: Free is shown on the row only when the core allows it.** A file'
 BD4. **Decided: one preview path for both sizes.** The row and the file's view both draw the one
     `preview_path` the core gives (small in the row, contained in the view); a preview that is
     missing or can't be read shows the file's icon in the row and a sentence in the view.
+
+## Windows at launch, the command side (windows-launch, 2026-12-19)
+
+Found while making the command build and pass its tests for `x86_64-pc-windows-gnu`, run under
+Wine 9.0 with Git for Windows 2.47.1 (PortableGit) on its PATH. Wine is not Windows: every item
+below still needs a run on Windows.
+
+W1. **Settled: `\\?\` paths.** `std::fs::canonicalize` answers `\\?\C:\…` on Windows, which
+    Git for Windows refuses ("Invalid argument") and no tool's folder equals.
+    `platform::canonical_path` drops the prefix when the path can do without it, and the places
+    where a real path meets git, a repository key or a given folder use it. Still open: a path
+    longer than 240 characters gets `\\?\` from `platform::long_path` on purpose, and git
+    would refuse that one too if it is ever passed to git.
+W2. **Settled: read-only files of git.** `std::fs::remove_dir_all` fails on git's read-only
+    object files where Windows' "ignore read-only" delete isn't there (Windows 10 before 1809, a
+    FAT disk, Wine), so a checkpoint's scratch folder stayed and the next capture failed.
+    `platform::remove_tree` clears the marks and tries again.
+W3. **Settled: the private filter and Windows paths.** A tool call reading
+    `C:\Users\ana\.codex\…` or naming `~\.claude/plans\…` passed the conversation's privacy
+    filter (`checkpoint::transcript::is_private`), so another tool's files reached the next
+    agent. Separators are read as `/` before matching.
+W4. **Open: `continue` starts only a `.exe` on Windows.** Windows has no `sh` for the start
+    script, so `rondun continue --with <tool>` starts `<tool>.exe` itself with the script's
+    arguments and environment. A tool installed only as a `.cmd` file (npm's way, as Codex is)
+    isn't found and the command says so: cmd.exe would read the prompt's `&`, `%` and `^`. The
+    desktop app still runs the script with `sh` (desktop area). The cli tests that stand in for
+    a tool with a `#!/bin/sh` file (`continue_runs_the_next_tool_directly_…`,
+    `stopped_session_continues_in_place_…`) can't pass on Windows as written; they need a
+    stand-in `.exe`.
+W5. **Open: line endings of a restored checkpoint.** Checkpoint git commands drop every `GIT_*`
+    variable, so they read Git for Windows' system config, where `core.autocrlf=true` is the
+    installer's default: a file restored on Windows gets CRLF, as a checkout on that machine
+    would. The cli test `a_stopped_agent_is_continued_and_its_late_writes_are_refused` compares
+    bytes and fails there (also on CI, whose `git config --global core.autocrlf false` is not
+    read with the test's HOME). Whether a checkpoint should keep the working tree's bytes
+    instead is the owner's call; storing CRLF in the blobs would show every line as changed to
+    a teammate on macOS.
+W6. **Open: install.ps1 checks only SHA256SUMS.** install.sh checks the release's signed
+    `versions.json` with the update key; install.ps1 trusts the SHA256SUMS from the same server
+    as the zip. Windows PowerShell 5.1 has no ed25519; the check would need its own code or a
+    signed script (Authenticode).
+W7. **Open: no Windows build in `scripts/release-local.sh`.** The beta's Mac release builds no
+    Windows program. A cross build on the Mac would be `cargo xwin build --release --target
+    x86_64-pc-windows-msvc -p cli` (`cargo install cargo-xwin`, `brew install llvm`,
+    `rustup target add x86_64-pc-windows-msvc`), then a zip named
+    `rondun-x86_64-pc-windows-msvc.zip`, the program as `rondun-x86_64-pc-windows-msvc.exe`,
+    install.ps1 filled in, all in SHA256SUMS, and the target added to `versions-list
+    --targets`. Not added: cargo-xwin downloads Microsoft's SDK, which this container's network
+    refuses, so it was never tried. release.yml already builds and publishes both names, and
+    release-programs.sh was run here on a sample zip.
+W8. **Not code, Wine only.** These fail under Wine and are expected to pass on Windows; each was
+    looked at: file access lists (Wine makes them from Unix mode bits and doesn't keep what
+    `SetNamedSecurityInfoW` sets), so `is_private` says false for the secrets file;
+    `SystemTimeToTzSpecificLocalTimeEx` is missing (the offset now uses
+    `GetTimeZoneInformationForYear`, which Wine has); a rename that only changes letter case
+    does nothing; `CreateSymbolicLinkW` makes no link; no `tar.exe` (the bundle and updater
+    tests); the Windows certificate store refuses extra roots (`E_INVALIDARG`, the net tests
+    with `SSL_CERT_FILE`); a missing program fails with "invalid handle", not "not found"; and
+    `/bin/sh` looks present, so the gate tests try a shell script.
