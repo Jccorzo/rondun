@@ -563,16 +563,14 @@ fn continue_runs_the_next_tool_directly_with_takeover_and_tool_sandbox() {
         &[],
     );
     assert!(out.status.success(), "{}", text(&out));
-    let fake = w.root.join("codex");
-    std::fs::write(
-        &fake,
+    stand_in(
+        &w.root,
+        "codex",
         r#"#!/bin/sh
 printf '%s\n%s\n' "$RONDUN_TAKEOVER" "$*" > out.txt
 "#,
-    )
-    .unwrap();
-    platform::set_executable(&fake, true).unwrap();
-    let path = format!("{}:/usr/bin:/bin", w.root.display());
+    );
+    let path = tool_path(&w.root);
     let out = w.rondun(
         &w.work,
         &[
@@ -720,6 +718,54 @@ async fn start_sh_is_written_whole_and_runs_the_wrapped_command() {
     fs::remove_file(socket).unwrap();
 }
 
+/// A `PATH` of `dir` and the system's folders: `/usr/bin` and `/bin`, or on Windows the
+/// folders of this `PATH` that hold git, which isn't in a fixed place there.
+fn tool_path(dir: &Path) -> String {
+    let mut dirs = vec![dir.to_path_buf()];
+    if platform::Os::current() == platform::Os::Windows {
+        dirs.extend(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .filter(|d| d.join("git.exe").is_file()),
+        );
+    } else {
+        dirs.extend([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
+    }
+    std::env::join_paths(dirs)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A stand-in for the tool `name` in `dir` that runs the `sh` `script`, found by `continue` as
+/// the tool's program. macOS and Linux: the script itself, named `name`. Windows: `name.cmd`,
+/// the way npm installs a tool, which hands its arguments to the script under Git for Windows'
+/// `sh` (so the script reads them as it would on the other systems, and `continue` is tested
+/// with a batch file).
+fn stand_in(dir: &Path, name: &str, script: &str) -> PathBuf {
+    if platform::Os::current() != platform::Os::Windows {
+        let file = dir.join(name);
+        std::fs::write(&file, script).unwrap();
+        platform::set_executable(&file, true).unwrap();
+        return file;
+    }
+    let body = dir.join(format!("{name}.sh"));
+    std::fs::write(&body, script).unwrap();
+    let out = Command::new("git").arg("--exec-path").output().unwrap();
+    let exec = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let sh = exec
+        .ancestors()
+        .map(|a| a.join("bin").join("sh.exe"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("no sh.exe of Git for Windows above {}", exec.display()));
+    let file = dir.join(format!("{name}.cmd"));
+    std::fs::write(
+        &file,
+        format!("@\"{}\" \"{}\" %*\r\n", sh.display(), body.display()),
+    )
+    .unwrap();
+    file
+}
+
 fn short_home() -> PathBuf {
     // Short, for the Unix socket path limit; `/tmp` is not a folder on Windows.
     let tmp = if platform::Os::current() == platform::Os::Windows {
@@ -838,19 +884,8 @@ fn a_missing_tool_refuses_continue_and_keeps_handover_files() {
         assert!(!w.work.join(".rondun/handoff").exists(), "{args:?}");
     }
 
-    // A PATH without `codex` refuses cleanly while leaving handover files on disk. On Windows
-    // the PATH keeps only git's folders: git isn't in a fixed place there.
-    let path = if platform::Os::current() == platform::Os::Windows {
-        let dirs = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .filter(|d| d.join("git.exe").is_file())
-            .collect::<Vec<_>>();
-        std::env::join_paths(dirs)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        "/usr/bin:/bin".to_owned()
-    };
+    // A PATH without `codex` refuses cleanly while leaving handover files on disk.
+    let path = tool_path(&w.root.join("no-tools-here"));
     let out = w.rondun(
         &w.work,
         &["continue", &item, "--with", "codex"],
@@ -1299,9 +1334,7 @@ async fn stopped_session_continues_in_place_replaces_fenced_launch_and_inherits_
     // Provide a fake `agy` executable on PATH.
     let bin_dir = w.home.join(".local/bin");
     std::fs::create_dir_all(&bin_dir).unwrap();
-    let fake_agy = bin_dir.join("agy");
-    std::fs::write(&fake_agy, "#!/bin/sh\necho agy\n").unwrap();
-    platform::set_executable(&fake_agy, true).unwrap();
+    stand_in(&bin_dir, "agy", "#!/bin/sh\necho agy\n");
 
     let local = std::sync::Arc::new(local_core::stored::StoreLocal::new(s, now));
     local.keep_files_in(folders.clone());
@@ -1316,7 +1349,7 @@ async fn stopped_session_continues_in_place_replaces_fenced_launch_and_inherits_
     #[allow(unsafe_code)]
     unsafe {
         std::env::set_var("HOME", &w.home);
-        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()));
+        std::env::set_var("PATH", tool_path(&bin_dir));
     }
     let started = local_core::continue_work::start_local(local.clone(), &folders, &req, now())
         .expect("seamless continue succeeds");
