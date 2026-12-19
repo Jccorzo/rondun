@@ -734,9 +734,9 @@ mod tests {
         let mut p = fs::metadata(&file).unwrap().permissions();
         p.set_readonly(true);
         fs::set_permissions(&file, p).unwrap();
-        remove_tree(&dir.path().join("objects")).unwrap();
+        remove_tree(dir.path().join("objects")).unwrap();
         assert!(!dir.path().join("objects").exists());
-        let e = remove_tree(&dir.path().join("objects")).unwrap_err();
+        let e = remove_tree(dir.path().join("objects")).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
     }
 
