@@ -1,0 +1,859 @@
+{
+  "info": {
+    "id": "ses_1",
+    "slug": "quick-wolf",
+    "projectID": "hash_1",
+    "directory": "/repo",
+    "path": "",
+    "title": "basic",
+    "agent": "build",
+    "model": {
+      "id": "m1",
+      "providerID": "stub",
+      "variant": "default"
+    },
+    "version": "1.19.6",
+    "summary": {
+      "additions": 0,
+      "deletions": 0,
+      "files": 0
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "time": {
+      "created": 1700000000000,
+      "updated": 1700000038000
+    }
+  },
+  "messages": [
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1700000001000
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "stub",
+          "modelID": "m1"
+        },
+        "summary": {
+          "diffs": [
+            {
+              "file": "notes.txt",
+              "patch": "Index: notes.txt\n===================================================================\n--- notes.txt\t\n+++ notes.txt\t\n@@ -0,0 +1,1 @@\n+one\n",
+              "additions": 1,
+              "deletions": 0,
+              "status": "added"
+            }
+          ]
+        },
+        "id": "msg_1",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "Write the notes.",
+          "id": "prt_1",
+          "sessionID": "ses_1",
+          "messageID": "msg_1"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_1",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000002000,
+          "completed": 1700000005000
+        },
+        "finish": "tool-calls",
+        "id": "msg_2",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_2",
+          "type": "step-start",
+          "id": "prt_2",
+          "sessionID": "ses_1",
+          "messageID": "msg_2"
+        },
+        {
+          "type": "tool",
+          "tool": "write",
+          "callID": "call_1",
+          "state": {
+            "status": "completed",
+            "input": {
+              "filePath": "notes.txt",
+              "content": "one\n"
+            },
+            "output": "Wrote file successfully.",
+            "metadata": {
+              "diagnostics": {},
+              "filepath": "/repo/notes.txt",
+              "exists": false,
+              "truncated": false
+            },
+            "title": "notes.txt",
+            "time": {
+              "start": 1700000003000,
+              "end": 1700000004000
+            }
+          },
+          "id": "prt_3",
+          "sessionID": "ses_1",
+          "messageID": "msg_2"
+        },
+        {
+          "reason": "tool-calls",
+          "snapshot": "hash_3",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_4",
+          "sessionID": "ses_1",
+          "messageID": "msg_2"
+        },
+        {
+          "type": "patch",
+          "hash": "hash_2",
+          "files": [
+            "/repo/notes.txt"
+          ],
+          "id": "prt_5",
+          "sessionID": "ses_1",
+          "messageID": "msg_2"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_1",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000006000,
+          "completed": 1700000009000
+        },
+        "finish": "stop",
+        "id": "msg_3",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_3",
+          "type": "step-start",
+          "id": "prt_6",
+          "sessionID": "ses_1",
+          "messageID": "msg_3"
+        },
+        {
+          "type": "text",
+          "text": "Done.",
+          "time": {
+            "start": 1700000007000,
+            "end": 1700000008000
+          },
+          "id": "prt_7",
+          "sessionID": "ses_1",
+          "messageID": "msg_3"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "hash_3",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_8",
+          "sessionID": "ses_1",
+          "messageID": "msg_3"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1700000010000
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "stub",
+          "modelID": "m1"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_4",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "Show the notes.",
+          "id": "prt_9",
+          "sessionID": "ses_1",
+          "messageID": "msg_4"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_4",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000011000,
+          "completed": 1700000014000
+        },
+        "finish": "tool-calls",
+        "id": "msg_5",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_3",
+          "type": "step-start",
+          "id": "prt_10",
+          "sessionID": "ses_1",
+          "messageID": "msg_5"
+        },
+        {
+          "type": "tool",
+          "tool": "bash",
+          "callID": "call_2",
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "cat notes.txt",
+              "description": "Show notes"
+            },
+            "output": "one\n",
+            "metadata": {
+              "output": "one\n",
+              "exit": 0,
+              "truncated": false
+            },
+            "title": "cat notes.txt",
+            "time": {
+              "start": 1700000012000,
+              "end": 1700000013000
+            }
+          },
+          "id": "prt_11",
+          "sessionID": "ses_1",
+          "messageID": "msg_5"
+        },
+        {
+          "reason": "tool-calls",
+          "snapshot": "hash_3",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_12",
+          "sessionID": "ses_1",
+          "messageID": "msg_5"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_4",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000015000,
+          "completed": 1700000018000
+        },
+        "finish": "stop",
+        "id": "msg_6",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_3",
+          "type": "step-start",
+          "id": "prt_13",
+          "sessionID": "ses_1",
+          "messageID": "msg_6"
+        },
+        {
+          "type": "text",
+          "text": "Done.",
+          "time": {
+            "start": 1700000016000,
+            "end": 1700000017000
+          },
+          "id": "prt_14",
+          "sessionID": "ses_1",
+          "messageID": "msg_6"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "hash_3",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_15",
+          "sessionID": "ses_1",
+          "messageID": "msg_6"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1700000019000
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "stub",
+          "modelID": "m1"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_7",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "Run the failing check.",
+          "id": "prt_16",
+          "sessionID": "ses_1",
+          "messageID": "msg_7"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_7",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000020000,
+          "completed": 1700000023000
+        },
+        "finish": "tool-calls",
+        "id": "msg_8",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_3",
+          "type": "step-start",
+          "id": "prt_17",
+          "sessionID": "ses_1",
+          "messageID": "msg_8"
+        },
+        {
+          "type": "tool",
+          "tool": "bash",
+          "callID": "call_3",
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "sh -c 'exit 3'",
+              "description": "Fail"
+            },
+            "output": "(no output)",
+            "metadata": {
+              "output": "(no output)",
+              "exit": 3,
+              "truncated": false
+            },
+            "title": "sh -c 'exit 3'",
+            "time": {
+              "start": 1700000021000,
+              "end": 1700000022000
+            }
+          },
+          "id": "prt_18",
+          "sessionID": "ses_1",
+          "messageID": "msg_8"
+        },
+        {
+          "reason": "tool-calls",
+          "snapshot": "hash_3",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_19",
+          "sessionID": "ses_1",
+          "messageID": "msg_8"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_7",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000024000,
+          "completed": 1700000026000
+        },
+        "finish": "stop",
+        "id": "msg_9",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_3",
+          "type": "step-start",
+          "id": "prt_20",
+          "sessionID": "ses_1",
+          "messageID": "msg_9"
+        },
+        {
+          "type": "text",
+          "text": "Done.",
+          "time": {
+            "start": 1700000025000,
+            "end": 1700000025000
+          },
+          "id": "prt_21",
+          "sessionID": "ses_1",
+          "messageID": "msg_9"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "hash_3",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_22",
+          "sessionID": "ses_1",
+          "messageID": "msg_9"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1700000027000
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "stub",
+          "modelID": "m1"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_10",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "Ask a helper.",
+          "id": "prt_23",
+          "sessionID": "ses_1",
+          "messageID": "msg_10"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_10",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000028000,
+          "completed": 1700000031000
+        },
+        "finish": "tool-calls",
+        "id": "msg_11",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_3",
+          "type": "step-start",
+          "id": "prt_24",
+          "sessionID": "ses_1",
+          "messageID": "msg_11"
+        },
+        {
+          "type": "tool",
+          "tool": "task",
+          "callID": "call_4",
+          "state": {
+            "status": "completed",
+            "input": {
+              "description": "Look",
+              "prompt": "Look at notes.txt",
+              "subagent_type": "explore"
+            },
+            "output": "<task id=\"ses_2\" state=\"completed\">\n<task_result>\nDone.\n</task_result>\n</task>",
+            "metadata": {
+              "parentSessionId": "ses_1",
+              "sessionId": "ses_2",
+              "model": {
+                "modelID": "m1",
+                "providerID": "stub"
+              },
+              "truncated": false
+            },
+            "title": "Look",
+            "time": {
+              "start": 1700000029000,
+              "end": 1700000030000
+            }
+          },
+          "id": "prt_25",
+          "sessionID": "ses_1",
+          "messageID": "msg_11"
+        },
+        {
+          "reason": "tool-calls",
+          "snapshot": "hash_3",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_26",
+          "sessionID": "ses_1",
+          "messageID": "msg_11"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_10",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "write": 0,
+            "read": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000032000,
+          "completed": 1700000035000
+        },
+        "finish": "stop",
+        "id": "msg_12",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "snapshot": "hash_3",
+          "type": "step-start",
+          "id": "prt_27",
+          "sessionID": "ses_1",
+          "messageID": "msg_12"
+        },
+        {
+          "type": "text",
+          "text": "Done.",
+          "time": {
+            "start": 1700000033000,
+            "end": 1700000034000
+          },
+          "id": "prt_28",
+          "sessionID": "ses_1",
+          "messageID": "msg_12"
+        },
+        {
+          "reason": "stop",
+          "snapshot": "hash_3",
+          "type": "step-finish",
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "write": 0,
+              "read": 0
+            }
+          },
+          "cost": 0,
+          "id": "prt_29",
+          "sessionID": "ses_1",
+          "messageID": "msg_12"
+        }
+      ]
+    },
+    {
+      "info": {
+        "role": "user",
+        "time": {
+          "created": 1700000036000
+        },
+        "agent": "build",
+        "model": {
+          "providerID": "stub",
+          "modelID": "m1"
+        },
+        "summary": {
+          "diffs": []
+        },
+        "id": "msg_13",
+        "sessionID": "ses_1"
+      },
+      "parts": [
+        {
+          "type": "text",
+          "text": "This turn fails.",
+          "id": "prt_30",
+          "sessionID": "ses_1",
+          "messageID": "msg_13"
+        }
+      ]
+    },
+    {
+      "info": {
+        "parentID": "msg_13",
+        "role": "assistant",
+        "mode": "build",
+        "agent": "build",
+        "path": {
+          "cwd": "/repo",
+          "root": "/repo"
+        },
+        "cost": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "modelID": "m1",
+        "providerID": "stub",
+        "time": {
+          "created": 1700000037000,
+          "completed": 1700000039000
+        },
+        "error": {
+          "name": "APIError",
+          "data": {
+            "message": "stub failure",
+            "statusCode": 400,
+            "isRetryable": false,
+            "responseHeaders": {
+              "connection": "keep-alive",
+              "content-type": "application/json",
+              "date": "DATE",
+              "keep-alive": "timeout=5",
+              "transfer-encoding": "chunked"
+            },
+            "responseBody": "{\"error\":{\"message\":\"stub failure\"}}",
+            "metadata": {
+              "url": "http://127.0.0.1:PORT/v1/chat/completions"
+            }
+          }
+        },
+        "id": "msg_14",
+        "sessionID": "ses_1"
+      },
+      "parts": []
+    }
+  ]
+}

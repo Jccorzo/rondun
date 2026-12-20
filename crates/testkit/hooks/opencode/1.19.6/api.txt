@@ -1,0 +1,1 @@
+GET /session/:id/message equals export messages: true
