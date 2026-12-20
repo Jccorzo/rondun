@@ -729,6 +729,124 @@ fn only_the_two_tools_without_readable_transcripts_use_just_the_restatement() {
     }
 }
 
+/// OpenCode keeps its conversations in its database: the gate prints the new session's
+/// conversation with `opencode export` (a stand-in here) and reads the test run from it, as it
+/// reads the other tools' conversation files.
+#[cfg(unix)]
+#[test]
+fn an_opencode_takeover_waits_for_a_test_run_read_from_its_printed_conversation() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let w = World::new("takeover-opencode");
+    w.send("claude-code/session-start", "old");
+    w.send("claude-code/post-tool-use-edit", "old");
+    let (mut db, repo, now) = w.store();
+    let old = db.open_sessions(&repo, now).unwrap()[0].id.clone();
+    let item = db.held_claim(&old, now).unwrap().unwrap().item_id;
+    let offer = db
+        .offer_takeover(&item, &old, rules::takeover::TakeoverReason::Person, now)
+        .unwrap();
+    // The stand-in prints whatever export the test wrote last.
+    let export = w.dir.join("export.json");
+    let bin = w.dir.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let program = bin.join("opencode");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\nexec /bin/cat '{}'\n", export.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let recorded = testkit::hooks::folder().join("opencode/1.19.6/export-basic.json");
+    let recorded: Value =
+        serde_json::from_str(&std::fs::read_to_string(recorded).unwrap()).unwrap();
+    // The recorded conversation, its first shell call now running `cargo test` with `output`.
+    let ran = |output: &str| {
+        let at = local_core::daemon::system_now().0;
+        let mut v = recorded.clone();
+        let part = v["messages"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .flat_map(|m| m["parts"].as_array_mut().unwrap())
+            .find(|p| p["tool"] == "bash")
+            .unwrap();
+        part["state"]["input"]["command"] = json!("cargo test 2>&1 | tail -3");
+        part["state"]["output"] = json!(output);
+        part["state"]["metadata"]["exit"] = json!(0);
+        part["state"]["time"] = json!({"start": at, "end": at});
+        std::fs::write(&export, v.to_string()).unwrap();
+    };
+    std::fs::write(&export, recorded.to_string()).unwrap();
+
+    let id = "ses_0a1b2c3d4e5f6a7b8c9d0e1f2a";
+    let cwd = w.repo.to_string_lossy().into_owned();
+    let (_, code, _) = w.hook(
+        "opencode",
+        "SessionStart",
+        &json!({"session_id": id, "cwd": cwd}),
+        &[(checkpoint::handover::TAKEOVER_VAR.into(), offer.id.clone())],
+    );
+    assert_eq!(code, 0);
+    let handoff = w.repo.join(checkpoint::handover::DIR);
+    std::fs::create_dir_all(&handoff).unwrap();
+    let restated = handoff.join(checkpoint::handover::RESTATED);
+    std::fs::write(&restated, "## Goal\nShip it.\n## Done\nHalf.\n## Failed\nnothing\n## Next\nThe rest.\n## Tests\nPassed.\n").unwrap();
+    let edit = |call: &str| {
+        let input = json!({"session_id": id, "cwd": cwd, "tool_name": "write",
+            "tool_use_id": call, "tool_input": {"file_path": "src/a.rs"}});
+        let env = [("RONDUN_REQUIRE_RESTATED".to_string(), "1".to_string())];
+        let (out, code, took) = w.hook("opencode", "PreToolUse", &input, &env);
+        assert_eq!(code, 0);
+        // OpenCode's plugin stops a hook after 4.5 seconds and lets the edit go on.
+        assert!(took < Duration::from_millis(4500), "{took:?}");
+        out
+    };
+    let taken = |db: &mut store::Store| {
+        db.takeover(&offer.id, local_core::daemon::system_now())
+            .unwrap()
+    };
+
+    // The restatement alone doesn't let the edit through: no test ran since the accept.
+    let out = edit("call_a");
+    assert!(told(&out).contains("Run the tests first"), "{out}");
+    assert_eq!(
+        taken(&mut db).state,
+        rules::takeover::TakeoverState::Accepted
+    );
+    // The tests ran and failed: the restatement must say which.
+    ran("test stats::count ... FAILED\ntest result: FAILED. 0 passed; 1 failed");
+    let out = edit("call_b");
+    assert!(told(&out).contains("stats::count"), "{out}");
+    let corrected = std::fs::read_to_string(&restated)
+        .unwrap()
+        .replace("Passed.", "Failed: stats::count.");
+    std::fs::write(&restated, corrected).unwrap();
+    let out = edit("call_c");
+    assert!(!out.contains("deny"), "{out}");
+    let t = taken(&mut db);
+    assert_eq!(t.state, rules::takeover::TakeoverState::Confirmed);
+    assert!(t.tests_seen_at.is_some());
+    // The gate's printed copy is gone; nothing but the session's folder is left of it.
+    let left: Vec<_> = walk(&w.home)
+        .into_iter()
+        .filter(|p| p.to_string_lossy().contains("reading"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
 #[test]
 fn a_limit_stays_visible_after_the_tool_shuts_down() {
     use rules::{

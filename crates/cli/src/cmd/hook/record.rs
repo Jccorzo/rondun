@@ -384,15 +384,21 @@ pub(crate) mod takeover {
             return None;
         }
         gate(paths, &repo.root, |r| {
-            confirm(&mut db, folders, &mine, r, now)
+            confirm(&mut db, folders, &mine, &repo.root, r, now)
         })
     }
 
-    /// Both the edit hook and an explicit confirm use the same evidence.
+    /// How long the gate may take to print OpenCode's conversation: OpenCode's plugin stops a
+    /// hook after 4.5 seconds and then lets the edit go on, so the print must end well before.
+    const OPENCODE_PRINT: std::time::Duration = std::time::Duration::from_secs(3);
+
+    /// Both the edit hook and an explicit confirm use the same evidence. `folder` is the
+    /// checkout the session works in.
     pub(crate) fn confirm(
         db: &mut store::Store,
         folders: &Folders,
         mine: &store::TakeoverRow,
+        folder: &Path,
         r: checkpoint::handover::Restated,
         now: Millis,
     ) -> Result<(), String> {
@@ -405,36 +411,41 @@ pub(crate) mod takeover {
             Some(p) => Some(p.clone()),
             None => db.session_transcript(id, now).map_err(|e| e.to_string())?,
         };
-        // OpenCode names no conversation file its hooks could read tests from.
-        let restatement_only = matches!(session.agent, Agent::Antigravity | Agent::OpenCode)
+        let restatement_only = session.agent == Agent::Antigravity
             || (session.agent == Agent::Cursor && mine.grok_desktop);
         let check =
             rules::takeover::edits_wait_for_tests(Some(mine.state), mine.tests_seen_at.is_some())
                 && !restatement_only;
         if check {
-            let run = path
-                .as_deref()
-                .and_then(|p| {
-                    checkpoint::tests_run::after_accept(
-                        session.agent,
-                        Path::new(p),
-                        mine.tests_offset,
-                        mine.accepted_at.unwrap_or(session.started_at),
-                        now,
-                    )
-                })
-                .ok_or_else(|| {
-                    let command = mine
-                        .from_seq
-                        .and_then(|seq| {
-                            checkpoint::Shelf::new(folders.checkpoints())
-                                .load(&mine.from_session, seq)
-                        })
-                        .and_then(|c| c.facts.last_test)
-                        .map(|t| t.command)
-                        .unwrap_or_else(|| "run this project's tests and show their output".into());
-                    rules::takeover::tests_required(&command).message
-                })?;
+            let read = |p: &Path| {
+                checkpoint::tests_run::after_accept(
+                    session.agent,
+                    p,
+                    mine.tests_offset,
+                    mine.accepted_at.unwrap_or(session.started_at),
+                    now,
+                )
+            };
+            // OpenCode keeps its conversations in its database: printed now, read, removed.
+            let run = if session.agent == Agent::OpenCode {
+                crate::cmd::checkpoint::read_opencode(id, folder, OPENCODE_PRINT, now, read)
+                    .map_err(|why| eprintln!("rondun: OpenCode's conversation wasn't read: {why}"))
+                    .ok()
+                    .flatten()
+            } else {
+                path.as_deref().and_then(|p| read(Path::new(p)))
+            };
+            let run = run.ok_or_else(|| {
+                let command = mine
+                    .from_seq
+                    .and_then(|seq| {
+                        checkpoint::Shelf::new(folders.checkpoints()).load(&mine.from_session, seq)
+                    })
+                    .and_then(|c| c.facts.last_test)
+                    .map(|t| t.command)
+                    .unwrap_or_else(|| "run this project's tests and show their output".into());
+                rules::takeover::tests_required(&command).message
+            })?;
             checkpoint::tests_run::check_restatement(&run, &r.test_result)?;
         }
         db.confirm_takeover(
