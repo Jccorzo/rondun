@@ -126,6 +126,7 @@ jobs:
   # Named pipes, Credential Manager, file locks and renames, Git for Windows, CRLF, the tray and
   # the MSI. hushrun skips checks here but keeps no compiled crates on Windows (06, 4.4), so a
   # plain Cargo cache is allowed in this job only.
+  # Each check runs even when one before it failed, so one run shows every failure.
   windows:
     runs-on: windows-latest
     permissions:
@@ -142,13 +143,19 @@ jobs:
           tool: cargo-nextest
       - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - run: hushrun run --scope platform platform-test-windows -- cargo nextest run -p platform --locked
-      - run: hushrun run --scope platform platform-clippy-windows -- cargo clippy -p platform --all-targets --locked -- -D warnings
-      - run: hushrun run --scope local local-test-windows -- cargo nextest run -p store -p local-core -p cli -p update -p release --locked
-      - run: hushrun run --scope checkpoint checkpoint-test-windows -- cargo nextest run -p checkpoint --locked
-      - run: hushrun run --scope settings-writer settings-writer-test-windows -- cargo nextest run -p settings-writer --locked
+      - if: ${{ !cancelled() }}
+        run: hushrun run --scope platform platform-clippy-windows -- cargo clippy -p platform --all-targets --locked -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: hushrun run --scope local local-test-windows -- cargo nextest run -p store -p local-core -p cli -p update -p release --locked
+      - if: ${{ !cancelled() }}
+        run: hushrun run --scope checkpoint checkpoint-test-windows -- cargo nextest run -p checkpoint --locked
+      - if: ${{ !cancelled() }}
+        run: hushrun run --scope settings-writer settings-writer-test-windows -- cargo nextest run -p settings-writer --locked
       # The MSI build follows this command when the app exists.
-      - run: hushrun run --scope desktop-app desktop-app-windows -- cargo nextest run -p desktop-native -p desktop --locked
-      - run: hushrun run --scope desktop-app desktop-clippy-windows -- cargo clippy -p desktop-model -p desktop-link -p desktop-views -p desktop-native -p desktop --all-targets --locked -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: hushrun run --scope desktop-app desktop-app-windows -- cargo nextest run -p desktop-native -p desktop --locked
+      - if: ${{ !cancelled() }}
+        run: hushrun run --scope desktop-app desktop-clippy-windows -- cargo clippy -p desktop-model -p desktop-link -p desktop-views -p desktop-native -p desktop --all-targets --locked -- -D warnings
 
   # Not through hushrun: their result changes while the code doesn't (advisories, scanner rules).
   outside:
