@@ -469,8 +469,15 @@ pub fn opencode(text: &str) -> Result<Transcript, String> {
 /// Prints OpenCode's conversation `id` into `out` with `<program> export --pure <id>`, run in
 /// `folder` with this process's environment (the hook's, so the same database), and checks that
 /// it reads. `--pure` leaves plugins out, rondun's own too. Into a file: through a non-blocking
-/// pipe OpenCode 1.19.6 stops after 16 KiB. Only the reason goes into an error, never the output.
-pub fn print_opencode(program: &Path, folder: &Path, id: &str, out: &Path) -> Result<(), String> {
+/// pipe OpenCode 1.19.6 stops after 16 KiB. An export that takes longer than `timeout` is
+/// stopped. Only the reason goes into an error, never the output.
+pub fn print_opencode(
+    program: &Path,
+    folder: &Path,
+    id: &str,
+    out: &Path,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
     use std::time::{Duration, Instant};
     if !rules::session::conversation_id_ok(Agent::OpenCode, id) {
         return Err("this OpenCode conversation has no valid ID".into());
@@ -488,9 +495,7 @@ pub fn print_opencode(program: &Path, folder: &Path, id: &str, out: &Path) -> Re
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => break status,
-            None if started.elapsed() < EXPORT_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
+            None if started.elapsed() < timeout => std::thread::sleep(Duration::from_millis(20)),
             None => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -514,8 +519,9 @@ pub fn print_opencode(program: &Path, folder: &Path, id: &str, out: &Path) -> Re
     opencode(&text).map(|_| ())
 }
 
-/// How long `opencode export` may take. It took half a second for a short conversation.
-const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long `opencode export` may take at a checkpoint. It took half a second for a short
+/// conversation.
+pub const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One `tool` part: the call, and its result once it finished. A shell command's exit code is
 /// beside its output (`metadata.exit`); a failing one is said in the result as other tools say it.

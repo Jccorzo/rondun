@@ -342,7 +342,45 @@ fn save(session: &str, agent: &str, item: Option<String>, transcript: Option<Pat
 /// [`checkpoint::shelf::TOOL_CONVERSATION_FILE`]. `None` when it couldn't be: the checkpoint says
 /// so, and the reason (never the conversation) goes to stderr.
 fn print_opencode(session: &str, folder: &Path, now: Millis) -> Option<PathBuf> {
-    let printed = (|| -> Result<PathBuf, String> {
+    let printed = OpenCodePrint::new(session, folder, checkpoint::transcript::EXPORT_TIMEOUT, now)
+        .and_then(|p| p.shelf.keep_tool_conversation(session, |out| p.print(out)));
+    printed
+        .map_err(|why| eprintln!("rondun: OpenCode's conversation wasn't kept: {why}"))
+        .ok()
+}
+
+/// OpenCode's conversation of `session`, printed now into a file of its own within `timeout`
+/// and given to `read`, for the takeover gate. `Err` with the reason when it couldn't be
+/// printed.
+pub(crate) fn read_opencode<T>(
+    session: &str,
+    folder: &Path,
+    timeout: std::time::Duration,
+    now: Millis,
+    read: impl FnOnce(&Path) -> T,
+) -> Result<T, String> {
+    let p = OpenCodePrint::new(session, folder, timeout, now)?;
+    p.shelf
+        .read_tool_conversation(session, |out| p.print(out), read)
+}
+
+/// What prints OpenCode's conversation of a session: `opencode export` of its conversation, run
+/// in the session's folder, and the shelf that keeps the file.
+struct OpenCodePrint<'a> {
+    shelf: checkpoint::Shelf,
+    program: PathBuf,
+    folder: &'a Path,
+    id: String,
+    timeout: std::time::Duration,
+}
+
+impl<'a> OpenCodePrint<'a> {
+    fn new(
+        session: &str,
+        folder: &'a Path,
+        timeout: std::time::Duration,
+        now: Millis,
+    ) -> Result<Self, String> {
         let id = open_store()
             .ok()
             .and_then(|mut s| s.session(session, now).ok())
@@ -350,15 +388,25 @@ fn print_opencode(session: &str, folder: &Path, now: Millis) -> Option<PathBuf> 
             .ok_or("the session isn't known here")?;
         let program = continue_work::find_executable(Agent::OpenCode)
             .ok_or("OpenCode was not found on this computer")?;
-        shelf()
-            .map_err(|_| "the checkpoints folder can't be opened")?
-            .keep_tool_conversation(session, |out| {
-                checkpoint::transcript::print_opencode(&program, folder, &id, out)
-            })
-    })();
-    printed
-        .map_err(|why| eprintln!("rondun: OpenCode's conversation wasn't kept: {why}"))
-        .ok()
+        let shelf = shelf().map_err(|_| "the checkpoints folder can't be opened")?;
+        Ok(OpenCodePrint {
+            shelf,
+            program,
+            folder,
+            id,
+            timeout,
+        })
+    }
+
+    fn print(&self, out: &Path) -> Result<(), String> {
+        checkpoint::transcript::print_opencode(
+            &self.program,
+            self.folder,
+            &self.id,
+            out,
+            self.timeout,
+        )
+    }
 }
 
 /// A turn whose uncommitted changes a checkpoint kept, for the weekly counts. A store that
@@ -666,7 +714,7 @@ fn confirm() -> Done {
     let restated = handover::read_restated(&repo.top).map_err(wrong)?;
     let mut store = open_store()?;
     let t = store.takeover(&id, now()).map_err(store_failure)?;
-    super::hook::record::takeover::confirm(&mut store, &folders()?, &t, restated, now())
+    super::hook::record::takeover::confirm(&mut store, &folders()?, &t, &repo.top, restated, now())
         .map_err(wrong)?;
     println!("Takeover {} confirmed: edits are allowed now.", t.id);
     Ok(Exit::Done)
