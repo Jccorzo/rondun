@@ -54,6 +54,7 @@ export const rondun = async ({ directory, client }) => {
       if (!message.id || state.turn === message.id) return
       state.turn = message.id
       state.failed = false
+      state.retry = undefined
       const reply = await hook(id, "UserPromptSubmit", { prompt_id: message.id })
       state.handle = reply.session
       state.context = reply.additionalContext
@@ -112,11 +113,20 @@ export const rondun = async ({ directory, client }) => {
       const state = sessions.get(id)
       if (type === "session.deleted") sessions.delete(p.info?.id)
       if (!state) return
-      if (type === "session.error") state.failed = true
+      if (type === "session.error") state.failed = p.error?.data?.message || p.error?.name || "error"
+      // OpenCode tries a failed model request again by itself; rondun reads why.
+      if (type === "session.status" && p.status?.type === "retry" && state.turn) {
+        state.retry = String(p.status.message ?? "")
+        await hook(id, "SessionRetry",
+          { prompt_id: state.turn, error: state.retry, retry_in_ms: p.status.next - Date.now() })
+      }
+      if (type === "session.status" && p.status?.type === "busy") state.retry = undefined
       if (type === "session.idle" && state.turn && state.done !== state.turn) {
         state.done = state.turn
         state.warnings.clear()
-        await hook(id, state.failed ? "StopFailure" : "Stop", { prompt_id: state.turn })
+        await hook(id, state.failed ? "StopFailure" : "Stop",
+          { prompt_id: state.turn, error: state.failed || undefined, retry_error: state.retry })
+        state.retry = undefined
       }
     },
   }
