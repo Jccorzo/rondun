@@ -729,6 +729,79 @@ fn only_the_two_tools_without_readable_transcripts_use_just_the_restatement() {
     }
 }
 
+/// OpenCode waits out a usage limit by itself, trying again when the provider's `retry-after`
+/// says: the plugin passes on the retry, and the session stops on the limit with its reset. A
+/// person who stops the waiting turn finishes nothing; a try that gets through has the session
+/// working again.
+#[test]
+fn an_opencode_retry_after_a_usage_limit_stops_the_session_until_it_resets() {
+    use rules::{
+        session::{PauseReason, SessionWord},
+        stop::{StopKind, StopState},
+    };
+    let w = World::new("limit-opencode");
+    let id = "ses_0a1b2c3d4e5f6a7b8c9d0e1f2b";
+    let cwd = w.repo.to_string_lossy().into_owned();
+    let send = |event: &str, fields: Value| {
+        let mut input = json!({"session_id": id, "cwd": cwd});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let (out, code, _) = w.hook("opencode", event, &input, &[]);
+        assert_eq!(code, 0, "{event}: {out}");
+    };
+    let limit = "Rate limit reached for requests. Please try again later.";
+    send("SessionStart", json!({}));
+    send(
+        "UserPromptSubmit",
+        json!({"prompt_id": "msg_1", "prompt": "Go on."}),
+    );
+    let before = local_core::daemon::system_now();
+    send(
+        "SessionRetry",
+        json!({"prompt_id": "msg_1", "error": limit, "retry_in_ms": 3_600_000}),
+    );
+    let (mut db, repo, now) = w.store();
+    let session = db.open_sessions(&repo, now).unwrap()[0].clone();
+    assert_eq!(session.word, SessionWord::Stopped);
+    assert_eq!(session.pause_reason, Some(PauseReason::RateLimit));
+    let resets = session.limit_resets_at.expect("the reset").0;
+    assert!(
+        resets >= before.0 + 3_600_000 && resets <= now.0 + 3_600_000,
+        "{resets}"
+    );
+    db.sweep_stops(now).unwrap();
+    let stops = db.open_stops(now).unwrap();
+    assert_eq!(stops.len(), 1);
+    assert_eq!(stops[0].kind.known(), Some(StopKind::Limit));
+    let stop = stops[0].id.as_str().to_owned();
+
+    // The person stops the waiting turn: it stays stopped on the limit.
+    send("Stop", json!({"prompt_id": "msg_1", "retry_error": limit}));
+    let now = local_core::daemon::system_now();
+    assert_eq!(
+        db.session(&session.id, now).unwrap().word,
+        SessionWord::Stopped
+    );
+    // The next turn gets through: working again.
+    send(
+        "UserPromptSubmit",
+        json!({"prompt_id": "msg_2", "prompt": "Try again."}),
+    );
+    send("Stop", json!({"prompt_id": "msg_2"}));
+    let now = local_core::daemon::system_now();
+    db.sweep_stops(now).unwrap();
+    assert_ne!(
+        db.session(&session.id, now).unwrap().word,
+        SessionWord::Stopped
+    );
+    assert_eq!(
+        db.stop(&stop, now).unwrap().state.known(),
+        Some(StopState::Resumed)
+    );
+}
+
 #[test]
 fn a_limit_stays_visible_after_the_tool_shuts_down() {
     use rules::{

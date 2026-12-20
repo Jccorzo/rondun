@@ -245,6 +245,33 @@ fn run_tool(c: &mut Command, agent: Agent) {
     }
 }
 
+/// Runs a tool until rondun's store has a stop open, then stops the tool.
+fn run_until_stopped(c: &mut Command, folders: &platform::Folders) {
+    let start = Instant::now();
+    let mut child = c.spawn().unwrap();
+    let file = folders.data().join(store::FILE_NAME);
+    let stopped = || {
+        let mut store = store::Store::open(&file).ok()?;
+        let now = system_now();
+        store.sweep_stops(now).ok()?;
+        Some(!store.open_stops(now).ok()?.is_empty())
+    };
+    while stopped() != Some(true) {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the tool ended without a stop"
+        );
+        if start.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("no stop within a minute");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// A disposable home with rondun installed and a repository with one commit.
 struct Bench {
     home: Home,
@@ -337,7 +364,14 @@ async fn exercise(from: Agent, to: Agent) {
         if from == Agent::Codex {
             command.args(["--sandbox", "workspace-write"]);
         }
-        run_tool(command.current_dir(&repo).arg("Edit limit-test.txt."), from);
+        command.current_dir(&repo);
+        if from == Agent::OpenCode {
+            // OpenCode waits out the limit by itself, an hour here: it is stopped while it
+            // waits, as a person would leave it.
+            run_until_stopped(command.args(["run", "Edit limit-test.txt."]), &folders);
+        } else {
+            run_tool(command.arg("Edit limit-test.txt."), from);
+        }
         assert!(repo.join("limit-test.txt").is_file(), "missing mock edit");
         version
     };
@@ -351,19 +385,32 @@ async fn exercise(from: Agent, to: Agent) {
     let session = store.session(stop.session.as_str(), now).unwrap();
     assert_eq!(session.word, SessionWord::Stopped);
     assert_eq!(session.pause_reason, Some(PauseReason::RateLimit));
+    if from == Agent::OpenCode {
+        // From the provider's `retry-after`.
+        let resets = session.limit_resets_at.expect("the reset").0 - now.0;
+        assert!((3_500_000..=3_600_000).contains(&resets), "{resets}");
+    }
     let local = Arc::new(StoreLocal::new(store, system_now));
-    let started = start_local(
-        local.clone(),
-        &folders,
-        &api::local::ContinueStart::Stop {
-            stop: stop.id.clone(),
-            with: api::Word(to),
-            model: None,
-            effort: None,
-        },
-        system_now(),
-    )
-    .unwrap();
+    let continuing = &api::local::ContinueStart::Stop {
+        stop: stop.id.clone(),
+        with: api::Word(to),
+        model: None,
+        effort: None,
+    };
+    // The stop's own checkpoint may still be saving (OpenCode's is printed with `opencode
+    // export`): continuing waits for it, as a person trying again would.
+    let waited = Instant::now();
+    let started = loop {
+        match start_local(local.clone(), &folders, continuing, system_now()) {
+            Err((refusal, _))
+                if refusal.code == rules::Code::Unavailable
+                    && waited.elapsed() < Duration::from_secs(30) =>
+            {
+                std::thread::sleep(Duration::from_millis(200))
+            }
+            started => break started.unwrap(),
+        }
+    };
     let folder = Path::new(&started.folder);
     assert_eq!(folder, platform::canonical_path(&repo).unwrap());
     let target = ModelServer::completing().await;
@@ -418,8 +465,8 @@ async fn exercise(from: Agent, to: Agent) {
     });
 }
 
-/// OpenCode never reports a usage limit (it retries a 429 by itself), so it is handed over from
-/// its open session. Its conversation comes from `opencode export` at each checkpoint; with
+/// OpenCode handed over from its open session, without a stop (`opencode_limit_to_*` hand it
+/// over from a usage limit). Its conversation comes from `opencode export` at each checkpoint; with
 /// `missing`, OpenCode's database and the kept export are gone before the last checkpoint, and
 /// the next tool is told the conversation couldn't be exported.
 async fn from_opencode(to: Agent, missing: bool) {
@@ -693,6 +740,8 @@ case!(agy_sample_to_grok, Antigravity, Cursor);
 
 case!(claude_to_opencode, ClaudeCode, OpenCode);
 case!(codex_to_opencode, Codex, OpenCode);
+case!(opencode_limit_to_claude, OpenCode, ClaudeCode);
+case!(opencode_limit_to_codex, OpenCode, Codex);
 
 macro_rules! from_opencode {
     ($name:ident,$to:ident,$missing:expr) => {
