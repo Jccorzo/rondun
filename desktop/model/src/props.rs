@@ -3029,7 +3029,7 @@ impl AppModel {
                     reason: if enabled
                         && row.is_some_and(|r| r.session_view.agent.known() == Some(a))
                     {
-                        "Reopen original conversation".into()
+                        "Original chat".into()
                     } else if Some(a) == current {
                         "Current provider".into()
                     } else if !ready {
