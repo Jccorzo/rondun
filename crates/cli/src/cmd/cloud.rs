@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn connect_writes_valid_json_twice_the_same_and_disconnect_restores_every_byte() {
-        for &agent in Agent::ALL {
+        for &agent in Agent::CLOUD {
             let repo = TempRepo::new(agent.as_str());
             std::fs::write(
                 repo.0.join("AGENTS.md"),

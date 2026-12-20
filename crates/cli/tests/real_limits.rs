@@ -78,7 +78,7 @@ impl Home {
                 "grok-build"
             }
             Agent::ClaudeCode => "claude-code",
-            Agent::Antigravity => unreachable!("no mock endpoint"),
+            Agent::Antigravity | Agent::OpenCode => unreachable!("no mock endpoint"),
         };
         let output = self
             .command(self.0.join(".rondun/bin/rondun"), url)
