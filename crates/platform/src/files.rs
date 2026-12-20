@@ -989,7 +989,9 @@ mod tests {
     }
 
     /// A lock file that names a process by id but with another start time (the id was reused)
-    /// signals nothing.
+    /// signals nothing. Unix only, as `stop_core` is: a lock on Windows keeps every other handle
+    /// from writing the file, this test's included.
+    #[cfg(unix)]
     #[test]
     fn a_reused_process_id_is_never_signalled() {
         let dir = TestDir::new("reused");
