@@ -11,6 +11,29 @@ closed_list! {
         Antigravity = "antigravity", "Antigravity",
         Cursor = "cursor", "Grok Build",
         Codex = "codex", "Codex",
+        OpenCode = "opencode", "OpenCode",
+    }
+}
+
+impl Agent {
+    /// Tools that can start a new conversation from a handover.
+    pub const LAUNCHABLE: &'static [Self] = &[
+        Self::ClaudeCode,
+        Self::Antigravity,
+        Self::Cursor,
+        Self::Codex,
+    ];
+
+    /// Hosted agents with a pairing and setup flow.
+    pub const CLOUD: &'static [Self] = &[
+        Self::ClaudeCode,
+        Self::Antigravity,
+        Self::Cursor,
+        Self::Codex,
+    ];
+
+    pub fn can_launch(self) -> bool {
+        Self::LAUNCHABLE.contains(&self)
     }
 }
 

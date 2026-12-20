@@ -94,7 +94,8 @@ mod tests {
         assert_eq!(NEW_REPOSITORIES_HEADING, "New repositories");
         assert!(!PilotPhase::Baseline.offers_continue());
         assert!(PilotPhase::None.offers_continue() && PilotPhase::Continue.offers_continue());
-        for &agent in Agent::ALL {
+        assert!(ContinueWith::parse("opencode").is_none());
+        for &agent in Agent::LAUNCHABLE {
             assert_eq!(
                 ContinueWith::parse(agent.as_str()).unwrap().agent(),
                 Some(agent)

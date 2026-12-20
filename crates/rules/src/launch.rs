@@ -83,6 +83,7 @@ pub fn efforts(agent: Agent) -> &'static [Effort] {
             Effort::Max,
         ],
         Agent::Cursor => Effort::ALL,
+        Agent::OpenCode => &[],
     }
 }
 
@@ -99,7 +100,7 @@ pub fn models(agent: Agent) -> &'static [(&'static str, &'static str)] {
             ("sonnet", "Sonnet"),
             ("haiku", "Haiku"),
         ],
-        Agent::Codex | Agent::Antigravity | Agent::Cursor => &[],
+        Agent::Codex | Agent::Antigravity | Agent::Cursor | Agent::OpenCode => &[],
     }
 }
 
@@ -109,7 +110,7 @@ pub fn models_command(agent: Agent) -> Option<&'static str> {
     match agent {
         Agent::Antigravity => Some("agy models"),
         Agent::Cursor => Some("grok models"),
-        Agent::ClaudeCode | Agent::Codex => None,
+        Agent::ClaudeCode | Agent::Codex | Agent::OpenCode => None,
     }
 }
 
@@ -175,6 +176,12 @@ impl Choice {
 /// that go before the prompt. Every tool takes `--model`. Refuses a name [`check_model`]
 /// refuses, and an effort the tool has no level for.
 pub fn choice_args(agent: Agent, choice: &Choice) -> Result<Vec<String>, Refusal> {
+    if !agent.can_launch() {
+        return Err(Refusal::with_message(
+            Code::BadInput,
+            format!("{} cannot be launched by rondun.", agent.label()),
+        ));
+    }
     let mut args = Vec::new();
     if let Some(model) = &choice.model {
         check_model(model)?;
@@ -197,7 +204,7 @@ pub fn choice_args(agent: Agent, choice: &Choice) -> Result<Vec<String>, Refusal
                 "--config".to_owned(),
                 format!("model_reasoning_effort=\"{}\"", effort.as_str()),
             ]),
-            Agent::ClaudeCode | Agent::Antigravity | Agent::Cursor => {
+            Agent::ClaudeCode | Agent::Antigravity | Agent::Cursor | Agent::OpenCode => {
                 args.extend(["--effort".to_owned(), effort.as_str().to_owned()])
             }
         }
@@ -218,7 +225,8 @@ mod choice_tests {
 
     #[test]
     fn nothing_chosen_adds_nothing_for_every_tool() {
-        for a in Agent::ALL {
+        assert!(choice_args(Agent::OpenCode, &Choice::default()).is_err());
+        for a in Agent::LAUNCHABLE {
             assert_eq!(choice_args(*a, &Choice::default()), Ok(vec![]));
         }
         assert!(Choice::default().is_default());

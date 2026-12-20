@@ -305,7 +305,7 @@ pub fn offers_review(card: Option<Card>, spot: ReviewSpot) -> bool {
 pub fn reviewers(own: Option<Agent>, ready: impl IntoIterator<Item = Agent>) -> Vec<Agent> {
     let mut out: Vec<Agent> = Vec::new();
     for a in ready {
-        if Some(a) != own && !out.contains(&a) {
+        if a.can_launch() && Some(a) != own && !out.contains(&a) {
             out.push(a);
         }
     }

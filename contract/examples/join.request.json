@@ -19,10 +19,10 @@
   "root_key": "github:118842",
   "sessions": [
     {
-      "agent": "codex",
+      "agent": "opencode",
       "attended": true,
       "ended_at": 1797145200000,
-      "external_id": "codex-7f3k",
+      "external_id": "ses_opencode_example",
       "generation": 1,
       "id": "5e55a1c0-0000-4000-8000-000000000002",
       "last_event_at": 1797145200000,

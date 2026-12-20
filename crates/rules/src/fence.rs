@@ -62,6 +62,9 @@ pub fn support(
     probe: Option<ProbeResult<'_>>,
     now: Millis,
 ) -> Result<(), FenceRefusal> {
+    if !agent.can_launch() {
+        return Err(FenceRefusal::ProbeFailed);
+    }
     if os == Os::Windows {
         return Err(FenceRefusal::Windows);
     }

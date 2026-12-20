@@ -693,8 +693,8 @@ fn move_examples(out: &mut Vec<Example>) {
             history: Some(MoveHistory::All.into()),
             sessions: vec![JoinSession {
                 id: SessionId::new(OTHER_SESSION),
-                agent: Agent::Codex.into(),
-                external_id: "codex-7f3k".into(),
+                agent: Agent::OpenCode.into(),
+                external_id: "ses_opencode_example".into(),
                 generation: 1,
                 attended: true,
                 state: SessionState::Ended.into(),
