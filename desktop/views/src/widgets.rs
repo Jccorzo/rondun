@@ -769,8 +769,8 @@ impl RenderOnce for Lane {
     }
 }
 
-/// The logo: a half-lap joint. The left piece is ink (the session that stopped), the right
-/// piece green (the one that continues). On a 24 unit grid, as in brand/rondun-symbol.svg.
+/// The logo: two interlocking pieces. The left piece is ink (the session that stopped), the right
+/// piece green (the one that continues). The paths match brand/rondun-symbol.svg.
 #[derive(Clone, Debug, IntoElement)]
 #[cfg_attr(feature = "hot-ui", derive(hot_ui::HotWidget))]
 pub struct Logo {
@@ -791,26 +791,17 @@ impl RenderOnce for Logo {
 }
 
 fn logo_shape(size: f32, left: gpui_kit::Hsla, right: gpui_kit::Hsla) -> Div {
-    let u = size / 24.;
-    let rect = |x: f32, y: f32, w: f32, h: f32, fill: gpui_kit::Hsla| {
-        div()
-            .absolute()
-            .left(px(x * u))
-            .top(px(y * u))
-            .w(px(w * u))
-            .h(px(h * u))
-            .bg(fill)
-    };
+    // Separate masks let each piece follow the current theme.
+    const LEFT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 20 160 160"><path d="M33 134V65Q33 57 41 57H137L112 93H70V118L51 143H42Q33 143 33 134Z"/></svg>"#;
+    const RIGHT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 20 160 160"><path transform="rotate(180 100 100)" d="M33 134V65Q33 57 41 57H137L112 93H70V118L51 143H42Q33 143 33 134Z"/></svg>"#;
+    let piece =
+        |data: &'static [u8], tint| svg().data(data).absolute().size(px(size)).text_color(tint);
     div()
         .relative()
         .flex_none()
         .size(px(size))
-        // Left: M2 7 H15.2 V11.2 H7.2 V17 H2 Z
-        .child(rect(2., 7., 13.2, 4.2, left))
-        .child(rect(2., 11.2, 5.2, 5.8, left))
-        // Right: M22 17 H8.8 V12.8 H16.8 V7 H22 Z
-        .child(rect(8.8, 12.8, 13.2, 4.2, right))
-        .child(rect(16.8, 7., 5.2, 5.8, right))
+        .child(piece(LEFT, left))
+        .child(piece(RIGHT, right))
 }
 
 /// Styled Markdown renderer for `.md` project files and plans (GFM headings, bold/italic,
