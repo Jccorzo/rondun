@@ -18,7 +18,7 @@
         <Directory Id="INSTALLFOLDER" Name="rondun">
           <!-- A per-user component keeps its key path in HKCU and removes the folders it made
                (Windows Installer's ICE38 and ICE64); the folders go only when empty. -->
-          <Component Id="App" Guid="*">
+          <Component Id="App" Guid="89B76069-5526-4239-AED2-4DFAC497D2F7">
             <File Id="AppExe" Source="$(Bin)" Name="rondun-desktop.exe" />
             <RegistryValue Root="HKCU" Key="Software\rondun" Name="app" Type="integer" Value="1" KeyPath="yes" />
             <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
@@ -28,7 +28,7 @@
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
-      <Component Id="StartMenu" Guid="*">
+      <Component Id="StartMenu" Guid="2953E20E-5034-4739-BB0B-9C066D2CB317">
         <Shortcut Id="StartMenuShortcut" Name="rondun" Target="[INSTALLFOLDER]rondun-desktop.exe"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\rondun" Name="installed" Type="integer" Value="1" KeyPath="yes" />
