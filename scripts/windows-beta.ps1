@@ -34,7 +34,7 @@ function Verify-Command($path) {
 
 New-Item -Type Directory "$PWD\target\packages" | Out-Null
 Copy-Item -Path $zip,$msi -Destination "$PWD\target\packages"
-Set-Content "$PWD\target\packages\$Target.version" $version -Encoding ascii
+[IO.File]::WriteAllText("$PWD\target\packages\$Target.version", $version)
 
 Run-Msi i
 Verify-Command $cli
