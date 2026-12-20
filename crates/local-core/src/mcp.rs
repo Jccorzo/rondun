@@ -68,6 +68,29 @@ where
     Ok(())
 }
 
+// OpenCode 1.19 uses the earlier stdio handshake. Other clients keep the
+// current protocol, including clients that send no version.
+fn local_protocol(params: &Value) -> &'static str {
+    match params["protocolVersion"].as_str() {
+        Some("2025-11-25") => "2025-11-25",
+        Some("2025-06-18") => "2025-06-18",
+        _ => PROTOCOL_VERSION,
+    }
+}
+
+#[test]
+fn opencode_negotiates_stdio_without_changing_the_default() {
+    assert_eq!(
+        local_protocol(&json!({"protocolVersion":"2025-11-25"})),
+        "2025-11-25"
+    );
+    assert_eq!(local_protocol(&json!({})), PROTOCOL_VERSION);
+    assert_eq!(
+        local_protocol(&json!({"protocolVersion":"unknown"})),
+        PROTOCOL_VERSION
+    );
+}
+
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
@@ -112,7 +135,7 @@ impl<A: LocalApi> Mcp<'_, A> {
             "initialize" => rpc_result(
                 id,
                 json!({
-                    "protocolVersion": PROTOCOL_VERSION,
+                    "protocolVersion": local_protocol(&params),
                     "capabilities": {"tools": {"listChanged": false}},
                     "serverInfo": {"name": "rondun", "version": api::THIS_VERSION},
                     "instructions": instructions::LOCAL,
