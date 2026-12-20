@@ -98,14 +98,20 @@ async fn respond(
             "{}".into(),
         ));
     };
-    // Grok asks for a title separately. It must not consume the first edit.
-    if path == "/v1/chat/completions"
-        && body["tools"].as_array().is_some_and(|tools| {
-            !tools
-                .iter()
-                .any(|t| t["function"]["name"] == "run_terminal_command")
+    let tools: Vec<&str> = body["tools"]
+        .as_array()
+        .map(|t| {
+            t.iter()
+                .filter_map(|t| t["function"]["name"].as_str())
+                .collect()
         })
-    {
+        .unwrap_or_default();
+    // OpenCode's tools: it gets a file write, which its plugin reports to rondun.
+    let opencode = !tools.contains(&"run_terminal_command") && tools.contains(&"write");
+    // Grok asks for a title separately, and OpenCode with its small model, which the tests
+    // name `title`. Neither may consume the first edit.
+    let grok_title = !tools.is_empty() && !opencode && !tools.contains(&"run_terminal_command");
+    if path == "/v1/chat/completions" && (grok_title || body["model"] == "title") {
         return Ok(reply(
             StatusCode::OK,
             "text/event-stream",
@@ -171,6 +177,11 @@ async fn respond(
     let stream = match path.as_str() {
         "/v1/messages" => messages(&id, &cmd),
         "/v1/responses" => responses(&id, &cmd),
+        _ if opencode => chat(
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
+            "function":{"name":"write","arguments":json!({"filePath":"limit-test.txt","content":format!("turn-{n}\n")}).to_string()}}]}),
+            "tool_calls",
+        ),
         _ => chat(
             json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
             "function":{"name":"run_terminal_command","arguments":json!({"command":cmd,"description":"Edit the test file"}).to_string()}}]}),
@@ -248,6 +259,28 @@ mod tests {
             assert!(post(&server, path, "{}").await.contains("limit-test."));
             assert!(post(&server, path, "{}").await.contains("Done"));
         }
+    }
+
+    /// OpenCode's title request (its small model, named `title` in the tests) gets text; its
+    /// turn gets a file write.
+    #[tokio::test]
+    async fn opencode_gets_a_title_then_a_write() {
+        let server = ModelServer::completing().await;
+        let title = post(&server, "chat/completions", r#"{"model":"title"}"#).await;
+        assert!(title.contains("Test") && !title.contains("tool_calls"));
+        let tools =
+            r#"{"model":"m","tools":[{"function":{"name":"bash"}},{"function":{"name":"write"}}]}"#;
+        let turn = post(&server, "chat/completions", tools).await;
+        assert!(
+            turn.contains(r#"\"name\":\"write\""#) || turn.contains("\"write\""),
+            "{turn}"
+        );
+        assert!(turn.contains("limit-test.txt") && turn.contains("turn-0"));
+        assert!(
+            post(&server, "chat/completions", tools)
+                .await
+                .contains("Done")
+        );
     }
 
     #[tokio::test]

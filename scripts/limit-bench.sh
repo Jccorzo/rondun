@@ -1,6 +1,8 @@
 #!/bin/sh
 # Runs the ignored real-limit suite (crates/cli/tests/real_limits.rs) against the
-# Claude Code, Codex and Grok Build commands installed on this Mac. macOS only.
+# Claude Code, Codex and Grok Build commands installed on this Mac, and OpenCode when
+# RONDUN_OPENCODE_PREFIX names an npm prefix holding opencode-darwin-arm64 and
+# @opencode-ai/plugin (scripts/opencode-bench.sh sets it). macOS only.
 #
 #   scripts/limit-bench.sh [--dry-run] [extra nextest arguments]
 #
@@ -31,14 +33,22 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 bench=$(mktemp -d /private/tmp/rn-bench.XXXXXX)
 trap 'rm -rf "$bench"' EXIT INT TERM
 
-for tool in claude codex grok agy; do
+tools="claude codex grok agy"
+if [ -n "${RONDUN_OPENCODE_PREFIX:-}" ]; then
+  tools="$tools opencode"
+fi
+for tool in $tools; do
   entry="$bench/$tool"
   if [ "$tool" = agy ]; then
     printf '#!/bin/sh\necho "the bench never starts Antigravity" >&2\nexit 99\n' > "$entry"
     chmod 700 "$entry"
     continue
   fi
-  found=$(command -v "$tool" || true)
+  if [ "$tool" = opencode ]; then
+    found="$RONDUN_OPENCODE_PREFIX/node_modules/opencode-darwin-arm64/bin/opencode"
+  else
+    found=$(command -v "$tool" || true)
+  fi
   if [ -z "$found" ]; then
     echo "limit-bench: $tool is not installed" >&2
     exit 1
@@ -69,6 +79,17 @@ case "$tool:${1:-}" in
   codex:*) for prompt do :; done; set -- exec --sandbox danger-full-access "$prompt" ;;
   claude:*) set -- -p --allowedTools Bash -- "$@" ;;
   grok:*) set -- --sandbox disabled -p -m mock --permission-mode dontAsk --allow 'Bash(sh limit-test.sh turn-0)' -- "$@" ;;
+  opencode:--version|opencode:serve|opencode:export|opencode:run|opencode:db) ;;
+  # The terminal forms start.sh and resume.sh run (--prompt, --session, --agent), as `run`.
+  # Without --prompt (a resume) it sends one fixed prompt.
+  opencode:*)
+    prompt=Continue.
+    n=$#
+    while [ "$n" -gt 0 ]; do
+      a=$1; shift; n=$((n - 1))
+      if [ "$a" = --prompt ]; then prompt=$1; shift; n=$((n - 1)); else set -- "$@" "$a"; fi
+    done
+    set -- run "$@" "$prompt" ;;
 esac
 exec /usr/bin/sandbox-exec -p "$profile" "$binary" "$@"
 WRAPPER
