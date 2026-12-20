@@ -424,6 +424,59 @@ fn limited(resets_at: Millis) -> AppModel {
 }
 
 #[test]
+fn the_original_provider_can_continue_after_the_usage_limit_resets() {
+    let at = T0 + Millis::hours(1);
+    let mut m = limited(at);
+    let original = |m: &AppModel| {
+        card(m, "s")
+            .unwrap()
+            .answers
+            .into_iter()
+            .find(|a| a.agent_word.as_deref() == Some("claude-code"))
+    };
+    assert!(original(&m).is_none());
+    tick(&mut m, at);
+    let action = original(&m).expect("original provider at reset").action;
+    let out = press(&mut m, action);
+    let request = ask_for(&out, "/local/continue/start");
+    assert_eq!(request.body.as_ref().unwrap()["with"], "claude-code");
+    let Screen::Work(w) = &m.screen else {
+        panic!("work")
+    };
+    assert!(
+        m.work_props(w, at)
+            .cont
+            .tools
+            .iter()
+            .any(|t| t.word == "claude-code" && t.enabled)
+    );
+    assert!(m.work_props(w, at).cont.resume);
+    let out = answer(
+        &mut m,
+        &request,
+        json!({"launch":"launch-1","folder":"/repo","script":"/run/resume.sh"}),
+    );
+    assert!(
+        out.iter().any(
+            |o| matches!(o, Out::OpenTerminal { command, .. } if command.contains("resume.sh"))
+        )
+    );
+    m.update(Msg::TerminalOpened);
+    answer(
+        &mut m,
+        &ask_for(&out, "/board"),
+        board_with(&[("working", "s")]),
+    );
+    let Screen::Work(w) = &m.screen else {
+        panic!("work")
+    };
+    assert_eq!(
+        m.work_props(w, at).cont.phase,
+        crate::props::ContinuePhase::Continued
+    );
+}
+
+#[test]
 fn a_stopped_card_says_when_its_limit_resets_and_may_wait_until_then() {
     // T0 is 12:00 UTC; the limit resets at 18:00.
     let at = T0 + Millis::hours(6);

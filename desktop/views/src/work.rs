@@ -475,11 +475,16 @@ fn continue_panel(
     slots: &mut UiSlots,
     on_action: &UiCallback<Action>,
 ) -> AnyElement {
+    let title = if p.resume {
+        "Resume conversation"
+    } else {
+        "Hand over session"
+    };
     let panel = v_flex()
         .id("continue")
         .test_support()
         .role(Role::Region)
-        .aria_label("Hand over session")
+        .aria_label(title)
         .gap_4()
         .p_4()
         .rounded(brand::RADIUS_PANEL)
@@ -545,6 +550,8 @@ fn continue_panel(
         "Select a provider".to_owned()
     } else if p.phase == ContinuePhase::Failed {
         format!("Try again in {}", p.picked_name)
+    } else if p.resume {
+        "Resume".to_owned()
     } else {
         "Continue".to_owned()
     };
@@ -688,10 +695,14 @@ fn continue_panel(
         .map(|tone| parts::banner("continue-message", &p.message, tone, pal));
 
     panel
-        .child(parts::title("Hand over session", pal))
+        .child(parts::title(title, pal))
         .when(can_pick, |el| {
             el.child(parts::quiet(
-                "Choose a provider. The conversation stays with the previous provider.",
+                if p.resume {
+                    "Reopen this conversation in its original folder. Send a message there to continue."
+                } else {
+                    "Choose a provider. A handover starts a new conversation."
+                },
                 pal,
             ))
         })
@@ -706,7 +717,7 @@ fn continue_panel(
         .child(buttons)
         .children(command)
         .children(fallback)
-        .when(can_pick, |el| el.child(moves))
+        .when(can_pick && !p.resume, |el| el.child(moves))
         .into_any_element()
 }
 

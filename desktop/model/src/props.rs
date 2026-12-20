@@ -189,7 +189,9 @@ pub enum Action {
     FinishOnboarding,
     SetDemoPhase(DemoPhase),
     ToggleOnboardingCli,
-    /// Switch Option C Project sub-tab (`Docs & Plans` | `Sessions` | `Repositories`).
+    SetFileOrder(crate::files::FileOrder),
+    TogglePlanFiles,
+    ToggleCompletedSteps,
     SetProjectTab(crate::files::ProjectTab),
     /// Freeing a project's space: tick a file (its id), clear the ticks, and the buttons that
     /// ask first (a folder's path, a deleted file's id), then yes or cancel.
@@ -548,6 +550,9 @@ impl Action {
             Action::FinishOnboarding => Msg::FinishOnboarding { now },
             Action::SetDemoPhase(phase) => Msg::SetDemoPhase(phase),
             Action::ToggleOnboardingCli => Msg::ToggleOnboardingCli,
+            Action::SetFileOrder(order) => Msg::SetFileOrder(order),
+            Action::TogglePlanFiles => Msg::TogglePlanFiles,
+            Action::ToggleCompletedSteps => Msg::ToggleCompletedSteps,
             Action::SetProjectTab(tab) => Msg::SetProjectTab(tab),
             Action::ToggleFileSelected(f) => Msg::ToggleFileSelected(api::ProjectFileId::new(f)),
             Action::ClearFileSelection => Msg::ClearFileSelection,
@@ -1138,7 +1143,7 @@ pub(crate) fn row_props(r: &Row, now: Millis, m: &AppModel) -> RowProps {
     });
     let workspace_line =
         summary.and_then(|s| format_workspace_line(&s.writing_projects, &s.reading_projects));
-    let current = r.session_view.agent.known();
+    let current = r.excluded_provider(now);
     let default_target = m.default_continue_tool(current);
     let suggested_target = default_target.map(|a| a.as_str().to_owned());
     let direct_continue = m
@@ -1517,6 +1522,7 @@ pub enum ContinuePhase {
 /// The Continue panel.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct ContinueProps {
+    pub resume: bool,
     pub phase: ContinuePhase,
     pub tools: Vec<ToolChoiceProps>,
     pub gets: Vec<String>,
@@ -1551,6 +1557,23 @@ pub struct PlanStepProps {
     pub status: String,
     pub label: String,
     pub tone: Tone,
+}
+
+impl PlanStepProps {
+    pub(crate) fn from_step(text: String, status: String, known: Option<PlanStep>) -> Self {
+        let (label, tone) = match known {
+            Some(PlanStep::Done) => ("Done".into(), Tone::Ok),
+            Some(PlanStep::InProgress) => ("Doing".into(), Tone::Wait),
+            Some(PlanStep::Dropped) => ("Dropped".into(), Tone::Off),
+            Some(PlanStep::Pending) | None => ("Pending".into(), Tone::Off),
+        };
+        PlanStepProps {
+            text,
+            status,
+            label,
+            tone,
+        }
+    }
 }
 
 /// The Plan tab of Session Detail.
@@ -2426,6 +2449,24 @@ impl AppModel {
             .open
             .as_ref()
             .is_some_and(|pid| self.confirm_delete_project.as_ref() == Some(pid));
+        let mut plans = Vec::new();
+        if let (Some(id), Some(list)) = (&self.files.open, self.plans.data()) {
+            let rows = self.rows();
+            let mut entries: Vec<_> = list.plans.iter().filter(|p| &p.project.id == id).collect();
+            use crate::files::FileOrder;
+            match self.files.browser.plans {
+                FileOrder::Recent => entries.sort_by_key(|p| std::cmp::Reverse(p.changed_at)),
+                FileOrder::Oldest => entries.sort_by_key(|p| p.changed_at),
+                FileOrder::Name => entries.sort_by_cached_key(|p| p.title.to_lowercase()),
+                FileOrder::NameDesc => {
+                    entries.sort_by_cached_key(|p| std::cmp::Reverse(p.title.to_lowercase()))
+                }
+            }
+            plans = entries
+                .into_iter()
+                .map(|p| self.plan_row(p, &rows, now))
+                .collect();
+        }
         let mut p = self.files.props_with_context(
             now,
             self.offset,
@@ -2444,12 +2485,22 @@ impl AppModel {
             confirm_delete,
             self.delete_project_busy,
             self.delete_project_error.clone(),
+            plans,
         );
         // A share held for its undo, or on its way: its offer is out of view, as on Sessions.
         p.needs.retain(|n| {
             n.share.is_none() || !self.share_held(&api::ProjectId::new(n.project.clone()))
         });
         if let Some(open) = p.open.as_mut() {
+            if open.plans.is_empty() {
+                open.plans_message = Some(if let Some(err) = self.plans.failure() {
+                    err.message.clone()
+                } else if self.plans.data().is_none() {
+                    "Loading plans…".into()
+                } else {
+                    "No plans in this project yet.".into()
+                });
+            }
             open.start_options = open
                 .start_providers
                 .iter()
@@ -2961,7 +3012,7 @@ impl AppModel {
                 }
             }
         }
-        let current = row.and_then(|r| r.session_view.agent.known());
+        let current = row.and_then(|r| r.excluded_provider(now));
         let take_over = row.and_then(|r| r.item_view.as_ref()).and_then(|i| {
             i.actions
                 .iter()
@@ -2981,6 +3032,9 @@ impl AppModel {
             None => (false, "This session is no longer on the board.".into()),
         };
         let picked = cont.tool();
+        let resume = picked.is_some()
+            && picked == row.and_then(|r| r.session_view.agent.known())
+            && current.is_none();
         let suggested_tool = self
             .default_continue_tool(current)
             .map(|a| (a.as_str().to_owned(), a.label().to_owned()));
@@ -3023,7 +3077,11 @@ impl AppModel {
                     name: a.label().into(),
                     selected: picked == Some(a),
                     enabled,
-                    reason: if Some(a) == current {
+                    reason: if enabled
+                        && row.is_some_and(|r| r.session_view.agent.known() == Some(a))
+                    {
+                        "Original chat".into()
+                    } else if Some(a) == current {
                         "Current provider".into()
                     } else if !ready {
                         "Not connected".into()
@@ -3047,19 +3105,11 @@ impl AppModel {
                     .steps
                     .iter()
                     .map(|s| {
-                        let known = s.status.known();
-                        let (label, tone) = match known {
-                            Some(PlanStep::Done) => ("Done".into(), Tone::Ok),
-                            Some(PlanStep::InProgress) => ("Doing".into(), Tone::Wait),
-                            Some(PlanStep::Dropped) => ("Dropped".into(), Tone::Off),
-                            Some(PlanStep::Pending) | None => ("Pending".into(), Tone::Off),
-                        };
-                        PlanStepProps {
-                            text: s.text.clone(),
-                            status: s.status.as_str().to_owned(),
-                            label,
-                            tone,
-                        }
+                        PlanStepProps::from_step(
+                            s.text.clone(),
+                            s.status.as_str().to_owned(),
+                            s.status.known(),
+                        )
                     })
                     .collect();
                 let (done, total, left) = match &p.summary {
@@ -3170,6 +3220,11 @@ impl AppModel {
                 "Preparing to continue…".into(),
                 "Preparing…".into(),
             ),
+            Continue::StartingLocal { .. } if resume => (
+                ContinuePhase::Launching,
+                format!("Reopening the conversation in {tool_name}…"),
+                "Reopening…".into(),
+            ),
             Continue::StartingLocal { .. } => (
                 ContinuePhase::Launching,
                 format!("Preparing handoff for {tool_name}…"),
@@ -3179,6 +3234,11 @@ impl AppModel {
                 ContinuePhase::Launching,
                 format!("Opening {tool_name} in Terminal…"),
                 "Opening Terminal…".into(),
+            ),
+            Continue::Launched { opened: true, .. } if resume => (
+                ContinuePhase::Waiting,
+                format!("Send a message in {tool_name} to continue the original conversation."),
+                String::new(),
             ),
             Continue::Launched { opened: true, .. } => (
                 ContinuePhase::Waiting,
@@ -3268,7 +3328,10 @@ impl AppModel {
                 | ContinuePhase::Waiting
                 | ContinuePhase::Cancelling
         );
-        let can_continue = allowed && self.connection.may_write() && self.offers_continue();
+        let can_continue = (allowed
+            || row.is_some_and(|r| r.session_view.agent.known().is_some() && current.is_none()))
+            && self.connection.may_write()
+            && self.offers_continue();
         let back_label = match work.return_to {
             Section::History => "← History",
             Section::Plans => "← Plans",
@@ -3288,6 +3351,7 @@ impl AppModel {
             suggested_tool,
             facts,
             cont: ContinueProps {
+                resume,
                 phase,
                 tools,
                 gets,
@@ -3295,8 +3359,8 @@ impl AppModel {
                 command,
                 terminal_button: format!("Open {tool_name} in Terminal"),
                 message,
-                allowed,
-                refused,
+                allowed: allowed || resume,
+                refused: if resume { String::new() } else { refused },
                 picked_word: picked.map_or_else(String::new, |t| t.as_str().to_owned()),
                 picked_name: picked.map_or_else(String::new, |t| t.label().to_owned()),
                 worktree_folder,

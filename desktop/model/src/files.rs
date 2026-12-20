@@ -231,11 +231,41 @@ pub struct FileHistory {
     pub restore: Act<i64>,
 }
 
-/// Active sub-tab inside an opened Project (Option C: Docs & Plans, Sessions, Repositories).
+/// Sorting in the project browser. Each tab remembers its own order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, HotValue)]
+pub enum FileOrder {
+    #[default]
+    Name,
+    NameDesc,
+    Recent,
+    Oldest,
+}
+
+#[derive(Clone, Debug, PartialEq, HotValue)]
+pub struct ProjectBrowser {
+    pub documents: FileOrder,
+    pub plans: FileOrder,
+    pub reveal_plans: bool,
+    pub completed: bool,
+}
+
+impl Default for ProjectBrowser {
+    fn default() -> Self {
+        Self {
+            documents: FileOrder::Name,
+            plans: FileOrder::Recent,
+            reveal_plans: false,
+            completed: false,
+        }
+    }
+}
+
+/// Active sub-tab inside a project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, HotValue)]
 pub enum ProjectTab {
     #[default]
     Docs,
+    Plans,
     Sessions,
     Repositories,
 }
@@ -312,6 +342,7 @@ pub struct Files {
     pub open: Option<ProjectId>,
     /// Active Option C sub-tab inside the opened project.
     pub tab: ProjectTab,
+    pub browser: ProjectBrowser,
     pub repo_picker: Option<RepoPicker>,
     pub repo_query: String,
     pub project_options: bool,
@@ -982,6 +1013,7 @@ impl Files {
             } else {
                 String::new()
             },
+            changed_at: f.changed_at.0,
             when: when(f.changed_at.into(), now, offset),
             size: f.size.map_or_else(String::new, size),
             open: self.history.as_ref().is_some_and(|h| h.file == f.id),
@@ -1012,6 +1044,7 @@ impl Files {
         confirm_delete: bool,
         delete_busy: bool,
         delete_error: Option<String>,
+        plans: Vec<crate::plans::PlanRowProps>,
     ) -> Option<OpenProjectProps> {
         let id = self.open.as_ref()?;
         let v = self.project(id)?;
@@ -1019,12 +1052,31 @@ impl Files {
         let q = self.search.trim().to_lowercase();
         let matches_search =
             |f: &&LocalFileView| q.is_empty() || f.path.to_lowercase().contains(&q);
+        let hidden: BTreeSet<_> = plans
+            .iter()
+            .filter(|_| !self.browser.reveal_plans)
+            .map(|p| p.file.as_str())
+            .collect();
+        let mut protected = BTreeSet::new();
+        for f in files.iter().filter(|f| hidden.contains(f.id.as_str())) {
+            protected.extend(f.path.match_indices('/').map(|(i, _)| &f.path[..i]));
+        }
         let all_rows: Vec<FileRowProps> = files
             .iter()
-            .filter(|f| matches_search(f))
+            .filter(|f| matches_search(f) && !hidden.contains(f.id.as_str()))
             .map(|f| self.file_row(f, now, offset, enabled))
             .collect();
-        let tree = build_file_tree(&all_rows, &self.collapsed_dirs, !q.is_empty());
+        let mut tree = ordered_tree(
+            &all_rows,
+            &self.collapsed_dirs,
+            !q.is_empty(),
+            self.browser.documents,
+        );
+        for row in &mut tree {
+            if row.is_folder && protected.contains(row.full_path.as_str()) {
+                row.deletable = false;
+            }
+        }
 
         let selected_file = self
             .history
@@ -1088,6 +1140,18 @@ impl Files {
                 content,
                 is_plan,
                 plan_progress,
+                steps: parsed_plan
+                    .unwrap_or_default()
+                    .steps
+                    .into_iter()
+                    .map(|s| {
+                        crate::props::PlanStepProps::from_step(
+                            s.text,
+                            s.status.as_str().to_owned(),
+                            Some(s.status),
+                        )
+                    })
+                    .collect(),
                 versions: h
                     .versions
                     .data()
@@ -1162,6 +1226,9 @@ impl Files {
             add: self.media.add_props(id, enabled),
             project: self.project_row(v, enabled, writing, reading, active_sessions, web_origin),
             tab: self.tab,
+            plans,
+            plans_message: None,
+            browser: self.browser.clone(),
             sessions,
             other_projects,
             available_teams,
@@ -1249,6 +1316,7 @@ impl Files {
             false,
             false,
             None,
+            Vec::new(),
         )
     }
 
@@ -1274,6 +1342,7 @@ impl Files {
         confirm_delete: bool,
         delete_busy: bool,
         delete_error: Option<String>,
+        plans: Vec<crate::plans::PlanRowProps>,
     ) -> FilesProps {
         let mut views: Vec<_> = self.views_in(filter).collect();
         let needs = self.needs_in(filter);
@@ -1310,6 +1379,7 @@ impl Files {
                 confirm_delete,
                 delete_busy,
                 delete_error,
+                plans,
             ),
             empty: (self.projects.data().is_some_and(|p| p.projects.is_empty())).then(|| {
                 EmptyProps {
@@ -1452,6 +1522,7 @@ pub struct LinkableRepoProps {
 /// One file of an opened project.
 #[derive(Clone, Debug, PartialEq, HotValue)]
 pub struct FileRowProps {
+    pub changed_at: i64,
     pub id: String,
     pub path: String,
     /// The word from `rules` ("Waiting to send"), and why when there is a reason.
@@ -1553,9 +1624,7 @@ impl TreeNode {
                 child.flatten(&full, depth + 1, collapsed, force_expand, out);
             }
         }
-        let mut files = self.files.clone();
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        for f in files {
+        for f in self.files.iter().cloned() {
             let name = f
                 .path
                 .rsplit('/')
@@ -1586,8 +1655,29 @@ pub fn build_file_tree(
     collapsed: &BTreeSet<String>,
     force_expand: bool,
 ) -> Vec<FileTreeRowProps> {
+    ordered_tree(files, collapsed, force_expand, FileOrder::Name)
+}
+
+fn ordered_tree(
+    files: &[FileRowProps],
+    collapsed: &BTreeSet<String>,
+    force_expand: bool,
+    order: FileOrder,
+) -> Vec<FileTreeRowProps> {
     let mut root = TreeNode::default();
-    for f in files {
+    let mut sorted: Vec<_> = files.iter().collect();
+    sorted.sort_by_cached_key(|f| {
+        let name = f.path.rsplit('/').next().unwrap_or_default().to_lowercase();
+        let date = match order {
+            FileOrder::Recent | FileOrder::Oldest => f.changed_at,
+            _ => 0,
+        };
+        (date, name)
+    });
+    if matches!(order, FileOrder::Recent | FileOrder::NameDesc) {
+        sorted.reverse();
+    }
+    for f in sorted {
         let parts: Vec<&str> = f.path.split('/').filter(|s| !s.is_empty()).collect();
         if parts.is_empty() {
             continue;
@@ -1696,6 +1786,7 @@ pub struct HistoryProps {
     pub is_plan: bool,
     /// Step progress parsed directly from this file's Markdown checklist, if any.
     pub plan_progress: Option<crate::props::PlanProgressProps>,
+    pub steps: Vec<crate::props::PlanStepProps>,
     pub versions: Vec<VersionRowProps>,
     pub loading: bool,
     pub failed: Option<String>,
@@ -1711,8 +1802,10 @@ pub struct OpenProjectProps {
     pub github_from: Option<String>,
     pub github_error: Option<String>,
     pub project: ProjectRowProps,
-    /// Active Option C sub-tab: Docs & Plans, Sessions, or Repositories.
+    pub plans: Vec<crate::plans::PlanRowProps>,
+    pub plans_message: Option<String>,
     pub tab: ProjectTab,
+    pub browser: ProjectBrowser,
     pub repo_picker: Option<RepoPicker>,
     pub repo_query: String,
     pub project_options: bool,
@@ -1883,6 +1976,7 @@ mod tests {
 
     fn fake_file(path: &str, needs_attention: bool) -> FileRowProps {
         FileRowProps {
+            changed_at: 0,
             id: path.into(),
             path: path.into(),
             word: if needs_attention {

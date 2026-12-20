@@ -86,6 +86,16 @@ pub fn start(
     access: Access,
     chosen: &[String],
 ) -> Launch {
+    build(agent, folder, Some(prompt), access, chosen)
+}
+
+fn build(
+    agent: Agent,
+    folder: &Path,
+    prompt: Option<&str>,
+    access: Access,
+    chosen: &[String],
+) -> Launch {
     let read = access == Access::Read;
     let mut env = Vec::new();
     let mut args: Vec<String> = Vec::new();
@@ -126,8 +136,10 @@ pub fn start(
         }
     }
     args.extend(chosen.iter().cloned());
-    args.extend(prompt_flag.map(String::from));
-    args.push(prompt.into());
+    if let Some(prompt) = prompt {
+        args.extend(prompt_flag.map(String::from));
+        args.push(prompt.into());
+    }
     let dir = if read { REVIEW_DIR } else { DIR };
     Launch {
         program: program(agent).into(),
@@ -139,6 +151,39 @@ pub fn start(
         script: folder.join(dir).join("start.sh"),
         chosen: chosen.to_vec(),
     }
+}
+
+/// Reopen one conversation interactively. Never fall back to the most recent chat.
+pub fn resume(
+    agent: Agent,
+    folder: &Path,
+    conversation: &str,
+    chosen: &[String],
+    script: PathBuf,
+    extra_bin_dir: Option<&Path>,
+) -> std::io::Result<Launch> {
+    if !api::is_uuid(conversation) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "This session has no supported conversation ID. Choose another provider to hand it over.",
+        ));
+    }
+    let mut l = build(agent, folder, None, Access::Write, chosen);
+    match agent {
+        Agent::OpenCode => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "OpenCode launch is unavailable.",
+            ));
+        }
+        Agent::Codex => l.args.insert(0, "resume".into()),
+        Agent::ClaudeCode | Agent::Cursor => l.args.push("--resume".into()),
+        Agent::Antigravity => l.args.push("--conversation".into()),
+    }
+    l.args.push(conversation.into());
+    l.script = script;
+    write_script(&l, folder, extra_bin_dir, true)?;
+    Ok(l)
 }
 
 /// For --print only. Keep the tool's own sandbox when the outer fence is absent.
@@ -167,7 +212,7 @@ pub fn direct(
     extra_bin_dir: Option<&Path>,
 ) -> std::io::Result<Launch> {
     let l = manual(agent, folder, prompt, takeover, chosen);
-    write_script(&l, folder, extra_bin_dir)?;
+    write_script(&l, folder, extra_bin_dir, false)?;
     Ok(l)
 }
 
@@ -180,7 +225,7 @@ pub fn review(
     extra_bin_dir: Option<&Path>,
 ) -> std::io::Result<Launch> {
     let l = start(agent, folder, prompt, Access::Read, &[]);
-    write_script(&l, folder, extra_bin_dir)?;
+    write_script(&l, folder, extra_bin_dir, false)?;
     Ok(l)
 }
 
@@ -209,7 +254,12 @@ pub fn run_script(script: &Path) -> String {
 
 /// Writes `l`'s start script: the usual bin folders added to `PATH`, its environment, `cd` to
 /// the folder, then `exec` the tool.
-fn write_script(l: &Launch, folder: &Path, extra_bin_dir: Option<&Path>) -> std::io::Result<()> {
+fn write_script(
+    l: &Launch,
+    folder: &Path,
+    extra_bin_dir: Option<&Path>,
+    resume: bool,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(l.script.parent().expect("the script has a folder"))?;
     let folder_str = folder.to_string_lossy();
     let mut path_extras: Vec<String> = Vec::new();
@@ -248,6 +298,9 @@ fn write_script(l: &Launch, folder: &Path, extra_bin_dir: Option<&Path>) -> std:
         "PATH=\"${{PATH:+${{PATH}}:}}\"{}\nexport PATH\n",
         extra_joined.join(":")
     ));
+    if resume {
+        script.push_str(&format!("unset {TAKEOVER_VAR}\n"));
+    }
     for (k, v) in &l.env {
         script.push_str(&format!("export {k}={}\n", quote(v)));
     }
@@ -438,6 +491,30 @@ pub fn fenced(
 #[cfg(test)]
 mod launch_regressions {
     use super::*;
+    #[test]
+    fn resume_targets_only_the_recorded_conversation_without_a_handoff_prompt() {
+        let dir = std::env::temp_dir().join(format!("rondun-resume-{}", std::process::id()));
+        let script = dir.join("resume.sh");
+        let id = "12345678-1234-4321-8000-123456789012";
+        assert!(resume(Agent::OpenCode, &dir, id, &[], script.clone(), None).is_err());
+        for (agent, flag) in [
+            (Agent::Codex, "resume"),
+            (Agent::ClaudeCode, "--resume"),
+            (Agent::Cursor, "--resume"),
+            (Agent::Antigravity, "--conversation"),
+        ] {
+            let l = resume(agent, &dir, id, &[], script.clone(), None).unwrap();
+            assert_eq!(l.args.last().unwrap(), id);
+            assert!(l.args.contains(&flag.to_owned()));
+            assert!(!l.args.iter().any(|s| s == "--prompt-interactive"));
+            let text = std::fs::read_to_string(&script).unwrap();
+            assert!(text.contains("unset RONDUN_TAKEOVER"));
+            assert!(!text.contains("export RONDUN_TAKEOVER="));
+            assert!(resume(agent, &dir, "--last", &[], script.clone(), None).is_err());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn grok_launch_turns_off_cursor_loaders_too() {
         let l = manual(Agent::Cursor, Path::new("/w"), "continue", "id", &[]);

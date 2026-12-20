@@ -183,7 +183,7 @@ impl AppModel {
             .collect()
     }
 
-    fn plan_row(&self, p: &LocalPlanView, rows: &[Row], now: Millis) -> PlanRowProps {
+    pub(crate) fn plan_row(&self, p: &LocalPlanView, rows: &[Row], now: Millis) -> PlanRowProps {
         let on_board = p
             .session
             .as_ref()

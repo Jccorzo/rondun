@@ -160,6 +160,23 @@ pub struct Row {
 }
 
 impl Row {
+    /// A provider without a reset estimate can be retried manually. Never start it
+    /// automatically on a timer, or offer it before a known reset.
+    pub(crate) fn excluded_provider(&self, now: Millis) -> Option<rules::session::Agent> {
+        let view = &self.session_view;
+        if self.person.is_none()
+            && let Some(word) = view.word.known()
+            && rules::stop::stop_of(word, view.pause_reason.as_ref().and_then(|p| p.known()))
+                == Some(rules::stop::StopKind::Limit)
+            && view
+                .limit_resets_at
+                .is_none_or(|at| !Millis::from(at).is_after(now))
+        {
+            return None;
+        }
+        view.agent.known()
+    }
+
     /// The line a screen reader reads: state, work, tool, time.
     pub fn spoken(&self, offset: Offset) -> String {
         format!(

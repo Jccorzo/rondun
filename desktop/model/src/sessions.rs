@@ -670,7 +670,16 @@ impl AppModel {
                 } else {
                     "Continue in"
                 };
-                let tools = self.continue_tools(r.session_view.agent.known());
+                let mut tools = self.continue_tools(r.excluded_provider(self.now));
+                // Keep the original provider visible even when the card has fewer
+                // buttons than there are connected providers.
+                if let Some(i) = tools
+                    .iter()
+                    .position(|a| Some(*a) == r.session_view.agent.known())
+                    && i >= MAX_PROVIDERS
+                {
+                    tools.swap(i, MAX_PROVIDERS - 1);
+                }
                 if tools.is_empty() {
                     // No other provider is ready: the button opens the session's hand over,
                     // which says what is missing.
@@ -1358,7 +1367,7 @@ impl AppModel {
         }
         let may = self.may_continue(r) || (work.can_continue && r.person.is_none());
         let hand_over: Vec<AnswerProps> = if may {
-            self.continue_tools(r.session_view.agent.known())
+            self.continue_tools(r.excluded_provider(self.now))
                 .into_iter()
                 .map(|a| AnswerProps {
                     id: format!("hand-over-{}", a.as_str()),
@@ -1376,7 +1385,15 @@ impl AppModel {
         } else {
             Vec::new()
         };
-        let hand_over_note = if !hand_over.is_empty() {
+        let hand_over_note = if hand_over
+            .iter()
+            .any(|a| a.agent_word.as_deref() == Some(r.session_view.agent.as_str()))
+        {
+            format!(
+                "{} reopens the original conversation. Other providers start from the saved work.",
+                r.tool
+            )
+        } else if !hand_over.is_empty() {
             "The next agent gets the plan, the code as it is and a summary. It does not get the conversation.".to_owned()
         } else if !work.cont.allowed && !work.cont.refused.is_empty() {
             work.cont.refused.clone()

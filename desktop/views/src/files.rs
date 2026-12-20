@@ -3,6 +3,8 @@
 //!   plus local-only repos and `+ Add repo`.
 //! - Detail: project tabs, a file browser and a resizable inspector.
 
+mod project_plans;
+
 use desktop_model::files::{
     ContentFormat, ContentProps, FileRowProps, FileTreeRowProps, FilesProps, FilesViewMode,
     HistoryProps, InspectorTab, LinkableRepoProps, NeedProps, OpenProjectProps, ProjectRepoProps,
@@ -958,7 +960,10 @@ fn inspector(
         .map(|opt| slots.try_take(&format!("launch-model-{}", opt.tool)))
         .collect();
     let project = &o.project;
-    let selected = o.selected_file.as_ref();
+    let selected = o
+        .selected_file
+        .as_ref()
+        .filter(|f| o.browser.reveal_plans || !o.plans.iter().any(|p| p.file == f.id));
     let hist = o.history.as_ref();
     let start_providers = &o.start_providers;
     let other_projects = &o.other_projects;
@@ -2098,6 +2103,13 @@ fn project_docs(
             .p_4()
             .child(parts::quiet("No files match your search.", pal))
             .into_any_element(),
+        FilesViewMode::Tree if o.tree.is_empty() => div()
+            .p_4()
+            .child(parts::quiet(
+                "No documents here. See Plans or show plan files.",
+                pal,
+            ))
+            .into_any_element(),
         FilesViewMode::Tree => v_flex()
             .w_full()
             .py_1()
@@ -2177,6 +2189,31 @@ fn project_docs(
                                 .child(div().min_w(px(104.)).flex_1().child(search_slot))
                                 .when(o.space.team, |el| el.child(deleted_button(on_action))),
                         )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .px_3()
+                                .pb_2()
+                                .child(project_plans::order_controls(
+                                    o.browser.documents,
+                                    pal,
+                                    on_action,
+                                ))
+                                .when(!o.plans.is_empty(), |el| {
+                                    el.child(parts::ghost(
+                                        "show-plan-files",
+                                        if o.browser.reveal_plans {
+                                            "Hide plan files"
+                                        } else {
+                                            "Show plan files"
+                                        },
+                                        Action::TogglePlanFiles,
+                                        on_action,
+                                    ))
+                                }),
+                        )
                         .child(div().flex_1().min_h_0().w_full().child(list)),
                 ),
             )
@@ -2198,6 +2235,7 @@ fn project_docs(
 
 fn opened(
     inspector_width: Pixels,
+    inline: bool,
     o: &OpenProjectProps,
     pal: &Palette,
     slots: &mut UiSlots,
@@ -2254,6 +2292,7 @@ fn opened(
     };
 
     let tab_body: AnyElement = match o.tab {
+        ProjectTab::Plans => project_plans::render(inspector_width,inline,o,pal,on_action),
         ProjectTab::Docs => project_docs(inspector_width, o, pal, slots, on_action, create),
         ProjectTab::Sessions => div()
             .id("project-sessions-scroll")
@@ -2586,11 +2625,8 @@ fn opened(
                 .border_color(c(pal.line))
                 .child(
                     parts::segments(pal)
-                        .child(project_tab(
-                            "proj-subtab-docs",
-                            "Docs & Plans",
-                            ProjectTab::Docs,
-                        ))
+                        .child(project_tab("proj-subtab-plans", "Plans", ProjectTab::Plans))
+                        .child(project_tab("proj-subtab-docs", "Docs", ProjectTab::Docs))
                         .child(project_tab(
                             "proj-subtab-sessions",
                             "Sessions",
@@ -2602,6 +2638,14 @@ fn opened(
                             ProjectTab::Repositories,
                         )),
                 )
+                .when(o.tab == ProjectTab::Plans, |el| {
+                    el.child(parts::primary(
+                        "open-new-plan",
+                        "New plan",
+                        Action::OpenNewPlan(Some(id.clone()), None),
+                        on_action,
+                    ))
+                })
                 .when(o.tab == ProjectTab::Docs, |el| {
                     if show_start && o.space.team {
                         el.child(deleted_button(on_action))
@@ -2655,6 +2699,7 @@ pub fn render_files(
             })
             .child(div().flex_1().min_h_0().child(opened(
                 inspector_width,
+                window.viewport_size().width < px(860.),
                 o,
                 pal,
                 slots,

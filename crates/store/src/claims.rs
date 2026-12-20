@@ -675,6 +675,15 @@ impl Store {
         self.read(now, |tx| get(tx, id))
     }
 
+    /// A desktop handoff still needs the team item when the local lease expired
+    /// before the latest checkpoint. A release or takeover ends that association.
+    pub fn continue_item(&mut self, session: &str, now: Millis) -> Result<Option<String>> {
+        self.read(now, |tx| match held_item(tx, session)? {
+            Some(id) => Ok(Some(id)),
+            None => lapsed_item(tx, session),
+        })
+    }
+
     /// The claim the session holds, if any, with its status now.
     pub fn held_claim(&mut self, session: &str, now: Millis) -> Result<Option<ClaimRow>> {
         self.read(now, |tx| {

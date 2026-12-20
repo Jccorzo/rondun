@@ -1227,7 +1227,7 @@ fn build_popover_view(
                 let c_hit = make_hit_button(
                     btn_rect,
                     idx + CONTINUE_TAG_OFFSET,
-                    "Continue in another provider",
+                    "Continue session",
                     target,
                 );
                 add_subview(&doc, &c_hit);
